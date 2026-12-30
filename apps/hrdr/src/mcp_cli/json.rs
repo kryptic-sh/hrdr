@@ -43,7 +43,7 @@ pub(crate) fn outcome_json(outcome: &TurnOutcome) -> Value {
             "reason": reason.as_str(),
         }),
         TurnOutcome::Cancelled => json!({ "status": "cancelled" }),
-        TurnOutcome::Failed { kind, message } => json!({
+        TurnOutcome::Failed { kind, message, .. } => json!({
             "status": "failed",
             "kind": failure_kind_str(*kind),
             "message": message,

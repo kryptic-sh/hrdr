@@ -22,6 +22,40 @@ pub enum TurnFailure {
 }
 
 impl TurnFailure {
+    /// Classify a failed turn as the session seam reports it, keeping the
+    /// retry distinction between a refused credential and a provider outage.
+    ///
+    /// `acp` marks an ACP-backed agent, whose conversation it keeps itself: a
+    /// failure there is never retried by running the turn again.
+    pub fn from_seam(kind: crate::FailureKind, message: &str, acp: bool) -> Self {
+        if acp {
+            return Self::Other;
+        }
+        match kind {
+            crate::FailureKind::Provider => {
+                if let Some(status) = chat_status(message) {
+                    if status == 401 {
+                        Self::Credentials
+                    } else if matches!(status, 402 | 500..=599) {
+                        Self::Provider
+                    } else if matches!(status, 408 | 429) {
+                        // Transient HTTP statuses (`ChatErrorKind::Transient`).
+                        Self::Provider
+                    } else {
+                        Self::Other
+                    }
+                } else if hrdr_llm::is_transient(&anyhow::anyhow!(message.to_string())) {
+                    Self::Provider
+                } else {
+                    Self::Other
+                }
+            }
+            crate::FailureKind::MaxCost | crate::FailureKind::Config | crate::FailureKind::Hook => {
+                Self::Other
+            }
+        }
+    }
+
     /// Classify the error a turn of the built-in agent ended with.
     pub(crate) fn of(error: &anyhow::Error) -> Self {
         // hrdr's own refusals come first: a connection that was refused has no
@@ -55,6 +89,18 @@ impl TurnFailure {
             Self::Other
         }
     }
+}
+
+/// The HTTP status a chat-endpoint failure message names, when it came from
+/// the typed provider error path.
+fn chat_status(message: &str) -> Option<u16> {
+    let start =
+        message.find(hrdr_llm::CHAT_ENDPOINT_PHRASE)? + hrdr_llm::CHAT_ENDPOINT_PHRASE.len();
+    let digits: String = message[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
 }
 
 #[cfg(test)]

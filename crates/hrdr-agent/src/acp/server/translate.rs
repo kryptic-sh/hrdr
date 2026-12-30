@@ -369,6 +369,7 @@ mod tests {
         let error = stop_reason(&TurnOutcome::Failed {
             kind: crate::FailureKind::Provider,
             message: "provider down".to_string(),
+            panicked: false,
         })
         .expect_err("a failed turn is not a stop reason");
         assert_eq!(error, "provider down");

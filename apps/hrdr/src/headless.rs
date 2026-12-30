@@ -257,7 +257,7 @@ pub(crate) async fn run_headless(
             let error = anyhow::anyhow!("could not submit the prompt: {error}");
             return Err(headless_failure(json, RunExitClass::Config, error));
         }
-        Ok(CommandAck::Cancelled { .. }) => {
+        Ok(CommandAck::Cancelled { .. }) | Ok(CommandAck::Answered) => {
             let _ = handle.close().await;
             let error = anyhow::anyhow!("could not submit the prompt");
             return Err(headless_failure(json, RunExitClass::Config, error));
@@ -306,6 +306,7 @@ pub(crate) async fn run_headless(
                 SessionEventBody::TurnEnded {
                     agent: AgentRef::Main,
                     outcome,
+                    ..
                 } => {
                     // Local-IPC admission closes at the first `TurnEnded`; the
                     // snapshot this exits on is taken after that closes.
@@ -334,7 +335,7 @@ pub(crate) async fn run_headless(
                                 anyhow::anyhow!("the turn was cancelled"),
                             ));
                         }
-                        SessionTurnOutcome::Failed { kind, message } => {
+                        SessionTurnOutcome::Failed { kind, message, .. } => {
                             let class = match kind {
                                 FailureKind::MaxCost => RunExitClass::MaxCost,
                                 FailureKind::Config => RunExitClass::Config,

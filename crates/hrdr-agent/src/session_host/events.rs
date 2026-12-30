@@ -155,6 +155,7 @@ impl HostEvents {
             if let SessionEventBody::TurnEnded {
                 agent: AgentRef::Main,
                 outcome,
+                ..
             } = &events[index].body
             {
                 turn_ended = Some(outcome.clone());

@@ -21,6 +21,10 @@ use crate::{
 };
 
 pub use hrdr_tools::Narrowing;
+pub use hrdr_tools::{
+    AskKind,
+    AskReply,
+};
 
 /// The durable identity of one session.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -114,6 +118,54 @@ pub enum TrustMode {
 pub enum AskPolicy {
     /// There is no interactive client, so every ask fails closed immediately.
     FailClosed,
+    /// Interactive clients answer asks; the first valid answer wins.
+    Interactive,
+}
+
+/// The host's identifier for one pending interactive ask.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct AskId(u64);
+
+impl AskId {
+    /// An ask id for `id`.
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// The raw ask id.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for AskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl From<u64> for AskId {
+    fn from(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+/// One pending interactive ask as the seam reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAsk {
+    /// The host's id for this ask, which `SessionCommand::Answer` names.
+    pub id: AskId,
+    /// The agent whose tool is waiting for the answer.
+    pub agent: AgentRef,
+    /// What kind of question this is.
+    pub kind: AskKind,
+    /// The question shown to the user.
+    pub question: String,
+    /// The options offered, in order.
+    pub options: Vec<String>,
 }
 
 /// Read-only inputs a frontend needs to prepare an outgoing prompt for the
@@ -225,8 +277,16 @@ pub enum SessionCommand {
     Cancel {
         /// The agent whose turn is cancelled.
         to: AgentRef,
-        /// Return queued user input to the caller instead of discarding it.
+        /// Return queued user input to the caller instead of discarding it; an
+        /// attached host leaves the mailbox intact for its caller's relaunch.
         restore_queued: bool,
+    },
+    /// Answer a pending interactive ask.
+    Answer {
+        /// The ask being answered.
+        id: AskId,
+        /// The user's answer.
+        reply: AskReply,
     },
 }
 
@@ -243,6 +303,8 @@ pub enum CommandAck {
         /// Queued input returned to the caller, in submission order.
         restored: Vec<Steer>,
     },
+    /// An interactive ask was answered.
+    Answered,
     /// The command was refused.
     Refused(SessionError),
 }
@@ -288,6 +350,18 @@ pub enum SessionEventBody {
         agent: AgentRef,
         /// How the turn ended.
         outcome: TurnOutcome,
+        /// The registry turn generation this outcome belongs to.
+        generation: u64,
+    },
+    /// An interactive ask is waiting for an answer.
+    Ask {
+        /// The pending ask.
+        ask: PendingAsk,
+    },
+    /// A pending ask closed without accepting another answer.
+    AskClosed {
+        /// The ask that closed.
+        id: AskId,
     },
     /// The session host closed; no events follow it.
     Closed,
@@ -306,6 +380,9 @@ pub enum TurnOutcome {
         kind: FailureKind,
         /// The failure message for the user.
         message: String,
+        /// Whether the turn failed by panicking rather than a clean error.
+        #[serde(default)]
+        panicked: bool,
     },
 }
 
@@ -353,6 +430,9 @@ pub struct SessionSnapshot {
     pub policy: SessionPolicy,
     /// Whether the session's working directory was trusted by its frontend.
     pub trusted: bool,
+    /// The interactive asks waiting for an answer, in arrival order.
+    #[serde(default)]
+    pub pending_asks: Vec<PendingAsk>,
 }
 
 /// The outcome of a completed session turn as a report reports it.

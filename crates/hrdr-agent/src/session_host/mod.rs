@@ -2,6 +2,7 @@
 //! host owns an agent's startup, turns, input queue, ask queue and event log.
 
 mod ask;
+mod attach;
 mod detach;
 mod events;
 mod fork;
@@ -26,6 +27,7 @@ mod persist_tests;
 #[cfg(test)]
 mod tests;
 
+pub use attach::attach_main_agent;
 pub use detach::{
     DetachError,
     DetachSpec,
@@ -57,11 +59,15 @@ pub use owner::{
 };
 pub use service::SessionService;
 pub use types::{
+    AskId,
+    AskKind,
     AskPolicy,
+    AskReply,
     CommandAck,
     EventCursor,
     FailureKind,
     Narrowing,
+    PendingAsk,
     Persistence,
     PromptContext,
     ResumeOptions,

@@ -33,6 +33,10 @@ impl App {
         );
         // They ran outside the jail, and `retire` stops them without a word.
         self.discard_user_commands("the session is now jailed");
+        // Detach the old host and break the registry's event-tap cycle before
+        // replacing the agent and registry.
+        self.detach_main_session();
+        self.registry.set_event_tap(None);
         // The registry goes with the agent it belongs to, so stop its work and
         // shut down its servers and hooks.
         self.agent.retire();
@@ -70,6 +74,7 @@ impl App {
         self.rediscover(&dir_cwd);
         self.publish_main_agent();
         self.sync_panes();
+        self.attach_main_session();
         self.state_mut().jailed = true;
         Ok(())
     }

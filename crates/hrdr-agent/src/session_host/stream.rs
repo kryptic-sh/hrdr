@@ -68,7 +68,10 @@ fn forward(events: &HostEvents, agent: AgentRef, event: &StampedEvent) {
     }
     if matches!(
         payload,
-        AgentEvent::Usage { .. } | AgentEvent::History(_) | AgentEvent::TodoUpdated(_)
+        AgentEvent::Usage { .. }
+            | AgentEvent::Quota(_)
+            | AgentEvent::History(_)
+            | AgentEvent::TodoUpdated(_)
     ) {
         events.push(SessionEventBody::Live {
             agent,

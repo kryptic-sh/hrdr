@@ -1,9 +1,9 @@
 //! Interactive `ask` modal state, key routing, and queue lifecycle.
 //!
 //! The `ask` tool blocks on a one-shot reply while the TUI paints the question
-//! page. The pending [`hrdr_tools::AskRequest`] (and its reply sender) live in
+//! page. The pending asks mirrored from the session host's ask events live in
 //! [`App::pending_asks`] rather than on [`AskModal`] so abort and flush paths
-//! can settle every queued request even before its `TurnMsg::Ask` wake is
+//! can settle every queued request even before its `TurnMsg::Session` wake is
 //! processed.
 
 use crossterm::event::{
@@ -26,10 +26,10 @@ pub(crate) const CHAT_ABOUT_THIS: &str = "Chat about this";
 
 /// View state for the currently displayed `ask` question page.
 ///
-/// Carries no reply sender: the live [`hrdr_tools::AskRequest`] stays at the
-/// front of [`App::pending_asks`], and settling the modal pops and answers it
-/// from there.
+/// Carries no reply sender: the live pending ask stays at the front of
+/// [`App::pending_asks`], and settling the modal pops and answers it from there.
 pub(crate) struct AskModal {
+    pub(crate) ask_id: hrdr_agent::AskId,
     pub(crate) request_id: String,
     pub(crate) question: String,
     pub(crate) options: Vec<String>,
@@ -39,8 +39,9 @@ pub(crate) struct AskModal {
 }
 
 impl AskModal {
-    pub(crate) fn new(question: String, options: Vec<String>) -> Self {
+    pub(crate) fn new(ask_id: hrdr_agent::AskId, question: String, options: Vec<String>) -> Self {
         Self {
+            ask_id,
             request_id: hrdr_agent::messaging::identity::generate_request_id(),
             question,
             options,
@@ -86,28 +87,31 @@ impl App {
     /// Both halves must hold: a stale `Some(AskModal)` with an empty queue
     /// never owns keys, clicks, or the draw dispatch.
     pub(crate) fn ask_open(&self) -> bool {
-        self.ask.is_some() && !self.pending_asks.lock().unwrap().is_empty()
+        self.ask.as_ref().is_some_and(|ask| {
+            self.pending_asks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.id == ask.ask_id)
+        })
     }
 
-    /// Prune requests whose tool future was dropped and install a modal for the
-    /// front request when a turn is active.
+    /// Install a modal for the front pending ask when a turn is active.
     ///
     /// If a modal is already open and its front request is still alive, keep it
     /// untouched (preserving `selected`) while later requests wait behind it.
     pub(super) fn install_next_ask(&mut self) {
         let active_turn = self.running() || self.turn_handle.is_some();
         let next = {
-            let mut queue = self.pending_asks.lock().unwrap();
-            let front_closed = queue.front().is_some_and(|r| r.reply.is_closed());
-            queue.retain(|r| !r.reply.is_closed());
+            let queue = self.pending_asks.lock().unwrap();
             if !active_turn {
                 None
-            } else if self.ask.is_some() && !front_closed && !queue.is_empty() {
+            } else if self.ask.is_some() && !queue.is_empty() {
                 return;
             } else {
                 queue
                     .front()
-                    .map(|r| AskModal::new(r.question.clone(), r.options.clone()))
+                    .map(|ask| AskModal::new(ask.id, ask.question.clone(), ask.options.clone()))
             }
         };
         self.ask = next;
@@ -126,19 +130,18 @@ impl App {
         let active_turn = self.running() || self.turn_handle.is_some();
         let (front, next) = {
             let mut queue = self.pending_asks.lock().unwrap();
-            queue.retain(|r| !r.reply.is_closed());
             let front = queue.pop_front();
             let next = if active_turn {
                 queue
                     .front()
-                    .map(|r| AskModal::new(r.question.clone(), r.options.clone()))
+                    .map(|ask| AskModal::new(ask.id, ask.question.clone(), ask.options.clone()))
             } else {
                 None
             };
             (front, next)
         };
-        if let Some(req) = front {
-            let _ = req.reply.send(reply);
+        if let Some(ask) = front {
+            self.answer_session_ask(ask.id, reply);
         }
         self.ask = next;
         self.ask_hits.clear();
@@ -205,16 +208,33 @@ impl App {
         }
     }
 
-    /// Prune closed requests, cancel every remaining queued request, and close
-    /// the modal. Called on turn abort, flush wait-out drain, and turn end.
+    /// Cancel every remaining queued ask locally and close the modal, without
+    /// answering the host (its cancel or detach settles those asks itself).
+    pub(super) fn clear_pending_asks_local(&mut self) {
+        {
+            let mut queue = self.pending_asks.lock().unwrap();
+            queue.clear();
+        }
+        if self.ask.take().is_some() {
+            self.modal_close = None;
+        }
+        self.ask_hits.clear();
+    }
+
+    /// Answer every remaining queued ask as cancelled, then close the modal.
     pub(super) fn drain_asks_cancelled(&mut self) {
+        self.answer_pending_asks_cancelled();
+    }
+
+    /// Answer every remaining queued ask as cancelled, then close the modal.
+    /// Used while a flush waits out calls a cancel could not settle.
+    pub(super) fn answer_pending_asks_cancelled(&mut self) {
         let drained: Vec<_> = {
             let mut queue = self.pending_asks.lock().unwrap();
-            queue.retain(|r| !r.reply.is_closed());
             queue.drain(..).collect()
         };
-        for req in drained {
-            let _ = req.reply.send(AskReply::Cancelled);
+        for ask in drained {
+            self.answer_session_ask(ask.id, AskReply::Cancelled);
         }
         if self.ask.take().is_some() {
             self.modal_close = None;

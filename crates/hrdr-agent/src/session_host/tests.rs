@@ -287,6 +287,7 @@ async fn wait_pages_events_reports_has_more_and_surfaces_turn_end() {
     handle.inner.events.push(SessionEventBody::TurnEnded {
         agent: AgentRef::Main,
         outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+        generation: 0,
     });
 
     let first = handle
@@ -408,6 +409,463 @@ async fn ask_fails_closed_promptly_without_an_interactive_client() {
     let error = result.expect_err("no interactive user means ask fails");
     assert!(error.to_string().contains("no interactive user"), "{error}");
     drop(guard);
+    handle.close().await.expect("close succeeds");
+}
+
+fn interactive_service(cfg: AgentConfig) -> SessionService {
+    SessionService::new(SessionServiceConfig {
+        config: cfg,
+        trust: TrustMode::Trusted,
+        ask_policy: AskPolicy::Interactive,
+    })
+}
+
+async fn spawn_ready_ask(
+    handle: &SessionHandle,
+    cursor: &mut EventCursor,
+    question: &str,
+    options: &[&str],
+) -> (PendingAsk, tokio::task::JoinHandle<anyhow::Result<String>>) {
+    let ctx = {
+        let guard = handle.inner.agent.lock().await;
+        guard.ctx.clone()
+    };
+    let tool = AskTool::default();
+    let args = json!({
+        "question": question,
+        "options": options,
+    });
+    let call = tokio::spawn(async move { tool.execute(args, &ctx).await });
+    let events = wait_for_event(handle, cursor, |event| {
+        matches!(event.body, SessionEventBody::Ask { .. })
+    })
+    .await;
+    let ask = events
+        .iter()
+        .find_map(|event| match &event.body {
+            SessionEventBody::Ask { ask } => Some(ask.clone()),
+            _ => None,
+        })
+        .expect("the ask event is in the page");
+    (ask, call)
+}
+
+#[tokio::test]
+async fn interactive_ask_accepts_the_first_valid_answer_and_closes_once() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let mut cursor = EventCursor::new(0);
+    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Ship it?", &["Yes", "No"]).await;
+    assert_eq!(ask.agent, AgentRef::Main);
+    assert_eq!(ask.kind, AskKind::Question);
+    assert_eq!(ask.question, "Ship it?");
+    assert_eq!(ask.options, vec!["Yes".to_string(), "No".to_string()]);
+    assert_eq!(handle.snapshot().pending_asks, vec![ask.clone()]);
+
+    let invalid = handle
+        .command(SessionCommand::Answer {
+            id: ask.id,
+            reply: AskReply::Chosen {
+                option: 3,
+                text: "No".to_string(),
+            },
+        })
+        .await
+        .expect("command returns");
+    assert!(
+        matches!(invalid, CommandAck::Refused(SessionError::Refused(_))),
+        "an out-of-range option is refused: {invalid:?}"
+    );
+    assert_eq!(
+        handle.snapshot().pending_asks.len(),
+        1,
+        "an invalid answer leaves the ask open"
+    );
+
+    let ack = handle
+        .command(SessionCommand::Answer {
+            id: ask.id,
+            reply: AskReply::Chosen {
+                option: 2,
+                text: "No".to_string(),
+            },
+        })
+        .await
+        .expect("command returns");
+    assert_eq!(ack, CommandAck::Answered);
+    assert_eq!(
+        call.await.expect("ask task finishes").expect("ask answer"),
+        "the user chose option 2 of 2: \"No\""
+    );
+    let closed = wait_for_event(
+        &handle,
+        &mut cursor,
+        |event| matches!(event.body, SessionEventBody::AskClosed { id } if id == ask.id),
+    )
+    .await;
+    assert!(
+        closed
+            .iter()
+            .any(|event| matches!(event.body, SessionEventBody::AskClosed { id } if id == ask.id)),
+        "AskClosed is emitted for the answered ask"
+    );
+    assert!(handle.snapshot().pending_asks.is_empty());
+
+    let duplicate = handle
+        .command(SessionCommand::Answer {
+            id: ask.id,
+            reply: AskReply::Cancelled,
+        })
+        .await
+        .expect("command returns");
+    assert_eq!(duplicate, CommandAck::Refused(SessionError::Unknown));
+    let page = handle
+        .wait(cursor, Duration::from_millis(50))
+        .await
+        .expect("wait succeeds");
+    assert!(
+        !page
+            .events
+            .iter()
+            .any(|event| matches!(event.body, SessionEventBody::AskClosed { .. })),
+        "a duplicate answer emits no second AskClosed"
+    );
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn fail_closed_policy_records_no_pending_ask_and_refuses_immediately() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let ctx = {
+        let guard = handle.inner.agent.lock().await;
+        guard.ctx.clone()
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        AskTool::default().execute(
+            json!({"question": "Proceed?", "options": ["Yes", "No"]}),
+            &ctx,
+        ),
+    )
+    .await
+    .expect("ask returns promptly instead of hanging");
+    let error = result.expect_err("ask fails closed");
+    assert!(error.to_string().contains("no interactive user"), "{error}");
+    assert!(handle.snapshot().pending_asks.is_empty());
+    let page = handle
+        .wait(EventCursor::new(0), Duration::from_millis(20))
+        .await
+        .expect("wait succeeds");
+    assert!(
+        !page
+            .events
+            .iter()
+            .any(|event| matches!(event.body, SessionEventBody::Ask { .. })),
+        "FailClosed emits no Ask event"
+    );
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn closing_settles_pending_asks_as_cancelled_before_closed() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let mut cursor = EventCursor::new(0);
+    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Close?", &["A", "B"]).await;
+    handle.close().await.expect("close succeeds");
+    let result = call
+        .await
+        .expect("ask task finishes")
+        .expect("settled ask returns cancelled result");
+    assert!(
+        result.contains("cancelled without answering"),
+        "closing settles the ask fail-closed: {result}"
+    );
+    let page = handle
+        .wait(EventCursor::new(0), Duration::from_millis(50))
+        .await
+        .expect("events before Closed are still served");
+    let ask_closed = page
+        .events
+        .iter()
+        .position(|event| matches!(event.body, SessionEventBody::AskClosed { id } if id == ask.id));
+    let closed = page
+        .events
+        .iter()
+        .position(|event| matches!(event.body, SessionEventBody::Closed));
+    let ask_closed = ask_closed.expect("AskClosed was emitted on close");
+    let closed = closed.expect("Closed event was emitted");
+    assert!(ask_closed < closed, "AskClosed lands before Closed");
+}
+
+#[tokio::test]
+async fn cancelling_settles_pending_asks_as_cancelled() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let mut cursor = EventCursor::new(0);
+    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Cancel?", &["A", "B"]).await;
+    let ack = handle
+        .command(SessionCommand::Cancel {
+            to: AgentRef::Main,
+            restore_queued: false,
+        })
+        .await
+        .expect("cancel returns");
+    assert!(matches!(ack, CommandAck::Cancelled { .. }), "{ack:?}");
+    let result = call
+        .await
+        .expect("ask task finishes")
+        .expect("settled ask returns cancelled result");
+    assert!(
+        result.contains("cancelled without answering"),
+        "cancel settles the ask fail-closed: {result}"
+    );
+    wait_for_event(
+        &handle,
+        &mut cursor,
+        |event| matches!(event.body, SessionEventBody::AskClosed { id } if id == ask.id),
+    )
+    .await;
+    assert!(handle.snapshot().pending_asks.is_empty());
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn cancelling_a_turn_with_a_pending_ask_closes_it_before_turn_ended() {
+    let server = MockServer::start_with_body_hook(
+        vec![
+            tool_call_sse(
+                "c1",
+                "call_ask",
+                "ask",
+                r#"{"question":"Cancel me?","options":["Yes","No"]}"#,
+            ),
+            text_sse("c2", "never reached"),
+        ],
+        |_, _| {},
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let ack = handle
+        .command(SessionCommand::Submit {
+            to: AgentRef::Main,
+            steer: Steer::plain("go"),
+        })
+        .await
+        .expect("submit succeeds");
+    assert_eq!(
+        ack,
+        CommandAck::Accepted {
+            submit: SubmitOutcome::Started
+        }
+    );
+    let mut cursor = EventCursor::new(0);
+    let events = wait_for_event(&handle, &mut cursor, |event| {
+        matches!(event.body, SessionEventBody::Ask { .. })
+    })
+    .await;
+    let ask = events
+        .iter()
+        .find_map(|event| match &event.body {
+            SessionEventBody::Ask { ask } => Some(ask.clone()),
+            _ => None,
+        })
+        .expect("ask event");
+    let ack = handle
+        .command(SessionCommand::Cancel {
+            to: AgentRef::Main,
+            restore_queued: false,
+        })
+        .await
+        .expect("cancel returns");
+    assert!(matches!(ack, CommandAck::Cancelled { .. }), "{ack:?}");
+    let events = wait_for_event(&handle, &mut cursor, |event| {
+        matches!(
+            &event.body,
+            SessionEventBody::TurnEnded {
+                agent: AgentRef::Main,
+                outcome: TurnOutcome::Cancelled,
+                ..
+            }
+        )
+    })
+    .await;
+    let ask_closed = events
+        .iter()
+        .position(|event| matches!(event.body, SessionEventBody::AskClosed { id } if id == ask.id))
+        .expect("AskClosed was emitted on cancel");
+    let turn_end = events
+        .iter()
+        .position(|event| {
+            matches!(
+                &event.body,
+                SessionEventBody::TurnEnded {
+                    agent: AgentRef::Main,
+                    outcome: TurnOutcome::Cancelled,
+                    ..
+                }
+            )
+        })
+        .expect("TurnEnded was emitted on cancel");
+    assert!(
+        ask_closed < turn_end,
+        "AskClosed lands before TurnEnded: {events:?}"
+    );
+    assert!(handle.snapshot().pending_asks.is_empty());
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn answer_after_close_is_refused_and_closed_stays_last() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let mut cursor = EventCursor::new(0);
+    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Close?", &["A", "B"]).await;
+    handle.close().await.expect("close succeeds");
+    call.await
+        .expect("ask task finishes")
+        .expect("closed ask settles cancelled");
+    let error = handle
+        .inner
+        .answer(ask.id, AskReply::Cancelled)
+        .expect_err("an answer after close is refused");
+    assert_eq!(error, SessionError::Closed);
+
+    let mut cursor = EventCursor::new(0);
+    let mut events = Vec::new();
+    loop {
+        let page = handle
+            .wait(cursor, Duration::from_millis(50))
+            .await
+            .expect("events before Closed are served");
+        cursor = page.next;
+        let saw_closed = page
+            .events
+            .iter()
+            .any(|event| matches!(event.body, SessionEventBody::Closed));
+        events.extend(page.events);
+        if saw_closed {
+            break;
+        }
+    }
+    let last = events.last().expect("the log is not empty");
+    assert!(
+        matches!(last.body, SessionEventBody::Closed),
+        "Closed is the last event: {events:?}"
+    );
+    let closed_pos = events
+        .iter()
+        .position(|event| matches!(event.body, SessionEventBody::Closed))
+        .expect("Closed is in the log");
+    assert!(
+        !events
+            .iter()
+            .skip(closed_pos + 1)
+            .any(|event| matches!(event.body, SessionEventBody::AskClosed { .. })),
+        "no AskClosed follows Closed: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn ask_events_and_snapshot_redact_known_secrets() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let secret = "sk-ask-redaction-secret-0123456789";
+    let mut cfg = config_for(server.base_url(), dir.path());
+    cfg.headers
+        .push(("X-Secret-Header".to_string(), secret.to_string()));
+    let service = interactive_service(cfg);
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let (reply, _reply_rx) = tokio::sync::oneshot::channel();
+    handle
+        .inner
+        .ask
+        .queue()
+        .send(hrdr_tools::AskRequest {
+            kind: hrdr_tools::AskKind::Guardrail {
+                command: format!("echo {secret}"),
+                reason: format!("token {secret} may leak"),
+                repeat: false,
+            },
+            question: format!("Allow {secret}?"),
+            options: vec![format!("Use {secret}"), "Deny".to_string()],
+            agent: None,
+            reply,
+        })
+        .expect("ask queued");
+    let mut cursor = EventCursor::new(0);
+    let events = wait_for_event(&handle, &mut cursor, |event| {
+        matches!(event.body, SessionEventBody::Ask { .. })
+    })
+    .await;
+    let ask = events
+        .iter()
+        .find_map(|event| match &event.body {
+            SessionEventBody::Ask { ask } => Some(ask.clone()),
+            _ => None,
+        })
+        .expect("ask event");
+    assert!(
+        !ask.question.contains(secret),
+        "question redacted: {}",
+        ask.question
+    );
+    assert!(
+        ask.options.iter().all(|option| !option.contains(secret)),
+        "options redacted: {:?}",
+        ask.options
+    );
+    match &ask.kind {
+        hrdr_tools::AskKind::Guardrail {
+            command, reason, ..
+        } => {
+            assert!(!command.contains(secret), "command redacted: {command}");
+            assert!(!reason.contains(secret), "reason redacted: {reason}");
+            assert!(command.contains("[redacted]"), "{command}");
+            assert!(reason.contains("[redacted]"), "{reason}");
+        }
+        other => panic!("expected a guardrail ask, got {other:?}"),
+    }
+    let pending = handle.snapshot().pending_asks;
+    assert_eq!(pending, vec![ask]);
+    assert!(
+        !format!("{pending:?}").contains(secret),
+        "snapshot redacts the pending ask: {pending:?}"
+    );
     handle.close().await.expect("close succeeds");
 }
 
@@ -740,6 +1198,7 @@ async fn cancel_settles_tools_before_turn_ended_and_restores_only_user_steers() 
             SessionEventBody::TurnEnded {
                 agent: AgentRef::Main,
                 outcome: TurnOutcome::Cancelled,
+                ..
             }
         )
     })
@@ -759,6 +1218,7 @@ async fn cancel_settles_tools_before_turn_ended_and_restores_only_user_steers() 
             SessionEventBody::TurnEnded {
                 agent: AgentRef::Main,
                 outcome: TurnOutcome::Cancelled,
+                ..
             }
         )
     });
@@ -1176,6 +1636,7 @@ async fn wait_page_stops_right_after_the_first_turn_ended() {
     handle.inner.events.push(SessionEventBody::TurnEnded {
         agent: AgentRef::Main,
         outcome: first.clone(),
+        generation: 0,
     });
     handle.inner.events.push(SessionEventBody::Record {
         agent: AgentRef::Main,
@@ -1188,6 +1649,7 @@ async fn wait_page_stops_right_after_the_first_turn_ended() {
     handle.inner.events.push(SessionEventBody::TurnEnded {
         agent: AgentRef::Main,
         outcome: second.clone(),
+        generation: 0,
     });
 
     let page = handle
@@ -1305,6 +1767,7 @@ async fn background_wait_reports_waiting_and_runs_a_delivery_turn_for_an_owed_re
             SessionEventBody::TurnEnded {
                 agent: AgentRef::Main,
                 outcome: TurnOutcome::Ended(_),
+                ..
             }
         )
     })
@@ -1415,6 +1878,7 @@ async fn idle_nudge_records_a_notice_and_delivers_its_system_envelope() {
             SessionEventBody::TurnEnded {
                 agent: AgentRef::Main,
                 outcome: TurnOutcome::Ended(_),
+                ..
             }
         )
     })
@@ -1442,6 +1906,7 @@ async fn idle_nudge_records_a_notice_and_delivers_its_system_envelope() {
                 SessionEventBody::TurnEnded {
                     agent: AgentRef::Main,
                     outcome: TurnOutcome::Ended(_),
+                    ..
                 }
             )
         })
@@ -1477,6 +1942,7 @@ async fn wait_page_ignores_a_subagents_turn_ended_while_the_main_turn_runs() {
     handle.inner.events.push(SessionEventBody::TurnEnded {
         agent: sub,
         outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+        generation: 0,
     });
     handle.inner.events.push(SessionEventBody::Record {
         agent: AgentRef::Main,
@@ -1505,6 +1971,7 @@ async fn wait_page_ignores_a_subagents_turn_ended_while_the_main_turn_runs() {
     handle.inner.events.push(SessionEventBody::TurnEnded {
         agent: AgentRef::Main,
         outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+        generation: 0,
     });
     let page = handle
         .wait(page.next, Duration::from_millis(50))
@@ -1555,6 +2022,7 @@ async fn report_drops_a_failed_tool_error_after_a_later_clean_turn() {
     handle.inner.events.push(SessionEventBody::TurnEnded {
         agent: AgentRef::Main,
         outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+        generation: 0,
     });
     let first = handle.report(None);
     assert_eq!(first.final_text, "first answer");
@@ -1578,6 +2046,7 @@ async fn report_drops_a_failed_tool_error_after_a_later_clean_turn() {
     handle.inner.events.push(SessionEventBody::TurnEnded {
         agent: AgentRef::Main,
         outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+        generation: 0,
     });
     let second = handle.report(None);
     assert_eq!(second.final_text, "second answer");

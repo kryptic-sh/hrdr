@@ -37,8 +37,11 @@ use serde::{
 use super::AgentRef;
 use super::owner::OwnerDescriptor;
 use super::types::{
+    AskId,
+    AskReply,
     CommandAck,
     EventCursor,
+    PendingAsk,
     SessionCommand,
     SessionError,
     SessionEvent,
@@ -615,6 +618,10 @@ pub(super) enum WireCommand {
         to: AgentRef,
         restore_queued: bool,
     },
+    Answer {
+        id: AskId,
+        reply: AskReply,
+    },
 }
 
 impl TryFrom<&SessionCommand> for WireCommand {
@@ -638,6 +645,10 @@ impl TryFrom<&SessionCommand> for WireCommand {
                 to: to.clone(),
                 restore_queued: *restore_queued,
             }),
+            SessionCommand::Answer { id, reply } => Ok(Self::Answer {
+                id: *id,
+                reply: reply.clone(),
+            }),
         }
     }
 }
@@ -654,6 +665,7 @@ impl From<WireCommand> for SessionCommand {
                 },
             },
             WireCommand::Cancel { to, restore_queued } => Self::Cancel { to, restore_queued },
+            WireCommand::Answer { id, reply } => Self::Answer { id, reply },
         }
     }
 }
@@ -663,6 +675,7 @@ impl From<WireCommand> for SessionCommand {
 pub(super) enum WireCommandAck {
     Accepted { submit: SubmitOutcome },
     Cancelled { restored: Vec<RestoredSteer> },
+    Answered,
     Refused { error: SessionError },
 }
 
@@ -673,6 +686,7 @@ impl From<&CommandAck> for WireCommandAck {
             CommandAck::Cancelled { restored } => Self::Cancelled {
                 restored: restored.iter().map(RestoredSteer::from).collect(),
             },
+            CommandAck::Answered => Self::Answered,
             CommandAck::Refused(error) => Self::Refused {
                 error: error.clone(),
             },
@@ -687,6 +701,7 @@ impl From<WireCommandAck> for CommandAck {
             WireCommandAck::Cancelled { restored } => Self::Cancelled {
                 restored: restored.into_iter().map(Steer::from).collect(),
             },
+            WireCommandAck::Answered => Self::Answered,
             WireCommandAck::Refused { error } => Self::Refused(error),
         }
     }
@@ -702,6 +717,13 @@ enum WireEventBody {
     TurnEnded {
         agent: AgentRef,
         outcome: TurnOutcome,
+        generation: u64,
+    },
+    Ask {
+        ask: PendingAsk,
+    },
+    AskClosed {
+        id: AskId,
     },
     Closed,
 }
@@ -725,9 +747,17 @@ pub(super) struct WireWaitOutcome {
 fn wire_event(event: SessionEvent) -> Option<WireEvent> {
     let body = match event.body {
         SessionEventBody::Record { agent, record } => WireEventBody::Record { agent, record },
-        SessionEventBody::TurnEnded { agent, outcome } => {
-            WireEventBody::TurnEnded { agent, outcome }
-        }
+        SessionEventBody::TurnEnded {
+            agent,
+            outcome,
+            generation,
+        } => WireEventBody::TurnEnded {
+            agent,
+            outcome,
+            generation,
+        },
+        SessionEventBody::Ask { ask } => WireEventBody::Ask { ask },
+        SessionEventBody::AskClosed { id } => WireEventBody::AskClosed { id },
         SessionEventBody::Closed => WireEventBody::Closed,
         SessionEventBody::Live { .. } => return None,
     };
@@ -761,9 +791,17 @@ impl From<WireWaitOutcome> for WaitOutcome {
                     WireEventBody::Record { agent, record } => {
                         SessionEventBody::Record { agent, record }
                     }
-                    WireEventBody::TurnEnded { agent, outcome } => {
-                        SessionEventBody::TurnEnded { agent, outcome }
-                    }
+                    WireEventBody::TurnEnded {
+                        agent,
+                        outcome,
+                        generation,
+                    } => SessionEventBody::TurnEnded {
+                        agent,
+                        outcome,
+                        generation,
+                    },
+                    WireEventBody::Ask { ask } => SessionEventBody::Ask { ask },
+                    WireEventBody::AskClosed { id } => SessionEventBody::AskClosed { id },
                     WireEventBody::Closed => SessionEventBody::Closed,
                 };
                 SessionEvent {

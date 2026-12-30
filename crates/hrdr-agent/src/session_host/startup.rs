@@ -330,8 +330,13 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
             restored,
         );
     }
-    let AskPolicy::FailClosed = params.ask_policy;
-    let ask = AskBroker::start_fail_closed();
+    let events = Arc::new(HostEvents::new(redaction_secrets.clone()));
+    let ask = match params.ask_policy {
+        AskPolicy::FailClosed => AskBroker::start_fail_closed(),
+        AskPolicy::Interactive => {
+            AskBroker::start_interactive(Arc::clone(&events), redaction_secrets.clone())
+        }
+    };
     let ask_queue = ask.queue();
     agent.set_ask_queue(Some(ask_queue.clone()));
     registry.set_ask_queue(Some(ask_queue));
@@ -365,7 +370,6 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         let transcript = crate::session_transcript_path(&cwd.display().to_string(), id.as_str());
         registry.attach_transcript(MAIN_KEY, &transcript);
     }
-    let events = Arc::new(HostEvents::new(redaction_secrets.clone()));
     stream::install_event_tap(&registry, Arc::clone(&events));
     params.startup_notices.extend(mcp_notices);
     params.startup_notices.extend(hook_notes);
@@ -381,11 +385,12 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         agent: handle,
         events,
         ask,
-        live_hosts: params.live_hosts,
+        live_hosts: Arc::downgrade(&params.live_hosts),
         session_open_lock: params.open_lock,
         session_id_reservation: params.session_id_reservation,
         persistence: params.persistence,
         wait_for_subagents: params.wait_for_subagents,
+        attached: false,
         idle_nudge_timeout_secs,
         profile,
         naming,

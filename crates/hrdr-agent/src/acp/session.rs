@@ -8,6 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hrdr_llm::ChatMessage;
 use hrdr_tools::{
+    AskKind,
     AskQueue,
     AskReply,
     AskRequest,
@@ -260,8 +261,18 @@ pub(crate) async fn resolve_acp_permission(
     let (reply_tx, reply_rx) = oneshot::channel();
     if queue
         .send(AskRequest {
+            kind: AskKind::ProviderPermission {
+                title: params
+                    .tool_call
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            },
             question,
             options: labels,
+            agent: None,
             reply: reply_tx,
         })
         .is_err()

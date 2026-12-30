@@ -75,6 +75,7 @@ mod reload;
 mod resume;
 mod resume_busy;
 mod scroll;
+mod seam;
 mod startup;
 mod statusline;
 mod title;

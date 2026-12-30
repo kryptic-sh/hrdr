@@ -38,13 +38,36 @@ pub const DEFAULT_MAX_ASK_OPTIONS: usize = 5;
 /// (headless `hrdr run`, a detached turn, or a dropped receiver).
 const NO_INTERACTIVE_USER: &str = "no interactive user — ask in your report instead";
 
+/// What an [`AskRequest`] asks the interactive user for.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AskKind {
+    /// A question with model-supplied options ([`AskTool`]).
+    Question,
+    /// Approval for a shell command that tripped an asking guardrail.
+    Guardrail {
+        /// The command awaiting approval.
+        command: String,
+        /// Why the guardrail asked.
+        reason: String,
+        /// Whether the approval covers every run of a repeating watch.
+        repeat: bool,
+    },
+    /// An ACP provider's request for tool-call permission.
+    ProviderPermission {
+        /// The tool title the provider supplied, when it named one.
+        title: Option<String>,
+    },
+}
+
 /// What the interactive frontend sends back when the user settles an
 /// [`AskRequest`].
 ///
 /// The no-frontend case is deliberately not a variant here: [`AskTool::execute`]
 /// returns an `Err` before anything is queued when [`ToolContext::ask`] is
 /// `None`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskReply {
     /// The user picked one of the model-supplied options.
     /// `option` is 1-based (`1..=options.len()`), matching the model's
@@ -56,11 +79,27 @@ pub enum AskReply {
     Cancelled,
 }
 
+/// The interactive frontend's ask receiver was dropped, so the question could
+/// not be delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskSendError;
+
+impl std::fmt::Display for AskSendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the interactive ask receiver is gone")
+    }
+}
+
+impl std::error::Error for AskSendError {}
+
 /// A single pending question sent from [`AskTool`] to the interactive frontend.
 #[derive(Debug)]
 pub struct AskRequest {
+    pub kind: AskKind,
     pub question: String,
     pub options: Vec<String>,
+    /// The agent asking, when its queue was tagged with one.
+    pub agent: Option<hrdr_transcript::AgentRef>,
     pub reply: oneshot::Sender<AskReply>,
 }
 
@@ -69,24 +108,36 @@ pub struct AskRequest {
 #[derive(Debug, Clone)]
 pub struct AskQueue {
     tx: mpsc::UnboundedSender<AskRequest>,
+    owner: Option<hrdr_transcript::AgentRef>,
 }
 
 impl AskQueue {
     /// Wrap an existing unbounded sender.
     pub fn new(tx: mpsc::UnboundedSender<AskRequest>) -> Self {
-        Self { tx }
+        Self { tx, owner: None }
     }
 
     /// Create a connected `(AskQueue, UnboundedReceiver<AskRequest>)` pair.
     pub fn channel() -> (Self, mpsc::UnboundedReceiver<AskRequest>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self { tx }, rx)
+        (Self { tx, owner: None }, rx)
+    }
+
+    /// A clone of this queue that tags every request it sends with `owner`.
+    pub fn with_owner(&self, owner: hrdr_transcript::AgentRef) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            owner: Some(owner),
+        }
     }
 
     /// Enqueue a question for the frontend. Returns `Err` if the frontend's
     /// receiver has been dropped.
-    pub fn send(&self, request: AskRequest) -> Result<(), mpsc::error::SendError<AskRequest>> {
-        self.tx.send(request)
+    pub fn send(&self, mut request: AskRequest) -> Result<(), AskSendError> {
+        if request.agent.is_none() {
+            request.agent.clone_from(&self.owner);
+        }
+        self.tx.send(request).map_err(|_| AskSendError)
     }
 }
 
@@ -227,8 +278,10 @@ impl Tool for AskTool {
         let (reply_tx, reply_rx) = oneshot::channel();
         queue
             .send(AskRequest {
+                kind: AskKind::Question,
                 question: question.clone(),
                 options,
+                agent: None,
                 reply: reply_tx,
             })
             .map_err(|_| anyhow!("{NO_INTERACTIVE_USER}"))?;

@@ -315,8 +315,14 @@ async fn request_guardrail_approval(
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     queue
         .send(crate::AskRequest {
+            kind: crate::AskKind::Guardrail {
+                command: command.to_string(),
+                reason: reason.to_string(),
+                repeat,
+            },
             question,
             options: vec![GUARDRAIL_APPROVAL_DENY.to_string(), allow.to_string()],
+            agent: None,
             reply: reply_tx,
         })
         .map_err(|_| {

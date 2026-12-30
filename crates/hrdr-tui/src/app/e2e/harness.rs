@@ -257,6 +257,46 @@ impl Harness {
         self.press(KeyCode::Enter);
     }
 
+    /// Whether a turn message reports a tool call starting or ending.
+    fn is_tool_event(msg: &TurnMsg) -> bool {
+        fn event_is_tool(event: &hrdr_agent::AgentEvent) -> bool {
+            matches!(
+                event,
+                hrdr_agent::AgentEvent::ToolStart { .. } | hrdr_agent::AgentEvent::ToolEnd { .. }
+            )
+        }
+        match msg {
+            TurnMsg::Event(ev) => event_is_tool(ev.event()),
+            TurnMsg::Session(_, ev) => match &ev.body {
+                hrdr_agent::SessionEventBody::Record { record, .. } => matches!(
+                    &record.body,
+                    hrdr_transcript::EventBody::ToolStart { .. }
+                        | hrdr_transcript::EventBody::ToolEnd { .. }
+                ),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether a turn message reports a tool call starting.
+    pub(super) fn is_tool_start_event(msg: &TurnMsg) -> bool {
+        match msg {
+            TurnMsg::Event(ev) => matches!(ev.event(), hrdr_agent::AgentEvent::ToolStart { .. }),
+            TurnMsg::Session(_, ev) => matches!(
+                &ev.body,
+                hrdr_agent::SessionEventBody::Record { record, .. }
+                    if matches!(&record.body, hrdr_transcript::EventBody::ToolStart { .. })
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether a turn message reports a tool call starting or ending.
+    pub(super) fn is_tool_round_event(msg: &TurnMsg) -> bool {
+        Self::is_tool_event(msg)
+    }
+
     pub(super) fn type_str(&mut self, s: &str) {
         for c in s.chars() {
             self.press(KeyCode::Char(c));

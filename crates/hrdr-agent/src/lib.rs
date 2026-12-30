@@ -173,13 +173,16 @@ pub use registry::{
     event_log,
 };
 pub mod session_host;
+pub use session_host::attach_main_agent;
 pub use session_host::{
     AgentRef,
+    AskId,
     AskPolicy,
     CommandAck,
     EventCursor,
     FailureKind,
     Narrowing,
+    PendingAsk,
     Persistence,
     PromptContext,
     ResumeOptions,
@@ -1127,6 +1130,7 @@ pub use hrdr_llm::{
 };
 pub use hrdr_tools::TodoItem as Todo;
 pub use hrdr_tools::{
+    AskKind,
     AskQueue,
     AskReply,
     AskRequest,

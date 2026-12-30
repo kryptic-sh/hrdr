@@ -17,11 +17,16 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use super::AgentRef;
-use super::ask::AskBroker;
+use super::ask::{
+    AnswerOutcome,
+    AskBroker,
+};
 use super::events::HostEvents;
 use super::stream;
 use super::turns;
 use super::types::{
+    AskId,
+    AskReply,
     CommandAck,
     EventCursor,
     FailureKind,
@@ -82,11 +87,14 @@ pub(super) struct HostParts {
     pub(super) agent: AgentHandle,
     pub(super) events: Arc<HostEvents>,
     pub(super) ask: AskBroker,
-    pub(super) live_hosts: LiveHosts,
+    pub(super) live_hosts: Weak<Mutex<HashMap<LiveKey, Arc<SessionHost>>>>,
     pub(super) session_open_lock: Option<crate::SessionLock>,
     pub(super) session_id_reservation: Option<crate::Reservation>,
     pub(super) persistence: Persistence,
     pub(super) wait_for_subagents: bool,
+    /// Whether the host owns the background wait and follow-up turn launch. A
+    /// frontend that still owns those attaches with this unset.
+    pub(super) attached: bool,
     pub(super) idle_nudge_timeout_secs: Option<u64>,
     pub(super) profile: Option<String>,
     pub(super) naming: SessionNaming,
@@ -154,6 +162,7 @@ pub(super) struct SessionHost {
     pub(super) live_hosts: Weak<Mutex<HashMap<LiveKey, Arc<SessionHost>>>>,
     pub(super) persistence: Persistence,
     pub(super) wait_for_subagents: bool,
+    pub(super) attached: bool,
     pub(super) idle_nudge_timeout_secs: Option<u64>,
     pub(super) profile: Option<String>,
     pub(super) naming: SessionNaming,
@@ -165,6 +174,9 @@ pub(super) struct SessionHost {
     pub(super) redaction_secrets: Vec<String>,
     pub(super) session_state: Mutex<SessionState>,
     pub(super) state: Mutex<HostState>,
+    /// Serialises ask answers against the close's `Closed` seal: `false` until
+    /// `SessionEventBody::Closed` is emitted, then `true` forever.
+    event_gate: Mutex<bool>,
     /// One per-agent lock serialising submit, cancel and turn settlement, so a
     /// racing command cannot reserve a turn mid-cancel or overwrite the turn
     /// that is finishing.
@@ -191,9 +203,10 @@ impl SessionHost {
             agent: parts.agent,
             events: parts.events,
             ask: parts.ask,
-            live_hosts: Arc::downgrade(&parts.live_hosts),
+            live_hosts: parts.live_hosts,
             persistence: parts.persistence,
             wait_for_subagents: parts.wait_for_subagents,
+            attached: parts.attached,
             idle_nudge_timeout_secs: parts.idle_nudge_timeout_secs,
             profile: parts.profile,
             naming: parts.naming,
@@ -204,6 +217,7 @@ impl SessionHost {
             redaction_secrets: parts.redaction_secrets,
             session_state: Mutex::new(parts.session_state),
             state: Mutex::new(HostState::new()),
+            event_gate: Mutex::new(false),
             turn_locks: Mutex::new(HashMap::new()),
             close_result: tokio::sync::Mutex::new(None),
             persist_lock: tokio::sync::Mutex::new(()),
@@ -226,10 +240,115 @@ impl SessionHost {
             return Err(SessionError::Closed);
         }
         match command {
-            SessionCommand::Submit { to, steer } => self.submit(to, steer).await,
+            SessionCommand::Submit { to, steer } => {
+                self.submit(to, steer).await.map(|(ack, _)| ack)
+            }
             SessionCommand::Cancel { to, restore_queued } => {
                 self.cancel_command(to, restore_queued).await
             }
+            SessionCommand::Answer { id, reply } => self.answer(id, reply),
+        }
+    }
+
+    /// Launch a turn on the main agent from queued input, an owed report or no
+    /// opener. Only an attached in-process host serves this; `Ok(None)` when
+    /// the agent is already running or compacting, `Ok(Some(generation))` with
+    /// the exact registry turn generation it reserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Refused`] when the host is not an attached
+    /// host, [`SessionError::Closed`] when it closed, [`SessionError::Unknown`]
+    /// when the main agent is missing, or the turn launch's own error.
+    pub(super) async fn launch_main(self: &Arc<Self>) -> Result<Option<u64>, SessionError> {
+        if !self.attached {
+            return Err(SessionError::Refused(
+                "launch_main is only available on an attached host".to_string(),
+            ));
+        }
+        if self.is_closed() {
+            return Err(SessionError::Closed);
+        }
+        let to = AgentRef::Main;
+        let Some(key) = stream::key_for_agent_ref(&self.registry, &to) else {
+            return Err(SessionError::Unknown);
+        };
+        let lock = self.turn_lock(&to);
+        let _turn_guard = lock.lock().await;
+        let (turn_id, generation) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.closed {
+                return Err(SessionError::Closed);
+            }
+            let Some(generation) = self.registry.reserve_launch_turn(key) else {
+                return Ok(None);
+            };
+            let turn_id = state.next_turn_id;
+            state.next_turn_id = state.next_turn_id.saturating_add(1);
+            state.turns.insert(
+                to.clone(),
+                RunningTurn {
+                    id: turn_id,
+                    generation,
+                    handle: None,
+                },
+            );
+            state.status = SessionStatus::Running { turn: turn_id };
+            state.updated_at_ms = now_ms();
+            (turn_id, generation)
+        };
+        self.arm_turn(to, key, generation, turn_id)?;
+        Ok(Some(generation))
+    }
+
+    /// Submit a main-agent steer and report the exact registry turn generation
+    /// reserved when the agent was idle.
+    pub(super) async fn submit_main(
+        self: &Arc<Self>,
+        steer: Steer,
+    ) -> Result<(CommandAck, Option<u64>), SessionError> {
+        if !self.attached {
+            return Err(SessionError::Refused(
+                "submit_main is only available on an attached host".to_string(),
+            ));
+        }
+        self.submit(AgentRef::Main, steer).await
+    }
+
+    /// Deliver the first valid answer to pending ask `id` and close it. A stale
+    /// or duplicate answer is refused without disturbing any other ask. An
+    /// answer racing `close()` either emits `AskClosed` before `Closed` or is
+    /// refused with [`SessionError::Closed`].
+    pub(super) fn answer(&self, id: AskId, reply: AskReply) -> Result<CommandAck, SessionError> {
+        let sealed = self
+            .event_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *sealed || self.is_closed() {
+            return Err(SessionError::Closed);
+        }
+        let ack = match self.ask.answer(id, reply) {
+            AnswerOutcome::Answered => {
+                self.events.push(SessionEventBody::AskClosed { id });
+                CommandAck::Answered
+            }
+            AnswerOutcome::Unknown => CommandAck::Refused(SessionError::Unknown),
+            AnswerOutcome::Invalid => CommandAck::Refused(SessionError::Refused(
+                "ask option is out of range".to_string(),
+            )),
+        };
+        drop(sealed);
+        Ok(ack)
+    }
+
+    /// Emit `AskClosed` unless the event log is already sealed by `Closed`.
+    fn emit_ask_closed(&self, id: AskId) {
+        let sealed = self
+            .event_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !*sealed {
+            self.events.push(SessionEventBody::AskClosed { id });
         }
     }
 
@@ -253,14 +372,17 @@ impl SessionHost {
         self: &Arc<Self>,
         to: AgentRef,
         steer: Steer,
-    ) -> Result<CommandAck, SessionError> {
+    ) -> Result<(CommandAck, Option<u64>), SessionError> {
         if matches!(to, AgentRef::Sub(_)) {
-            return Ok(CommandAck::Refused(SessionError::Refused(
-                "sub-agent submit is not supported yet".to_string(),
-            )));
+            return Ok((
+                CommandAck::Refused(SessionError::Refused(
+                    "sub-agent submit is not supported yet".to_string(),
+                )),
+                None,
+            ));
         }
         let Some(key) = stream::key_for_agent_ref(&self.registry, &to) else {
-            return Ok(CommandAck::Refused(SessionError::Unknown));
+            return Ok((CommandAck::Refused(SessionError::Unknown), None));
         };
         let lock = self.turn_lock(&to);
         let _turn_guard = lock.lock().await;
@@ -273,9 +395,12 @@ impl SessionHost {
             match self.registry.submit_and_reserve(key, envelope) {
                 Ok(SubmitReservation::Queued) => {
                     state.updated_at_ms = now_ms();
-                    return Ok(CommandAck::Accepted {
-                        submit: SubmitOutcome::Queued,
-                    });
+                    return Ok((
+                        CommandAck::Accepted {
+                            submit: SubmitOutcome::Queued,
+                        },
+                        None,
+                    ));
                 }
                 Ok(SubmitReservation::Reserved { generation }) => {
                     let turn_id = state.next_turn_id;
@@ -292,15 +417,20 @@ impl SessionHost {
                     state.updated_at_ms = now_ms();
                     (turn_id, generation)
                 }
-                Err(refused) => return Ok(CommandAck::Refused(map_input_refused(refused))),
+                Err(refused) => {
+                    return Ok((CommandAck::Refused(map_input_refused(refused)), None));
+                }
             }
         };
         if let Err(error) = self.arm_turn(to, key, generation, turn_id) {
-            return Ok(CommandAck::Refused(error));
+            return Ok((CommandAck::Refused(error), None));
         }
-        Ok(CommandAck::Accepted {
-            submit: SubmitOutcome::Started,
-        })
+        Ok((
+            CommandAck::Accepted {
+                submit: SubmitOutcome::Started,
+            },
+            Some(generation),
+        ))
     }
 
     /// Spawn the task for a registered turn and attach its handle outside the
@@ -322,6 +452,7 @@ impl SessionHost {
                 let outcome = TurnOutcome::Failed {
                     kind: FailureKind::Config,
                     message: message.clone(),
+                    panicked: false,
                 };
                 {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -339,8 +470,11 @@ impl SessionHost {
                     state.updated_at_ms = now_ms();
                 }
                 self.registry.end_turn_for_generation(key, generation);
-                self.events
-                    .push(SessionEventBody::TurnEnded { agent: to, outcome });
+                self.events.push(SessionEventBody::TurnEnded {
+                    agent: to,
+                    outcome,
+                    generation,
+                });
                 return Err(SessionError::Config(message));
             }
         };
@@ -428,11 +562,13 @@ impl SessionHost {
             running
         };
         let mut had_turn = false;
+        let mut cancelled_generation = 0;
         if let Some(running) = running {
             had_turn = true;
             let RunningTurn {
                 generation, handle, ..
             } = running;
+            cancelled_generation = generation;
             if let Some(handle) = handle {
                 handle.abort();
                 let _ = handle.await;
@@ -440,18 +576,27 @@ impl SessionHost {
             let _ = self.registry.end_open_tools(key, "interrupted");
             self.registry.end_turn_for_generation(key, generation);
         }
-        let pending = self.registry.drain_pending(key);
-        let restored = if restore_queued {
-            pending
-                .into_iter()
-                .filter(|envelope| envelope.from.delivers_as_user())
-                .map(|envelope| envelope.body)
-                .collect()
-        } else {
+        let restored = if restore_queued && self.attached {
+            // An attached frontend's flush keeps the whole queue, origins and
+            // order included, for its relaunched turn.
             Vec::new()
+        } else {
+            let pending = self.registry.drain_pending(key);
+            if restore_queued {
+                pending
+                    .into_iter()
+                    .filter(|envelope| envelope.from.delivers_as_user())
+                    .map(|envelope| envelope.body)
+                    .collect()
+            } else {
+                Vec::new()
+            }
         };
+        for id in self.ask.settle_agent(&to) {
+            self.emit_ask_closed(id);
+        }
         if had_turn {
-            self.record_turn_end(&to, TurnOutcome::Cancelled);
+            self.record_turn_end(&to, TurnOutcome::Cancelled, cancelled_generation);
             if matches!(to, AgentRef::Main) {
                 self.persist_turn_end().await;
             }
@@ -513,6 +658,7 @@ impl SessionHost {
             let failed = matches!(outcome, TurnOutcome::Failed { .. });
             if !state.closed
                 && !failed
+                && !self.attached
                 && let Some(next_generation) = self.registry.reserve_queued_turn(key)
             {
                 let next_id = state.next_turn_id;
@@ -534,6 +680,7 @@ impl SessionHost {
                 state.updated_at_ms = now_ms();
                 start_wait = !state.closed
                     && !failed
+                    && !self.attached
                     && matches!(agent, AgentRef::Main)
                     && (self.wait_for_subagents
                         || matches!(self.persistence, Persistence::Ephemeral));
@@ -544,6 +691,7 @@ impl SessionHost {
             self.events.push(SessionEventBody::TurnEnded {
                 agent: agent.clone(),
                 outcome,
+                generation,
             });
         }
         if matches!(agent, AgentRef::Main) {
@@ -557,7 +705,7 @@ impl SessionHost {
     }
 
     /// Store a turn outcome and emit its `TurnEnded` event.
-    pub(super) fn record_turn_end(&self, agent: &AgentRef, outcome: TurnOutcome) {
+    pub(super) fn record_turn_end(&self, agent: &AgentRef, outcome: TurnOutcome, generation: u64) {
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(agent, AgentRef::Main) {
@@ -568,6 +716,7 @@ impl SessionHost {
             self.events.push(SessionEventBody::TurnEnded {
                 agent: agent.clone(),
                 outcome,
+                generation,
             });
         }
     }
@@ -600,6 +749,7 @@ impl SessionHost {
             max_cost_usd: self.max_cost_usd,
             policy: self.policy.clone(),
             trusted: self.trusted,
+            pending_asks: self.ask.pending(),
         }
     }
 
@@ -649,6 +799,7 @@ impl SessionHost {
                 SessionEventBody::TurnEnded {
                     agent: AgentRef::Main,
                     outcome,
+                    ..
                 } => {
                     if matches!(outcome, TurnOutcome::Ended(_)) && !failed_in_turn {
                         tool_error = None;
@@ -747,11 +898,22 @@ impl SessionHost {
         if let Some(done) = slot.clone() {
             return done;
         }
+        if self.attached {
+            self.detach_attached();
+            let done: Result<Vec<String>, SessionError> = Ok(Vec::new());
+            *slot = Some(done.clone());
+            return done;
+        }
         {
+            let _gate = self
+                .event_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.closed = true;
             state.updated_at_ms = now_ms();
         }
+        self.ask.stop_task();
         loop {
             let targets: Vec<AgentRef> = {
                 let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -769,11 +931,16 @@ impl SessionHost {
             state.status = status_for(&state);
             state.updated_at_ms = now_ms();
         }
-        self.mailbox.close();
-        self.registry.set_ask_queue(None);
+        if !self.attached {
+            self.mailbox.close();
+            self.registry.set_ask_queue(None);
+        }
+        let closed_asks = self.ask.settle_all();
         let notes = {
             let mut guard = self.agent.lock().await;
-            guard.set_ask_queue(None);
+            if !self.attached {
+                guard.set_ask_queue(None);
+            }
             guard
                 .run_session_hooks(hrdr_tools::HookEvent::SessionEnd)
                 .await
@@ -789,12 +956,26 @@ impl SessionHost {
             let _guard = self.persist_lock.lock().await;
             self.persist(true).await
         };
-        self.events.push(SessionEventBody::Closed);
+        for id in closed_asks {
+            self.emit_ask_closed(id);
+        }
+        {
+            let mut sealed = self
+                .event_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !*sealed {
+                *sealed = true;
+                self.events.push(SessionEventBody::Closed);
+            }
+        }
         self.events.wake();
         // After SessionEnd: stop hooks, background work, servers and release
         // the registry's handle on the agent so its Arc cycle cannot leak.
-        self.agent.retire();
-        self.registry.set_event_tap(None);
+        if !self.attached {
+            self.agent.retire();
+            self.registry.set_event_tap(None);
+        }
         self.ask.shutdown();
         if let Some(hosts) = self.live_hosts.upgrade() {
             let mut hosts = hosts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -845,13 +1026,62 @@ impl SessionHost {
                 remote: None,
             }));
     }
+
+    /// Stop an attached host without touching the caller's agent, mailbox,
+    /// ask queue or event tap. Its broker stops, pending asks settle with
+    /// `AskClosed`, running turns abort, and `Closed` ends its event log.
+    pub(super) fn detach_attached(&self) {
+        let mut sealed = self
+            .event_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *sealed {
+            return;
+        }
+        self.ask.stop_task();
+        let closed = self.ask.settle_all();
+        let drained: Vec<(AgentRef, RunningTurn)> = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.closed {
+                drop(state);
+                self.ask.shutdown();
+                return;
+            }
+            state.closed = true;
+            state.status = SessionStatus::Idle;
+            state.updated_at_ms = now_ms();
+            state.turns.drain().collect()
+        };
+        for (agent, turn) in drained {
+            if let Some(handle) = turn.handle {
+                handle.abort();
+            }
+            if let Some(key) = stream::key_for_agent_ref(&self.registry, &agent) {
+                let _ = self.registry.end_open_tools(key, "interrupted");
+                self.registry.end_turn_for_generation(key, turn.generation);
+            }
+        }
+        for id in closed {
+            self.events.push(SessionEventBody::AskClosed { id });
+        }
+        *sealed = true;
+        self.events.push(SessionEventBody::Closed);
+        self.events.wake();
+        drop(sealed);
+        self.ask.shutdown();
+    }
 }
 
 impl Drop for SessionHost {
     /// A host dropped without `close()` still stops its broker, retires its
     /// agent and removes itself from the live table; its open-lock and
-    /// reservation fields drop and unlock on disk.
+    /// reservation fields drop and unlock on disk. An attached host only stops
+    /// its own broker, leaving the caller's agent, mailbox and event tap alone.
     fn drop(&mut self) {
+        if self.attached {
+            self.detach_attached();
+            return;
+        }
         self.ask.shutdown();
         self.agent.retire();
         // Break the registry -> event-tap closure cycle even when close() never ran.
@@ -954,6 +1184,54 @@ impl SessionHandle {
     /// Returns a [`SessionError`] if closing fails.
     pub async fn close(&self) -> Result<Vec<String>, SessionError> {
         self.inner.close().await
+    }
+
+    /// Stop an attached host's broker and turns without touching the agent,
+    /// mailbox, ask queue or event tap the caller still owns. A no-op for a
+    /// host that owns its session files and lifecycle.
+    pub fn detach(&self) {
+        if self.inner.attached {
+            self.inner.detach_attached();
+        }
+    }
+
+    /// Launch a turn on the main agent from queued input, an owed report or no
+    /// opener. Only an attached in-process host serves this; `Ok(None)` when
+    /// the agent is already running or compacting, `Ok(Some(generation))` with
+    /// the exact registry turn generation it reserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Refused`] when the host is not an attached host,
+    /// [`SessionError::Closed`] when it closed, [`SessionError::Unknown`] when
+    /// the main agent is missing, or the turn launch's own error.
+    pub async fn launch_main(&self) -> Result<Option<u64>, SessionError> {
+        self.inner.launch_main().await
+    }
+
+    /// Submit a main-agent steer and report the exact registry turn generation
+    /// reserved when the agent was idle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Refused`] when the host is not an attached host,
+    /// [`SessionError::Closed`] when it closed, or any error the host reports
+    /// for the submit.
+    pub async fn submit_main(
+        &self,
+        steer: crate::Steer,
+    ) -> Result<(CommandAck, Option<u64>), SessionError> {
+        self.inner.submit_main(steer).await
+    }
+
+    /// Deliver the first valid answer to pending ask `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Closed`] when the host is closed; an unknown or
+    /// invalid ask is reported in the returned [`CommandAck`].
+    pub fn answer_ask(&self, id: AskId, reply: AskReply) -> Result<CommandAck, SessionError> {
+        self.inner.answer(id, reply)
     }
 
     /// The main agent's mailbox, for a local IPC peer to send into.

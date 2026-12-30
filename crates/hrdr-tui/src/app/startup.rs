@@ -125,9 +125,6 @@ impl App {
             messaging.enabled_view(),
             messaging.remote_messaging(),
         );
-        let (ask_queue, mut ask_rx) = hrdr_tools::AskQueue::channel();
-        agent.set_ask_queue(Some(ask_queue));
-        agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::Woken);
         let pending_asks = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let ask_arrived = Arc::new(tokio::sync::Notify::new());
         let todos = agent.todos();
@@ -146,20 +143,6 @@ impl App {
         let project_instructions = agent.project_instructions();
         let (tx, rx) = mpsc::channel(TUI_EVENT_CAP);
         let main_wake_task = spawn_main_wake_forwarder(&registry, &tx);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let pending = Arc::clone(&pending_asks);
-            let arrived = Arc::clone(&ask_arrived);
-            let tx = tx.clone();
-            handle.spawn(async move {
-                while let Some(req) = ask_rx.recv().await {
-                    pending.lock().unwrap().push_back(req);
-                    arrived.notify_one();
-                    if tx.send(TurnMsg::Ask).await.is_err() {
-                        break;
-                    }
-                }
-            });
-        }
         let editor: Box<dyn TuiEditorEngine> = if vim_mode {
             Box::new(VimEngine::with_clipboard(make_clipboard()))
         } else {
@@ -358,6 +341,8 @@ impl App {
             modal_close: None,
             pending_asks,
             ask_arrived,
+            main_session: None,
+            session_generation: 0,
             ask: None,
             ask_hits: Vec::new(),
             tool_hits: Vec::new(),
@@ -419,6 +404,7 @@ impl App {
         // The session's agent joins the registry alongside every delegated one, so
         // the frontend can build its view the same way for all of them.
         app.publish_main_agent();
+        app.attach_main_session();
         // Watch the working tree so a change to it (a new file, a `git pull`)
         // invalidates the `@file` completion index instead of leaving the cached
         // snapshot stale forever. Re-armed on every cwd change.

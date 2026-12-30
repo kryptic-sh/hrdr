@@ -235,9 +235,11 @@ pub use tools::goal::{
     apply_goal_op,
 };
 pub use tools::{
+    AskKind,
     AskQueue,
     AskReply,
     AskRequest,
+    AskSendError,
     AskTool,
     BackgroundCommand,
     CommandRun,

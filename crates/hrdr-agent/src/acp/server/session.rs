@@ -276,6 +276,11 @@ pub(super) async fn run_prompt(
         }
         CommandAck::Refused(error) => return Err(session_error_to_rpc(error)),
         CommandAck::Cancelled { .. } => return Ok(prompt_result(StopReason::Cancelled)),
+        CommandAck::Answered => {
+            return Err(session_error_to_rpc(SessionError::Refused(
+                "an answer command is not a prompt".to_string(),
+            )));
+        }
     }
 
     let mut translator = UpdateTranslator::new();
@@ -314,6 +319,7 @@ pub(super) async fn run_prompt(
                 SessionEventBody::TurnEnded {
                     agent: AgentRef::Main,
                     outcome,
+                    ..
                 } => {
                     for update in translator.flush() {
                         send_update(state, &session.id, &update).await?;

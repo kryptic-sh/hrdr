@@ -17,9 +17,13 @@ pub(crate) enum TurnMsg {
     /// the agent is idle a moment before this is handled and another turn can
     /// have started by then.
     Done(hrdr_agent::TurnOutcome),
-    /// An `ask` tool call pushed a request into [`App::pending_asks`]; this
-    /// unit wake tells the UI loop to install the question modal.
-    Ask,
+    /// One event streamed from the main session host, tagged with the attached
+    /// host's generation.
+    Session(u64, hrdr_agent::SessionEvent),
+    /// A deferred submit's acknowledgement, carrying what the submit prepared.
+    SubmitAck(SessionSubmitAck),
+    /// A deferred launch's acknowledgement.
+    LaunchAck(SessionLaunchAck),
     /// Session messaging started, publishing this registration; `true` when it
     /// is published under the provisional id of a session with none yet.
     MessagingStarted(
@@ -195,6 +199,26 @@ pub(crate) enum TurnMsg {
     /// failed, said nothing, flooded stdout, or timed out). A failure keeps the
     /// previous line on screen.
     StatusLine(u64, Result<Vec<ratatui::text::Span<'static>>, String>),
+}
+
+/// A deferred `SessionCommand::Submit` result and the message context needed to
+/// finish it when the host's turn lock frees. `Some(generation)` names the turn
+/// reserved when the submit started one.
+pub(crate) struct SessionSubmitAck {
+    pub(crate) generation: u64,
+    pub(crate) result: Result<(hrdr_agent::CommandAck, Option<u64>), hrdr_agent::SessionError>,
+    pub(crate) sent: String,
+    pub(crate) display: String,
+    pub(crate) attachments: Vec<hrdr_tools::Attachment>,
+    pub(crate) notices: Vec<String>,
+    pub(crate) restore_on_refusal: bool,
+}
+
+/// A deferred `launch_main` result, carrying the reserved turn generation when
+/// it started one.
+pub(crate) struct SessionLaunchAck {
+    pub(crate) generation: u64,
+    pub(crate) result: Result<Option<u64>, hrdr_agent::SessionError>,
 }
 
 /// Capacity of the UI event channel ([`App::tx`] → the render loop).

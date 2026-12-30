@@ -549,6 +549,7 @@ impl super::App {
         };
         // The registry is what the main pane is rebuilt from, so the reset has to
         // land there too (`Agent::clear` zeroes the agent's own cost counter).
+        self.detach_main_session();
         self.publish_main_agent();
         self.keep_saves_of_left_session();
         // Detach: the next message starts a new session, on the hub as well —
@@ -600,6 +601,7 @@ impl super::App {
         self.login_modal = None;
         self.command_selector = None;
         self.verbose = false;
+        self.attach_main_session();
         self.sync_hub_registration();
         self.run_deferred_startup_work();
     }

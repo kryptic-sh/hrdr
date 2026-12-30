@@ -311,14 +311,8 @@ async fn messages_before_a_queued_compact_run_first_and_those_after_it_last() {
     h.type_str("hello");
     h.press(KeyCode::Enter);
     // Past the opener, so the next message is not merged into it.
-    h.wait_for("the tool call", |msg| {
-        matches!(
-            msg,
-            TurnMsg::Event(ev)
-                if matches!(ev.event(), hrdr_agent::AgentEvent::ToolStart { .. })
-        )
-    })
-    .await;
+    h.wait_for("the tool call", Harness::is_tool_start_event)
+        .await;
     h.type_str("sent before compact");
     h.press(KeyCode::Enter);
     h.type_str("/compact");

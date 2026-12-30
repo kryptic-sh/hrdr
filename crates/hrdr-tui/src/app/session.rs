@@ -1316,6 +1316,7 @@ impl super::App {
         preserve_model: bool,
         new_cwd: Option<std::path::PathBuf>,
     ) {
+        self.detach_main_session();
         // Not saved to the session being left: its open-lock is released already.
         self.drop_turn_retry();
         // The session being left keeps its repeating watches in its file, and
@@ -1607,6 +1608,7 @@ impl super::App {
                 self.note_full_save();
             }
         }
+        self.attach_main_session();
     }
 
     /// Re-derive the window of a resumed session that kept the agent's identity,

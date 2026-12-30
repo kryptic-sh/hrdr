@@ -112,8 +112,38 @@ impl App {
                 self.push_entry(Entry::diff(text));
                 // Same rationale as TurnMsg::System above: passive async output.
             }
-            TurnMsg::Ask => {
-                self.install_next_ask();
+            TurnMsg::Session(generation, event) => {
+                if generation == self.session_generation && self.main_session.is_some() {
+                    self.on_session_event(event);
+                }
+            }
+            TurnMsg::SubmitAck(ack) => {
+                if ack.generation != self.session_generation || self.main_session.is_none() {
+                    return;
+                }
+                let SessionSubmitAck {
+                    generation: _,
+                    result,
+                    sent,
+                    display,
+                    attachments,
+                    notices,
+                    restore_on_refusal,
+                } = ack;
+                let _ = self.finish_session_submit(
+                    result,
+                    &sent,
+                    &display,
+                    attachments,
+                    notices,
+                    restore_on_refusal,
+                );
+            }
+            TurnMsg::LaunchAck(ack) => {
+                if ack.generation != self.session_generation || self.main_session.is_none() {
+                    return;
+                }
+                self.finish_session_launch(ack.result);
             }
             TurnMsg::HubCommand(cmd) => {
                 self.handle_hub_command(cmd);
@@ -138,6 +168,10 @@ impl App {
                 // dropped: the hub would show the running session as idle.
                 if outcome.generation != self.registry.turn_generation(hrdr_agent::MAIN_KEY) {
                     return;
+                }
+                if let Some(session) = &mut self.main_session {
+                    session.turn_active = false;
+                    session.turn_generation = None;
                 }
                 let (err, failure) = (outcome.error, outcome.failure);
                 // A cancelled turn took the handle with it *and* marked the agent

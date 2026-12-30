@@ -2,10 +2,31 @@
 //! quitting.
 
 use super::*;
+use tokio::sync::oneshot;
 
 /// Why a tool call an interrupt killed never returned — the end its block
 /// settles with (`AgentRegistry::end_open_tools`).
 const INTERRUPTED_CALL_REASON: &str = "interrupted";
+
+/// A cancellation still to be reaped before the final save or relaunch: the
+/// aborted local turn task or the host FIFO worker's cancel completion.
+pub(super) enum ReapHandle {
+    Turn(JoinHandle<()>),
+    HostCancel(oneshot::Receiver<()>),
+}
+
+impl ReapHandle {
+    async fn wait(self) {
+        match self {
+            Self::Turn(handle) => {
+                let _ = handle.await;
+            }
+            Self::HostCancel(done) => {
+                let _ = done.await;
+            }
+        }
+    }
+}
 
 impl App {
     /// Interrupt whatever [`Self::in_flight`] reports, or else let go of a failed turn
@@ -46,9 +67,6 @@ impl App {
         } else {
             self.forget_failed_turns();
         }
-        self.abort_in_flight_turn();
-        self.settle_interrupted_turn();
-        self.end_watched_turn();
         // If the user typed while the turn was running, those messages are still
         // in the steering queue. They are neither dropped nor sent: they go back
         // into the composer, where the user can edit, resend or clear them.
@@ -63,8 +81,14 @@ impl App {
         // A queued command (`/compact`) is dropped with them: it was queued to run
         // after work the user has just stopped, and the composer has no place for
         // it among the messages.
+        //
+        // Drain before the abort so a host-owned turn's cancel finds the queue
+        // already empty and cannot steal what goes back to the composer.
         let dropped_commands = self.queued_commands();
         let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
+        self.abort_in_flight_turn(restore_queued);
+        self.settle_interrupted_turn();
+        self.end_watched_turn();
         let peer_count = pending
             .iter()
             .filter(|envelope| envelope.from.is_peer())
@@ -181,7 +205,7 @@ impl App {
         self.park_intent
             .store(hrdr_tools::ParkIntent::Park.as_u8(), Ordering::Release);
         self.flush_in_flight = true;
-        self.abort_in_flight_turn();
+        self.abort_in_flight_turn(true);
         self.end_watched_turn();
         // Await the aborted turn before anything else. Its batch guard's `Drop`
         // is what takes the live calls out of the abort, and the next turn's
@@ -198,13 +222,13 @@ impl App {
             let notified = ask_arrived.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            self.drain_asks_cancelled();
+            self.answer_pending_asks_cancelled();
             if park_waitouts.is_empty() {
                 break;
             }
             tokio::select! {
                 () = park_waitouts.wait() => {
-                    self.drain_asks_cancelled();
+                    self.answer_pending_asks_cancelled();
                     if park_waitouts.is_empty() {
                         break;
                     }
@@ -226,20 +250,46 @@ impl App {
     /// in the abort intent set beforehand, in what happens to what was queued,
     /// and in when they call [`Self::settle_interrupted_turn`]: a cancel at
     /// once, a flush only after the aborted turn is reaped.
-    fn abort_in_flight_turn(&mut self) {
+    fn abort_in_flight_turn(&mut self, restore_queued: bool) {
         let had_turn = self.turn_handle.is_some() || self.running();
         let was_compaction = self.turn_handle_is_compaction();
         self.compaction_turn = None;
+        let mut reap: Option<ReapHandle> = None;
         if let Some(handle) = self.turn_handle.take() {
             handle.abort();
             // Keep the aborted handle so the quit path can await it (releasing
             // the agent lock) before the final save. In the stay-in-app cancel
             // case it's simply reaped by the next quit or overwritten by the
             // next turn — harmless either way.
-            self.quit_reap = Some(handle);
+            reap = Some(ReapHandle::Turn(handle));
+        }
+        let active = self.session_turn_active();
+        // A compaction is a TUI-owned task, not a host turn; a host cancel
+        // queued for it can run after the next prompt starts its host turn.
+        let host_turn =
+            !was_compaction && self.main_session.is_some() && (active || self.running());
+        if let Some(session) = &mut self.main_session {
+            session.turn_active = false;
+            session.turn_generation = None;
+        }
+        if host_turn {
+            // A flush keeps its queue for the relaunch; a local cancel leaves
+            // newly arrived peers queued while its synchronous drain restores
+            // the human prompts already taken.
+            if let Some(cancel) = self.spawn_session_cancel(restore_queued) {
+                reap = Some(ReapHandle::HostCancel(cancel));
+            }
+        }
+        if reap.is_some() {
+            self.quit_reap = reap;
         }
         self.registry.end_turn(hrdr_agent::MAIN_KEY);
-        self.drain_asks_cancelled();
+        if host_turn {
+            // The host cancel settles these asks with Cancelled and AskClosed.
+            self.clear_pending_asks_local();
+        } else {
+            self.drain_asks_cancelled();
+        }
         // The turn never reached `Done`, so nothing has autosaved the visible
         // user message + whatever partial reply streamed in before the
         // cancel. Persist it now — the same best-effort save every other
@@ -351,7 +401,7 @@ impl App {
     /// an already-terminated handle returns immediately.
     pub(crate) async fn reap_cancelled_turn(&mut self) {
         if let Some(handle) = self.quit_reap.take() {
-            let _ = handle.await;
+            handle.wait().await;
         }
     }
 

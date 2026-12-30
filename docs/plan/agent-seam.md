@@ -340,12 +340,16 @@ slices 4 and 5; its cross-load test also waits for `hrdr mcp`'s saved sessions.
 4. **TUI on the seam.**
    - 4.1: attach a host for main prompt, events, cancel and interactive `ask`
      (`SessionEventBody::Ask`, `SessionEventBody::AskClosed`,
-     `SessionCommand::Answer`, `SessionSnapshot.pending_asks`; adds
-     `AskPolicy::Interactive`). Files: `crates/hrdr-tui/src/app.rs`,
-     `crates/hrdr-tui/src/app/turn.rs`, `crates/hrdr-tui/src/app/interrupt.rs`;
-     host `AskQueue` wiring. **Done:** the main prompt, main events and cancel
+     `SessionCommand::Answer`, `SessionHandle::launch_main`,
+     `SessionSnapshot.pending_asks`; adds `AskPolicy::Interactive`). Files:
+     `crates/hrdr-tui/src/app.rs`, `crates/hrdr-tui/src/app/turn.rs`,
+     `crates/hrdr-tui/src/app/interrupt.rs`; host `AskQueue` wiring. **Done**
+     (2026-12-30): the main prompt, host turn launches, main events and cancel
      go through `SessionHandle` instead of `App::agent`/`TurnMsg`; an
-     interactive ask is answered in the TUI. **Depends:** slice 1.
+     interactive ask is answered in the TUI; `/new`, `/resume`, `/fork` and
+     jail-resume detach and re-attach the host so stale events and asks cannot
+     bleed across sessions; startup, resume, save and per-agent panes stay in
+     the TUI until 4.2 and 4.3. **Depends:** slice 1.
    - 4.2: host owns startup, auto-resume, hooks, MCP connect, save and restore;
      the TUI view adopts `SessionSnapshot` (`SessionEventBody::State`).
      Requirement (owner, 2026-12-21): the host builds no session agent or

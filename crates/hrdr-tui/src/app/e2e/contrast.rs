@@ -118,18 +118,20 @@ async fn secondary_text_is_muted_and_decoration_is_faint() {
 
     // The ask modal's key hint, on the modal drawn over the same frame. The
     // page only owns the draw with a live request behind it (`ask_open`), so
-    // queue one — the reply channel just has to stay open.
-    let (reply, _keep_reply_open) = tokio::sync::oneshot::channel();
+    // queue one.
     h.app
         .pending_asks
         .lock()
         .unwrap()
-        .push_back(hrdr_tools::AskRequest {
+        .push_back(hrdr_agent::PendingAsk {
+            id: hrdr_agent::AskId::new(1),
+            agent: hrdr_agent::AgentRef::Main,
+            kind: hrdr_agent::AskKind::Question,
             question: "which one?".to_string(),
             options: vec!["first".to_string()],
-            reply,
         });
     h.app.ask = Some(crate::app::ask::AskModal::new(
+        hrdr_agent::AskId::new(1),
         "which one?".to_string(),
         vec!["first".to_string()],
     ));

@@ -240,6 +240,21 @@ impl AgentRegistry {
         })
     }
 
+    /// Atomically reserve a turn for `key` when it is idle, even with a queued
+    /// command held: an explicit frontend launch starts a turn for queued input
+    /// ahead of the command, matching [`crate::InputQueue::take_due`], which
+    /// reports queued input before it takes a held command. `None` when `key`
+    /// names no agent, a turn is already running or the context is compacting.
+    pub fn reserve_launch_turn(&self, key: u64) -> Option<u64> {
+        self.with(|entries| {
+            let entry = entries.iter_mut().find(|e| e.key == key)?;
+            if entry.running || entry.compacting {
+                return None;
+            }
+            Some(self.open_turn_locked(entry))
+        })
+    }
+
     /// Atomically reserve the next turn for `key` when it is idle and has a
     /// deliverable queued message waiting, returning the generation the new
     /// turn owns.

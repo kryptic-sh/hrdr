@@ -60,14 +60,8 @@ async fn harness_behind_a_running_turn() -> Harness {
     h.render();
     h.type_str("hello");
     h.press(KeyCode::Enter);
-    h.wait_for("the tool call", |msg| {
-        matches!(
-            msg,
-            TurnMsg::Event(ev)
-                if matches!(ev.event(), hrdr_agent::AgentEvent::ToolStart { .. })
-        )
-    })
-    .await;
+    h.wait_for("the tool call", Harness::is_tool_start_event)
+        .await;
     h
 }
 

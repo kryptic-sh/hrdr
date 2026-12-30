@@ -22,7 +22,10 @@ impl Agent {
         // attaching to it inherits that queue so delegated asks reach the same
         // broker as the main agent's.
         if let Some(queue) = live.ask_queue() {
-            self.ctx.ask = Some(queue);
+            self.ctx.ask = Some(match live.agent_ref(key) {
+                Some(owner) => queue.with_owner(owner),
+                None => queue,
+            });
         }
         // The agent's own TODO, goal and background-task lists, so a frontend
         // showing this agent (or aggregating session-wide background commands)

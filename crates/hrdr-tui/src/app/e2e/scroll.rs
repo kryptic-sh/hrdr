@@ -269,8 +269,6 @@ async fn a_new_group_streaming_in_keeps_the_scrolled_up_viewport() {
 /// summary (constant height) and the closing stats line lands at the bottom.
 #[tokio::test]
 async fn a_real_tool_round_keeps_the_scrolled_up_viewport() {
-    use hrdr_agent::AgentEvent;
-
     let mut h = Harness::new(vec![
         MockReply::ToolCalls(vec![(
             "shell".to_string(),
@@ -308,14 +306,7 @@ async fn a_real_tool_round_keeps_the_scrolled_up_viewport() {
             .await
             .expect("a turn event")
             .expect("channel stays open");
-        saw_tool |= matches!(
-            msg,
-            TurnMsg::Event(ref ev)
-                if matches!(
-                    ev.event(),
-                    AgentEvent::ToolStart { .. } | AgentEvent::ToolEnd { .. }
-                )
-        );
+        saw_tool |= Harness::is_tool_round_event(&msg);
         saw_done = matches!(msg, TurnMsg::Done(_));
         h.app.on_turn_msg(msg);
         term.draw(|f| ui::draw(f, &mut h.app)).unwrap();

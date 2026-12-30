@@ -10,13 +10,21 @@ impl App {
         self.terminal_lost.swap(false, Ordering::AcqRel)
     }
 
-    /// Run a turn against the model. Any opener is drained from the agent's steering
-    /// queue by `run` itself (queued by [`Self::send_main_ex`]); an opener-less call
-    /// exists to hand the agent something already in its history (a landed
-    /// background result). The user message is shown by folding the
-    /// `Steered` event `run` emits — not by pushing an entry here — so a normal
-    /// message and a steering message reach the transcript the same way.
-    pub(super) fn launch_turn(&mut self) {
+    /// Bookkeeping shared by a turn this app launched and one the attached
+    /// session host launched for it.
+    pub(super) fn session_turn_started(&mut self) {
+        self.note_idle_nudge_activity();
+        self.note_turn_started();
+        self.cancel_armed = false;
+        self.deliver_user_shell_results();
+        self.file_watch.begin_turn();
+        self.mark_turn_in_progress();
+        self.notify_hub_turn_start();
+    }
+
+    /// Launch a turn directly on the registry for paths that still own their
+    /// turn start (queued input, background delivery, compaction follow-ups).
+    pub(super) fn launch_direct_turn(&mut self) {
         self.note_idle_nudge_activity();
         self.note_turn_started();
         // An Esc armed against the *previous* turn must not carry over and kill
@@ -79,6 +87,64 @@ impl App {
             self.file_watch.begin_turn();
             self.mark_turn_in_progress();
             self.notify_hub_turn_start();
+        }
+    }
+
+    /// Launch a turn against the model. Any opener is drained from the agent's steering
+    /// queue by `run` itself (queued by [`Self::send_main_ex`]); an opener-less call
+    /// exists to hand the agent something already in its history (a landed
+    /// background result). The user message is shown by folding the
+    /// `Steered` event `run` emits — not by pushing an entry here — so a normal
+    /// message and a steering message reach the transcript the same way.
+    pub(super) fn launch_turn(&mut self) {
+        if self.main_session.is_some() && tokio::runtime::Handle::try_current().is_ok() {
+            if self.session_turn_active() {
+                return;
+            }
+            if !self.running()
+                && let Some(session) = &mut self.main_session
+            {
+                session.turn_active = true;
+                session.turn_generation = None;
+            }
+            if let Some(result) = self.try_launch_main() {
+                self.finish_session_launch(result);
+                return;
+            }
+            if self.enqueue_session_launch() {
+                return;
+            }
+            if let Some(session) = &mut self.main_session {
+                session.turn_active = false;
+                session.turn_generation = None;
+            }
+        }
+        self.launch_direct_turn();
+    }
+
+    /// Finish an in-process `launch_main`: `Ok(Some(generation))` becomes the
+    /// active host turn; `Ok(None)` means the agent is busy and the queued input
+    /// waits for `run_due_input`; only a missing agent reports the old no-agent
+    /// error.
+    pub(super) fn finish_session_launch(
+        &mut self,
+        result: Result<Option<u64>, hrdr_agent::SessionError>,
+    ) {
+        match result {
+            Ok(Some(generation)) => {
+                self.mark_session_turn_started_if_unsettled(generation);
+            }
+            Ok(None) => {
+                self.clear_session_turn_if_idle();
+            }
+            Err(error) => {
+                self.clear_session_turn_if_idle();
+                if matches!(error, hrdr_agent::SessionError::Unknown) {
+                    self.clear_turn_in_progress();
+                    self.system("no agent to run this turn on".to_string());
+                    self.sync_hub_registration();
+                }
+            }
         }
     }
 

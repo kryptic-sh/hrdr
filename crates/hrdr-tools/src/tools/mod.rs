@@ -127,9 +127,11 @@ pub(crate) fn rel_display(
 }
 
 pub use ask::{
+    AskKind,
     AskQueue,
     AskReply,
     AskRequest,
+    AskSendError,
     AskTool,
     DEFAULT_MAX_ASK_OPTIONS,
     MAX_ASK_OPTIONS,

@@ -59,6 +59,7 @@ async fn run_turn(host: &Arc<SessionHost>, key: u64, generation: u64) -> (TurnOu
             TurnOutcome::Failed {
                 kind: FailureKind::Config,
                 message: format!("agent {key} is not available"),
+                panicked: false,
             },
             guard,
         );
@@ -85,7 +86,11 @@ async fn run_turn(host: &Arc<SessionHost>, key: u64, generation: u64) -> (TurnOu
                     AgentEvent::Notice(format!("{ERROR_NOTICE_MARKER}{message}")),
                 );
                 live.record(key, AgentEvent::TurnDone);
-                TurnOutcome::Failed { kind, message }
+                TurnOutcome::Failed {
+                    kind,
+                    message,
+                    panicked: false,
+                }
             }
         }
     })
@@ -112,6 +117,7 @@ async fn run_turn(host: &Arc<SessionHost>, key: u64, generation: u64) -> (TurnOu
             TurnOutcome::Failed {
                 kind: FailureKind::Provider,
                 message,
+                panicked: true,
             }
         }
     };

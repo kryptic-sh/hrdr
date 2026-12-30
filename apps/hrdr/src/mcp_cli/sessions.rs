@@ -195,6 +195,7 @@ async fn session_send(state: &Arc<ServerState>, arguments: Value) -> Result<Valu
         CommandAck::Cancelled { .. } => {
             Err("session_send was cancelled before it could be accepted".to_string())
         }
+        CommandAck::Answered => Err("unexpected answer acknowledgement for a send".to_string()),
     }
 }
 
@@ -303,7 +304,7 @@ async fn session_cancel(state: &Arc<ServerState>, arguments: Value) -> Result<Va
     let restored = match ack {
         CommandAck::Cancelled { restored } => restored,
         CommandAck::Refused(error) => return Err(session_error_text(error)),
-        CommandAck::Accepted { .. } => Vec::new(),
+        CommandAck::Accepted { .. } | CommandAck::Answered => Vec::new(),
     };
     let cancelled = was_running || !restored.is_empty();
     let restored: Vec<String> = restored.into_iter().map(|steer| steer.display).collect();

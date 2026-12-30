@@ -253,10 +253,47 @@ impl App {
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
         let (steer, notices) = self.prepare_main_steer(input, take_pending_attachments);
+        let sent = steer.sent.clone();
+        let display = steer.display.clone();
+        let attachments = steer.attachments.clone();
+        if self.main_session.is_some() && tokio::runtime::Handle::try_current().is_ok() {
+            if !self.running()
+                && let Some(session) = &mut self.main_session
+            {
+                session.turn_active = true;
+                session.turn_generation = None;
+            }
+            if let Some(result) = self.try_session_submit(steer.clone()) {
+                return self.finish_session_submit(
+                    result,
+                    &sent,
+                    &display,
+                    attachments,
+                    notices,
+                    take_pending_attachments,
+                );
+            }
+            // The host's turn lock is held or a FIFO command is pending: queue
+            // this submit behind it on the worker so a following cancel cannot
+            // overtake it.
+            if self.enqueue_session_submit(
+                steer.clone(),
+                sent.clone(),
+                display.clone(),
+                attachments.clone(),
+                notices.clone(),
+                take_pending_attachments,
+            ) {
+                return Ok(());
+            }
+            if let Some(session) = &mut self.main_session {
+                session.turn_active = false;
+                session.turn_generation = None;
+            }
+        }
         // Queue the message first. The mailbox is bounded, and a refusal must
         // leave nothing behind: a notice about a mention must not claim a
         // message was prepared and sent when the queue refused it.
-        let sent = steer.sent.clone();
         let admitted = self.queue_main_ex(steer, take_pending_attachments);
         if admitted.is_ok() {
             self.forget_failed_turns();
@@ -280,6 +317,81 @@ impl App {
             self.launch_turn();
         }
         admitted.map(|_| ())
+    }
+
+    pub(super) fn finish_session_submit(
+        &mut self,
+        result: Result<(hrdr_agent::CommandAck, Option<u64>), hrdr_agent::SessionError>,
+        sent: &str,
+        display: &str,
+        attachments: Vec<hrdr_tools::Attachment>,
+        notices: Vec<String>,
+        restore_on_refusal: bool,
+    ) -> Result<(), String> {
+        match result {
+            Ok((
+                hrdr_agent::CommandAck::Accepted {
+                    submit: hrdr_agent::SubmitOutcome::Started,
+                },
+                turn_generation,
+            )) => {
+                self.note_attachments(&attachments);
+                self.forget_failed_turns();
+                for notice in notices {
+                    self.system(notice);
+                }
+                self.reserve_session_id_with_turn(sent, true);
+                if let Some(turn_generation) = turn_generation {
+                    self.mark_session_turn_started_if_unsettled(turn_generation);
+                } else {
+                    self.clear_session_turn_if_idle();
+                }
+                self.run_deferred_startup_work();
+                Ok(())
+            }
+            Ok((
+                hrdr_agent::CommandAck::Accepted {
+                    submit: hrdr_agent::SubmitOutcome::Queued,
+                },
+                _,
+            )) => {
+                self.clear_session_turn_if_idle();
+                self.note_attachments(&attachments);
+                self.forget_failed_turns();
+                for notice in notices {
+                    self.system(notice);
+                }
+                self.run_deferred_startup_work();
+                Ok(())
+            }
+            Ok((hrdr_agent::CommandAck::Answered, _)) => {
+                self.clear_session_turn_if_idle();
+                let msg = "the session answered instead of accepting the message".to_string();
+                if restore_on_refusal {
+                    self.restore_composer(display, attachments);
+                    self.system(msg.clone());
+                }
+                Err(msg)
+            }
+            Ok((hrdr_agent::CommandAck::Cancelled { .. }, _)) => {
+                self.clear_session_turn_if_idle();
+                let msg = "the session cancelled the message before it was accepted".to_string();
+                if restore_on_refusal {
+                    self.restore_composer(display, attachments);
+                    self.system(msg.clone());
+                }
+                Err(msg)
+            }
+            Ok((hrdr_agent::CommandAck::Refused(error), _)) | Err(error) => {
+                self.clear_session_turn_if_idle();
+                let msg = session_submit_refusal(error, restore_on_refusal);
+                if restore_on_refusal {
+                    self.restore_composer(display, attachments);
+                    self.system(msg.clone());
+                }
+                Err(msg)
+            }
+        }
     }
 
     /// Tell the session's agent the user set its goal: one harness note,
@@ -369,6 +481,29 @@ impl App {
     #[cfg(test)]
     pub(crate) fn steering_len_for_test(&self) -> usize {
         self.mailbox.len()
+    }
+}
+
+/// Why the session's submit command refused a message, in the words a pane
+/// shows the user.
+fn session_submit_refusal(error: hrdr_agent::SessionError, restore: bool) -> String {
+    let not_queued = |why: &str| {
+        if restore {
+            format!("{why} — that message was not queued and is back in the input box")
+        } else {
+            format!("{why} — that message was not queued")
+        }
+    };
+    match error {
+        hrdr_agent::SessionError::TooLarge { bytes } => format!(
+            "that message costs {bytes} against the agent's {}-byte queue budget — shorten it or \
+             split it into several messages",
+            hrdr_agent::seam::MAX_INBOX_BYTES
+        ),
+        hrdr_agent::SessionError::QueueFull => not_queued("the agent's queue is full"),
+        hrdr_agent::SessionError::Unknown => not_queued("there is no agent to send to"),
+        hrdr_agent::SessionError::Closed => not_queued("the session is closed"),
+        other => not_queued(&format!("the message could not be sent: {other}")),
     }
 }
 

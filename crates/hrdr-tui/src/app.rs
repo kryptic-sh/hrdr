@@ -51,6 +51,7 @@ mod input;
 mod interrupt;
 mod jail_resume;
 mod keys;
+mod main_session;
 mod messaging;
 mod messaging_tools;
 mod mouse;
@@ -87,6 +88,8 @@ use turn_msg::{
 };
 pub(crate) use turn_msg::{
     RoundCursor,
+    SessionLaunchAck,
+    SessionSubmitAck,
     TurnMsg,
 };
 pub(crate) use types::{
@@ -537,7 +540,7 @@ pub(crate) struct App {
     /// lock — *before* the final autosave. Without this, that save races the
     /// runtime's async teardown of the aborted task: `autosave`'s `try_lock`
     /// can still see the lock held and skip, dropping the in-progress turn.
-    quit_reap: Option<JoinHandle<()>>,
+    quit_reap: Option<interrupt::ReapHandle>,
     /// Messages submitted while a turn runs, delivered mid-turn ("steering").
     /// Shared with the running `Agent::run`, which drains it between rounds.
     /// Transcript scroll offset in raw lines from the natural bottom.
@@ -613,12 +616,17 @@ pub(crate) struct App {
     /// or when the open one has no close button (the `/login` switch).
     pub(crate) modal_close: Option<HitRect>,
     /// Queued `ask` tool requests awaiting a user answer (or abort/flush
-    /// cancellation). Shared with the bridge task spawned in [`App::new`].
-    pub(crate) pending_asks: Arc<Mutex<std::collections::VecDeque<hrdr_tools::AskRequest>>>,
-    /// Pulsed with `notify_one()` whenever the bridge pushes a request into
-    /// [`Self::pending_asks`], so [`Self::interrupt_and_flush`] wakes even while
-    /// the event loop's `select!` is suspended.
+    /// cancellation), mirrored from the host's ask events.
+    pub(crate) pending_asks: Arc<Mutex<std::collections::VecDeque<hrdr_agent::PendingAsk>>>,
+    /// Pulsed with `notify_one()` whenever the session pump pushes a request
+    /// into [`Self::pending_asks`], so [`Self::interrupt_and_flush`] wakes even
+    /// while the event loop's `select!` is suspended.
     ask_arrived: Arc<tokio::sync::Notify>,
+    /// The attached main session host and its event pump.
+    pub(crate) main_session: Option<main_session::MainSession>,
+    /// Monotonic generation of the attached main session; events from an older
+    /// host are dropped.
+    session_generation: u64,
     /// View state for the open `ask` question page, built from the front of
     /// [`Self::pending_asks`].
     pub(crate) ask: Option<AskModal>,
