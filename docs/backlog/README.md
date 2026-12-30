@@ -62,6 +62,7 @@
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
+- [Hub PWA reuses finished tool cards when a provider repeats tool-call ids](hub-tool-item-key-reused-id-overwrite.md)
 
 ## Messaging and transcript
 
@@ -142,9 +143,13 @@
 - [hudr status row: compatibility shapes, a row that grows, and a panicking runner](hudr-status-row.md)
 - [The single `turn_handle` slot: a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
+- [Expanded described shell click toggles preview instead of summary, and summary/child share tool_idx](tui-described-shell-click-and-shared-tool-idx.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
 - [Show generation performance stats without verbose mode](tui-perf-stats-without-verbose.md)
 - [Small UX points in the TUI](tui-small-ux-points.md)
+- [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
+- [Incremental assembly duplicates expanded tool-group summaries](tui-suffix-restart-duplicates-tool-summary.md)
+- [Truncate large diffs to transcript height with click-to-open full diff window](tui-truncated-diff-popup.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
 - [Vim mode: no cursor when a line exactly fills the box](vim-cursor-hidden-at-full-width.md)
 - [Vim mode — proper support](vim-mode-ux.md)

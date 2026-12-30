@@ -7,8 +7,10 @@ Raised 2026-12-18.
 cell's background slightly — 10% darker when the colour is light, 10% lighter
 when dark, no underline. Hover must apply only to elements with a click/expand
 action: verbose-mode collapsible sections already expanded must not be hover
-targets; file-change (`edit`/`replace`) panels are not collapsible/expandable
-and must not be hover targets. The scrollbar should be clickable: clicking a
+targets; full-fit `edit`/`replace` diff panels are not collapsible/expandable
+and must not be hover targets, whereas middle-truncated diffs (see
+[tui-truncated-diff-popup](tui-truncated-diff-popup.md)) are clickable/hoverable
+to open the full diff window. The scrollbar should be clickable: clicking a
 position scrolls the transcript to that position. Update tests asserting
 underlining in `app/e2e/mouse.rs` and `app/e2e/ask.rs` to assert the background
 change; add scrollbar-click and non-hoverable panel tests.
