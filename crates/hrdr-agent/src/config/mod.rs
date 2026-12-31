@@ -683,6 +683,12 @@ pub struct AgentConfig {
     /// `ask_user = false` or `$HRDR_ASK_USER=0` leaves the tool out entirely.
     /// Never given to delegated sub-agents.
     pub ask_user: bool,
+    /// Whether an interactive frontend that can perform the `rebirth` restart
+    /// built this config. Runtime-only and never read from config: default
+    /// `false`, so headless `hrdr run`, `hrdr mcp` and `hrdr acp` never register
+    /// the tool; only the interactive TUI sets it before `Agent::new`. A
+    /// delegated sub-agent never gets the tool (`!delegated` in `Agent::new`).
+    pub rebirth: bool,
     /// Maximum number of options the `ask` tool accepts and advertises in its
     /// schema (`max_ask_options`, `$HRDR_MAX_ASK_OPTIONS`). Default
     /// [`DEFAULT_MAX_ASK_OPTIONS`]; clamped to
@@ -899,6 +905,7 @@ impl Default for AgentConfig {
             memory: true,
             session_messaging: true,
             ask_user: DEFAULT_ASK_USER,
+            rebirth: false,
             max_ask_options: DEFAULT_MAX_ASK_OPTIONS,
             session_naming: SessionNaming::default(),
             todo_ttl: DEFAULT_TODO_TTL_TURNS,

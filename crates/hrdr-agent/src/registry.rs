@@ -163,6 +163,9 @@ pub struct AgentRegistry {
     /// The session host's single question queue, inherited by every agent that
     /// attaches to this registry so delegated agents reach the same broker.
     ask_queue: Arc<Mutex<Option<hrdr_tools::AskQueue>>>,
+    /// The interactive frontend's rebirth hook for the main agent's `rebirth`
+    /// tool, set by the frontend once it can perform the restart.
+    rebirth_hook: Arc<Mutex<Option<hrdr_tools::RebirthHook>>>,
     /// Wakes a frontend waiting on the main agent's mailbox when same-session
     /// ingress (a sub-agent's verified message) is queued there.
     main_wake: Arc<tokio::sync::Notify>,
@@ -217,6 +220,7 @@ impl Default for AgentRegistry {
             ))),
             cross_session_messaging: Arc::new(Mutex::new(None)),
             ask_queue: Arc::new(Mutex::new(None)),
+            rebirth_hook: Arc::new(Mutex::new(None)),
             main_wake: Arc::new(tokio::sync::Notify::new()),
             ids: hrdr_tools::SessionIds::new(),
             spawned_runs: Default::default(),
@@ -349,6 +353,24 @@ impl AgentRegistry {
     /// The question queue a newly attached agent inherits, if one is installed.
     pub fn ask_queue(&self) -> Option<hrdr_tools::AskQueue> {
         self.ask_queue
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Store the interactive frontend's rebirth hook on the registry.
+    ///
+    /// This is the frontend's stored handle for the `rebirth` tool; it is not
+    /// attached to any agent from here. The frontend that owns the handle
+    /// copies it onto the main agent with `Agent::set_rebirth_hook`, which is
+    /// the attachment the tool reads; a delegated sub-agent never gets it.
+    pub fn set_rebirth_hook(&self, hook: Option<hrdr_tools::RebirthHook>) {
+        *self.rebirth_hook.lock().unwrap_or_else(|p| p.into_inner()) = hook;
+    }
+
+    /// The interactive frontend's rebirth hook, if one is installed.
+    pub fn rebirth_hook(&self) -> Option<hrdr_tools::RebirthHook> {
+        self.rebirth_hook
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()

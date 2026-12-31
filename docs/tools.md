@@ -372,6 +372,40 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 
+## Rebirth
+
+- **`rebirth` restarts the interactive session in place; the frontend owns the
+  restart.** A main agent calls it with an optional `note` — the continuation
+  prompt sent after restart, defaulting to `DEFAULT_REBIRTH_NOTE` ("Rebirth
+  complete — continue the work from where you left off."). The tool never execs
+  hrdr: it sends a `RebirthRequest` through `ToolContext::rebirth`
+  (`RebirthHook`, attached to the main agent with `Agent::set_rebirth_hook`; the
+  frontend also stores its handle on `AgentRegistry::set_rebirth_hook`, which is
+  a stored handle the frontend copies onto the main agent rather than a second
+  attachment route). A `RebirthReply::Refused` reply becomes an ordinary tool
+  error; on `RebirthReply::Accepted` the frontend cancels the running turn and
+  the tool future never returns a result. With no hook attached (`hrdr run`,
+  `hrdr mcp`, `hrdr acp`, sub-agents, tests) the tool refuses immediately as
+  defence.
+- **Registered only for a capable main agent.** `AgentConfig::rebirth` is a
+  frontend-supplied capability that defaults to `false`, so headless, mcp and
+  acp runs never offer the tool, and `Agent::new` also requires
+  `!config.delegated` so sub-agents never get it.
+- **Read-only keeps it; jail does not.** `RebirthTool::read_only()` is `true`,
+  so a read-only main agent keeps the tool. A jailed main agent does not,
+  because `cap_to_jail_set` keeps only `JAIL_TOOLS` and `rebirth` stays outside
+  that boundary, as `ask` does; a jailed TUI session therefore has no `rebirth`
+  tool.
+- **Preconditions refuse rather than discard.** Before replying, the frontend
+  fills `RebirthPreconditions` from live state and runs
+  `validate_rebirth_preconditions`: any running or retained sub-agent, active
+  background command or watch, parked tool call (`park_waitouts`), queued user
+  prompt (`pending_humans`) or peer message (`pending_peers`), held command
+  (`queued_commands`), in-progress compaction, hub attachment, or missing
+  persisted session id refuses with every blocker named. `queued_commands()`
+  alone is not enough: it counts held commands, not queued user prompts, which
+  cancellation would move into the composer and lose across the restart.
+
 ## Shell timeouts and lock waits
 
 - **Time spent waiting for a lock counts against `timeout_secs`.** A foreground

@@ -200,6 +200,13 @@ impl Agent {
         self.ctx.ask = queue;
     }
 
+    /// Attach the interactive frontend's rebirth hook so the `rebirth` tool can
+    /// ask it to restart the session in place. Headless runs and sub-agents
+    /// leave this unset (`None`), causing `rebirth` to refuse immediately.
+    pub fn set_rebirth_hook(&mut self, hook: Option<hrdr_tools::RebirthHook>) {
+        self.ctx.rebirth = hook;
+    }
+
     /// Set what happens after this agent's turn ends for a background report
     /// ([`hrdr_tools::ToolContext::after_turn_end`]). Only a frontend that wakes
     /// or waits for its main agent sets [`hrdr_tools::AfterTurnEnd::Woken`] or

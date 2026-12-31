@@ -8,6 +8,7 @@ pub(crate) mod grep;
 pub(crate) mod ls;
 pub(crate) mod mutation;
 pub(crate) mod read;
+pub(crate) mod rebirth;
 pub(crate) mod replace;
 pub(crate) mod secret_diff;
 pub(crate) mod shell;
@@ -148,6 +149,16 @@ pub use goal::{
 pub use grep::GrepTool;
 pub use ls::LsTool;
 pub use read::ReadTool;
+pub use rebirth::{
+    DEFAULT_REBIRTH_NOTE,
+    RebirthHook,
+    RebirthPreconditions,
+    RebirthReply,
+    RebirthRequest,
+    RebirthSendError,
+    RebirthTool,
+    validate_rebirth_preconditions,
+};
 pub use replace::ReplaceTool;
 pub use secret_diff::redact_secret_diffs;
 pub use shell::{

@@ -236,10 +236,11 @@ finish the task on the new build without the user reopening the session by hand.
 ## Open decisions
 
 - **Read-only or jailed main sessions:** the settled gate is main agent +
-  interactive frontend; whether a read-only or jailed main agent should also be
-  refused is not decided (the restart itself writes nothing). Default in the
-  first slice is to keep it available; flip it if the owner wants a narrower
-  gate.
+  interactive frontend (the restart itself writes nothing). A read-only main
+  session keeps `rebirth` (`read_only()` is true); a jailed main session does
+  not get it, because `cap_to_jail_set` keeps only `JAIL_TOOLS` and `rebirth`
+  stays outside that boundary, as `ask` does. A TUI session that runs jailed
+  therefore has no `rebirth` tool, and slice 2 must not assume one is present.
 - **Windows relaunch:** deferred beyond this plan — spawn-and-wait needs
   verification on a real console, and the first slice only refuses clearly.
 - **Continuation wording:** the default note is settled; whether a user-config

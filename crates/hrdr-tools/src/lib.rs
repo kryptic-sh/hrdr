@@ -255,6 +255,7 @@ pub use tools::{
     CommandRun,
     CommandRun as ShellCommandRun,
     DEFAULT_MAX_ASK_OPTIONS,
+    DEFAULT_REBIRTH_NOTE,
     DEFAULT_TOOL_TIMEOUT_SECS,
     EditTool,
     FindTool,
@@ -268,6 +269,12 @@ pub use tools::{
     MAX_ASK_OPTIONS,
     MIN_ASK_OPTIONS,
     ReadTool,
+    RebirthHook,
+    RebirthPreconditions,
+    RebirthReply,
+    RebirthRequest,
+    RebirthSendError,
+    RebirthTool,
     RepeatingWatch,
     ReplaceTool,
     Shell,
@@ -284,6 +291,7 @@ pub use tools::{
     start_user_command,
     todo_is_blocked,
     unified_diff,
+    validate_rebirth_preconditions,
     waits_on_running_watch,
     watch_dependents_note,
 };
@@ -651,6 +659,11 @@ pub struct ToolContext {
     /// immediately with a "no interactive user" error; only an interactive
     /// frontend attaches one via `Agent::set_ask_queue`.
     pub ask: Option<AskQueue>,
+    /// Optional rebirth hook for the `rebirth` tool. `None` by default
+    /// (headless runs, `hrdr mcp`, `hrdr acp`, sub-agents, tests), causing
+    /// `rebirth` to fail immediately; only the interactive TUI attaches one via
+    /// `Agent::set_rebirth_hook` once its frontend can perform the restart.
+    pub rebirth: Option<RebirthHook>,
     /// What happens after this agent's turn ends when background work finishes:
     /// a woken main agent starts a turn for the report, a waited-for `hrdr run`
     /// main agent has its run wait for and deliver the report, and a sub-agent is
@@ -711,6 +724,7 @@ impl ToolContext {
             shell_failure: Default::default(),
             background_shell_failures: Default::default(),
             ask: None,
+            rebirth: None,
             after_turn_end: AfterTurnEnd::NotWoken,
             scratch_dir: None,
             output_dir: None,

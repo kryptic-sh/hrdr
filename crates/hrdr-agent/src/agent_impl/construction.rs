@@ -241,6 +241,12 @@ impl Agent {
         if config.ask_user && !config.delegated {
             tools.register(Arc::new(hrdr_tools::AskTool::new(config.max_ask_options)));
         }
+        // Interactive TUI only: the tool asks the frontend to restart the
+        // session in place, so headless run/mcp/acp (which never set `rebirth`)
+        // and sub-agents never register it.
+        if config.rebirth && !config.delegated {
+            tools.register(Arc::new(hrdr_tools::RebirthTool));
+        }
         // Main agents get the role-aware message tools even without a frontend
         // starting cross-session messaging: they can always reach their own
         // sub-agents, and other sessions when the runtime is attached later.
