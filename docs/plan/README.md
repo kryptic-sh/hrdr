@@ -194,6 +194,11 @@ features. The backlog's Next list is the work queue.
   skill bundle and playbooks; designed alongside agent-seam, messaging-router,
   transcript-core and hub-tui-parity, the org-rules refactors, and the shared
   watch-identity refactor
+- [Prompt on demand: move procedural guidance into built-in skills](prompt-on-demand.md)
+  — planned — move long delegation, git/commit, style/testing/debugging and
+  verification/shell detail from the always-on templates into built-in skills
+  loaded on demand, keeping safety invariants resident and measuring local
+  prefill/TTFT before and after
 
 ## Build order
 
@@ -239,3 +244,6 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    migrates its host-owned clear/close with [agent-seam](agent-seam.md) slice
    4.4; slice 4 waits for the built-in skill extraction prerequisite and
    slice 1.
+7. [Prompt on demand](prompt-on-demand.md): starts after the built-in skill
+   extraction mechanism lands; slices 1–4 can land independently, slice 5
+   records the final measurement and guard.
