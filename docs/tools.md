@@ -426,6 +426,20 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   forgot once, and twelve messages waited unread for more than ten minutes. Not
   chosen: a nudge at the end of a turn when a watch started before is no longer
   running, since it leaves the step in the model's hands.
+- **One identity and one run outcome.** A row's repeating watch is
+  `BackgroundTask::repeat: Option<RepeatSpec>`: `RepeatSpec::Command(String)`
+  for a `shell` watch, which keeps the command for its label and the resume
+  notice, or `RepeatSpec::Watch(WatchId)` for a native watch, whose resume
+  notice names the watch id and never prints a synthetic command. Every consumer
+  keys on `repeat`: `stop_repeating_watches`, watch cancel, owed-report
+  persistence, the resume partition, active-work checks, TODO waits,
+  `Session::fork`'s active-background retain, and the TUI clear/session-switch
+  paths. Each run of the watch runner (`run_background_command` in
+  `tools/shell/background.rs`) ends in a `WatchRunOutcome` from `watch.rs`:
+  `Report(text)` pushes a `WatchRun` row and wakes the model, `Quiet` adds no
+  row and does not wake (a native tick with nothing new), and `Stop(error)` ends
+  the watch with that report. `shell` maps exit 0 to `Report` and any other end
+  to `Stop`.
 - **Only where a report wakes the agent.** `ToolContext::after_turn_end` is
   `AfterTurnEnd::Woken` for the main agent of a TUI session alone, and
   `repeat: true` is refused elsewhere. Nothing touches a sub-agent's own rows
@@ -453,14 +467,15 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   events never wake another. The resume into jail that replaces the agent stops
   them with the rest of its background work (`AgentHandle::retire`), so no watch
   runs on under an older sandbox. The saved session keeps the watch through a
-  clean exit too (`PersistedBackgroundTask::repeating_command`). The watch's
-  next resume tells the model that it stopped and what its command was, because
-  the history still says that it listens. A command longer than
-  `REPEATING_COMMAND_MAX_CHARS` is saved shortened, and the notice then says not
-  to start the cut text. A report not delivered by then is lost and its event
-  was already taken, so the model is also told to check the source for what it
-  missed. Known limit: a queued save of the session left is dropped on a
-  `/resume`, so its watch is missing from that resume's notice
+  clean exit too (`PersistedBackgroundTask::repeat`). The watch's next resume
+  tells the model that it stopped and what it was — the command for a `shell`
+  watch, the watch id for a native watch — because the history still says that
+  it listens. A command longer than `REPEATING_COMMAND_MAX_CHARS` is saved
+  shortened, and the notice then says not to start the cut text. A report not
+  delivered by then is lost and its event was already taken, so the model is
+  also told to check the source for what it missed. Known limit: a queued save
+  of the session left is dropped on a `/resume`, so its watch is missing from
+  that resume's notice
   ([backlog item](backlog/queued-save-dropped-on-session-switch.md)).
 - **A fork is told too.** `Session::fork` keeps its source's repeating watches
   in the saved list, so the copy hears that they do not listen in it, though the

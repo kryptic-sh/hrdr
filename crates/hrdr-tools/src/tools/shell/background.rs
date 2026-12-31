@@ -2,6 +2,7 @@ use super::*;
 
 use crate::watch::{
     WATCH_KEPT_OUTPUTS,
+    WatchRunOutcome,
     command_preview,
     deliver_watch_run,
 };
@@ -245,8 +246,7 @@ async fn run_background_command(job: BackgroundCommandJob) {
     } else {
         RunPlace::Background
     };
-    let mut run_number: u64 = 1;
-    let mut saved_outputs = std::collections::VecDeque::new();
+    let mut supervisor = RunSupervisor::new(&bg_ctx, id, &command, command_type, repeat.is_some());
     loop {
         let started = tokio::time::Instant::now();
         // The note about a raised deadline is told once, not on every wake.
@@ -260,49 +260,158 @@ async fn run_background_command(job: BackgroundCommandJob) {
             place,
             &bg_ctx,
         );
-        let report = tokio::select! {
+        let RunReport {
+            text,
+            passed,
+            saved_output,
+        } = tokio::select! {
             biased;
             // Dropping the run kills the process tree via `ProcessGroup`'s
             // `Drop` + `kill_on_drop`.
             _ = &mut notified => return,
             report = run => report,
         };
-        let Some(repeat) = repeat.as_ref().filter(|_| report.passed) else {
-            settle(&bg_ctx, id, command_type, repeat.is_some(), report);
-            return;
-        };
-        let mut text = report.text;
-        if report.saved_output.is_some() {
-            text.push_str(&format!(
-                "\n[the saved output of this run is deleted once the watch has saved \
-                 {WATCH_KEPT_OUTPUTS} newer ones: read it soon if you need it.]"
-            ));
-        }
-        saved_outputs.extend(report.saved_output);
-        while saved_outputs.len() > WATCH_KEPT_OUTPUTS {
-            if let Some(oldest) = saved_outputs.pop_front() {
-                // Best effort: a file somebody holds open is not worth ending
-                // the watch for.
-                let _ = std::fs::remove_file(oldest);
+        match supervisor.apply(saved_output, run_outcome(passed, text)) {
+            RunFollowUp::Done => return,
+            follow_up @ (RunFollowUp::WaitForReport(_) | RunFollowUp::RunAgain) => {
+                let Some(repeat) = repeat.as_ref() else {
+                    return;
+                };
+                // One unread report at a time: while the model is busy, events
+                // wait at their source instead of piling up here as reports.
+                let next_start = async {
+                    if let RunFollowUp::WaitForReport(removed) = follow_up {
+                        // Nothing is sent: the sender goes with the row.
+                        let _ = removed.await;
+                    }
+                    tokio::time::sleep_until(started + repeat.min_interval).await;
+                };
+                tokio::select! {
+                    biased;
+                    _ = &mut notified => return,
+                    () = next_start => {}
+                }
+                cmd = (repeat.next_command)();
             }
         }
-        let Some(removed) = deliver_watch_run(&bg_ctx, id, run_number, &command, text) else {
-            return;
-        };
-        run_number += 1;
-        // One unread report at a time: while the model is busy, events wait at
-        // their source instead of piling up here as reports.
-        let next_start = async {
-            // Nothing is sent: the sender goes with the row.
-            let _ = removed.await;
-            tokio::time::sleep_until(started + repeat.min_interval).await;
-        };
-        tokio::select! {
-            biased;
-            _ = &mut notified => return,
-            () = next_start => {}
+    }
+}
+
+/// What the supervisor does after one run's outcome was applied.
+pub(super) enum RunFollowUp {
+    /// A report was delivered; wait for it to be removed, then start again.
+    WaitForReport(tokio::sync::oneshot::Receiver<()>),
+    /// The run was quiet; wait out the minimum interval and start again.
+    RunAgain,
+    /// The command is over; the supervisor returns.
+    Done,
+}
+
+/// The supervisor state one command's run outcomes are applied to.
+pub(super) struct RunSupervisor<'a> {
+    bg_ctx: &'a ToolContext,
+    id: u64,
+    command: &'a str,
+    command_type: crate::ShellCommandType,
+    repeating: bool,
+    run_number: u64,
+    saved_outputs: std::collections::VecDeque<std::path::PathBuf>,
+}
+
+impl<'a> RunSupervisor<'a> {
+    pub(super) fn new(
+        bg_ctx: &'a ToolContext,
+        id: u64,
+        command: &'a str,
+        command_type: crate::ShellCommandType,
+        repeating: bool,
+    ) -> Self {
+        Self {
+            bg_ctx,
+            id,
+            command,
+            command_type,
+            repeating,
+            run_number: 1,
+            saved_outputs: std::collections::VecDeque::new(),
         }
-        cmd = (repeat.next_command)();
+    }
+
+    /// Apply one finished run's outcome: deliver a report, settle the row, or
+    /// keep a repeating watch listening without reporting.
+    pub(super) fn apply(
+        &mut self,
+        saved_output: Option<std::path::PathBuf>,
+        outcome: WatchRunOutcome,
+    ) -> RunFollowUp {
+        match outcome {
+            WatchRunOutcome::Report(mut text) => {
+                if !self.repeating {
+                    settle(self.bg_ctx, self.id, self.command_type, false, text, true);
+                    return RunFollowUp::Done;
+                }
+                if saved_output.is_some() {
+                    text.push_str(&format!(
+                        "\n[the saved output of this run is deleted once the watch has saved \
+                         {WATCH_KEPT_OUTPUTS} newer ones: read it soon if you need it.]"
+                    ));
+                }
+                self.saved_outputs.extend(saved_output);
+                while self.saved_outputs.len() > WATCH_KEPT_OUTPUTS {
+                    if let Some(oldest) = self.saved_outputs.pop_front() {
+                        // Best effort: a file somebody holds open is not worth
+                        // ending the watch for.
+                        let _ = std::fs::remove_file(oldest);
+                    }
+                }
+                let Some(removed) =
+                    deliver_watch_run(self.bg_ctx, self.id, self.run_number, self.command, text)
+                else {
+                    return RunFollowUp::Done;
+                };
+                self.run_number += 1;
+                RunFollowUp::WaitForReport(removed)
+            }
+            // A run with nothing to report wakes nothing and adds no row; a
+            // repeating watch waits out the interval and runs again, while a
+            // row that does not repeat settles now rather than staying
+            // `Running` with no report ever coming.
+            WatchRunOutcome::Quiet => {
+                if self.repeating {
+                    return RunFollowUp::RunAgain;
+                }
+                settle(
+                    self.bg_ctx,
+                    self.id,
+                    self.command_type,
+                    false,
+                    String::new(),
+                    true,
+                );
+                RunFollowUp::Done
+            }
+            WatchRunOutcome::Stop(text) => {
+                settle(
+                    self.bg_ctx,
+                    self.id,
+                    self.command_type,
+                    self.repeating,
+                    text,
+                    false,
+                );
+                RunFollowUp::Done
+            }
+        }
+    }
+}
+
+/// How a finished `shell` run reads as the shared watch outcome: a run that
+/// exits 0 reports its output, and any other end stops the watch.
+pub(super) fn run_outcome(passed: bool, text: String) -> WatchRunOutcome {
+    if passed {
+        WatchRunOutcome::Report(text)
+    } else {
+        WatchRunOutcome::Stop(text)
     }
 }
 
@@ -377,9 +486,10 @@ fn settle(
     id: u64,
     command_type: crate::ShellCommandType,
     repeating: bool,
-    run: RunReport,
+    text: String,
+    passed: bool,
 ) {
-    let mut report = run.text;
+    let mut report = text;
     if repeating {
         report.push_str(&format!(
             "\n[watch #{id} has ended and is no longer listening: a repeating watch stops at the \
@@ -406,7 +516,7 @@ fn settle(
             bg_ctx.record_background_shell_failure(id);
         }
         entry.done = true;
-        entry.passed = run.passed;
+        entry.passed = passed;
         entry.result = Some(report);
         entry.finished_at = Some(std::time::SystemTime::now());
     }

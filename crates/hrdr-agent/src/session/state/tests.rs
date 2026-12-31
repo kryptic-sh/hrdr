@@ -1739,6 +1739,43 @@ mod migration_tests {
         );
     }
 
+    /// A native watch has no command to print, so a resume names its watch id
+    /// and never a synthetic command.
+    #[test]
+    fn a_resumed_native_watch_is_reported_without_a_command() {
+        let task = hrdr_tools::BackgroundTask {
+            id: 7,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Watch,
+            label: "watch: owner/repo".to_string(),
+            repeat: Some(hrdr_tools::RepeatSpec::Watch(hrdr_tools::WatchId::new(
+                "owner-repo",
+            ))),
+            ..Default::default()
+        };
+        let snapped = PersistedBackgroundTask::from_task(&task);
+        let state = SessionState {
+            messages: vec![Message::user("watch the repo")],
+            active_background_tasks: vec![snapped],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let restored = serde_json::from_str::<SessionState>(&json)
+            .unwrap()
+            .restored();
+        assert_eq!(restored.messages.len(), 2, "one notice");
+        let told = restored.messages[1].content.as_deref().unwrap_or_default();
+        assert!(
+            told.contains("not listening in this session")
+                && told.contains("#7 (native watch owner-repo)"),
+            "{told}"
+        );
+        assert!(
+            !told.contains('`'),
+            "a native watch has no command to print: {told}"
+        );
+    }
+
     #[test]
     fn restored_with_turn_in_progress_mid_stream_surfaces_restart_notice() {
         let state = SessionState {

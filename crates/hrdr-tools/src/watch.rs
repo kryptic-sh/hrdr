@@ -1,5 +1,7 @@
-//! The shared repeating-watch reporting path: the row each successful run
-//! pushes, and the pacing and saved-output limits around it.
+//! The shared repeating-watch machinery: the repeat identity ([`RepeatSpec`],
+//! [`WatchId`]) a row carries, the outcome of one run ([`WatchRunOutcome`]),
+//! and the reporting path that pushes a `WatchRun` row per reported run with
+//! its pacing and saved-output limits.
 
 use std::{
     fmt,
@@ -39,6 +41,24 @@ impl fmt::Display for WatchId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// What one run of a repeating watch came to: the shared runner's per-run
+/// result.
+///
+/// A `shell` run maps exit 0 to [`Report`](Self::Report) and any other end to
+/// [`Stop`](Self::Stop); a native watch can also return
+/// [`Quiet`](Self::Quiet) for a tick with nothing to tell the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchRunOutcome {
+    /// The run produced text for the model, delivered as a `WatchRun` row that
+    /// wakes it.
+    Report(String),
+    /// The run had nothing to report: no row is pushed and nothing wakes, and a
+    /// repeating watch keeps listening.
+    Quiet,
+    /// The watch is over, with the text its last report settles with.
+    Stop(String),
 }
 
 /// The shortest time between two starts of a repeating watch.

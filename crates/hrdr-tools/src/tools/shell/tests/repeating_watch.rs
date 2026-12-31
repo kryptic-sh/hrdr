@@ -7,6 +7,11 @@ use std::sync::{
 };
 use std::time::Instant;
 
+use super::super::background::{
+    RunFollowUp,
+    RunSupervisor,
+    run_outcome,
+};
 use super::*;
 use crate::{
     BackgroundKind,
@@ -817,5 +822,75 @@ async fn a_repeating_watch_is_not_told_to_read_saved_output_instead_of_running()
         &ctx.background_tasks,
         watch.id,
         std::time::SystemTime::now(),
+    );
+}
+
+/// A shell run maps exit 0 to a report the model is woken for, and any other
+/// end to a stop; a quiet tick is a native-watch outcome.
+#[test]
+fn a_zero_exit_maps_to_report_and_any_other_end_to_stop() {
+    assert_eq!(
+        run_outcome(true, "output".to_string()),
+        crate::WatchRunOutcome::Report("output".to_string())
+    );
+    assert_eq!(
+        run_outcome(false, "error".to_string()),
+        crate::WatchRunOutcome::Stop("error".to_string())
+    );
+}
+
+/// A quiet run is not a report: a repeating watch keeps listening with no
+/// `WatchRun` row and nothing owed, and a row that does not repeat settles
+/// instead of staying `Running` forever.
+#[test]
+fn a_quiet_run_adds_no_watch_run_row_keeps_the_watch_running_and_settles_a_oneshot_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = woken_ctx(dir.path());
+    let watch = ctx.ids.next();
+    ctx.background_tasks.lock().unwrap().push(BackgroundTask {
+        id: watch,
+        kind: BackgroundKind::Command,
+        command_type: ShellCommandType::Watch,
+        label: "watch: listen".to_string(),
+        repeat: Some(crate::RepeatSpec::Command("listen".to_string())),
+        ..Default::default()
+    });
+    let mut supervisor = RunSupervisor::new(&ctx, watch, "listen", ShellCommandType::Watch, true);
+    let follow_up = supervisor.apply(None, crate::WatchRunOutcome::Quiet);
+    assert!(
+        matches!(follow_up, RunFollowUp::RunAgain),
+        "a repeating watch runs again after a quiet tick"
+    );
+    assert!(
+        runs_of(&ctx, watch).is_empty(),
+        "a quiet run adds no WatchRun row"
+    );
+    let staying = row(&ctx, watch);
+    assert!(
+        !staying.done && !staying.cancelled,
+        "the repeating watch keeps listening: {staying:?}"
+    );
+    assert!(
+        rows(&ctx).iter().all(|t| !crate::report_owed_to_model(t)),
+        "nothing is owed to the model, so nothing wakes it"
+    );
+
+    // A row with no next run must not be left `Running` with no report coming.
+    let one_shot = ctx.ids.next();
+    ctx.background_tasks.lock().unwrap().push(BackgroundTask {
+        id: one_shot,
+        kind: BackgroundKind::Command,
+        command_type: ShellCommandType::Normal,
+        label: "shell: true".to_string(),
+        ..Default::default()
+    });
+    let mut supervisor =
+        RunSupervisor::new(&ctx, one_shot, "true", ShellCommandType::Normal, false);
+    let follow_up = supervisor.apply(None, crate::WatchRunOutcome::Quiet);
+    assert!(matches!(follow_up, RunFollowUp::Done));
+    let settled = row(&ctx, one_shot);
+    assert!(
+        settled.done && !settled.cancelled,
+        "a non-repeating row is settled by a quiet outcome: {settled:?}"
     );
 }

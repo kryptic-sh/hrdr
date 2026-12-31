@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **API:** `BackgroundTask.repeating_command` and
+  `PersistedBackgroundTask.repeating_command` are replaced by
+  `repeat: Option<RepeatSpec>` (`RepeatSpec::Command(String)` |
+  `RepeatSpec::Watch(WatchId)`), serialized as externally tagged
+  `{"command": …}` / `{"watch": …}`; `hrdr-tools` now exports `RepeatSpec`,
+  `WatchId`, `WatchRunOutcome` (`Report`, `Quiet`, `Stop`),
+  `WATCH_REPEAT_MIN_INTERVAL`, `WATCH_KEPT_OUTPUTS` and `deliver_watch_run`
+  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 - **API:** `hrdr_agent::list_provider_models` and its re-export are removed; the
   private `list_models` fetcher remains and the workspace had no caller
   (`crates/hrdr-agent`).

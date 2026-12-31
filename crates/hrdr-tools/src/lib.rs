@@ -292,6 +292,7 @@ pub use watch::{
     WATCH_KEPT_OUTPUTS,
     WATCH_REPEAT_MIN_INTERVAL,
     WatchId,
+    WatchRunOutcome,
     deliver_watch_run,
 };
 pub use web::{

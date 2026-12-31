@@ -92,9 +92,9 @@ pub struct PersistedBackgroundTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_log: Option<String>,
     /// What repeating watch the entry was, with a command capped at
-    /// [`REPEATING_COMMAND_MAX_CHARS`] characters plus
-    /// [`REPEATING_COMMAND_CUT_MARKER`] when longer, `None` for everything
-    /// else. Such an entry is kept through a clean exit and always reported on
+    /// `REPEATING_COMMAND_MAX_CHARS` characters plus
+    /// `REPEATING_COMMAND_CUT_MARKER` when longer, `None` for everything else.
+    /// Such an entry is kept through a clean exit and always reported on
     /// resume: the conversation says that the watch is still listening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<RepeatSpec>,
