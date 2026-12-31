@@ -38,8 +38,8 @@ impl SessionService {
         name: Option<String>,
     ) -> Result<SessionHandle, SessionError> {
         let cwd_str = cwd.display().to_string();
-        let writer_start = super::writers::lock_writer_start(cwd)?;
-        let json = crate::session_file_path(&cwd_str, id.as_str());
+        let writer_start = super::writers::lock_writer_start(&self.sessions, cwd)?;
+        let json = self.sessions.session_json(&cwd_str, id.as_str());
         let source = if json.exists() {
             json
         } else {
@@ -51,18 +51,20 @@ impl SessionService {
             }
         };
         let unix_style_paths = self.config.config.unix_style_paths;
-        let (new_id, mut session, lock) = crate::Session::fork(&cwd_str, &source, unix_style_paths)
-            .map_err(|error| SessionError::Io(format!("{error:#}")))?;
+        let (new_id, mut session, lock) =
+            crate::Session::fork_in(&self.sessions, &cwd_str, &source, unix_style_paths)
+                .map_err(|error| SessionError::Io(format!("{error:#}")))?;
         if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
             session.state.name = name;
             session.state.named_by_user = true;
             session
-                .save(&new_id, unix_style_paths)
+                .save_in(&self.sessions, &new_id, unix_style_paths)
                 .map_err(|error| SessionError::Io(format!("{error:#}")))?;
         }
         let new_session_id = SessionId::new(new_id);
         let host = startup::start_restored(
             &self.config,
+            &self.sessions,
             session.state,
             new_session_id.clone(),
             lock,

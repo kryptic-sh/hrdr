@@ -25,7 +25,7 @@ use super::types::{
 impl SessionService {
     /// Resume saved session `id` from `cwd` into a live host.
     ///
-    /// The session's open lock is taken through [`crate::Session::open_path`],
+    /// The session's open lock is taken through [`crate::Session::open_path_in`],
     /// so a session held by another live instance — this service included —
     /// refuses with [`SessionError::Busy`] instead of opening a second writer,
     /// and a stale lock left by a dead process is reaped. The resume re-checks
@@ -54,9 +54,9 @@ impl SessionService {
             });
         }
         let cwd_str = cwd.display().to_string();
-        let writer_start = super::writers::lock_writer_start(cwd)?;
+        let writer_start = super::writers::lock_writer_start(&self.sessions, cwd)?;
         let unix_style_paths = self.config.config.unix_style_paths;
-        let json = crate::session_file_path(&cwd_str, id.as_str());
+        let json = self.sessions.session_json(&cwd_str, id.as_str());
         let path = if json.exists() {
             json
         } else {
@@ -66,13 +66,15 @@ impl SessionService {
             } else {
                 // A live session holds its open lock before its first save
                 // writes a file; report that hold as Busy, not as unknown.
-                if let Err(busy) = crate::acquire_session_lock(&cwd_str, id.as_str()) {
+                if let Err(busy) =
+                    crate::acquire_session_lock_in(&self.sessions, &cwd_str, id.as_str())
+                {
                     return Err(busy_error(busy));
                 }
                 return Err(SessionError::Unknown);
             }
         };
-        let (session, lock) = crate::Session::open_path(&path, unix_style_paths)
+        let (session, lock) = crate::Session::open_path_in(&self.sessions, &path, unix_style_paths)
             .map_err(open_error_to_session_error)?;
         let requested_cwd = std::fs::canonicalize(cwd).map_err(|error| {
             SessionError::Config(format!(
@@ -108,6 +110,7 @@ impl SessionService {
         }
         let host = startup::start_restored(
             &self.config,
+            &self.sessions,
             session.state,
             id.clone(),
             lock,

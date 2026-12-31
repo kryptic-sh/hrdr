@@ -67,7 +67,7 @@ impl SessionService {
             });
         }
         let mut disk_keys = HashSet::new();
-        for meta in crate::list_sessions(unix_style_paths) {
+        for meta in crate::list_sessions_in(&self.sessions, unix_style_paths) {
             let id = SessionId::new(meta.id);
             let session_cwd = PathBuf::from(&meta.cwd);
             let key = (super::host::cwd_key(&session_cwd), id.clone());

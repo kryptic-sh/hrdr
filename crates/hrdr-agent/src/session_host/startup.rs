@@ -43,6 +43,7 @@ use crate::{
     SessionLock,
     SessionNaming,
     SessionState,
+    SessionStore,
 };
 
 /// Process-local sequence that keeps minted session ids unique in a process.
@@ -63,13 +64,14 @@ pub(super) struct MintedSession {
 /// Mint a unique session id for a new session. Ephemeral sessions use the
 /// headless `run-<pid>` form and write no session files; persisted sessions
 /// mint their file id through the persisted-id convention
-/// ([`crate::unique_session_id`]) and hold the session's open lock.
+/// ([`crate::unique_session_id_in`]) and hold the session's open lock.
 ///
 /// # Errors
 ///
 /// [`SessionError::Busy`] when the minted id's open lock is already held by
 /// another live instance.
 pub(super) fn mint_session_id(
+    store: &SessionStore,
     persistence: Persistence,
     cwd: &Path,
     name: Option<&str>,
@@ -95,12 +97,13 @@ pub(super) fn mint_session_id(
                 .filter(|name| !name.trim().is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| crate::default_session_name(&cwd));
-            let (id, reservation) = crate::unique_session_id(&cwd, &name);
-            let open_lock =
-                crate::acquire_session_lock(&cwd, &id).map_err(|busy| SessionError::Busy {
+            let (id, reservation) = crate::unique_session_id_in(store, &cwd, &name);
+            let open_lock = crate::acquire_session_lock_in(store, &cwd, &id).map_err(|busy| {
+                SessionError::Busy {
                     holder: (busy.pid != 0)
                         .then(|| format!("pid {} (started {})", busy.pid, busy.started)),
-                })?;
+                }
+            })?;
             Ok(MintedSession {
                 id: SessionId::new(id),
                 open_lock: Some(open_lock),
@@ -114,17 +117,17 @@ pub(super) fn mint_session_id(
 /// session writes no session files, but keeps a child transcript directory the
 /// caller configured (so `hrdr run` still persists delegated sub-agent
 /// transcripts); persisted sessions nest sub-agent transcripts under the
-/// session's directory.
+/// session's directory in `store`.
 pub(super) fn apply_persistence(
     config: &mut AgentConfig,
     persistence: Persistence,
     id: &SessionId,
+    store: &SessionStore,
 ) {
     match persistence {
         Persistence::Ephemeral => {}
         Persistence::Save => {
-            let child_dir =
-                crate::child_transcript_dir(&config.cwd.display().to_string(), id.as_str());
+            let child_dir = store.subagent_dir(&config.cwd.display().to_string(), id.as_str());
             config.child_transcript_dir = Some(Arc::new(Mutex::new(Some(child_dir))));
         }
     }
@@ -133,6 +136,7 @@ pub(super) fn apply_persistence(
 /// Build and start one new session host.
 pub(super) async fn start_session(
     service: &SessionServiceConfig,
+    store: &SessionStore,
     spec: &SessionSpec,
     trust: TrustMode,
     minted: MintedSession,
@@ -142,6 +146,7 @@ pub(super) async fn start_session(
     let config = prepare_config(service, spec, trust)?;
     if config.narrowing.no_messaging {
         super::writers::check_writer_conflict(
+            store,
             &spec.cwd,
             &minted.id,
             config.is_read_only(),
@@ -178,14 +183,20 @@ pub(super) async fn start_session(
         trusted: matches!(trust, TrustMode::Trusted),
         live_hosts,
         startup_notices: Vec::new(),
+        sessions: store.clone(),
     })
     .await
 }
 
 /// Build and start a host from a saved session's state, taking ownership of the
 /// open lock already acquired for it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads the host-restore pieces plus the store they read and write"
+)]
 pub(super) async fn start_restored(
     service: &SessionServiceConfig,
+    store: &SessionStore,
     state: SessionState,
     id: SessionId,
     open_lock: SessionLock,
@@ -206,7 +217,13 @@ pub(super) async fn start_restored(
     let trust = options.trust.unwrap_or(service.trust);
     let (config, notices) = prepare_restored_config(service, &cwd, &state, options)?;
     if config.narrowing.no_messaging {
-        super::writers::check_writer_conflict(&cwd, &id, config.is_read_only(), &live_hosts)?;
+        super::writers::check_writer_conflict(
+            store,
+            &cwd,
+            &id,
+            config.is_read_only(),
+            &live_hosts,
+        )?;
     }
     // The open lock is held and the conflict check has run; release the
     // writer-start serialisation before the expensive host build.
@@ -238,6 +255,7 @@ pub(super) async fn start_restored(
         trusted: matches!(trust, TrustMode::Trusted),
         live_hosts,
         startup_notices: notices,
+        sessions: store.clone(),
     })
     .await
 }
@@ -257,6 +275,7 @@ struct BuildHostParams {
     trusted: bool,
     live_hosts: LiveHosts,
     startup_notices: Vec<String>,
+    sessions: SessionStore,
 }
 
 /// A saved session's restored state plus the id high-water mark read before
@@ -267,7 +286,12 @@ struct RestoredSession {
 }
 
 async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, SessionError> {
-    apply_persistence(&mut params.config, params.persistence, &params.id);
+    apply_persistence(
+        &mut params.config,
+        params.persistence,
+        &params.id,
+        &params.sessions,
+    );
     if params.config.narrowing.no_messaging {
         let mut kept = Vec::with_capacity(params.config.mcp.len());
         for cfg in params.config.mcp.drain(..) {
@@ -325,6 +349,7 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
             parent_cfg
                 .as_ref()
                 .expect("parent config was cloned for a restore"),
+            &params.sessions,
             &cwd,
             &id,
             restored,
@@ -367,7 +392,9 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         guard.attach_live(registry.clone(), MAIN_KEY);
     }
     if matches!(params.persistence, Persistence::Save) {
-        let transcript = crate::session_transcript_path(&cwd.display().to_string(), id.as_str());
+        let transcript = params
+            .sessions
+            .session_jsonl(&cwd.display().to_string(), id.as_str());
         registry.attach_transcript(MAIN_KEY, &transcript);
     }
     stream::install_event_tap(&registry, Arc::clone(&events));
@@ -400,6 +427,7 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         max_cost_usd,
         redaction_secrets,
         session_state: params.stored_state,
+        sessions: params.sessions,
     })))
 }
 
@@ -419,6 +447,7 @@ fn restore_agent_state(
     agent: &mut Agent,
     registry: &crate::AgentRegistry,
     parent_cfg: &AgentConfig,
+    sessions: &SessionStore,
     cwd: &Path,
     id: &SessionId,
     restored: &RestoredSession,
@@ -442,7 +471,7 @@ fn restore_agent_state(
     registry.ids().seed_above(restored.highest_persisted_id);
     registry.seed_session_spend(state.usage.cost_usd, state.usage.cost_partial);
     registry.set_subagent_runs(state.subagent_runs.clone());
-    restore_subagent_rows(agent, registry, parent_cfg, cwd, id, state);
+    restore_subagent_rows(agent, registry, parent_cfg, sessions, cwd, id, state);
 }
 
 /// Restore the delegated runs a resumed session carried, mirroring the TUI's
@@ -453,6 +482,7 @@ fn restore_subagent_rows(
     agent: &mut Agent,
     registry: &crate::AgentRegistry,
     parent_cfg: &AgentConfig,
+    sessions: &SessionStore,
     cwd: &Path,
     id: &SessionId,
     state: &SessionState,
@@ -468,7 +498,7 @@ fn restore_subagent_rows(
     if runs.is_empty() {
         return;
     }
-    let subagent_dir = crate::child_transcript_dir(&cwd.display().to_string(), id.as_str());
+    let subagent_dir = sessions.subagent_dir(&cwd.display().to_string(), id.as_str());
     let unix_style_paths = parent_cfg.unix_style_paths;
     for run in runs {
         match run.load(unix_style_paths) {

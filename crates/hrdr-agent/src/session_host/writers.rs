@@ -29,12 +29,15 @@ impl Drop for WriterStartLock {
     }
 }
 
-/// Take the per-cwd writer-start advisory lock, creating the session directory
-/// when needed. Blocks until any other writer start in the same canonical
-/// working directory has finished its conflict check.
-pub(super) fn lock_writer_start(cwd: &Path) -> Result<WriterStartLock, SessionError> {
+/// Take the per-cwd writer-start advisory lock in `store`'s layout, creating the
+/// session directory when needed. Blocks until any other writer start in the
+/// same canonical working directory has finished its conflict check.
+pub(super) fn lock_writer_start(
+    store: &crate::SessionStore,
+    cwd: &Path,
+) -> Result<WriterStartLock, SessionError> {
     let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let path = crate::session::writer_start_lock_path(&canonical.display().to_string());
+    let path = store.writer_start_lock(&canonical.display().to_string());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             SessionError::Io(format!(
@@ -72,11 +75,12 @@ struct WriterHolder {
 }
 
 /// Refuse a new write-capable session when another live write-capable session
-/// already holds `cwd`.
+/// already holds `cwd`, reading the session locks under `store`.
 ///
 /// `exclude_session_id` is the session being started/resumed (always allowed
 /// to meet its own lock/record, never counted against itself).
 pub(super) fn check_writer_conflict(
+    store: &crate::SessionStore,
     cwd: &Path,
     exclude_session_id: &SessionId,
     read_only: bool,
@@ -140,11 +144,11 @@ pub(super) fn check_writer_conflict(
         cwd_strings.push(raw);
     }
     for cwd_text in cwd_strings {
-        for lock in crate::list_live_session_locks(&cwd_text) {
+        for lock in crate::list_live_session_locks_in(store, &cwd_text) {
             let lock_id = crate::sanitize_name(&lock.session_id);
             if lock_id == exclude_id
                 || read_only_ids.iter().any(|id| id == &lock_id)
-                || crate::session::saved_session_is_read_only(&cwd_text, &lock_id)
+                || crate::session::saved_session_is_read_only_in(store, &cwd_text, &lock_id)
             {
                 continue;
             }
@@ -213,6 +217,7 @@ mod tests {
     #[test]
     fn a_live_writer_lock_refuses_a_second_writer_and_allows_read_only_or_same_id() {
         hrdr_test_support::with_test_env(|_tmp| {
+            let store = crate::SessionStore::at_default();
             let (_dir, cwd) = temp_cwd();
             let cwd_text = cwd.display().to_string();
             std::fs::create_dir_all(crate::sessions_dir().join(crate::cwd_slug(&cwd_text)))
@@ -220,8 +225,9 @@ mod tests {
             let _lock = crate::acquire_session_lock(&cwd_text, "writer").expect("hold writer lock");
             let hosts = empty_hosts();
 
-            let refused = check_writer_conflict(&cwd, &SessionId::new("second"), false, &hosts)
-                .expect_err("a second writer must be refused");
+            let refused =
+                check_writer_conflict(&store, &cwd, &SessionId::new("second"), false, &hosts)
+                    .expect_err("a second writer must be refused");
             let message = refused.to_string();
             assert!(message.contains("writer"), "{message}");
             assert!(
@@ -230,11 +236,11 @@ mod tests {
             );
             assert!(message.contains("session_resume"), "{message}");
 
-            check_writer_conflict(&cwd, &SessionId::new("second"), true, &hosts)
+            check_writer_conflict(&store, &cwd, &SessionId::new("second"), true, &hosts)
                 .expect("read-only sessions may share a directory with a writer");
-            check_writer_conflict(&cwd, &SessionId::new("writer"), false, &hosts)
+            check_writer_conflict(&store, &cwd, &SessionId::new("writer"), false, &hosts)
                 .expect("the session's own lock never refuses its resume");
-            check_writer_conflict(&cwd, &SessionId::new("Writer"), false, &hosts)
+            check_writer_conflict(&store, &cwd, &SessionId::new("Writer"), false, &hosts)
                 .expect("an unsanitized spelling of the session's own id never refuses its resume");
         });
     }
@@ -242,14 +248,17 @@ mod tests {
     #[test]
     fn writer_start_lock_serialises_contention_until_released() {
         hrdr_test_support::with_test_env(|_tmp| {
+            let store = crate::SessionStore::at_default();
             let (_dir, cwd) = temp_cwd();
-            let first = lock_writer_start(&cwd).expect("first writer-start lock");
+            let first = lock_writer_start(&store, &cwd).expect("first writer-start lock");
             let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
             let (acquired_tx, acquired_rx) = std::sync::mpsc::channel::<()>();
             let waiter_cwd = cwd.clone();
+            let waiter_store = store.clone();
             let waiter = std::thread::spawn(move || {
                 started_tx.send(()).expect("signal thread started");
-                let second = lock_writer_start(&waiter_cwd).expect("second writer-start lock");
+                let second = lock_writer_start(&waiter_store, &waiter_cwd)
+                    .expect("second writer-start lock");
                 acquired_tx.send(()).expect("signal acquisition");
                 drop(second);
             });
@@ -273,6 +282,7 @@ mod tests {
     #[test]
     fn a_live_read_only_saved_session_lock_does_not_block_a_writer() {
         hrdr_test_support::with_test_env(|_tmp| {
+            let store = crate::SessionStore::at_default();
             let (_dir, cwd) = temp_cwd();
             let cwd_text = cwd.display().to_string();
             let session_dir = crate::sessions_dir().join(crate::cwd_slug(&cwd_text));
@@ -285,7 +295,7 @@ mod tests {
             let _reader_lock =
                 crate::acquire_session_lock(&cwd_text, "reader").expect("hold reader lock");
             let hosts = empty_hosts();
-            check_writer_conflict(&cwd, &SessionId::new("writer"), false, &hosts)
+            check_writer_conflict(&store, &cwd, &SessionId::new("writer"), false, &hosts)
                 .expect("a read-only saved session lock must not block a writer");
 
             std::fs::write(
@@ -295,8 +305,9 @@ mod tests {
             .expect("write writable session file");
             let _writer_lock =
                 crate::acquire_session_lock(&cwd_text, "writer").expect("hold writer lock");
-            let refused = check_writer_conflict(&cwd, &SessionId::new("second"), false, &hosts)
-                .expect_err("a writable saved session lock must block another writer");
+            let refused =
+                check_writer_conflict(&store, &cwd, &SessionId::new("second"), false, &hosts)
+                    .expect_err("a writable saved session lock must block another writer");
             assert!(refused.to_string().contains("writer"), "{refused}");
         });
     }
@@ -412,10 +423,11 @@ mod tests {
     fn a_live_read_only_owner_does_not_block_a_writer() {
         hrdr_test_support::with_test_env(|_tmp| {
             block_on(async {
+                let store = crate::SessionStore::at_default();
                 let (_dir, cwd) = temp_cwd();
                 let owner = OwnerHarness::spawn(&cwd, "reader", true).await;
                 let hosts = empty_hosts();
-                check_writer_conflict(&cwd, &SessionId::new("writer"), false, &hosts)
+                check_writer_conflict(&store, &cwd, &SessionId::new("writer"), false, &hosts)
                     .expect("a live read-only owner must not block a writer");
                 owner.close().await;
             });

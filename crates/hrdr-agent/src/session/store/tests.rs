@@ -123,3 +123,152 @@ fn a_store_slugs_cwds_for_the_platform_style_it_carries() {
     let local = SessionStore::new(tmp.path());
     assert_eq!(local.cwd_dir(cwd), tmp.path().join(local_slug));
 }
+
+fn store_state(cwd: &str, name: &str) -> crate::SessionState {
+    crate::SessionState {
+        name: name.to_string(),
+        model: "local://model".parse().unwrap(),
+        base_url: "http://x/v1".to_string(),
+        cwd: cwd.to_string(),
+        messages: vec![crate::Message::user("hi")],
+        ..Default::default()
+    }
+}
+
+/// Every session entry point takes the store it is given: saving, loading,
+/// listing, resolving, locking and forking all stay under that root and leave
+/// the default sessions directory untouched.
+#[test]
+fn store_entry_points_write_read_and_lock_under_the_given_root() {
+    hrdr_test_support::with_test_env(|_| {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(tmp.path());
+        let cwd = "/home/me/proj";
+        let default_store = SessionStore::at_default();
+
+        let mut saved = crate::save_session_in(&store, &store_state(cwd, "Temp"), true)
+            .unwrap()
+            .expect("a saveable session");
+        assert!(saved.first_save);
+        // Release the mint's open-lock so the session can be opened here.
+        drop(saved.open_lock.take());
+        let path = store.session_json(cwd, &saved.id);
+        assert!(path.starts_with(tmp.path()), "{path:?} escaped the root");
+        assert!(
+            !default_store.session_json(cwd, &saved.id).exists(),
+            "the default sessions dir must not hold a store-rooted session"
+        );
+        assert!(!default_store.root().starts_with(tmp.path()));
+        assert!(
+            crate::list_sessions_in(&store, true)
+                .iter()
+                .any(|m| m.id == saved.id)
+        );
+        assert!(!crate::list_sessions(true).iter().any(|m| m.id == saved.id));
+        assert_eq!(
+            crate::resolve_session_in(&store, cwd, "Temp", true).map(|(id, _)| id),
+            Some(saved.id.clone())
+        );
+        assert!(crate::resolve_session(cwd, "Temp", true).is_none());
+        assert_eq!(
+            crate::Session::load_in(&store, cwd, &saved.id, true)
+                .unwrap()
+                .state
+                .name,
+            "Temp"
+        );
+
+        // The open-lock and its listing live in the store's cwd directory.
+        let (_, lock) = crate::Session::open_in(&store, cwd, &saved.id, true).unwrap();
+        let lock_path = store.cwd_dir(cwd).join(format!(".{}.open.lock", saved.id));
+        assert!(lock_path.exists());
+        assert!(
+            crate::list_live_session_locks_in(&store, cwd)
+                .iter()
+                .any(|lock| lock.session_id == saved.id)
+        );
+        assert!(
+            crate::list_live_session_locks(cwd)
+                .iter()
+                .all(|lock| lock.session_id != saved.id)
+        );
+        let second = crate::acquire_session_lock_in(&store, cwd, &saved.id);
+        assert!(second.is_err(), "the held lock must refuse a second holder");
+        drop(lock);
+
+        // Id minting reserves under the store's directory.
+        let (next, reservation) = crate::unique_session_id_in(&store, cwd, "Temp");
+        assert_eq!(next, "temp-2");
+        assert!(store.cwd_dir(cwd).join(format!(".{next}.lock")).exists());
+        drop(reservation);
+
+        // Forking files the copy under the same root.
+        let (fork_id, _, fork_lock) = crate::Session::fork_in(&store, cwd, &path, true).unwrap();
+        assert!(store.session_json(cwd, &fork_id).starts_with(tmp.path()));
+        drop(fork_lock);
+
+        // A journal append lands beside the snapshot and replays on load.
+        let journal_id = "journaled";
+        crate::Session::new(store_state(cwd, "Journaled"))
+            .save_in(&store, journal_id, true)
+            .unwrap();
+        crate::Session::append_journal_in(
+            &store,
+            cwd,
+            journal_id,
+            1,
+            &crate::journal_anchor(&[crate::Message::user("hi")]),
+            true,
+            &[crate::Message::user("next")],
+            true,
+        )
+        .unwrap();
+        assert!(store.journal(cwd, journal_id).exists());
+        assert_eq!(
+            crate::Session::load_in(&store, cwd, journal_id, true)
+                .unwrap()
+                .state
+                .messages
+                .len(),
+            2
+        );
+    });
+}
+
+/// Retention sweeps only the root its store owns, leaving another root's
+/// sessions alone.
+#[test]
+fn sweep_sessions_in_acts_only_on_the_given_root() {
+    hrdr_test_support::with_test_env(|_| {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(tmp.path());
+        let cwd = "/home/me/proj";
+        let old = crate::Session {
+            version: 2,
+            created: 1,
+            updated: 1,
+            state: store_state(cwd, "Old"),
+        };
+        old.save_in(&store, "old", true).unwrap();
+        let default_old = crate::Session {
+            version: 2,
+            created: 1,
+            updated: 1,
+            state: store_state(cwd, "DefaultOld"),
+        };
+        default_old
+            .save_in(&SessionStore::at_default(), "default-old", true)
+            .unwrap();
+
+        crate::sweep_sessions_in(&store, Some(1), None);
+
+        assert!(store.cwd_dir(cwd).join("old.json.zst").exists());
+        assert!(!store.cwd_dir(cwd).join("old.json").exists());
+        assert!(
+            SessionStore::at_default()
+                .session_json(cwd, "default-old")
+                .exists(),
+            "a sweep of one store must not compress another root's sessions"
+        );
+    });
+}

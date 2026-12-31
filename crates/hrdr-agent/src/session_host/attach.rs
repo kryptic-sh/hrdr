@@ -23,6 +23,7 @@ use crate::{
     AgentRegistry,
     Mailbox,
     SessionState,
+    SessionStore,
 };
 
 /// Attach a session host around an already-built main agent, registry and
@@ -39,7 +40,10 @@ pub fn attach_main_agent(
     agent: AgentHandle,
     ask_policy: AskPolicy,
 ) -> Result<SessionHandle, SessionError> {
-    let minted = startup::mint_session_id(Persistence::Ephemeral, &config.cwd, None)?;
+    // An attached host is ephemeral: it writes no session files, so the store
+    // is never consulted for it.
+    let sessions = SessionStore::at_default();
+    let minted = startup::mint_session_id(&sessions, Persistence::Ephemeral, &config.cwd, None)?;
     let redaction_secrets = crate::secrets_from_config(config);
     let events = Arc::new(HostEvents::new(redaction_secrets.clone()));
     let ask = match ask_policy {
@@ -101,6 +105,7 @@ pub fn attach_main_agent(
         max_cost_usd: config.max_cost,
         redaction_secrets,
         session_state,
+        sessions,
     });
     Ok(SessionHandle::from_host(Arc::new(host)))
 }

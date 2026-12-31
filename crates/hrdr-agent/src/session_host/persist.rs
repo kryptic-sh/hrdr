@@ -2,7 +2,7 @@
 //!
 //! A `Persistence::Save` host owns its session's file state: it snapshots the
 //! live agent and registry into a [`crate::SessionState`] and writes it through
-//! [`crate::Session::save`] on turn end, cancel and close. The host holds the
+//! [`crate::Session::save_in`] on turn end, cancel and close. The host holds the
 //! session's open lock for its whole lifetime; `close` drops it last.
 
 use std::sync::PoisonError;
@@ -86,7 +86,7 @@ impl SessionHost {
         state.last_id = last_id;
         state.clean_shutdown = clean_shutdown;
         Session::new(state.clone())
-            .save(self.id.as_str(), self.unix_style_paths)
+            .save_in(&self.sessions, self.id.as_str(), self.unix_style_paths)
             .map_err(|error| SessionError::Io(format!("{error:#}")))?;
         let mut stored = self
             .session_state
@@ -159,8 +159,10 @@ impl SessionHost {
             Persistence::Save => {
                 let cwd = self.cwd.display().to_string();
                 let raw = match agent {
-                    AgentRef::Main => crate::session_transcript_path(&cwd, self.id.as_str()),
-                    AgentRef::Sub(subagent) => crate::child_transcript_dir(&cwd, self.id.as_str())
+                    AgentRef::Main => self.sessions.session_jsonl(&cwd, self.id.as_str()),
+                    AgentRef::Sub(subagent) => self
+                        .sessions
+                        .subagent_dir(&cwd, self.id.as_str())
                         .join(format!("{}.jsonl", subagent.as_str())),
                 };
                 let Some(path) = crate::transcript_log::resolve_transcript_path(&raw) else {

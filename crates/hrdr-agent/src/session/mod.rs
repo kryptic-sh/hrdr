@@ -46,8 +46,11 @@ pub use lock::{
     SessionLock,
     acquire_open_lock,
     acquire_session_lock,
+    acquire_session_lock_in,
     list_live_session_locks,
+    list_live_session_locks_in,
     unique_session_id,
+    unique_session_id_in,
 };
 pub use naming::{
     SESSION_NAME_MAX_CHARS,
@@ -60,8 +63,11 @@ pub use naming::{
 pub use retention::{
     RetentionPolicy,
     sweep_sessions,
+    sweep_sessions_in,
     sweep_sessions_with_policy,
+    sweep_sessions_with_policy_in,
     sweep_sessions_with_policy_keeping,
+    sweep_sessions_with_policy_keeping_in,
 };
 pub use state::{
     FailedTurn,
@@ -260,24 +266,26 @@ pub fn sessions_dir() -> PathBuf {
     SessionStore::default_root()
 }
 
-/// The per-cwd directory a session lives in.
+/// The per-cwd directory a session lives in, at the default sessions root.
+#[cfg(test)]
 fn session_dir(cwd: &str) -> PathBuf {
     SessionStore::at_default().cwd_dir(cwd)
 }
 
 /// The per-working-directory advisory lock file that serialises writer-startup
-/// conflict checks across processes so two starts cannot both pass before the
-/// other's open lock is on disk.
+/// conflict checks across processes, at the default sessions root.
+#[cfg(test)]
 pub(crate) fn writer_start_lock_path(cwd: &str) -> PathBuf {
     SessionStore::at_default().writer_start_lock(cwd)
 }
 
-/// Whether the saved session `id` under `cwd` records `read_only: true`.
+/// Whether the saved session `id` under `cwd` records `read_only: true`, in
+/// `store`'s layout.
 ///
 /// Missing or unreadable files answer `false` so a writer-start check keeps
 /// treating an unknown holder as a writer.
-pub(crate) fn saved_session_is_read_only(cwd: &str, id: &str) -> bool {
-    let dir = session_dir(cwd);
+pub(crate) fn saved_session_is_read_only_in(store: &SessionStore, cwd: &str, id: &str) -> bool {
+    let dir = store.cwd_dir(cwd);
     let stem = sanitize_name(id);
     let plain = dir.join(format!("{stem}.json"));
     let path = if plain.exists() {
@@ -302,20 +310,31 @@ pub(crate) fn saved_session_is_read_only(cwd: &str, id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// [`saved_session_is_read_only_in`] at the default sessions root.
+#[cfg(test)]
+pub(crate) fn saved_session_is_read_only(cwd: &str, id: &str) -> bool {
+    saved_session_is_read_only_in(&SessionStore::at_default(), cwd, id)
+}
+
 /// Whether the session file at `path`, which records `cwd`, sits in the folder
-/// this version keys `cwd` to. One that does not was written under another
-/// slug (an earlier hrdr's `cwd_slug`, or the flat layout directly under
-/// `sessions/`): it is not listed ([`list_sessions`]) and not opened
-/// ([`Session::open_path`]), since saving it would write to `session_dir(cwd)`
-/// and split the session across two folders.
-fn in_its_session_dir(path: &Path, cwd: &str) -> bool {
-    path.parent() == Some(session_dir(cwd).as_path())
+/// this version keys `cwd` to, in `store`'s layout. One that does not was
+/// written under another slug (an earlier hrdr's `cwd_slug`, or the flat layout
+/// directly under `sessions/`): it is not listed ([`list_sessions`]) and not
+/// opened ([`Session::open_path`]), since saving it would write to
+/// `store.cwd_dir(cwd)` and split the session across two folders.
+fn in_its_session_dir(store: &SessionStore, path: &Path, cwd: &str) -> bool {
+    path.parent() == Some(store.cwd_dir(cwd).as_path())
 }
 
 /// `session`, loaded from `path`, unless [`in_its_session_dir`] rejects it: then
 /// an error naming the folder it is in and the one it belongs in.
-fn refuse_stale_folder(session: Session, path: &Path, unix_style_paths: bool) -> Result<Session> {
-    if in_its_session_dir(path, &session.state.cwd) {
+fn refuse_stale_folder(
+    store: &SessionStore,
+    session: Session,
+    path: &Path,
+    unix_style_paths: bool,
+) -> Result<Session> {
+    if in_its_session_dir(store, path, &session.state.cwd) {
         return Ok(session);
     }
     let shown = |p: &Path| hrdr_tools::display_path(p, unix_style_paths);
@@ -324,7 +343,7 @@ fn refuse_stale_folder(session: Session, path: &Path, unix_style_paths: bool) ->
         "{} is in {}, which this version of hrdr no longer reads; move its files into {} to resume it",
         shown(path),
         shown(folder),
-        shown(&session_dir(&session.state.cwd))
+        shown(&store.cwd_dir(&session.state.cwd))
     )
 }
 
@@ -510,7 +529,34 @@ impl Session {
         messages: &[Message],
         unix_style_paths: bool,
     ) -> Result<()> {
-        let path = journal_file(&session_dir(cwd), id);
+        Self::append_journal_in(
+            &SessionStore::at_default(),
+            cwd,
+            id,
+            base,
+            base_anchor,
+            fresh,
+            messages,
+            unix_style_paths,
+        )
+    }
+
+    /// [`Self::append_journal`] in `store`'s layout.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors `append_journal` with the store it writes under"
+    )]
+    pub fn append_journal_in(
+        store: &SessionStore,
+        cwd: &str,
+        id: &str,
+        base: usize,
+        base_anchor: &str,
+        fresh: bool,
+        messages: &[Message],
+        unix_style_paths: bool,
+    ) -> Result<()> {
+        let path = store.journal(cwd, id);
         let mut out = String::new();
         if fresh {
             out.push_str(&serde_json::to_string(&JournalHead {
@@ -542,14 +588,24 @@ impl Session {
     /// Save as `<cwd-slug>/<id>.json` (the cwd comes from `self.cwd`); returns
     /// the written path.
     pub fn save(&self, id: &str, unix_style_paths: bool) -> Result<PathBuf> {
-        let dir = session_dir(&self.state.cwd);
+        self.save_in(&SessionStore::at_default(), id, unix_style_paths)
+    }
+
+    /// [`Self::save`] in `store`'s layout, returning the written path.
+    pub fn save_in(
+        &self,
+        store: &SessionStore,
+        id: &str,
+        unix_style_paths: bool,
+    ) -> Result<PathBuf> {
+        let dir = store.cwd_dir(&self.state.cwd);
         std::fs::create_dir_all(&dir).with_context(|| {
             format!(
                 "creating {}",
                 hrdr_tools::display_path(&dir, unix_style_paths)
             )
         })?;
-        let path = dir.join(format!("{}.json", sanitize_name(id)));
+        let path = store.session_json(&self.state.cwd, id);
         // Autosave rebuilds a fresh `Session` per write; keep the original
         // creation time from the file being overwritten — from the in-process
         // cache when known (see `created_cache`), so this doesn't cost a
@@ -703,9 +759,20 @@ impl Session {
     /// Load `<cwd-slug>/<id>.json`; if that doesn't exist, try the compressed
     /// `<cwd-slug>/<id>.json.zst` (retention may have compressed an idle session).
     pub fn load(cwd: &str, id: &str, unix_style_paths: bool) -> Result<Session> {
+        Self::load_in(&SessionStore::at_default(), cwd, id, unix_style_paths)
+    }
+
+    /// [`Self::load`] in `store`'s layout.
+    pub fn load_in(
+        store: &SessionStore,
+        cwd: &str,
+        id: &str,
+        unix_style_paths: bool,
+    ) -> Result<Session> {
         let stem = sanitize_name(id);
-        let json = session_dir(cwd).join(format!("{}.json", stem));
-        let zst = session_dir(cwd).join(format!("{}.json.zst", stem));
+        let dir = store.cwd_dir(cwd);
+        let json = dir.join(format!("{}.json", stem));
+        let zst = dir.join(format!("{}.json.zst", stem));
         if json.exists() {
             Self::load_path(&json, unix_style_paths)
         } else {
@@ -846,12 +913,27 @@ impl Session {
         path: &Path,
         unix_style_paths: bool,
     ) -> Result<(Session, SessionLock), OpenError> {
+        Self::open_path_in(&SessionStore::at_default(), path, unix_style_paths)
+    }
+
+    /// [`Self::open_path`] in `store`'s layout.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_path`]: [`OpenError::Busy`] when the open-lock is held,
+    /// [`OpenError::Load`] when the file cannot be loaded or sits in a stale
+    /// folder for its cwd.
+    pub fn open_path_in(
+        store: &SessionStore,
+        path: &Path,
+        unix_style_paths: bool,
+    ) -> Result<(Session, SessionLock), OpenError> {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let id = session_id_from_path(path).unwrap_or_else(|| "session".to_string());
         let lock = acquire_existing_open_lock(dir, &id)
             .map_err(|SessionBusy { pid, started }| OpenError::Busy { pid, started })?;
         match Self::load_path(path, unix_style_paths)
-            .and_then(|session| refuse_stale_folder(session, path, unix_style_paths))
+            .and_then(|session| refuse_stale_folder(store, session, path, unix_style_paths))
         {
             Ok(session) => Ok((session, lock)),
             Err(e) => {
@@ -868,6 +950,25 @@ impl Session {
         unix_style_paths: bool,
         target_turns: usize,
     ) -> Result<(Session, SessionLock, Option<BackfillSpec>), OpenError> {
+        Self::open_path_tail_first_in(
+            &SessionStore::at_default(),
+            path,
+            unix_style_paths,
+            target_turns,
+        )
+    }
+
+    /// [`Self::open_path_tail_first`] in `store`'s layout.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_path_in`].
+    pub fn open_path_tail_first_in(
+        store: &SessionStore,
+        path: &Path,
+        unix_style_paths: bool,
+        target_turns: usize,
+    ) -> Result<(Session, SessionLock, Option<BackfillSpec>), OpenError> {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let id = session_id_from_path(path).unwrap_or_else(|| "session".to_string());
         let lock = acquire_existing_open_lock(dir, &id)
@@ -875,7 +976,7 @@ impl Session {
         match Self::load_path_tail_first(path, unix_style_paths, target_turns).and_then(
             |(session, backfill)| {
                 Ok((
-                    refuse_stale_folder(session, path, unix_style_paths)?,
+                    refuse_stale_folder(store, session, path, unix_style_paths)?,
                     backfill,
                 ))
             },
@@ -895,7 +996,21 @@ impl Session {
         id: &str,
         unix_style_paths: bool,
     ) -> Result<(Session, SessionLock), OpenError> {
-        Self::open_path(&session_file_path(cwd, id), unix_style_paths)
+        Self::open_in(&SessionStore::at_default(), cwd, id, unix_style_paths)
+    }
+
+    /// [`Self::open`] in `store`'s layout.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_path_in`].
+    pub fn open_in(
+        store: &SessionStore,
+        cwd: &str,
+        id: &str,
+        unix_style_paths: bool,
+    ) -> Result<(Session, SessionLock), OpenError> {
+        Self::open_path_in(store, &store.session_json(cwd, id), unix_style_paths)
     }
 
     /// Open a **copy** of the session at `source_path` as a fresh, independently
@@ -922,6 +1037,27 @@ impl Session {
     ///
     /// Returns `(new_id, forked_session, fork_lock)`.
     pub fn fork(
+        cwd: &str,
+        source_path: &Path,
+        unix_style_paths: bool,
+    ) -> Result<(String, Session, SessionLock)> {
+        Self::fork_in(
+            &SessionStore::at_default(),
+            cwd,
+            source_path,
+            unix_style_paths,
+        )
+    }
+
+    /// [`Self::fork`] in `store`'s layout: the copy is filed under `cwd` in
+    /// `store`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the source cannot be read, has no user message to
+    /// persist, cannot be saved, or its open-lock cannot be taken.
+    pub fn fork_in(
+        store: &SessionStore,
         cwd: &str,
         source_path: &Path,
         unix_style_paths: bool,
@@ -970,7 +1106,7 @@ impl Session {
         state.subagent_runs.clear();
         // A fork must never reattach to the parent's remote ACP session.
         state.acp_session = None;
-        let outcome = crate::save_session(&state, unix_style_paths)?
+        let outcome = save_session_in(store, &state, unix_style_paths)?
             .context("forked session had no user message to persist")?;
         let lock = outcome
             .open_lock
@@ -988,13 +1124,15 @@ impl Session {
                 } else {
                     format!("{}.jsonl", outcome.id)
                 };
-                let fork_jsonl = session_file_path(cwd, &outcome.id).with_file_name(fork_name);
+                let fork_jsonl = store
+                    .session_json(cwd, &outcome.id)
+                    .with_file_name(fork_name);
                 let _ = std::fs::copy(&resolved, &fork_jsonl);
             }
         }
         // Reload so the returned session reflects exactly what was written
         // (persisted transcript, id stamped from the filename).
-        let session = Self::load_path(&session_file_path(cwd, &outcome.id), unix_style_paths)
+        let session = Self::load_path(&store.session_json(cwd, &outcome.id), unix_style_paths)
             .with_context(|| format!("reloading forked session {}", outcome.id))?;
         Ok((outcome.id, session, lock))
     }
@@ -1005,12 +1143,22 @@ impl Session {
 /// `cwd` — matching the file id or the display `name` (case-insensitive, e.g.
 /// after `/rename`).
 pub fn resolve_session(cwd: &str, arg: &str, unix_style_paths: bool) -> Option<(String, Session)> {
+    resolve_session_in(&SessionStore::at_default(), cwd, arg, unix_style_paths)
+}
+
+/// [`resolve_session`] in `store`'s layout.
+pub fn resolve_session_in(
+    store: &SessionStore,
+    cwd: &str,
+    arg: &str,
+    unix_style_paths: bool,
+) -> Option<(String, Session)> {
     let id = sanitize_name(arg);
-    if let Ok(s) = Session::load(cwd, &id, unix_style_paths) {
+    if let Ok(s) = Session::load_in(store, cwd, &id, unix_style_paths) {
         return Some((id, s));
     }
     let cur = cwd_slug(cwd);
-    let mut metas = list_sessions(unix_style_paths);
+    let mut metas = list_sessions_in(store, unix_style_paths);
     // Stable sort keeps newest-first ordering within each group; current cwd
     // (key `false`) sorts ahead of the rest.
     metas.sort_by_key(|m| cwd_slug(&m.cwd) != cur);
@@ -1102,9 +1250,15 @@ fn collect_sessions(dir: &Path, out: &mut Vec<SessionMeta>, unix_style_paths: bo
 /// file that could not be parsed has no cwd to check and is still listed, as an
 /// error row.
 pub fn list_sessions(unix_style_paths: bool) -> Vec<SessionMeta> {
-    let base = sessions_dir();
+    list_sessions_in(&SessionStore::at_default(), unix_style_paths)
+}
+
+/// [`list_sessions`] in `store`'s layout: every saved session under `store`'s
+/// root, newest first.
+pub fn list_sessions_in(store: &SessionStore, unix_style_paths: bool) -> Vec<SessionMeta> {
+    let base = store.root();
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&base) {
+    if let Ok(entries) = std::fs::read_dir(base) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -1112,7 +1266,7 @@ pub fn list_sessions(unix_style_paths: bool) -> Vec<SessionMeta> {
             }
         }
     }
-    out.retain(|m| m.error.is_some() || in_its_session_dir(&m.path, &m.cwd));
+    out.retain(|m| m.error.is_some() || in_its_session_dir(store, &m.path, &m.cwd));
     out.sort_by_key(|m| std::cmp::Reverse(m.updated));
     out
 }
@@ -1153,6 +1307,19 @@ pub struct SaveOutcome {
 /// write itself (`Session::save`) can then run on a background task without the
 /// UI thread waiting on the disk.
 pub fn mint_session(state: &SessionState) -> anyhow::Result<Option<SaveOutcome>> {
+    mint_session_in(&SessionStore::at_default(), state)
+}
+
+/// [`mint_session`] in `store`'s layout: the id is minted and reserved under
+/// `store`'s root.
+///
+/// # Errors
+///
+/// Returns an error when the id reservation cannot be claimed.
+pub fn mint_session_in(
+    store: &SessionStore,
+    state: &SessionState,
+) -> anyhow::Result<Option<SaveOutcome>> {
     if !state.is_saveable() {
         return Ok(None);
     }
@@ -1164,13 +1331,13 @@ pub fn mint_session(state: &SessionState) -> anyhow::Result<Option<SaveOutcome>>
             reservation: None,
         }));
     }
-    let (id, reservation) = crate::unique_session_id(&state.cwd, &state.name);
+    let (id, reservation) = unique_session_id_in(store, &state.cwd, &state.name);
     // Take the per-session open-lock for the freshly-minted id, keyed by the
     // same directory the file lands in. `.ok()` degrades gracefully: the
     // brand-new id is unique, so a live open-lock for it is near-impossible;
     // if the acquire somehow can't take it we still save (just without the
     // extra guard) rather than erroring the user's first turn.
-    let lock = crate::acquire_session_lock(&state.cwd, &id).ok();
+    let lock = acquire_session_lock_in(store, &state.cwd, &id).ok();
     Ok(Some(SaveOutcome {
         id,
         first_save: true,
@@ -1192,13 +1359,27 @@ pub fn save_session(
     state: &SessionState,
     unix_style_paths: bool,
 ) -> anyhow::Result<Option<SaveOutcome>> {
-    let Some(outcome) = mint_session(state)? else {
+    save_session_in(&SessionStore::at_default(), state, unix_style_paths)
+}
+
+/// [`save_session`] in `store`'s layout.
+///
+/// # Errors
+///
+/// Returns an error when the id cannot be minted or the session file cannot be
+/// written.
+pub fn save_session_in(
+    store: &SessionStore,
+    state: &SessionState,
+    unix_style_paths: bool,
+) -> anyhow::Result<Option<SaveOutcome>> {
+    let Some(outcome) = mint_session_in(store, state)? else {
         return Ok(None);
     };
     // `persisted` consumes the state; `save_session` only holds a reference
     // (this is the once-per-session first-save path, not the per-round one), so
     // clone here.
-    Session::new(state.clone().persisted()).save(&outcome.id, unix_style_paths)?;
+    Session::new(state.clone().persisted()).save_in(store, &outcome.id, unix_style_paths)?;
     // The reservation is dropped here, and its Drop is the SOLE release of the
     // reservation lock (`.{id}.lock`, distinct from the open-lock): it removes
     // the lock only while the file still names this process's pid. That

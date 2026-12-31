@@ -1250,11 +1250,13 @@ fn ephemeral_session_keeps_a_configured_child_transcript_dir_and_writes_no_sessi
             let mut cfg = config_for(server.base_url(), dir.path());
             cfg.child_transcript_dir = Some(Arc::new(Mutex::new(Some(child_dir.clone()))));
 
+            let store = crate::SessionStore::at_default();
             let mut ephemeral = cfg.clone();
             super::startup::apply_persistence(
                 &mut ephemeral,
                 Persistence::Ephemeral,
                 &SessionId::new("run-check"),
+                &store,
             );
             assert!(
                 ephemeral.child_transcript_dir.is_some(),
@@ -1266,6 +1268,7 @@ fn ephemeral_session_keeps_a_configured_child_transcript_dir_and_writes_no_sessi
                 &mut unset,
                 Persistence::Ephemeral,
                 &SessionId::new("run-unset"),
+                &store,
             );
             assert!(
                 unset.child_transcript_dir.is_none(),
@@ -1276,6 +1279,7 @@ fn ephemeral_session_keeps_a_configured_child_transcript_dir_and_writes_no_sessi
                 &mut saved,
                 Persistence::Save,
                 &SessionId::new("saved-check"),
+                &store,
             );
             assert!(
                 saved.child_transcript_dir.is_some(),

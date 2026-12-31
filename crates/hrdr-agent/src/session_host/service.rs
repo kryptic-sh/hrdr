@@ -26,14 +26,26 @@ use super::types::{
 pub struct SessionService {
     pub(super) config: SessionServiceConfig,
     pub(super) hosts: LiveHosts,
+    /// The session store every file read, write, list, resume and lock under
+    /// this service's hosts goes through.
+    pub(super) sessions: crate::SessionStore,
 }
 
 impl SessionService {
-    /// Create a service with the base config and policy every session inherits.
+    /// Create a service with the base config and policy every session inherits,
+    /// reading and writing sessions under the default sessions root.
     pub fn new(config: SessionServiceConfig) -> Self {
+        Self::with_store(config, crate::SessionStore::at_default())
+    }
+
+    /// Create a service whose sessions live under `sessions`' root: every
+    /// session file, lock, transcript and listing this service touches stays
+    /// under it.
+    pub fn with_store(config: SessionServiceConfig, sessions: crate::SessionStore) -> Self {
         Self {
             config,
             hosts: Arc::new(Mutex::new(HashMap::new())),
+            sessions,
         }
     }
 
@@ -63,12 +75,21 @@ impl SessionService {
         // Ephemeral sessions write no session files and hold no open lock or
         // reservation, so they take no writer-start lock either.
         let writer_start = match spec.persistence {
-            Persistence::Save => Some(super::writers::lock_writer_start(&spec.cwd)?),
+            Persistence::Save => Some(super::writers::lock_writer_start(
+                &self.sessions,
+                &spec.cwd,
+            )?),
             Persistence::Ephemeral => None,
         };
-        let minted = startup::mint_session_id(spec.persistence, &spec.cwd, spec.name.as_deref())?;
+        let minted = startup::mint_session_id(
+            &self.sessions,
+            spec.persistence,
+            &spec.cwd,
+            spec.name.as_deref(),
+        )?;
         let host = startup::start_session(
             &self.config,
+            &self.sessions,
             &spec,
             trust,
             minted,

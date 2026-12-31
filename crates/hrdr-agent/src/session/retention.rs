@@ -20,11 +20,11 @@ use super::lock::{
 };
 use super::{
     Session,
+    SessionStore,
     journal_file,
     read_session_file_text,
     sanitize_name,
     session_id_from_path,
-    sessions_dir,
 };
 
 // ── retention: compress idle sessions, purge old auto-named ones ──────────────
@@ -180,7 +180,13 @@ impl Default for RetentionPolicy {
 /// per-file error (a busy open-lock, an unreadable file) skips that file while
 /// the sweep continues.
 pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
-    sweep_sessions_with_policy_keeping(policy, &HashSet::new());
+    sweep_sessions_with_policy_in(&SessionStore::at_default(), policy);
+}
+
+/// [`sweep_sessions_with_policy`] in `store`'s layout: one retention pass over
+/// every session and sub-agent transcript under `store`'s root.
+pub fn sweep_sessions_with_policy_in(store: &SessionStore, policy: &RetentionPolicy) {
+    sweep_sessions_with_policy_keeping_in(store, policy, &HashSet::new());
 }
 
 /// [`sweep_sessions_with_policy`], but leaving the transcripts whose file stems
@@ -195,6 +201,15 @@ pub fn sweep_sessions_with_policy(policy: &RetentionPolicy) {
 ///
 /// [`AgentRegistry::retained_transcript_stems`]: crate::AgentRegistry::retained_transcript_stems
 pub fn sweep_sessions_with_policy_keeping(policy: &RetentionPolicy, keep: &HashSet<PathBuf>) {
+    sweep_sessions_with_policy_keeping_in(&SessionStore::at_default(), policy, keep);
+}
+
+/// [`sweep_sessions_with_policy_keeping`] in `store`'s layout.
+pub fn sweep_sessions_with_policy_keeping_in(
+    store: &SessionStore,
+    policy: &RetentionPolicy,
+    keep: &HashSet<PathBuf>,
+) {
     let compress_after = policy.session_compress_after.filter(|&t| t > 0);
     let purge_after = policy.session_purge_after.filter(|&t| t > 0);
     let subagent_compress_after = policy.subagent_compress_after.filter(|&t| t > 0);
@@ -206,7 +221,7 @@ pub fn sweep_sessions_with_policy_keeping(policy: &RetentionPolicy, keep: &HashS
     {
         return;
     }
-    let base = sessions_dir();
+    let base = store.root().to_path_buf();
     if !base.is_dir() {
         return;
     }
@@ -298,15 +313,27 @@ pub fn sweep_sessions_with_policy_keeping(policy: &RetentionPolicy, keep: &HashS
 /// Convenience wrapper around [`sweep_sessions_with_policy`] that never purges
 /// user-named sessions and disables the `keep_recent` floor.
 pub fn sweep_sessions(compress_after: Option<u64>, purge_after: Option<u64>) {
-    sweep_sessions_with_policy(&RetentionPolicy {
-        session_compress_after: compress_after,
-        session_purge_after: purge_after,
-        subagent_compress_after: None,
-        subagent_purge_after: None,
-        purge_named_sessions: false,
-        keep_recent: 0,
-        command_purge_after: None,
-    });
+    sweep_sessions_in(&SessionStore::at_default(), compress_after, purge_after);
+}
+
+/// [`sweep_sessions`] in `store`'s layout.
+pub fn sweep_sessions_in(
+    store: &SessionStore,
+    compress_after: Option<u64>,
+    purge_after: Option<u64>,
+) {
+    sweep_sessions_with_policy_in(
+        store,
+        &RetentionPolicy {
+            session_compress_after: compress_after,
+            session_purge_after: purge_after,
+            subagent_compress_after: None,
+            subagent_purge_after: None,
+            purge_named_sessions: false,
+            keep_recent: 0,
+            command_purge_after: None,
+        },
+    );
 }
 
 /// Sweep one directory of session files (non-recursive), acting on each whose

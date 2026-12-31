@@ -218,7 +218,12 @@ pub struct LiveSessionLock {
 /// stale by the existing lease/PID rule and skipping holders whose process is
 /// gone even when the lock is younger than `STALE_LOCK_AGE_SECS`.
 pub fn list_live_session_locks(cwd: &str) -> Vec<LiveSessionLock> {
-    let dir = SessionStore::at_default().cwd_dir(cwd);
+    list_live_session_locks_in(&SessionStore::at_default(), cwd)
+}
+
+/// [`list_live_session_locks`] in `store`'s layout.
+pub fn list_live_session_locks_in(store: &SessionStore, cwd: &str) -> Vec<LiveSessionLock> {
+    let dir = store.cwd_dir(cwd);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -387,7 +392,17 @@ pub fn acquire_open_lock(dir: &Path, id: &str) -> Result<SessionLock, SessionBus
 
 /// Acquire the open-lock for session `id` living under `cwd`'s directory.
 pub fn acquire_session_lock(cwd: &str, id: &str) -> Result<SessionLock, SessionBusy> {
-    acquire_open_lock(&SessionStore::at_default().cwd_dir(cwd), id)
+    acquire_session_lock_in(&SessionStore::at_default(), cwd, id)
+}
+
+/// Acquire the open-lock for session `id` living under `cwd`'s directory in
+/// `store`'s layout.
+pub fn acquire_session_lock_in(
+    store: &SessionStore,
+    cwd: &str,
+    id: &str,
+) -> Result<SessionLock, SessionBusy> {
+    acquire_open_lock(&store.cwd_dir(cwd), id)
 }
 
 /// A collision-free file id (within `cwd`'s directory) derived from `name`:
@@ -403,8 +418,14 @@ pub fn acquire_session_lock(cwd: &str, id: &str) -> Result<SessionLock, SessionB
 /// `STALE_LOCK_AGE_SECS`) is reaped automatically, so a crashed writer
 /// does not block future sessions forever.
 pub fn unique_session_id(cwd: &str, name: &str) -> (String, Reservation) {
+    unique_session_id_in(&SessionStore::at_default(), cwd, name)
+}
+
+/// [`unique_session_id`] in `store`'s layout: the candidate is reserved inside
+/// `cwd`'s directory under `store`'s root.
+pub fn unique_session_id_in(store: &SessionStore, cwd: &str, name: &str) -> (String, Reservation) {
     let slug = sanitize_name(name);
-    let dir = SessionStore::at_default().cwd_dir(cwd);
+    let dir = store.cwd_dir(cwd);
     let _ = std::fs::create_dir_all(&dir);
 
     // Fail fast: if the directory is unwritable, skip the 10k probe loop.

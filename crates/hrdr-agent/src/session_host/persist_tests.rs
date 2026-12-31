@@ -35,6 +35,18 @@ fn service(cfg: AgentConfig) -> SessionService {
     })
 }
 
+fn service_with_store(cfg: AgentConfig, store: crate::SessionStore) -> SessionService {
+    crate::trust::trust_for_process(&cfg.cwd);
+    SessionService::with_store(
+        SessionServiceConfig {
+            config: cfg,
+            trust: TrustMode::Trusted,
+            ask_policy: AskPolicy::FailClosed,
+        },
+        store,
+    )
+}
+
 fn saved_spec(cwd: &std::path::Path, name: Option<&str>, profile: Option<&str>) -> SessionSpec {
     SessionSpec {
         cwd: cwd.to_path_buf(),
@@ -199,6 +211,71 @@ fn turn_end_persists_and_a_second_service_resumes_the_conversation() {
                 "a missing sub-agent transcript has empty history"
             );
             resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+/// A service built over a temp-root store writes and resumes its session
+/// entirely under that root: nothing lands in the default sessions directory,
+/// and a second service at the same root resumes the conversation.
+#[test]
+fn a_service_with_a_store_root_writes_and_resumes_under_that_root() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server =
+                MockServer::start_with_body_hook(vec![text_sse("c1", "rooted reply")], |_, _| {})
+                    .await;
+            let dir = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let store = crate::SessionStore::new(root.path());
+            let cfg = config_for(server.base_url(), dir.path());
+            let first = service_with_store(cfg.clone(), store.clone());
+            let handle = first
+                .start(saved_spec(dir.path(), Some("rooted"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            submit(&handle, "hello").await;
+            wait_idle(&handle).await;
+            let cwd = dir.path().display().to_string();
+            let file = store.session_json(&cwd, id.as_str());
+            assert!(
+                file.starts_with(root.path()),
+                "{file:?} escaped the store root"
+            );
+            assert!(file.exists(), "turn end persisted {}", file.display());
+            assert!(
+                !crate::sessions_dir().join(crate::cwd_slug(&cwd)).exists(),
+                "nothing is written under the default sessions root"
+            );
+            assert!(
+                crate::list_sessions(true)
+                    .iter()
+                    .all(|m| m.id != id.as_str())
+            );
+            assert!(
+                crate::list_sessions_in(&store, true)
+                    .iter()
+                    .any(|m| m.id == id.as_str())
+            );
+            handle.close().await.expect("close succeeds");
+
+            let second = service_with_store(cfg, store.clone());
+            let resumed = second
+                .resume(&id, dir.path(), ResumeOptions::default())
+                .await
+                .expect("a second service resumes from the same root");
+            assert_eq!(resumed.snapshot().id, id);
+            assert!(history_has_text(
+                &resumed.history(&AgentRef::Main).expect("history reads"),
+                "rooted reply"
+            ));
+            assert!(store.session_jsonl(&cwd, id.as_str()).exists());
+            resumed.close().await.expect("close succeeds");
+            assert!(
+                !crate::sessions_dir().join(crate::cwd_slug(&cwd)).exists(),
+                "a resume writes nothing under the default sessions root"
+            );
         });
     });
 }

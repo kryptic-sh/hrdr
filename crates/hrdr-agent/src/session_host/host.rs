@@ -54,6 +54,7 @@ use crate::{
     ModelRef,
     SessionNaming,
     SessionState,
+    SessionStore,
     Steer,
     SubmitReservation,
 };
@@ -104,6 +105,8 @@ pub(super) struct HostParts {
     pub(super) max_cost_usd: Option<f64>,
     pub(super) redaction_secrets: Vec<String>,
     pub(super) session_state: SessionState,
+    /// The session store this host reads and writes its session files under.
+    pub(super) sessions: SessionStore,
 }
 
 /// One running turn and the registry generation it reserved.
@@ -172,6 +175,8 @@ pub(super) struct SessionHost {
     pub(super) max_cost_usd: Option<f64>,
     /// Configured credentials redacted from provider errors and event messages.
     pub(super) redaction_secrets: Vec<String>,
+    /// The session store this host reads and writes its session files under.
+    pub(super) sessions: SessionStore,
     pub(super) session_state: Mutex<SessionState>,
     pub(super) state: Mutex<HostState>,
     /// Serialises ask answers against the close's `Closed` seal: `false` until
@@ -215,6 +220,7 @@ impl SessionHost {
             trusted: parts.trusted,
             max_cost_usd: parts.max_cost_usd,
             redaction_secrets: parts.redaction_secrets,
+            sessions: parts.sessions,
             session_state: Mutex::new(parts.session_state),
             state: Mutex::new(HostState::new()),
             event_gate: Mutex::new(false),
