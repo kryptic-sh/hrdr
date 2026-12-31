@@ -63,6 +63,9 @@ plans and open work are linked at the end of this index.
   ourselves.
 - [messaging.md](messaging.md): session messaging, covering discovery, local and
   cross-machine delivery, signing and trust tiers, and the harnesses it bridges.
+- [nurture.md](nurture.md): nurture GitHub watches: the state format, event
+  table, rate-limit and backoff rules, the layered `nurture` skill and the
+  declined ideas.
 - [peer-comparison.md](peer-comparison.md): hrdr against codex, hermes-agent,
   opencode and pi: outliers, gated ideas, leads to keep and declined features.
 - [performance.md](performance.md): measurements, optimizations in place and

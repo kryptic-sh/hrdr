@@ -62,16 +62,9 @@ features. The backlog's Next list is the work queue.
   field, Slice 13's authorization policy and
   [messaging-router](messaging-router.md) slice 3 — the dependencies are in the
   plan); the owner decisions are in the plan
-- [Nurture: babysitting tool and layered skills](nurture.md) — **slice 5 only**
-  — slices 0–4 shipped 2026-12-31 – 2027-01-01: the shared watch seam
-  (`e936ff6`, `0b02ab7`, `40dbc73`), the `nurture` module with one-shot poll,
-  armed native watcher and repo/org targets (`2c6336c`, `7794c64`, `57fc0f2`),
-  and built-in skill embedding with the `nurture` playbook (`cdfaae8`, changelog
-  `4f5385a`). Slice 5 remains: the `docs/nurture.md` topic doc, the
-  index/`AGENTS.md` links and the end-to-end fake-runner test (the changelog
-  entry and the `docs/commands.md`/`docs/tools.md` updates already landed). Once
-  the topic doc holds the established facts, the plan retires and slice 5 moves
-  to the backlog
+- Nurture: babysitting tool and layered skills — **done** — retired 2027-01-01;
+  shipped record below, and the lasting facts and decisions in
+  [nurture.md](../nurture.md)
 - [Prompt on demand: move procedural guidance into built-in skills](prompt-on-demand.md)
   — **planned, ready to start** — the built-in skill extraction mechanism it
   waits for landed 2027-01-01 (`cdfaae8`); slices 1–5 are not started. Move long
@@ -234,6 +227,12 @@ features. The backlog's Next list is the work queue.
   in `apps/hrdr/src/relaunch.rs` (called from `main.rs`; Windows refused, its
   refusal test runs on Windows CI while the Unix-only e2e paths cover Unix
   only); decisions in [tui.md](../tui.md#rebirth)
+- Nurture: GitHub watches and the layered skill — shipped 2027-01-01 — the
+  shared repeating-watch seam (`RepeatSpec`, the per-run outcome), the `nurture`
+  module with one-shot poll, armed native watcher and repo/org targets, and
+  built-in skill extraction with the `nurture` playbook; the end-to-end
+  scripted-`gh` program test closed the last slice; facts, event table,
+  rate-limit rules and decisions in [nurture.md](../nurture.md)
 
 ## Build order
 
@@ -281,15 +280,14 @@ can run in parallel.
 8. [Prompt on demand](prompt-on-demand.md): its prerequisite (built-in skill
    extraction, `cdfaae8`) landed 2027-01-01; slices 1–4 can land independently
    and slice 5 records the final measurement and guard. Independent of the seam.
-9. [Nurture](nurture.md) slice 5 (docs and finishing), then the plan retires.
-10. [Terminal migration from crossterm to ttyr](ttyr-migration.md): starts after
-    agent-seam slices 4.2–4.4, whose TUI files its key-type slice rewrites.
-11. [Shared organisation rules](org-rules.md): slices 2–9 once the jail work
+9. [Terminal migration from crossterm to ttyr](ttyr-migration.md): starts after
+   agent-seam slices 4.2–4.4, whose TUI files its key-type slice rewrites.
+10. [Shared organisation rules](org-rules.md): slices 2–9 once the jail work
     lands; independent of the others.
-12. [Image and document input](images.md) — planned;
+11. [Image and document input](images.md) — planned;
     [`/buddy` companion](buddy.md) — parked on the owner's decision.
-13. Rebirth — shipped 2027-01-01; details in [tui.md](../tui.md#rebirth).
-14. [Session metadata and lifetime stats](session-stats.md): starts after
+12. Rebirth — shipped 2027-01-01; details in [tui.md](../tui.md#rebirth).
+13. [Session metadata and lifetime stats](session-stats.md): starts after
     [transcript-core](transcript-core.md) Slice 2's session-file work; slice 1
     is the requested `rebirth_count` plus `/usage` display, then lifetime
     counters and surfaces.

@@ -493,6 +493,8 @@ needs two independent ones. With any other reviewer, one is enough.
   behaviour or the shared core and WebAssembly seam.
 - [docs/tools.md](docs/tools.md): before adding or changing a tool's interface
   or behaviour.
+- [docs/nurture.md](docs/nurture.md): before changing the nurture watch tools,
+  their state format, the event taxonomy or the built-in `nurture` skill.
 - [docs/providers.md](docs/providers.md): before changing provider streaming,
   retries, caching or attachments.
 - [docs/prompt.md](docs/prompt.md): before changing a template or the system
