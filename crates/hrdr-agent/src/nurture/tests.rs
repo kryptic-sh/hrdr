@@ -106,6 +106,7 @@ impl FakeGh {
     }
 
     /// Every scripted response, in the order each endpoint was scripted.
+    #[cfg(unix)]
     fn scripted(&self) -> Vec<(String, Vec<GhOutput>)> {
         self.responses
             .lock()

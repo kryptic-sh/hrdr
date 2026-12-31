@@ -1,7 +1,8 @@
 //! End-to-end through the real `SandboxedGhRunner`: a scripted `gh` program at
 //! an explicit path (no `PATH` shim) drives arm → event → ack → re-arm, so the
-//! shell-quoted spawn, the sandboxed shell command and the `gh api -i` output
-//! parsing run together instead of through the in-process [`FakeGh`].
+//! shell-quoted spawn path (`sandboxed_shell_command`, unconfined in this
+//! test's context) and the `gh api -i` output parsing run together instead of
+//! through the in-process [`FakeGh`].
 
 use super::armed::{
     COMMENT_AT,
@@ -183,14 +184,14 @@ fn a_scripted_gh_program_drives_arm_event_ack_and_rearm() {
             assert_eq!(ack["pending_count"], 0);
             stop_watcher(&ctx, &state_dir, "e2e", watch_id).await;
 
-            // Re-arm the same saved spec: the scripted program answers the
-            // quiet tick and the acked event is not replayed.
+            // Re-arm the same saved spec: arm's own first poll makes two
+            // requests, and the re-armed watcher's first quiet tick two more.
             let before_rearm = gh.invocations().len();
             let rearmed = arm(&registry, &ctx, "e2e", None).await;
             assert_eq!(rearmed["pending_count"], 0, "{rearmed}");
             let rearmed_id = background_id(&rearmed);
             wait_until("the re-armed watch polls the scripted program", || {
-                gh.invocations().len() >= before_rearm + 2
+                gh.invocations().len() >= before_rearm + 4
             })
             .await;
             assert!(
