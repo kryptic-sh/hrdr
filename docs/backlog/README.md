@@ -1,5 +1,8 @@
 # Backlog
 
+Items are ordered by importance, most important first (top to bottom). New work
+goes into the work queue or its area section at the right priority position.
+
 ## Waiting on the owner
 
 - [A status request to a running sub-agent gets no answer until it finishes](running-subagent-status-reply.md)
@@ -8,6 +11,14 @@
 
 ## Next
 
+- [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
+- [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
+- [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
+- [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
+- [Group thinking and tool calls into transcript sections in the hub PWA](thinking-tool-grouping.md)
+- [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
+- [Agent messages render as expandable summary lines](peer-message-summary-lines.md)
+- [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
 - [One session seam](../plan/agent-seam.md)
 - [Session metadata and lifetime stats](../plan/session-stats.md)
 - [Prompt on demand: move procedural guidance into built-in skills](../plan/prompt-on-demand.md)
@@ -16,7 +27,6 @@
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
 - [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
-- [Group thinking and tool calls into transcript sections in the hub PWA](thinking-tool-grouping.md)
 - [Hub child-session follow-ups (hub-tui-parity Slice 6)](hub-child-session-followups.md)
 - [Terminal migration from crossterm to ttyr](terminal-migration-ttyr.md)
 - [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
@@ -53,26 +63,19 @@
 
 ## Hub
 
-- [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
 - [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
-- [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
-- [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
-- [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [More UX points on the hub page](hub-page-ux-points.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
 - [Hub PWA reuses finished tool cards when a provider repeats tool-call ids](hub-tool-item-key-reused-id-overwrite.md)
-- [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
-- [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
 
 ## Messaging and transcript
 
-- [Agent messages render as expandable summary lines](peer-message-summary-lines.md)
 - [Steer naming and the two wire formats](steer-naming-and-wire-formats.md)
 
 ## Performance and research

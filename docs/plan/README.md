@@ -5,7 +5,9 @@ phase file says what is intended, in what order, and what is still open; the
 [backlog](../backlog/README.md) holds what was raised and not done.
 
 Priority order (owner, 2026-12-20): bug fixes first, then refactors, then
-features. The backlog's Next list is the work queue.
+features. The backlog's Next list is the work queue. Both this list and the
+backlog's list are ordered by importance, most important first (top to bottom);
+the build order below gives dependencies.
 
 ## Open plans
 
@@ -17,6 +19,28 @@ features. The backlog's Next list is the work queue.
   [input-queue](input-queue.md) slice 1 and
   [transcript-core](transcript-core.md) Display Slice C (`/export`); 5.2 needs
   [transcript-core](transcript-core.md) Slice 2 (storage seam)
+- [Full hub ↔ TUI parity](hub-tui-parity.md) — **in progress** — Svelte 5 PWA
+  migration (Vite/npm, embedded built assets, strict CSP, service-worker v2,
+  Vitest + Playwright E2E and build-freshness CI gate) shipped 2026-12-20;
+  Markdown rendering and streaming performance and 6a-1 (minimal view-only child
+  wire) shipped 2026-12-20. Slices 3–5 are superseded, 6a-2 is deleted, 12 is
+  re-scoped onto [agent-seam](agent-seam.md) slices 4.4, 5.1 and 5.3, and 16 is
+  resolved. Remaining: 6a-3, 7–11, 9b, 13–15 and 17 — durable hub store, history
+  API and fetch-on-demand, opening a hub-stored session in the TUI, PWA
+  offline/rendering parity, reasoning stats, authorization policy, composer
+  parity, attachment uploads (Slice 15 split into 15a upload API and host
+  delivery, 15b PWA composer, 15c transcript rendering/history/lifecycle; among
+  other prerequisites it needs agent-seam 5.1–5.3, Slice 8's history API,
+  [transcript-core](transcript-core.md) Slice 5's attachment-reference record
+  field, Slice 13's authorization policy and
+  [messaging-router](messaging-router.md) slice 3 — the dependencies are in the
+  plan); the owner decisions are in the plan
+- [Session metadata and lifetime stats](session-stats.md) — **planned** — track
+  the session's `rebirth_count` in its metadata file, audit and add lifetime
+  counters (turns, prompts/steers, compactions, tool/model calls, subagents,
+  resumes, model switches) with reset rules, and surface them in `/usage` and
+  the status-line payload; starts after [transcript-core](transcript-core.md)
+  Slice 2's session-file work
 - [Messaging through one transport router](messaging-router.md) — **planned** —
   the design is decided (owner, 2026-12-21) and the two routers it replaces are
   in the tree; slices 1–4 are not started. Slice 1 is the `MessageRouter::send`
@@ -46,22 +70,6 @@ features. The backlog's Next list is the work queue.
   `PersistedSubagentRun` paths relative to the session directory), Display Slice
   C, S4-B (CSP, MIME serving, service-worker versioning, PWA loader and browser
   tests), Slices 5–7; its owner calls are decided
-- [Full hub ↔ TUI parity](hub-tui-parity.md) — **in progress** — Svelte 5 PWA
-  migration (Vite/npm, embedded built assets, strict CSP, service-worker v2,
-  Vitest + Playwright E2E and build-freshness CI gate) shipped 2026-12-20;
-  Markdown rendering and streaming performance and 6a-1 (minimal view-only child
-  wire) shipped 2026-12-20. Slices 3–5 are superseded, 6a-2 is deleted, 12 is
-  re-scoped onto [agent-seam](agent-seam.md) slices 4.4, 5.1 and 5.3, and 16 is
-  resolved. Remaining: 6a-3, 7–11, 9b, 13–15 and 17 — durable hub store, history
-  API and fetch-on-demand, opening a hub-stored session in the TUI, PWA
-  offline/rendering parity, reasoning stats, authorization policy, composer
-  parity, attachment uploads (Slice 15 split into 15a upload API and host
-  delivery, 15b PWA composer, 15c transcript rendering/history/lifecycle; among
-  other prerequisites it needs agent-seam 5.1–5.3, Slice 8's history API,
-  [transcript-core](transcript-core.md) Slice 5's attachment-reference record
-  field, Slice 13's authorization policy and
-  [messaging-router](messaging-router.md) slice 3 — the dependencies are in the
-  plan); the owner decisions are in the plan
 - Nurture: babysitting tool and layered skills — **done** — retired 2027-01-01;
   shipped record below, and the lasting facts and decisions in
   [nurture.md](../nurture.md)
@@ -86,12 +94,6 @@ features. The backlog's Next list is the work queue.
 - [Image and document input](images.md) — **planned** — pasted file paths become
   `@path` mentions and attach on send; `read` returns PNG/JPEG/GIF/WebP/PDF
   results as provider-parseable attachments with modality/size/session handling
-- [Session metadata and lifetime stats](session-stats.md) — **planned** — track
-  the session's `rebirth_count` in its metadata file, audit and add lifetime
-  counters (turns, prompts/steers, compactions, tool/model calls, subagents,
-  resumes, model switches) with reset rules, and surface them in `/usage` and
-  the status-line payload; starts after [transcript-core](transcript-core.md)
-  Slice 2's session-file work
 
 ## Parked for owner discussion
 
