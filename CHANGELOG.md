@@ -114,6 +114,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Vim cursor stays visible at full text width.** `VimEngine::render` now
+  clamps an Insert-mode cursor sitting past the last text cell to the final text
+  cell when a line exactly fills the box, matching `PlainEngine`, with a
+  regression test (`crates/hrdr-editor`).
 - **Expanded activity sections reveal a described `shell` call's raw command.**
   A described shell call shows its description on the header and the raw command
   (continuation lines included) below it when its activity section is expanded

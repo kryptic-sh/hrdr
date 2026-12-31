@@ -147,7 +147,6 @@
 - [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
 - [Truncate large diffs to transcript height with click-to-open full diff window](tui-truncated-diff-popup.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
-- [Vim mode: no cursor when a line exactly fills the box](vim-cursor-hidden-at-full-width.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 
 ## Testing and flakes
