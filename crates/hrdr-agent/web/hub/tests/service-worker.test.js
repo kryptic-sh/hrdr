@@ -41,6 +41,7 @@ function makeRequest(url, options = {}) {
   return {
     url,
     method: options.method || "GET",
+    mode: options.mode,
     headers: {
       has(name) {
         return headers.has(String(name).toLowerCase());
@@ -239,6 +240,55 @@ describe("built hub service worker", () => {
       assert.equal(response.status, status);
       assert.equal(store.get(manifestKey), beforeManifest, `must not cache ${status}/${type}`);
     }
+  });
+
+  it("serves the app shell for a navigation to a session deep link, online and offline", async () => {
+    const runtime = createSwRuntime();
+    await dispatchLifecycle(runtime, "install");
+    const store = runtime.cacheStores.get("hrdr-hub-shell-v2");
+    const navigate = (path, options = {}) =>
+      makeRequest(ORIGIN + path, { mode: "navigate", ...options });
+
+    // Online, the hub's answer to `/hs_a` is the shell; it lands under the
+    // shell entry, so the same deep link still loads offline.
+    runtime.setFetch(async () => makeResponse("network-shell", { url: ORIGIN + "/hs_a" }));
+    const deep = await dispatchFetch(runtime, navigate("/hs_a"));
+    assert.equal(deep.responded, true);
+    assert.equal((await deep.responsePromise).body, "network-shell");
+    assert.equal(store.get(ORIGIN + "/").body, "network-shell");
+
+    // A failed deep-link fetch never replaces the cached shell.
+    runtime.setFetch(async () =>
+      makeResponse("not-found", { ok: false, status: 404, url: ORIGIN + "/hs_gone" }),
+    );
+    const gone = await dispatchFetch(runtime, navigate("/hs_gone"));
+    assert.equal((await gone.responsePromise).status, 404);
+    assert.equal(store.get(ORIGIN + "/").body, "network-shell");
+
+    runtime.setFetch(async () => {
+      throw new Error("offline");
+    });
+    for (const path of ["/hs_a", "/hs_b?keep=1"]) {
+      const offlineDeep = await dispatchFetch(runtime, navigate(path));
+      assert.equal(offlineDeep.responded, true, path);
+      assert.equal((await offlineDeep.responsePromise).body, "network-shell", path);
+    }
+    assert.equal(store.has(ORIGIN + "/hs_b"), false, "a deep link is cached under the shell entry only");
+
+    // Only a navigation is a deep link: the same path as a subresource fetch,
+    // a build asset's own path and the API stay unhandled.
+    runtime.setFetch(async () => makeResponse("network"));
+    const fetchCountBefore = runtime.fetchCalls.length;
+    for (const request of [
+      makeRequest(ORIGIN + "/hs_a"),
+      navigate("/assets/not-built.js"),
+      navigate("/api/auth"),
+      navigate("/sw.js"),
+    ]) {
+      const result = await dispatchFetch(runtime, request);
+      assert.equal(result.responded, false, `${request.mode || "fetch"} ${request.url}`);
+    }
+    assert.equal(runtime.fetchCalls.length, fetchCountBefore);
   });
 
   it("bypasses API, SSE, auth, POST, cross-origin and sw.js traffic", async () => {

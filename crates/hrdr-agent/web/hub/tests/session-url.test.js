@@ -1,45 +1,43 @@
 import { describe, expect, it } from "vitest";
 import {
-  SESSION_QUERY_PARAM,
   normalizeSessionId,
-  sessionIdFromSearch,
+  sessionIdFromPathname,
   sessionUrl,
 } from "../src/lib/session-url.js";
 
 const HUB = "https://hub.example/";
 
 describe("hub session URL helpers", () => {
-  it("reads the session id from a query string", () => {
-    expect(SESSION_QUERY_PARAM).toBe("session");
-    expect(sessionIdFromSearch("?session=hs_a")).toBe("hs_a");
-    expect(sessionIdFromSearch("session=hs_a")).toBe("hs_a");
-    expect(sessionIdFromSearch("?other=1&session=hs_b&z=2")).toBe("hs_b");
+  it("reads the session id from a single root path segment", () => {
+    expect(sessionIdFromPathname("/hs_a")).toBe("hs_a");
+    expect(sessionIdFromPathname("/new-abc123")).toBe("new-abc123");
     // The shapes the hub issues, a 64-hex one included.
-    expect(sessionIdFromSearch("?session=hc_" + "0123456789abcdef".repeat(4))).toBe(
-      "hc_" + "0123456789abcdef".repeat(4),
-    );
-    expect(sessionIdFromSearch("?session=new-abc123")).toBe("new-abc123");
+    const long = "hc_" + "0123456789abcdef".repeat(4);
+    expect(sessionIdFromPathname("/" + long)).toBe(long);
   });
 
-  it("decodes a percent-encoded session id", () => {
-    expect(sessionIdFromSearch("?session=hs%3A2027-01-01_00.1")).toBe(
+  it("decodes a percent-encoded session id in the path", () => {
+    expect(sessionIdFromPathname("/hs%3A2027-01-01_00.1")).toBe(
       "hs:2027-01-01_00.1",
     );
-    expect(sessionIdFromSearch("?session=hs_a%2Db")).toBe("hs_a-b");
+    expect(sessionIdFromPathname("/hs_a%2Db")).toBe("hs_a-b");
   });
 
-  it("treats a missing, empty or malformed session param as no session", () => {
-    expect(sessionIdFromSearch("")).toBe("");
-    expect(sessionIdFromSearch("?")).toBe("");
-    expect(sessionIdFromSearch("?other=1")).toBe("");
-    expect(sessionIdFromSearch("?session=")).toBe("");
-    expect(sessionIdFromSearch("?session")).toBe("");
-    expect(sessionIdFromSearch("?session=%E0%A4%A")).toBe("");
-    expect(sessionIdFromSearch("?session=hs%20a")).toBe("");
-    expect(sessionIdFromSearch("?session=hs_a%0Abs")).toBe("");
-    expect(sessionIdFromSearch("?session=hs_a&session=hs_b")).toBe("hs_a");
-    expect(sessionIdFromSearch(undefined)).toBe("");
-    expect(sessionIdFromSearch(null)).toBe("");
+  it("treats the root, deeper paths and malformed segments as no session", () => {
+    expect(sessionIdFromPathname("")).toBe("");
+    expect(sessionIdFromPathname("/")).toBe("");
+    expect(sessionIdFromPathname("hs_a")).toBe("");
+    expect(sessionIdFromPathname("/hs_a/")).toBe("");
+    expect(sessionIdFromPathname("/hs_a/extra")).toBe("");
+    expect(sessionIdFromPathname("//hs_a")).toBe("");
+    expect(sessionIdFromPathname("/hs_a?foo=1")).toBe("");
+    expect(sessionIdFromPathname("/hs_a#chat")).toBe("");
+    expect(sessionIdFromPathname("/hs_a%2Fb")).toBe("");
+    expect(sessionIdFromPathname("/hs%20a")).toBe("");
+    expect(sessionIdFromPathname("/hs_a%0Abs")).toBe("");
+    expect(sessionIdFromPathname("/%E0%A4%A")).toBe("");
+    expect(sessionIdFromPathname(undefined)).toBe("");
+    expect(sessionIdFromPathname(null)).toBe("");
   });
 
   it("refuses ids that are not a bounded hub session id", () => {
@@ -55,47 +53,65 @@ describe("hub session URL helpers", () => {
     expect(normalizeSessionId(null)).toBe("");
   });
 
-  it("writes the session param and keeps other params and the hash", () => {
-    expect(sessionUrl(HUB, "hs_a")).toBe(HUB + "?session=hs_a");
-    expect(sessionUrl(HUB + "?foo=1", "hs_a")).toBe(HUB + "?foo=1&session=hs_a");
+  it("refuses dot segments and the app's own root paths as ids", () => {
+    for (const reserved of [
+      ".",
+      "..",
+      "api",
+      "assets",
+      "sw.js",
+      "manifest.webmanifest",
+      "index.html",
+      "icon-192.png",
+      "icon-512.png",
+    ]) {
+      expect(normalizeSessionId(reserved), reserved).toBe("");
+      expect(sessionIdFromPathname("/" + reserved), reserved).toBe("");
+    }
+  });
+
+  it("writes the session path and keeps the query string and the hash", () => {
+    expect(sessionUrl(HUB, "hs_a")).toBe(HUB + "hs_a");
+    expect(sessionUrl(HUB + "?foo=1", "hs_a")).toBe(HUB + "hs_a?foo=1");
     expect(sessionUrl(HUB + "?foo=1#chat", "hs_a")).toBe(
-      HUB + "?foo=1&session=hs_a#chat",
+      HUB + "hs_a?foo=1#chat",
     );
-    expect(sessionUrl(HUB + "#chat", "hs_a")).toBe(HUB + "?session=hs_a#chat");
-    expect(sessionUrl(HUB + "?session=hs_a&foo=1#chat", "hs_b")).toBe(
-      HUB + "?session=hs_b&foo=1#chat",
-    );
-  });
-
-  it("percent-encodes an id with characters a query string has to escape", () => {
-    expect(sessionUrl(HUB, "hs:2027-01-01")).toBe(HUB + "?session=hs%3A2027-01-01");
-    expect(sessionIdFromSearch(new URL(sessionUrl(HUB, "hs:2027-01-01")).search)).toBe(
-      "hs:2027-01-01",
+    expect(sessionUrl(HUB + "#chat", "hs_a")).toBe(HUB + "hs_a#chat");
+    expect(sessionUrl(HUB + "hs_a?foo=1#chat", "hs_b")).toBe(
+      HUB + "hs_b?foo=1#chat",
     );
   });
 
-  it("removes the session param when nothing is selected or the id is invalid", () => {
-    expect(sessionUrl(HUB + "?session=hs_a", null)).toBe(HUB);
-    expect(sessionUrl(HUB + "?session=hs_a", "")).toBe(HUB);
-    expect(sessionUrl(HUB + "?session=hs_a", "hs a")).toBe(HUB);
-    expect(sessionUrl(HUB + "?session=hs_a&foo=1#chat", null)).toBe(HUB + "?foo=1#chat");
+  it("round-trips an id carrying characters a URL has to escape", () => {
+    expect(sessionUrl(HUB, "hs:2027-01-01")).toBe(HUB + "hs:2027-01-01");
+    expect(
+      sessionIdFromPathname(new URL(sessionUrl(HUB, "hs:2027-01-01")).pathname),
+    ).toBe("hs:2027-01-01");
+  });
+
+  it("returns to the root path when nothing is selected or the id is invalid", () => {
+    expect(sessionUrl(HUB + "hs_a", null)).toBe(HUB);
+    expect(sessionUrl(HUB + "hs_a", "")).toBe(HUB);
+    expect(sessionUrl(HUB + "hs_a", "hs a")).toBe(HUB);
+    expect(sessionUrl(HUB + "hs_a?foo=1#chat", null)).toBe(HUB + "?foo=1#chat");
     expect(sessionUrl(HUB, null)).toBe(HUB);
   });
 
   it("leaves an already-matching URL unchanged", () => {
-    const href = HUB + "?foo=1&session=hs_a#chat";
+    const href = HUB + "hs_a?foo=1#chat";
     expect(sessionUrl(href, "hs_a")).toBe(href);
-    expect(sessionUrl(HUB + "?foo=1", null)).toBe(HUB + "?foo=1");
+    expect(sessionUrl(HUB + "?foo=1#chat", null)).toBe(HUB + "?foo=1#chat");
+    expect(sessionUrl(HUB + "?foo=1", "hs_a")).toBe(HUB + "hs_a?foo=1");
   });
 
-  it("keeps other query params' values when re-serialising the query string", () => {
-    // URLSearchParams re-serialises the whole query: a bare `flag` gains its
-    // `=` and `%7e` becomes `~`. The values are what must survive.
-    const href = sessionUrl(HUB + "?flag&q=a%7eb&session=hs_a", "hs_a");
-    const url = new URL(href);
-    expect(url.searchParams.has("flag")).toBe(true);
-    expect(url.searchParams.get("flag")).toBe("");
-    expect(url.searchParams.get("q")).toBe("a~b");
-    expect(url.searchParams.get("session")).toBe("hs_a");
+  it("keeps the other query params byte for byte", () => {
+    // The path is the only thing rewritten: the query string is copied, not
+    // re-serialised, so a bare `flag` stays bare and `%7e` stays `%7e`.
+    expect(sessionUrl(HUB + "?flag&q=a%7eb", "hs_a")).toBe(
+      HUB + "hs_a?flag&q=a%7eb",
+    );
+    expect(sessionUrl(HUB + "hs_a?flag&q=a%7eb", null)).toBe(
+      HUB + "?flag&q=a%7eb",
+    );
   });
 });

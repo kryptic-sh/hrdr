@@ -45,6 +45,7 @@ use tokio::time::{
 use super::auth::is_http_authorized;
 use super::config::HUB_PRODUCER_EPOCH_MAX;
 use super::http::{
+    HUB_PWA_SESSION_ID_MAX_CHARS,
     dispatch_http_command,
     hub_command_kind,
 };

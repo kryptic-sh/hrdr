@@ -577,3 +577,114 @@ async fn hub_serves_pwa_icons_and_service_worker_with_security_headers() {
         .expect("POST /sw.js");
     assert_eq!(post_sw.status().as_u16(), 405);
 }
+
+fn raw_get(path: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+}
+
+#[tokio::test]
+async fn hub_serves_the_pwa_shell_for_a_session_deep_link() {
+    let token = generate_hub_bearer_token();
+    let hub = HubServer::start(
+        InstallKey::generate(),
+        HubServerConfig::new(loopback_addr(), loopback_addr(), HubHttpAuth::Bearer(token)),
+    )
+    .await
+    .expect("start hub server");
+    let addr = hub.http_addr();
+    let http = http_client();
+    let base_url = format!("http://{addr}");
+
+    // `/<hub_session_id>` is the app shell, query string ignored; the page
+    // reads the id from its own path.
+    let max_id = format!("/{}", "a".repeat(HUB_PWA_SESSION_ID_MAX_CHARS));
+    for path in [
+        "/hs_a",
+        "/hs_a?keep=1",
+        "/hc_0123456789abcdef",
+        "/hs:2027-01-01",
+        "/hs%5Fa",
+        max_id.as_str(),
+    ] {
+        let (status, response) = send_raw_http(addr, &raw_get(path)).await;
+        assert_eq!(status, 200, "GET {path}");
+        assert!(
+            response.contains("Content-Type: text/html; charset=utf-8\r\n"),
+            "GET {path} must serve HTML"
+        );
+        for header in [
+            format!("Content-Security-Policy: {HUB_PWA_CSP}\r\n"),
+            "X-Content-Type-Options: nosniff\r\n".to_string(),
+            "Cache-Control: no-cache\r\n".to_string(),
+        ] {
+            assert!(
+                response.contains(&header),
+                "GET {path} is missing {header:?}"
+            );
+        }
+        assert!(
+            response.ends_with(HUB_PWA_HTML),
+            "GET {path} must serve the embedded shell byte for byte"
+        );
+    }
+
+    // The shell route is GET-only, as `/` is.
+    let (post_status, _) = send_raw_http(
+        addr,
+        "POST /hs_a HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(post_status, 405, "POST /hs_a");
+
+    // Paths that name no session stay 404: reserved app routes, deeper paths,
+    // dot segments, bad escapes and an over-long id.
+    let over_long = format!("/{}", "a".repeat(HUB_PWA_SESSION_ID_MAX_CHARS + 1));
+    for path in [
+        "/api",
+        "/assets",
+        "/hs_a/",
+        "/hs_a/extra",
+        "/.",
+        "/..",
+        "/hs%20a",
+        "/hs%2Fa",
+        "/%E0%A4%A",
+        "/hs_a%0A",
+        over_long.as_str(),
+    ] {
+        let (status, _) = send_raw_http(addr, &raw_get(path)).await;
+        assert_eq!(status, 404, "GET {path}");
+    }
+
+    // The API and the static PWA routes keep their own behaviour around it.
+    let sessions = http
+        .get(format!("{base_url}/api/sessions"))
+        .send()
+        .await
+        .expect("GET /api/sessions");
+    assert_eq!(sessions.status().as_u16(), 401);
+    let auth = http
+        .get(format!("{base_url}/api/auth"))
+        .send()
+        .await
+        .expect("GET /api/auth");
+    assert_eq!(auth.status().as_u16(), 200);
+    let asset_path = pwa_html_asset_paths(HUB_PWA_HTML)
+        .into_iter()
+        .find(|path| path.ends_with(".js"))
+        .expect("built JS asset in the shell");
+    let asset = http
+        .get(format!("{base_url}{asset_path}"))
+        .send()
+        .await
+        .expect("GET built asset");
+    assert_eq!(asset.status().as_u16(), 200);
+    assert_eq!(
+        asset
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some(HUB_PWA_ASSET_CACHE_CONTROL),
+        "{asset_path} must keep its immutable cache policy"
+    );
+}

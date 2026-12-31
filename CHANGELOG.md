@@ -109,14 +109,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `session/set_model` and `session/set_mode` (`-32601`) to
   `session/set_config_option` (`crates/hrdr-agent`).
 - **The hub PWA keeps the active session in the page URL.** The selected
-  session's id is the URL's `?session=<hub_session_id>` query parameter, written
-  with `history.replaceState` so switching sessions adds no history entry and
-  every other query param keeps its value with the hash as it is; a reload or a
-  deep link reopens that session. A malformed id is ignored and one the hub no
-  longer lists falls back through the usual selection, with the URL rewritten to
-  the session actually shown (or the parameter removed when none is), and
-  browser back/forward follow the session in the URL. The bearer token never
-  goes in the URL (`crates/hrdr-agent/web/hub`).
+  session's id is the URL's path, `/<hub_session_id>`, written with
+  `history.replaceState` so switching sessions adds no history entry, with the
+  query string and the hash left exactly as they were; a reload or a deep link
+  reopens that session. A malformed id, a dot segment or one of the app's own
+  root paths (`/api`, `/assets`, `/sw.js`, `/manifest.webmanifest`,
+  `/index.html`, the icons) is ignored, and one the hub no longer lists falls
+  back through the usual selection, with the URL rewritten to the session
+  actually shown (or the root path when none is). The hub server, the dev server
+  and the service worker serve the app shell for a session path, so a deep link
+  reloads, offline included. Browser back/forward follow the session in the URL.
+  The bearer token never goes in the URL (`crates/hrdr-agent/web/hub`,
+  `crates/hrdr-agent`).
 - **ACP client bridge:** when an ACP agent does not advertise
   `mcpCapabilities.http`, bridged hrdr tools now fall back to a stdio MCP entry
   running the hidden `hrdr __acp-mcp-proxy` subcommand, which forwards

@@ -22,16 +22,16 @@ harness.
   generates `dist/sw.js`; `scripts/check-build.mjs` fails CI when the checked-in
   deterministic `dist/` differs; `build.rs` emits the embedded asset table
   (`HUB_PWA_ASSETS`) so the server serves `/`, `/index.html`, `/assets/*`,
-  `/sw.js`, the manifest and icons with no runtime filesystem dependency. The
-  transcript-core WASM artifact (`wasm/transcript_core.js` and
-  `wasm/transcript_core_bg.wasm`, built deterministically by
-  `scripts/build-wasm.mjs` with pinned rustc 1.100.1 and wasm-bindgen-cli
-  0.2.131, checked by `scripts/check-wasm.mjs`) is checked in beside the PWA;
-  wiring it into `dist/assets/`, embedding and precache, the PWA adapter that
-  loads it, `'wasm-unsafe-eval'` and `application/wasm` serving are still
-  pending ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is `'self'`
-  only (no inline script/style, no CDN or external origin); hashed `/assets/*`
-  are immutable, while HTML/`sw.js` and manifest/icons revalidate.
+  `/sw.js`, the manifest and icons with no runtime filesystem dependency, and
+  answers a session path `/<hub_session_id>` with the shell. The transcript-core
+  WASM artifact (`wasm/transcript_core.js` and `wasm/transcript_core_bg.wasm`,
+  built deterministically by `scripts/build-wasm.mjs` with pinned rustc 1.100.1
+  and wasm-bindgen-cli 0.2.131, checked by `scripts/check-wasm.mjs`) is checked
+  in beside the PWA; wiring it into `dist/assets/`, embedding and precache, the
+  PWA adapter that loads it, `'wasm-unsafe-eval'` and `application/wasm` serving
+  are still pending ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is
+  `'self'` only (no inline script/style, no CDN or external origin); hashed
+  `/assets/*` are immutable, while HTML/`sw.js` and manifest/icons revalidate.
   Service-worker `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the
   versioned built shell, leaves API/SSE/auth/POST/cross-origin traffic and
   `/sw.js` unhandled, and clears old `hrdr-hub-shell-*` caches.
@@ -100,21 +100,24 @@ harness.
   a screen-reader sentence and at the front of the tab title as `(2) hrdr hub`,
   zero showing neither.
 - **The active session is in the page URL.** The selected session's
-  `hub_session_id` is the URL's `?session=` query parameter
+  `hub_session_id` is the URL's path, `/<hub_session_id>`
   (`src/lib/session-url.js`), so a reload, a reopened installed app or a deep
-  link opens the session that was in view. On load the parameter is preferred
-  over the default selection when that session exists; `history.replaceState`
-  writes it on every selection change — a pick, an auto-select, a reconnect
-  refresh, sign-out — so switching never adds a history entry; every other query
-  param keeps its value and the hash stays (the query string is re-serialised,
-  so those params' spelling can change). Only a bounded id (up to 128 ASCII
-  letters, digits, `-`, `_`, `.` or `:`) is accepted, so a pasted or malformed
-  value is treated as no session; when the named session is gone, or none is
-  left to select, the usual `planSelection` fallback runs and the URL is
-  rewritten to the session actually shown, or the parameter removed. A
+  link opens the session that was in view. On load the path is preferred over
+  the default selection when that session exists; `history.replaceState` writes
+  it on every selection change — a pick, an auto-select, a reconnect refresh,
+  sign-out — so switching never adds a history entry, and the query string and
+  the hash are left exactly as they were. Only a bounded id (up to 128 ASCII
+  letters, digits, `-`, `_`, `.` or `:`, percent-decoded) is accepted, and a dot
+  segment or one of the app's own root paths (`/api`, `/assets`, `/sw.js`,
+  `/manifest.webmanifest`, `/index.html`, the icons) names no session, so a
+  pasted or malformed path is treated as no session; when the named session is
+  gone, or none is left to select, the usual `planSelection` fallback runs and
+  the URL is rewritten to the session actually shown, or the root path. A
   `popstate` listener sends browser back/forward through the same selection
-  path. The URL carries only the session id: the bearer token stays in the
-  cookie.
+  path. The hub server and `scripts/serve-dist.mjs` answer a `/<id>` path with
+  the app shell (any query string ignored), and the service worker answers a
+  navigation to it from the cached shell, so a deep link reloads offline. The
+  URL carries only the session id: the bearer token stays in the cookie.
 - **A "↓ New" button while scrolled up.** Only while the reader is scrolled up,
   a new item, or more text or output in one, raises a round button above the
   composer — output of a tool card higher up raises it too. It jumps to the

@@ -31,7 +31,7 @@
     cookieSecureForProtocol,
     readAuthCookie,
   } from "./lib/auth-cookie.js";
-  import { sessionIdFromSearch, sessionUrl } from "./lib/session-url.js";
+  import { sessionIdFromPathname, sessionUrl } from "./lib/session-url.js";
   import { createDraftStore } from "./lib/drafts.js";
   import {
     hubUpdateMessage,
@@ -130,10 +130,10 @@
   let authMode = $state("unknown");
   let token = $state(readStoredToken());
   let sessions = $state([]);
-  // A deep link's `?session=<hub_session_id>` is the first choice on boot;
+  // A deep link's `/<hub_session_id>` path is the first choice on boot;
   // `planSelection` keeps it when the session exists and falls back when not.
   let selectedHubSessionId = $state(
-    sessionIdFromSearch(window.location.search) || null,
+    sessionIdFromPathname(window.location.pathname) || null,
   );
   let drawerOpen = $state(false);
   let prompt = $state("");
@@ -274,10 +274,10 @@
     toastMessage = msg || "";
   }
 
-  // Keep the URL's `?session=<hub_session_id>` in step with the selection,
-  // leaving every other query param with its value and the hash as it is, and
-  // replace rather than push so switching sessions never grows the history. The
-  // token never goes here.
+  // Keep the URL's `/<hub_session_id>` path in step with the selection,
+  // leaving the query string and the hash as they are, and replace rather than
+  // push so switching sessions never grows the history. The token never goes
+  // here.
   function syncSessionUrl(sessionId) {
     try {
       const next = sessionUrl(window.location.href, sessionId);
@@ -293,7 +293,7 @@
   // selected through the same plan a fresh load uses, so an id that has gone
   // falls back and the URL reconciles to what was picked.
   function handlePopState() {
-    const urlSessionId = sessionIdFromSearch(window.location.search) || null;
+    const urlSessionId = sessionIdFromPathname(window.location.pathname) || null;
     if (urlSessionId === selectedHubSessionId) {
       return;
     }

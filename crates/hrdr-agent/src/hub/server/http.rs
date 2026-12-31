@@ -137,6 +137,48 @@ enum Route {
     },
 }
 
+/// Maximum length in characters of a hub session id the PWA takes from its
+/// path, matching `SESSION_ID_RE` in `crates/hrdr-agent/web/hub/src/lib/session-url.js`.
+pub(super) const HUB_PWA_SESSION_ID_MAX_CHARS: usize = 128;
+
+// Root paths the app serves itself. A session id spelled like one of these
+// names no deep link; the PWA's `RESERVED_SEGMENTS` keeps the same list.
+const PWA_RESERVED_SEGMENTS: [&str; 7] = [
+    "api",
+    "assets",
+    "sw.js",
+    "manifest.webmanifest",
+    "index.html",
+    "icon-192.png",
+    "icon-512.png",
+];
+
+/// Whether a root path segment spells a hub session id, so `/<id>` is a PWA
+/// deep link for the app shell: 1 to 128 ASCII letters, digits, `-`, `_`, `.`
+/// or `:` after percent-decoding, not a dot segment and not a reserved app
+/// path. No deeper path matches.
+pub(super) fn is_pwa_session_path(segment: &str) -> bool {
+    if segment.is_empty() || segment.contains('/') {
+        return false;
+    }
+    let Ok(decoded) = percent_decode(segment) else {
+        return false;
+    };
+    if decoded.is_empty() || decoded.len() > HUB_PWA_SESSION_ID_MAX_CHARS {
+        return false;
+    }
+    if !decoded
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return false;
+    }
+    if decoded == "." || decoded == ".." {
+        return false;
+    }
+    !PWA_RESERVED_SEGMENTS.contains(&decoded.as_str())
+}
+
 fn match_route(path: &str) -> Result<Option<Route>, ()> {
     if path == "/" || path == "/index.html" {
         return Ok(Some(Route::PwaIndex));
@@ -175,7 +217,12 @@ fn match_route(path: &str) -> Result<Option<Route>, ()> {
         return Ok(Some(Route::Sessions));
     }
     let Some(rest) = path.strip_prefix("/api/sessions/") else {
-        return Ok(None);
+        // A single root path segment spelling a hub session id is a PWA deep
+        // link: the shell serves it and the page reads the id from its URL.
+        return Ok(path
+            .strip_prefix('/')
+            .filter(|segment| is_pwa_session_path(segment))
+            .map(|_| Route::PwaIndex));
     };
     let segments: Vec<&str> = rest.split('/').collect();
     match segments.as_slice() {

@@ -514,6 +514,12 @@ test("registers the versioned service worker, precaches the built shell and serv
   expect(offlineResults.cssOk).toBe(true);
   expect(offlineResults.cssBody).toContain(".sidebar");
   expect(offlineResults.apiResult).toBe("failed");
+
+  // A session deep link reloads the shell from the cache while offline.
+  await page.goto("/hs_a");
+  await expect(page.locator(".app")).toBeVisible();
+  await expect(page).toHaveTitle(/hrdr hub/);
+  await expect.poll(() => new URL(page.url()).pathname).toBe("/hs_a");
   await context.setOffline(false);
 });
 
@@ -910,12 +916,12 @@ test("keeps the active session in the page URL across picks, reloads and deep li
 
   await page.goto("/");
   await expect(page.locator("#active-title")).toContainText("alpha · box");
-  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_a");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "hs_a");
   const historyBeforePick = await page.evaluate(() => history.length);
 
   await page.locator('.session-item[data-session-id="hs_b"]').click();
   await expect(page.locator("#active-title")).toContainText("beta · box");
-  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_b");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "hs_b");
   // replaceState wrote the URL: picking a session adds no history entry.
   expect(await page.evaluate(() => history.length)).toBe(historyBeforePick);
 
@@ -925,7 +931,7 @@ test("keeps the active session in the page URL across picks, reloads and deep li
   await expect(page.locator('.session-item[data-session-id="hs_b"]')).toHaveClass(
     /active/,
   );
-  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_b");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "hs_b");
   // The reloaded page streams the session from the URL and nothing else.
   await expect
     .poll(() => streams.slice(streamsBeforeReload))
@@ -935,14 +941,14 @@ test("keeps the active session in the page URL across picks, reloads and deep li
   );
 
   const deep = await context.newPage();
-  await deep.goto("/?session=hs_b&keep=1#chat");
+  await deep.goto("/hs_b?keep=1#chat");
   await expect(deep.locator("#active-title")).toContainText("beta · box");
   await expect(deep.locator('.session-item[data-session-id="hs_b"]')).toHaveClass(
     /active/,
   );
   await expect
     .poll(() => deep.url())
-    .toBe(BASE_URL + "?session=hs_b&keep=1#chat");
+    .toBe(BASE_URL + "hs_b?keep=1#chat");
   await deep.close();
 });
 
@@ -954,9 +960,9 @@ test("falls back from an unknown session deep link and sign-out clears the URL s
   await setAuthTokenCookie(context, "good-token");
   await routeTwoSessions(context, streams, { token: "good-token" });
 
-  await page.goto("/?session=hs_gone");
+  await page.goto("/hs_gone");
   await expect(page.locator("#active-title")).toContainText("alpha · box");
-  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_a");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "hs_a");
   await expect.poll(() => streams).toContain("/api/sessions/hs_a/stream");
 
   await page.locator("#signout-btn").click();
@@ -970,17 +976,17 @@ test("follows the browser back and forward buttons between session URLs", async 
   const streams = [];
   await routeTwoSessions(page, streams);
 
-  await page.goto("/?session=hs_a");
+  await page.goto("/hs_a");
   await expect(page.locator("#active-title")).toContainText("alpha · box");
 
-  await page.evaluate(() => history.pushState(null, "", "/?session=hs_b"));
+  await page.evaluate(() => history.pushState(null, "", "/hs_b"));
   await page.evaluate(() => dispatchEvent(new PopStateEvent("popstate")));
   await expect(page.locator("#active-title")).toContainText("beta · box");
-  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_b");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "hs_b");
 
   await page.goBack();
   await expect(page.locator("#active-title")).toContainText("alpha · box");
-  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_a");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "hs_a");
   await expect.poll(() => streams).toContain("/api/sessions/hs_a/stream");
 });
 
@@ -1038,16 +1044,18 @@ test("shows the update banner when the hub build changes and reloads onto the ne
   );
   await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
 
-  // Reloading navigates to the hub again, and the new document fetches its
-  // own scripts from the hub instead of keeping the old build's page, then
-  // treats the build it lands on as the baseline.
+  // Reloading navigates to the hub again — the session path the URL holds —
+  // and the new document fetches its own scripts from the hub instead of
+  // keeping the old build's page, then treats the build it lands on as the
+  // baseline.
   const beforeReload = requested.length;
   await Promise.all([page.waitForEvent("load"), page.locator("#hub-update-reload").click()]);
   await expect(page.locator("#session-list .session-item").first()).toBeVisible();
   await expect(page.locator("#hub-update-banner")).toHaveCount(0);
+  expect(await page.evaluate(() => location.pathname)).toBe("/hs_a");
   const afterReload = requested.slice(beforeReload);
   expect(
-    afterReload.some((entry) => entry.resourceType === "document" && entry.path === "/"),
+    afterReload.some((entry) => entry.resourceType === "document" && entry.path === "/hs_a"),
   ).toBe(true);
   expect(
     afterReload.filter(

@@ -2,9 +2,11 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { sessionIdFromPathname } from "../src/lib/session-url.js";
 
 const HUB_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const DIST_DIR = path.join(HUB_DIR, "dist");
+const SHELL_INDEX = path.join(DIST_DIR, "index.html");
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || "127.0.0.1";
 const PWA_CSP =
@@ -40,7 +42,11 @@ const server = http.createServer((req, res) => {
     return;
   }
   const url = new URL(req.url || "/", "http://127.0.0.1");
-  const target = resolveRequestPath(url.pathname);
+  // A session deep link — `/<hub_session_id>` — is the app shell, the page
+  // the hub server serves for it; the page reads the id from its own path.
+  const target = sessionIdFromPathname(url.pathname)
+    ? SHELL_INDEX
+    : resolveRequestPath(url.pathname);
   if (!target) {
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end('{"error":"not found"}');
