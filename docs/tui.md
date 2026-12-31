@@ -77,7 +77,7 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   `park_waitouts`, `pending_humans(MAIN_KEY)` for queued user prompts,
   `pending_peers(MAIN_KEY)`, `queued_commands` for held commands, the unsent
   composer draft, pending attachments, Ctrl+S stash, non-empty drafts on other
-  panes, `compacting`, `hub_client.is_some()` and `App::state().id`), and runs
+  panes, `compacting` and `App::state().id`), and runs
   `validate_rebirth_preconditions`. A refusal replies `RebirthReply::Refused`
   with the named blockers and has no side effects. An accepted request closes
   peer admission with `shutdown_messaging`, re-checks the whole precondition
@@ -125,8 +125,8 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   console and is not claimed: Windows CI runs the refusal test
   (`a_rebirth_request_on_windows_refuses_without_side_effects` in
   `crates/hrdr-tui/src/app/e2e/rebirth.rs`, which also proves no save,
-  continuation marker or turn cancel happens before the refusal), while the nine
-  e2e tests of the accepted path, save failure, messaging shutdown/restore and
+  continuation marker or turn cancel happens before the refusal), while the e2e
+  tests of the accepted path, save failure, messaging shutdown/restore and
   precondition refusals are `#[cfg(unix)]`; Windows runtime behaviour is locally
   unverified and covered only by CI.
 - **Explicit resume by id and continuation.** `apps/hrdr/src/main.rs` reads and
@@ -147,12 +147,17 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   `App::settle_interrupted_turn`; the next turn's `INTERRUPTED_TOOL_RESULT`
   backfill in `turn_loop.rs` repairs the dangling assistant tool call in saved
   history before the continuation request is sent.
+- **Hub attachment.** A hub-attached session is allowed to rebirth. The exiting
+  process keeps its hub link until `App` drops, which drops the
+  `HubClientHandle` and command forwarder (closing the connection), and the
+  relaunched session reconnects through the ordinary startup
+  `spawn_auto_connect_hub` when `hub.auto_connect` / `--remote-control` is
+  configured.
 - **Non-goals.** No self-update or network download of binaries — the agent runs
   `cargo install` itself and then calls `rebirth`; no rebirth for headless
   `hrdr run`, `hrdr mcp` or `hrdr acp` (the capability and hook are never
-  attached); no revival of a hub-attached session (the preconditions refuse it,
-  and hub re-registration after restart is out of scope); no general process
-  supervisor — one Unix `exec` path, with Windows refused rather than claimed.
+  attached); no general process supervisor — one Unix `exec` path, with Windows
+  refused rather than claimed.
 
 ## Behaviour by design
 

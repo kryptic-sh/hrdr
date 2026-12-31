@@ -39,11 +39,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   waits), and the new process resumes that exact session, shows a rebirth notice
   naming its binary path and crate version and submits the note as the first
   turn. Preconditions refuse with every live blocker named while sub-agents,
-  background work, parked calls, queued input, unsent drafts, compaction, hub
-  attachment or a missing session id remain; `hrdr run`, `hrdr mcp`, `hrdr acp`,
-  sub-agents and jailed sessions never get the tool. Windows refuses ("rebirth
-  is not supported on Windows yet") and its runtime is unverified; other
-  non-Unix platforms refuse too (`apps/hrdr`, `crates/hrdr-tui`,
+  background work, parked calls, queued input, unsent drafts, compaction or a
+  missing session id remain; `hrdr run`, `hrdr mcp`, `hrdr acp`, sub-agents and
+  jailed sessions never get the tool. A hub-attached session is allowed: the
+  restart closes the hub connection with the exiting process and the relaunched
+  session auto-connects when hub auto-connect is configured. Windows refuses
+  ("rebirth is not supported on Windows yet") and its runtime is unverified;
+  other non-Unix platforms refuse too (`apps/hrdr`, `crates/hrdr-tui`,
   `crates/hrdr-agent`, `crates/hrdr-tools`).
 - **Nurture GitHub watch tools (poll, arm and wake):** `nurture_poll`,
   `nurture_status` and `nurture_ack` manage saved watch specs and poll GitHub

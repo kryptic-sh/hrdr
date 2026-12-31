@@ -252,6 +252,19 @@ async fn synchronous_auto_resume_connects_hub_with_resumed_session_immediately()
     );
 }
 
+/// Dropping the app closes the hub link: the hub's reader sees the connection
+/// end. Keeps `TestHub::wait_disconnected` live on every platform.
+#[tokio::test]
+async fn dropping_a_connected_app_closes_the_hub_link() {
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    assert!(h.app.hub_client.is_some());
+
+    drop(h);
+    hub.wait_disconnected().await;
+}
+
 #[tokio::test]
 async fn remote_control_on_defers_connect_while_auto_resume_is_in_flight() {
     let _data_home = isolated_data_home();

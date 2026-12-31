@@ -416,12 +416,15 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   prompt (`pending_humans`) or peer message (`pending_peers`), held command
   (`queued_commands`), unsent composer draft, pending composer attachment,
   Ctrl+S stashed draft, non-empty draft on another pane, in-progress compaction,
-  hub attachment, or missing persisted session id refuses with every blocker
-  named. `queued_commands()` alone is not enough: it counts held commands, not
-  queued user prompts, which cancellation would move into the composer and lose
-  across the restart. A peer message accepted while admission is closing is
-  caught by the post-admission re-check, refused, and kept queued on the live
-  mailbox.
+  or missing persisted session id refuses with every blocker named.
+  `queued_commands()` alone is not enough: it counts held commands, not queued
+  user prompts, which cancellation would move into the composer and lose across
+  the restart. A peer message accepted while admission is closing is caught by
+  the post-admission re-check, refused, and kept queued on the live mailbox. A
+  hub-attached session is allowed: the exiting process drops its hub client
+  (closing the link) with the rest of `App`, and the relaunched session
+  reconnects through the ordinary startup auto-connect (`hub.auto_connect` /
+  `--remote-control`).
 - **Relaunch (Unix only).** A rebirth execs hrdr in place on Unix so the same
   session resumes on the new binary; Windows refuses ("rebirth is not supported
   on Windows yet") and other non-Unix platforms refuse with their own

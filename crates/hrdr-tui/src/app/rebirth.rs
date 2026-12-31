@@ -60,8 +60,8 @@ impl App {
     }
 
     /// Snapshot the live state a rebirth would discard, from this app's
-    /// registry, queues, background work, unsent drafts, compaction flag, hub
-    /// attachment and persisted session id.
+    /// registry, queues, background work, unsent drafts, compaction flag and
+    /// persisted session id.
     pub(crate) fn rebirth_preconditions(&self) -> RebirthPreconditions {
         let running_subagents = self.registry.running_subagents().len();
         let retained_subagents = self
@@ -82,7 +82,6 @@ impl App {
             stashed_drafts: self.stash.len(),
             pane_drafts: self.unsent_pane_drafts(),
             compacting: self.compacting(),
-            hub_attached: self.hub_client.is_some(),
             session_id: self.state().id.clone(),
         }
     }

@@ -16,6 +16,8 @@ pub(super) struct TestHub {
     pub(super) event_rx: mpsc::UnboundedReceiver<hrdr_agent::hub::HubEventUpload>,
     pub(super) registrations_rx:
         tokio::sync::watch::Receiver<Vec<hrdr_agent::hub::HubSessionRegistration>>,
+    /// Flips to `true` when the client's connection closes (its reader hits EOF).
+    connection_closed_rx: tokio::sync::watch::Receiver<bool>,
     next_id: u32,
     task: tokio::task::JoinHandle<()>,
 }
@@ -53,6 +55,7 @@ impl TestHub {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (registrations_tx, registrations_rx) =
             tokio::sync::watch::channel::<Vec<hrdr_agent::hub::HubSessionRegistration>>(Vec::new());
+        let (closed_tx, connection_closed_rx) = tokio::sync::watch::channel(false);
         let noise_keypair = key.noise_keypair();
         let task_registrations_rx = registrations_rx.clone();
         let (accept_tx, mut accept_rx) = mpsc::unbounded_channel::<()>();
@@ -82,7 +85,10 @@ impl TestHub {
                             let _ = event_tx.send(env);
                         }
                         Ok(_) => {}
-                        Err(_) => break,
+                        Err(_) => {
+                            let _ = closed_tx.send(true);
+                            break;
+                        }
                     }
                 }
             });
@@ -156,6 +162,7 @@ impl TestHub {
             ack_rx,
             event_rx,
             registrations_rx,
+            connection_closed_rx,
             next_id: 0,
             task,
         }
@@ -261,6 +268,23 @@ impl TestHub {
         })
         .await
         .expect("hub saw expected number of registrations");
+    }
+
+    /// Wait until the hub sees the client's connection close (its reader hits
+    /// EOF), proving the link was actually dropped.
+    pub(super) async fn wait_disconnected(&mut self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if *self.connection_closed_rx.borrow() {
+                    return;
+                }
+                if self.connection_closed_rx.changed().await.is_err() {
+                    panic!("hub connection-closed channel closed before the link closed");
+                }
+            }
+        })
+        .await
+        .expect("hub saw the client connection close");
     }
 }
 

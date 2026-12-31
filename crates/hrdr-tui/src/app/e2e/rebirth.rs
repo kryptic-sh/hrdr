@@ -45,12 +45,26 @@ async fn fixture(replies: Vec<MockReply>) -> Fixture {
 }
 
 fn app_for(cwd: &std::path::Path, base_url: &str) -> (App, mpsc::Receiver<TurnMsg>) {
+    app_for_with_hub(cwd, base_url, hrdr_agent::HubConfig::default(), false)
+}
+
+/// Build an app with the given hub config. `defer_startup_io` builds it the way
+/// `hrdr_tui::run` does, so startup auto-connect and auto-resume wait for
+/// `spawn_auto_connect_hub` / `startup_command` instead of running inside
+/// `App::new_with_options`.
+fn app_for_with_hub(
+    cwd: &std::path::Path,
+    base_url: &str,
+    hub: hrdr_agent::HubConfig,
+    defer_startup_io: bool,
+) -> (App, mpsc::Receiver<TurnMsg>) {
     let config = hrdr_agent::AgentConfig {
         base_url: base_url.to_string(),
         model: "local://test-model".parse().unwrap(),
         cwd: cwd.to_path_buf(),
         context_window: Some(1000),
         sandbox: hrdr_tools::SandboxMode::None,
+        hub,
         ..Default::default()
     };
     let ui = hrdr_app::UiConfig {
@@ -59,7 +73,15 @@ fn app_for(cwd: &std::path::Path, base_url: &str) -> (App, mpsc::Receiver<TurnMs
         color: Some("always".to_string()),
         ..Default::default()
     };
-    let mut app = App::new(config, ui, TEST_LOGO).unwrap();
+    let mut app = App::new_with_options(
+        config,
+        ui,
+        TEST_LOGO,
+        false,
+        defer_startup_io,
+        test_clipboard,
+    )
+    .unwrap();
     let rx = app.rx.take().expect("fresh app has its receiver");
     (app, rx)
 }
@@ -338,28 +360,81 @@ async fn a_queued_user_prompt_refuses_rebirth_without_losing_it_to_the_composer(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_hub_attached_session_refuses_rebirth() {
+async fn a_hub_attached_session_may_rebirth_and_the_hub_link_closes_on_exit() {
     let mut h = Harness::new(vec![]).await;
     h.submit("hello").await;
-    let _ = h.app.state().id.clone().expect("saved session id");
+    let id = h.app.state().id.clone().expect("saved session id");
     let mut hub = TestHub::start().await;
     connect_to_test_hub(&mut h, &mut hub).await;
     assert!(h.app.hub_client.is_some());
 
     let (request, reply_rx) = request("carry on");
-    assert!(h.app.handle_rebirth_request(request).await.is_none());
-    let RebirthReply::Refused { reason } = reply_rx.await.expect("refusal reply") else {
-        panic!("expected a refusal, not acceptance");
-    };
+    let plan = h
+        .app
+        .handle_rebirth_request(request)
+        .await
+        .expect("a hub-attached session may rebirth");
+    assert_eq!(plan.session_id, id);
+    assert!(matches!(
+        reply_rx.await.expect("reply"),
+        RebirthReply::Accepted
+    ));
     assert!(
-        reason.contains("attached to the hub"),
-        "the refusal names hub attachment: {reason}"
+        matches!(
+            h.app.hub_client.as_ref().map(|client| client.status()),
+            Some(hrdr_agent::hub::HubConnectionStatus::Connected)
+        ),
+        "the hub link stays connected through the graceful exit and closes when App drops"
     );
+    assert_eq!(h.app.state().continuation.as_deref(), Some("carry on"));
+
+    drop(h);
+    hub.wait_disconnected().await;
+}
+
+/// A relaunch after a hub-attached rebirth reconnects through the ordinary
+/// startup auto-connect, registering the resumed session id.
+#[tokio::test]
+async fn a_relaunched_rebirth_session_auto_connects_to_the_hub() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = MockServer::start(vec![]).await;
+    let _env = shared_data_home();
+    let cwd = tmp.path().to_path_buf();
+    let id = "rebirth-hub-relaunch";
+    save_session_with(
+        &cwd,
+        id,
+        &mock.base_url,
+        "original prompt",
+        Some("continue once"),
+    );
+
+    let mut hub = TestHub::start().await;
+    let (mut app, _rx) = app_for_with_hub(&cwd, &mock.base_url, hub.config(true), true);
     assert!(
-        h.app.hub_client.is_some(),
-        "refusal leaves the hub connection untouched"
+        app.hub_client.is_none(),
+        "deferred startup does not connect before spawn_auto_connect_hub"
     );
-    assert_eq!(h.app.state().continuation, None);
+    let note = app.resume_rebirth_session(id).unwrap();
+    assert_eq!(note.as_deref(), Some("continue once"));
+    assert!(
+        app.hub_client.is_none(),
+        "resuming does not connect before the startup auto-connect runs"
+    );
+    app.spawn_auto_connect_hub();
+    assert!(
+        app.hub_client.is_some(),
+        "the relaunched session auto-connects the hub"
+    );
+    hub.wait_registration(|reg| reg.session_id == id).await;
+    assert_eq!(
+        hub.registration_ids(),
+        vec![id.to_string()],
+        "the hub saw only the resumed session id"
+    );
+
+    drop(app);
+    hub.wait_disconnected().await;
 }
 
 #[tokio::test]
@@ -408,7 +483,6 @@ async fn rebirth_preconditions_snapshot_reads_the_live_frontend_state() {
     assert_eq!(pre.stashed_drafts, 0);
     assert_eq!(pre.pane_drafts, 0);
     assert!(pre.compacting);
-    assert!(!pre.hub_attached);
     assert_eq!(pre.session_id.as_deref(), Some("persisted-session"));
 
     // The snapshot follows the live state: releasing the running sub-agent moves
@@ -427,10 +501,15 @@ async fn rebirth_preconditions_snapshot_reads_the_live_frontend_state() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_rebirth_save_failure_keeps_the_session_alive_and_reports_no_plan() {
+    use hrdr_agent::hub::HubCommand;
+
     let mut h = Harness::new(vec![MockReply::Text("ready".into())]).await;
     h.submit("hi").await;
     h.save_drain().await;
     let id = h.app.state().id.clone().expect("session id");
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    assert!(h.app.hub_client.is_some());
     let cwd = h.app.current_cwd();
     let path = hrdr_app::session_file_path(&cwd, &id);
     std::fs::remove_file(&path).expect("remove the session file");
@@ -452,6 +531,15 @@ async fn a_rebirth_save_failure_keeps_the_session_alive_and_reports_no_plan() {
         "the armed marker is cleared when the save fails"
     );
     assert_eq!(h.app.state().id.as_deref(), Some(id.as_str()));
+    assert!(
+        h.app.hub_client.is_some(),
+        "a failed rebirth does not disconnect the hub"
+    );
+    let req = hub.send(HubCommand::Prompt {
+        text: "/status".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "the hub link still serves commands: {err:?}");
     assert!(
         h.app.transcript().iter().any(|entry| {
             matches!(

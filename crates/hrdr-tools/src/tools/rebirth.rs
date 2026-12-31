@@ -127,8 +127,6 @@ pub struct RebirthPreconditions {
     pub pane_drafts: usize,
     /// Whether the session is compacting right now.
     pub compacting: bool,
-    /// Whether the session is attached to the remote hub.
-    pub hub_attached: bool,
     /// The session's persisted id, which the restarted process resumes. `None`
     /// until the session has been saved.
     pub session_id: Option<String>,
@@ -142,8 +140,11 @@ pub struct RebirthPreconditions {
 /// Returns an error naming every live sub-agent, active background command or
 /// watch, parked tool call, queued user prompt or peer message, held command,
 /// unsent composer draft, pending attachment, Ctrl+S stashed draft, other-pane
-/// draft, in-progress compaction, hub attachment or missing persisted session
-/// id.
+/// draft, in-progress compaction or missing persisted session id.
+///
+/// Hub attachment is not a blocker: the exiting frontend drops the hub client
+/// and the restarted process reconnects through its ordinary startup
+/// auto-connect.
 pub fn validate_rebirth_preconditions(preconditions: &RebirthPreconditions) -> Result<()> {
     let mut blockers: Vec<String> = Vec::new();
     if preconditions.running_subagents > 0 {
@@ -211,9 +212,6 @@ pub fn validate_rebirth_preconditions(preconditions: &RebirthPreconditions) -> R
     if preconditions.compacting {
         blockers.push("the session is compacting".to_string());
     }
-    if preconditions.hub_attached {
-        blockers.push("the session is attached to the hub".to_string());
-    }
     if preconditions
         .session_id
         .as_deref()
@@ -250,7 +248,7 @@ impl Tool for RebirthTool {
          where you left off.\"). Wrap up before calling: finish, park or commit your work; update \
          todos, the goal and the backlog; stop background commands and watches; and release \
          sub-agents. The call is refused while any of that work or other live state remains \
-         (compaction, hub attachment, an unsaved session), and when accepted it does not return a \
+         (compaction, an unsaved session), and when accepted it does not return a \
          result — the frontend saves the session and restarts it. Available only in the \
          interactive TUI; headless runs do not offer it."
     }
@@ -553,7 +551,7 @@ mod tests {
     #[test]
     fn rebirth_preconditions_refuse_every_live_state_and_name_it() {
         type Mutation = fn(&mut RebirthPreconditions);
-        let cases: [(&str, Mutation, &str); 15] = [
+        let cases: [(&str, Mutation, &str); 14] = [
             (
                 "running sub-agent",
                 |p| p.running_subagents = 2,
@@ -603,11 +601,6 @@ mod tests {
             ),
             ("compacting", |p| p.compacting = true, "compacting"),
             (
-                "hub attached",
-                |p| p.hub_attached = true,
-                "attached to the hub",
-            ),
-            (
                 "missing session id",
                 |p| p.session_id = None,
                 "no persisted id",
@@ -637,16 +630,11 @@ mod tests {
         let mut p = ready_preconditions();
         p.running_subagents = 1;
         p.queued_user_prompts = 2;
-        p.hub_attached = true;
 
         let err = validate_rebirth_preconditions(&p)
-            .expect_err("three live blockers")
+            .expect_err("two live blockers")
             .to_string();
-        for expected in [
-            "1 running sub-agent",
-            "2 queued user prompt",
-            "attached to the hub",
-        ] {
+        for expected in ["1 running sub-agent", "2 queued user prompt"] {
             assert!(err.contains(expected), "expected {expected:?} in {err:?}");
         }
     }
