@@ -4,15 +4,17 @@ Raised 2026-12-20.
 
 **Open:** unify transcript behavior and structure in a pure Rust core consumed
 natively by the TUI and compiled to WebAssembly for the hub PWA (and future
-desktop/mobile renderers); only rendering/UI interaction stay bespoke. Nothing
-beyond Slice 2a-1 landed: `hrdr-transcript` exists (entry model, reducer,
-queries, wasm32 check) but `Record` and its fold are next, the core still reads
-the clock, the PWA has its own JS stream core, and the hub writes no durable
-TUI-format transcript. The core owns entry folding, stable ids, grouping
-(thinking + tool activity), summary computation, timing/restoration, and view
-data; add a WASM embed/CSP/service-worker path, a cross-UI parity fixture gate,
+desktop/mobile renderers); only rendering/UI interaction stay bespoke. Landed
+(2027-01-01): `hrdr-transcript`'s entry model, reducer and queries; the stamped
+`Event` and clock-free reducer; `Record` and its fold; the durable stamped
+records; `hrdr run --json`'s canonical `seq`/`at_ms`; display Slices A and B;
+Slice 3 (the TUI consumes the unified activity view model); and Slice 4 S4-A
+(the `hrdr-transcript-wasm` bridge crate and the checked-in WASM artifact
+pipeline). Left: the storage seam, S4-B (CSP/MIME serving, service-worker
+versioning, the PWA loader and browser tests), a cross-UI parity fixture gate,
 and hub durable transcripts in the same session format/JSONL records (hub
-protocol stays transport, not a second durable format).
+protocol stays transport, not a second durable format). The PWA still folds its
+own stream in JavaScript.
 
 **What it takes:** finish [transcript-core](../plan/transcript-core.md) slices;
 see [transcript-core](../plan/transcript-core.md) and `docs/transcript-core.md`

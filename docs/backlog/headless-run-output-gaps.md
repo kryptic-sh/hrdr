@@ -14,9 +14,9 @@
   of a line, where a script does not find it.
 - **A run stopped from outside leaves no result.** Two reviews stopped by
   `timeout` after several minutes had printed no findings, and there is no
-  session to resume. Saving the session is part of the session seam
-  ([agent-seam](../plan/agent-seam.md)); until then, a last request for a
-  summary when the run is asked to stop would keep the work.
+  session to resume: `hrdr run` is `Persistence::Ephemeral` and saves nothing by
+  the [agent-seam](../plan/agent-seam.md) decision. A last request for a summary
+  when the run is asked to stop would keep the work.
 - **A run whose answer never came ends as a success.** The model used up the
   output limit with reasoning alone: the run printed "response truncated at the
   output limit" and ended with `completed` and exit 0. Either go on once, or an

@@ -10,11 +10,10 @@ ordering rules for queued input (2026-12-18/21) are not all implemented.
   (`busy_generic`); other commands that interact with the model or transcript
   bypass the message queue and are refused instead of queued. Only messages and
   `/compact` are in `InputQueue` today.
-- Cancel puts every queued item back in the input box — messages and queued
-  commands alike (`/compact <instructions>` back as typed), in submission order,
-  one item per line, instead of dropping commands (`App::cancel_model_turn`,
-  `Mailbox::drain_all`, the hub's Cancel and `/clear`). Drop the goal split's
-  note to the agent ("The user set the goal") as not user input.
+- Cancel returns a queued user message to the input box and keeps special
+  deliveries queued, but still drops a queued command: `/compact <instructions>`
+  should come back as typed, in submission order, one item per line
+  (`App::cancel_model_turn`; check the hub's Cancel and `/clear` the same way).
 - A draft is split by line on submit: each line starting with `/`, `!` or `:!`
   is one queued item, each run of other lines one message, order kept. The
   owner's example: two message lines, `/some command`, `! some cli command`, one
