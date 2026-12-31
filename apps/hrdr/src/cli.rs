@@ -139,19 +139,24 @@ pub(super) struct Cli {
     #[arg(long = "trust-always", global = true, conflicts_with = "trust")]
     pub(super) trust_always: bool,
 
+    // Plain comments, not the doc comment below: clap prints the doc comment
+    // as `--help` text, and these asides explain the wording to a developer,
+    // not the flag to a user.
+    //
+    // The "repeat" is load-bearing documentation, not a stylistic note: this is
+    // the only place a user learns the flag can be given twice, and
+    // `--sandbox-writable-root <PATH>` on its own reads as accepting exactly one.
+    // It is repeatable rather than multi-valued because `hrdr` has a greedy
+    // trailing positional for the startup command — a space-separated list would
+    // swallow it — and because comma-splitting makes a directory named `foo,bar`
+    // unrepresentable.
+    //
+    // The flag appends rather than replaces: using it to add one path would
+    // otherwise silently break `cargo build`.
     /// Extra directory the agent may write to; repeat for more than one.
     ///
-    /// The "repeat" is load-bearing documentation, not a stylistic note: this is
-    /// the only place a user learns the flag can be given twice, and
-    /// `--sandbox-writable-root <PATH>` on its own reads as accepting exactly one.
-    /// It is repeatable rather than multi-valued because `hrdr` has a greedy
-    /// trailing positional for the startup command — a space-separated list would
-    /// swallow it — and because comma-splitting makes a directory named `foo,bar`
-    /// unrepresentable.
-    ///
     /// Appends to the built-in package-manager caches and to
-    /// `sandbox_writable_roots` in config; it never replaces them, or using it to
-    /// add one path would silently break `cargo build`.
+    /// `sandbox_writable_roots` in config; it never replaces them.
     #[arg(
         long = "sandbox-writable-root",
         global = true,
@@ -431,8 +436,41 @@ pub(super) enum CompletionShell {
 
 impl CompletionShell {
     pub(super) fn generate(self, cmd: &mut clap::Command) {
+        self.write(cmd, &mut std::io::stdout());
+    }
+
+    /// Write completions for `cmd` to `out`. `--completions` writes to stdout;
+    /// tests capture the output instead.
+    fn write(self, cmd: &mut clap::Command, out: &mut impl std::io::Write) {
         use clap_complete::Shell;
-        let out = &mut std::io::stdout();
+        // `clap_complete` emits a `hide = true` subcommand or arg like any
+        // other, so the internal `__peer`, `__session`, `__acp-mcp-proxy`,
+        // `--completions` and `--man` would land in the user's shell
+        // completions. Only the root's hidden subcommands and args are dropped;
+        // a hidden item nested inside a subcommand is not handled.
+        //
+        // The name, version and about are copied so the rebuilt root matches
+        // the original; the args and subcommands are copied visible-only.
+        // Version is not read by any shell generator; copying it keeps the
+        // rebuilt root's version matching the original's.
+        let full = &*cmd;
+        let mut cmd = clap::Command::new(full.get_name().to_owned())
+            .args(
+                full.get_arguments()
+                    .filter(|arg| !arg.is_hide_set())
+                    .cloned(),
+            )
+            .subcommands(
+                full.get_subcommands()
+                    .filter(|sub| !sub.is_hide_set())
+                    .cloned(),
+            );
+        if let Some(version) = full.get_version() {
+            cmd = cmd.version(version.to_owned());
+        }
+        if let Some(about) = full.get_about() {
+            cmd = cmd.about(about.clone());
+        }
         let shell = match self {
             CompletionShell::Bash => Shell::Bash,
             CompletionShell::Zsh => Shell::Zsh,
@@ -441,11 +479,11 @@ impl CompletionShell {
             CompletionShell::Elvish => Shell::Elvish,
             // Nushell is a different generator crate, so it generates separately.
             CompletionShell::Nushell => {
-                clap_complete::generate(clap_complete_nushell::Nushell, cmd, "hrdr", out);
+                clap_complete::generate(clap_complete_nushell::Nushell, &mut cmd, "hrdr", out);
                 return;
             }
         };
-        clap_complete::generate(shell, cmd, "hrdr", out)
+        clap_complete::generate(shell, &mut cmd, "hrdr", out)
     }
 }
 
@@ -1135,6 +1173,122 @@ mod cli_tests {
             .resolve_provider(identity.provider().as_str())
             .expect("a [providers.*] table defines a provider");
         assert_eq!(p.base_url, "http://localhost:1234/v1");
+    }
+
+    /// Every shell `--completions` can generate for lists every visible
+    /// subcommand plus one visible root option and one visible nested option,
+    /// and none of the hidden items: `clap_complete` emits `hide = true` items
+    /// like any other, so the generator filters them out itself.
+    #[test]
+    fn completions_offer_no_hidden_subcommands() {
+        use clap::CommandFactory;
+        let full = Cli::command();
+        let visible: Vec<&str> = full
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(|sub| sub.get_name())
+            .collect();
+        assert!(
+            visible.contains(&"run") && visible.contains(&"models"),
+            "the visible subcommand list is wrong: {visible:?}"
+        );
+        for shell in [
+            CompletionShell::Bash,
+            CompletionShell::Zsh,
+            CompletionShell::Fish,
+            CompletionShell::Powershell,
+            CompletionShell::Elvish,
+            CompletionShell::Nushell,
+        ] {
+            let mut out = Vec::new();
+            shell.write(&mut Cli::command(), &mut out);
+            let text = String::from_utf8(out).unwrap();
+            for name in &visible {
+                assert!(
+                    text.contains(name),
+                    "{shell:?} lost the subcommand {name}:\n{text}"
+                );
+            }
+            // Fish spells options bare (`-l model`, ` model=` in the
+            // optspecs) where the other shells write them as `--model`. The
+            // optspecs entry is a positive control: if the fish generator
+            // stops writing an optspecs entry at all, the ` completions=` and
+            // ` man ` absence checks below would pass vacuously.
+            let (root_option, nested_option, root_optspec) = match shell {
+                CompletionShell::Fish => ("-l model ", "-l json ", Some(" model=")),
+                _ => ("--model", "--json", None),
+            };
+            for option in [root_option, nested_option] {
+                assert!(
+                    text.contains(option),
+                    "{shell:?} lost the option {option:?}:\n{text}"
+                );
+            }
+            if let Some(optspec) = root_optspec {
+                assert!(
+                    text.contains(optspec),
+                    "the fish optspecs lost {optspec:?}:\n{text}"
+                );
+            }
+            let hidden: &[&str] = match shell {
+                CompletionShell::Fish => &[
+                    "__peer",
+                    "__session",
+                    "__acp-mcp-proxy",
+                    "-l completions ",
+                    "-l man ",
+                    " completions=",
+                    " man ",
+                ],
+                _ => &[
+                    "__peer",
+                    "__session",
+                    "__acp-mcp-proxy",
+                    "--completions",
+                    "--man",
+                ],
+            };
+            for item in hidden {
+                assert!(
+                    !text.contains(item),
+                    "{shell:?} offers the hidden item {item:?}:\n{text}"
+                );
+            }
+        }
+    }
+
+    /// `--help` is user-facing text: the maintainer asides about why
+    /// `--sandbox-writable-root` is repeatable live in `//` comments, not the
+    /// doc comment clap prints.
+    #[test]
+    fn help_prints_no_maintainer_asides() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(
+            help.contains("sandbox-writable-root"),
+            "the flag is missing from --help:\n{help}"
+        );
+        // clap wraps the help text, so collapse whitespace before matching
+        // phrases that span a line break.
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for wanted in ["repeat for more than one", "never replaces them"] {
+            assert!(
+                flat.contains(wanted),
+                "--help lost the user-facing phrase {wanted:?}:\n{help}"
+            );
+        }
+        for aside in [
+            "load-bearing",
+            "silently break",
+            "greedy trailing positional",
+            "comma-splitting",
+            "multi-valued",
+        ] {
+            assert!(
+                !flat.contains(aside),
+                "--help prints the maintainer aside {aside:?}:\n{help}"
+            );
+        }
     }
 }
 
