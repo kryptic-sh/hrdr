@@ -346,6 +346,10 @@ fn write_shadowing_entries(root: &std::path::Path) -> (std::path::PathBuf, std::
 fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
     let dir = tempfile::tempdir().unwrap();
     let (command, skill_file) = write_shadowing_entries(dir.path());
+    // Commands are discovered under the raw cwd, while skills are discovered
+    // under the canonical one, so on Windows the skill notice names the
+    // resolved (`\\?\`) path while the command notice keeps the raw alias.
+    let resolved_skill = hrdr_tools::canonicalize_nearest(&skill_file);
 
     let mut agent = Agent::new(AgentConfig {
         cwd: dir.path().to_path_buf(),
@@ -354,12 +358,13 @@ fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
     .unwrap();
     let style = agent.unix_style_paths();
     let notices = agent.take_pending_notices();
-    for path in [&command, &skill_file] {
-        let shown = hrdr_tools::display_path(path, style);
+    let command_shown = hrdr_tools::display_path(&command, style);
+    let skill_shown = hrdr_tools::display_path(&resolved_skill, style);
+    for shown in [&command_shown, &skill_shown] {
         assert!(
             notices
                 .iter()
-                .any(|n| n.contains(&shown) && n.contains("built-in")),
+                .any(|n| n.contains(shown) && n.contains("built-in")),
             "{shown} must be named on the notice channel: {notices:?}"
         );
     }
@@ -382,18 +387,20 @@ fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
     let other = tempfile::tempdir().unwrap();
     agent.set_cwd(other.path().to_path_buf());
     let away = agent.take_pending_notices();
-    let command_shown = hrdr_tools::display_path(&command, style);
     assert!(
-        away.iter().all(|n| !n.contains(&command_shown)),
+        away.iter()
+            .all(|n| !n.contains(&command_shown) && !n.contains(&skill_shown)),
         "no stale notice about the folder left: {away:?}"
     );
     agent.set_cwd(dir.path().to_path_buf());
     let back = agent.take_pending_notices();
-    assert_eq!(
-        back.iter().filter(|n| n.contains(&command_shown)).count(),
-        1,
-        "returning announces the refusal once: {back:?}"
-    );
+    for shown in [&command_shown, &skill_shown] {
+        assert_eq!(
+            back.iter().filter(|n| n.contains(shown)).count(),
+            1,
+            "returning announces {shown} once: {back:?}"
+        );
+    }
 }
 
 /// A cwd spelled through a symlink resolves to a different canonical path. The
