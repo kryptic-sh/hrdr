@@ -33,20 +33,20 @@ provider usage ledger (account spend), and transcript entries.
 
 What is missing from the metadata file as session lifetime stats:
 
-| Candidate                                                                                       | Value                                                                                      | Keep in `SessionState`?            |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------- |
-| `rebirth_count` (+ `last_rebirth_at`)                                                           | owner request; how many successful rebirths this session used                              | yes — requested                    |
-| `resume_count` (+ `last_resumed_at`)                                                            | how many times a saved session was reopened; distinguishes fresh from resumed use          | yes                                |
-| `turn_count`, `completed_turns`, `failed_turns`, `cancelled_turns` (+ `total_turn_duration_ms`) | lifetime activity; current `failed_turn.attempts` resets on success and cannot answer this | yes                                |
-| `prompt_count`, `steered_count`                                                                 | user messages sent into the session, including mid-turn steering                           | yes                                |
-| `compaction_count` (+ `last_compacted_at`)                                                      | how often auto/manual compaction ran; useful for context cost/long sessions                | yes (optionally auto/manual split) |
-| `tool_call_count`, `tool_error_count`                                                           | tool usage/error totals across turns                                                       | yes                                |
-| `model_call_count`                                                                              | number of model API calls (tokens/cost are already in `usage`)                             | yes                                |
-| `subagent_spawn_count`                                                                          | lifetime delegated runs, since `subagent_runs` can be pruned/changed                       | yes                                |
-| `model_switch_count`                                                                            | how often `/model` changed identity in this session                                        | yes (low priority)                 |
-| `goal_set_count`                                                                                | how often a goal was created                                                               | optional/low value                 |
-| attachment count/bytes, message counts                                                          | derivable from existing refs/messages                                                      | no — avoid duplicate state         |
-| provider quota/rate limits, per-turn timing history                                             | stale or transcript-owned                                                                  | no                                 |
+| Candidate                                                                                       | Value                                                                                      | Keep in `SessionState`?                              |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `rebirth_count` (+ `last_rebirth_at`)                                                           | owner request; how many successful rebirths this session used                              | yes — requested                                      |
+| `resume_count` (+ `last_resumed_at`)                                                            | how many times a saved session was reopened; distinguishes fresh from resumed use          | yes                                                  |
+| `turn_count`, `completed_turns`, `failed_turns`, `cancelled_turns` (+ `total_turn_duration_ms`) | lifetime activity; current `failed_turn.attempts` resets on success and cannot answer this | yes                                                  |
+| `prompt_count`, `steered_count`                                                                 | user messages sent into the session, including mid-turn steering                           | yes                                                  |
+| `compaction_count`, `compactions_at_ms` (per agent: main + each sub-agent)                      | how often compaction ran and when each one happened, for main and every sub-agent          | yes — required by the sub-agent report context logic |
+| `tool_call_count`, `tool_error_count`                                                           | tool usage/error totals across turns                                                       | yes                                                  |
+| `model_call_count`                                                                              | number of model API calls (tokens/cost are already in `usage`)                             | yes                                                  |
+| `subagent_spawn_count`                                                                          | lifetime delegated runs, since `subagent_runs` can be pruned/changed                       | yes                                                  |
+| `model_switch_count`                                                                            | how often `/model` changed identity in this session                                        | yes (low priority)                                   |
+| `goal_set_count`                                                                                | how often a goal was created                                                               | optional/low value                                   |
+| attachment count/bytes, message counts                                                          | derivable from existing refs/messages                                                      | no — avoid duplicate state                           |
+| provider quota/rate limits, per-turn timing history                                             | stale or transcript-owned                                                                  | no                                                   |
 
 ## Design
 
@@ -71,6 +71,18 @@ What is missing from the metadata file as session lifetime stats:
   completion path, tool/model calls at the registry/event fold that already
   records usage, subagent spawns where the run record is created. Update tests
   at each chokepoint, not ad hoc in frontends.
+- **Compaction tracking (owner, 2027-01-01):** track the main session AND every
+  sub-agent: a `compaction_count` and the timestamp of each compaction
+  (`compactions_at_ms`, capped/bounded or rotated like other retention records;
+  never only the last one). Main's counters live in `SessionState.stats`; each
+  sub-agent's compaction history is recorded in its own durable run
+  record/snapshot (so a retained or restored run keeps the timestamps needed by
+  [sub-agent report context](subagent-compaction-context.md)); compaction
+  completion includes auto, manual `/compact`, cache-expiry compaction and
+  summarizer retries as one logical compaction per completed compaction. The
+  report-context logic compares main's `compactions_at_ms` against a sub-agent's
+  start time, so the timestamps must be preserved across saves/rebirths and not
+  reset by compaction itself.
 - **Reset policy:** `/clear` keeps session-identity lifecycle counters
   (`rebirth_count`, `last_rebirth_at`, `resume_count`, `last_resumed_at`) and
   resets conversation-scoped counters alongside `usage`; `/new` and `fork` start
@@ -103,10 +115,12 @@ What is missing from the metadata file as session lifetime stats:
    first to avoid conflicting edits in `session/state.rs`/`session/mod.rs`.
 2. **Turn, input, compaction and tool/model counters.** Wire
    `turn_count`/`completed_turns`/`failed_turns`/`cancelled_turns`/
-   `total_turn_duration_ms`, `prompt_count`/`steered_count`, `compaction_count`/
-   `last_compacted_at`, `tool_call_count`/`tool_error_count`, and
-   `model_call_count` at their single chokepoints, with the `/clear`/`/new`/fork
-   reset rules and tests at each point.
+   `total_turn_duration_ms`, `prompt_count`/`steered_count`, main AND sub-agent
+   `compaction_count` + `compactions_at_ms` (every compaction with its
+   timestamp, persisted for each agent), `tool_call_count`/`tool_error_count`,
+   and `model_call_count` at their single chokepoints, with the
+   `/clear`/`/new`/fork reset rules and tests at each point (including multiple
+   compactions, sub-agent compaction records, resume/rebirth persistence).
 3. **Resume, subagent and model-switch counters + stats surfaces.** Add
    `resume_count`/`last_resumed_at`, `subagent_spawn_count`,
    `model_switch_count`, wire them, extend the `/usage` Session history line and
@@ -122,5 +136,7 @@ What is missing from the metadata file as session lifetime stats:
 `rebirth_count` is persisted in the session metadata file, every accepted
 rebirth increments it exactly once and failed/refused rebirths do not, the
 audited lifetime counters are persisted with old-file compatibility and reset
-rules tested, and `/usage` plus the status-line payload expose the session
-history stats without duplicating existing usage or provider-quota fields.
+rules tested, compaction count + per-compaction timestamps are tracked for the
+main session and every sub-agent, and `/usage` plus the status-line payload
+expose the session history stats without duplicating existing usage or
+provider-quota fields.

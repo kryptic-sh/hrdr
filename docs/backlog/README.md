@@ -21,6 +21,7 @@ goes into the work queue or its area section at the right priority position.
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
 - [One session seam](../plan/agent-seam.md)
 - [Session metadata and lifetime stats](../plan/session-stats.md)
+- [Sub-agent report context after main compaction](../plan/subagent-compaction-context.md)
 - [Prompt on demand: move procedural guidance into built-in skills](../plan/prompt-on-demand.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [One unified message router](unified-message-router.md)
