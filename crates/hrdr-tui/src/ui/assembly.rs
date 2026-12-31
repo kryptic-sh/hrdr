@@ -233,7 +233,12 @@ pub(super) struct PendingBlock {
     pub(super) lent: Vec<Lent>,
     /// The body's cache key, extended with the chrome hash to key the block.
     pub(super) body_key: BodyKey,
-    /// The chunk's click/pin identity, when it is clickable.
+    /// The chunk's click/pin identity, when clicking it has an action. It is
+    /// also what makes the chunk a hover target: `tool_hits` feeds both click
+    /// dispatch and hover, so a block with no click/expand action leaves this
+    /// `None` (a full-fit `edit`/`replace` diff, a verbose-expanded section),
+    /// and a future clickable panel such as a middle-truncated diff opts in by
+    /// publishing its target here.
     pub(super) hit_target: Option<ChunkTarget>,
     /// How many numbered messages start at this block. Usually 1 (or 0 for blocks
     /// that aren't messages); a block carrying a lent assistant label counts that
@@ -969,6 +974,9 @@ fn assemble_transcript(
             body,
             lent: Vec::new(),
             body_key: ck,
+            // Always-full blocks (an `edit`/`replace` diff) and other plain
+            // entries have nothing to collapse or expand; a middle-truncated
+            // diff that opens the full-diff window opts in here when it lands.
             hit_target: None,
             msgs: msg_here,
         });

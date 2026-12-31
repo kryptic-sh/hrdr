@@ -477,6 +477,134 @@ pub(crate) fn lighten_block_bg(bg: Color) -> Color {
     }
 }
 
+/// How far a hovered cell's background moves away from its resting colour: a
+/// tenth of the way toward white on a dark surface, or toward black on a light
+/// one.
+const HOVER_BG_SHIFT: f32 = 0.10;
+
+/// Step added when a colour depth quantizes the shifted background back to the
+/// cell's resting palette entry.
+const HOVER_BG_SHIFT_STEP: f32 = 0.05;
+
+/// The background a hovered cell wears: its own colour shifted slightly —
+/// darker on a light surface, lighter on a dark one — with the cell's text and
+/// modifiers untouched, so a hover reads as a soft highlight rather than an
+/// underline.
+///
+/// [`Color::Reset`] has no RGB of its own: it starts from the theme's page
+/// colour when the theme names one, and when no page is named there is no
+/// resting surface to shift, so hover is unavailable and the cell keeps its
+/// own background (a fixed patch could hide dark text on a light terminal).
+/// A page named rather than given as RGB, and a named or indexed cell colour
+/// (whose terminal palette is not ours to compute), take [`lighten_block_bg`]'s
+/// fixed dark surface. At a depth that quantizes colours, a tiny shift that
+/// maps back to the resting colour — the page's entry for a `Reset` cell — is
+/// widened until the painted colour actually differs, so hover does not vanish
+/// on a compressed palette; [`ColorDepth::None`] has no colours to show, so the
+/// plain shift goes out and the sanitize pass resets it with the rest of the
+/// frame.
+pub(crate) fn hover_bg(bg: Color, page: Option<Color>, depth: ColorDepth) -> Color {
+    let base = match bg {
+        Color::Rgb(..) => bg,
+        Color::Reset => match page {
+            Some(page) => page,
+            None => return bg,
+        },
+        _ => return lighten_block_bg(Color::Reset),
+    };
+    let Some((r, g, b)) = rgb(base) else {
+        return lighten_block_bg(Color::Reset);
+    };
+    let lighter = !is_light(base);
+    let shift = |amount: f32| -> Color {
+        let channel = |c: u8| {
+            let c = f32::from(c);
+            let shifted = if lighter {
+                c + (255.0 - c) * amount
+            } else {
+                c * (1.0 - amount)
+            };
+            shifted.round().clamp(0.0, 255.0) as u8
+        };
+        Color::Rgb(channel(r), channel(g), channel(b))
+    };
+    if matches!(depth, ColorDepth::TrueColor | ColorDepth::None) {
+        return shift(HOVER_BG_SHIFT);
+    }
+    // What the cell's resting background is painted as at this depth: a
+    // `Reset` cell shows the page, and comparing against `map_color(Reset)`
+    // (which is `Reset` at every depth) would make every shifted candidate
+    // look different and stop the widening at its first step.
+    let resting = capr::map_color(base, depth);
+    let mut amount = HOVER_BG_SHIFT;
+    loop {
+        let candidate = shift(amount);
+        if capr::map_color(candidate, depth) != resting || amount >= 1.0 {
+            return candidate;
+        }
+        amount = (amount + HOVER_BG_SHIFT_STEP).min(1.0);
+    }
+}
+
+/// The foreground and background a hovered cell wears: [`hover_bg`]'s shifted
+/// background, with the foreground raised back to the AA text line only when
+/// that shift would drop a pair that cleared it below it. The raise walks
+/// toward whichever of black or white reads better on the new background
+/// through [`contrast::raise_to_contrast`], the same walk the theme's derived
+/// colours use; a cell whose colours cannot be measured keeps its foreground
+/// as it is — at [`ColorDepth::None`] there is no colour to show, and at
+/// [`ColorDepth::Ansi16`] the terminal picks its own RGB for the names it is
+/// given, so no contrast can be computed for it.
+pub(crate) fn hover_colors(
+    fg: Color,
+    bg: Color,
+    page: Option<Color>,
+    depth: ColorDepth,
+) -> (Color, Color) {
+    let hovered_bg = hover_bg(bg, page, depth);
+    if matches!(depth, ColorDepth::None | ColorDepth::Ansi16) {
+        return (fg, hovered_bg);
+    }
+    let resting = match bg {
+        Color::Reset => page.unwrap_or(Color::Reset),
+        other => other,
+    };
+    let (Some(fg_rgb), Some(resting_rgb), Some(hovered_rgb)) =
+        (rgb(fg), rgb(resting), rgb(hovered_bg))
+    else {
+        return (fg, hovered_bg);
+    };
+    let before = contrast::contrast_ratio(
+        contrast::measured(fg_rgb, depth),
+        contrast::measured(resting_rgb, depth),
+    );
+    let after = contrast::contrast_ratio(
+        contrast::measured(fg_rgb, depth),
+        contrast::measured(hovered_rgb, depth),
+    );
+    if before < contrast::MIN_TEXT_CONTRAST || after >= contrast::MIN_TEXT_CONTRAST {
+        return (fg, hovered_bg);
+    }
+    let dark = (0, 0, 0);
+    let white = (255, 255, 255);
+    let on_hover = contrast::measured(hovered_rgb, depth);
+    let target = if contrast::contrast_ratio(contrast::measured(dark, depth), on_hover)
+        >= contrast::contrast_ratio(contrast::measured(white, depth), on_hover)
+    {
+        dark
+    } else {
+        white
+    };
+    let (r, g, b) = contrast::raise_to_contrast(
+        fg_rgb,
+        target,
+        &[hovered_rgb],
+        contrast::MIN_TEXT_CONTRAST,
+        depth,
+    );
+    (Color::Rgb(r, g, b), hovered_bg)
+}
+
 impl Default for Theme {
     fn default() -> Self {
         // TrueColor: the default is for tests and previews, which paint the
@@ -527,6 +655,21 @@ mod theme_tests {
             other => panic!("expected a measurable colour, got {other:?}"),
         };
         (rgb(cell.fg), rgb(cell.bg))
+    }
+
+    /// What a terminal at `depth` shows for `color`: `Reset` is the terminal's
+    /// own background (no colour of ours), an RGB or indexed colour the palette
+    /// entry `capr` maps it to, and a named colour its base-16 entry — the
+    /// index whose `Ansi16` mapping is that name.
+    fn shown(color: Color, depth: ColorDepth) -> Option<Rgb> {
+        match capr::map_color(color, depth) {
+            Color::Reset => None,
+            Color::Rgb(r, g, b) => Some((r, g, b)),
+            Color::Indexed(index) => Some(capr::xterm_rgb(index)),
+            named => (0..16u8)
+                .find(|&index| capr::map_color(Color::Indexed(index), ColorDepth::Ansi16) == named)
+                .map(capr::xterm_rgb),
+        }
     }
 
     /// `fg` on `bg` as the frame paints them at `depth`, asserted against the
@@ -1007,6 +1150,131 @@ mod theme_tests {
         assert!(t.background.is_none(), "the fixture names no background");
         for surface in [t.user_bg, t.command_bg, t.stats_bg] {
             clears("no-page", "muted", t.muted, surface, ColorDepth::TrueColor);
+        }
+    }
+
+    /// Hover moves an RGB background away from its resting colour: lighter on a
+    /// dark surface, darker on a light one; `Reset` follows the theme's RGB page
+    /// colour when named, stays untouched without a page, and named/indexed
+    /// colours fall back without panicking; and at 256/16 colours the shifted
+    /// background maps to a different palette entry than the resting one —
+    /// including a `Reset` cell on the page, whose resting entry is the page's.
+    #[test]
+    fn hover_bg_shifts_surfaces_and_survives_quantization() {
+        let t = Theme::default();
+        let dark = t.user_bg;
+        let page = t.background.expect("the default theme names a page");
+        let hovered = hover_bg(dark, t.background, ColorDepth::TrueColor);
+        let (resting, lifted) = (
+            rgb(dark).expect("user_bg is RGB"),
+            rgb(hovered).expect("hover is RGB"),
+        );
+        assert!(
+            lifted.0 > resting.0 && lifted.1 > resting.1 && lifted.2 > resting.2,
+            "a dark surface lightens: {resting:?} -> {lifted:?}"
+        );
+        let light = Color::Rgb(0xf0, 0xf0, 0xf0);
+        let hovered_light = hover_bg(light, None, ColorDepth::TrueColor);
+        let darkened = rgb(hovered_light).expect("hover is RGB");
+        assert!(
+            darkened.0 < 0xf0 && darkened.1 < 0xf0 && darkened.2 < 0xf0,
+            "a light surface darkens: {darkened:?}"
+        );
+        assert_eq!(
+            hover_bg(Color::Reset, Some(light), ColorDepth::TrueColor),
+            hovered_light,
+            "Reset follows the theme's page colour when it names one"
+        );
+        for named in [Color::Red, Color::Indexed(9)] {
+            assert!(
+                rgb(hover_bg(named, t.background, ColorDepth::TrueColor)).is_some(),
+                "{named:?} still paints a surface"
+            );
+        }
+        // Without a page there is no surface to shift, and a guessed patch
+        // could hide dark text on a light terminal: the cell stays untouched.
+        for depth in [
+            ColorDepth::TrueColor,
+            ColorDepth::Ansi256,
+            ColorDepth::Ansi16,
+        ] {
+            assert_eq!(
+                hover_bg(Color::Reset, None, depth),
+                Color::Reset,
+                "hover is unavailable without a known page at {depth:?}"
+            );
+        }
+        for depth in [ColorDepth::Ansi256, ColorDepth::Ansi16] {
+            for bg in [dark, light] {
+                let hovered = hover_bg(bg, t.background, depth);
+                assert_ne!(
+                    capr::map_color(bg, depth),
+                    capr::map_color(hovered, depth),
+                    "{bg:?} hover must remain visible at {depth:?}"
+                );
+            }
+            // A `Reset` cell rests on the page, so the comparison is against
+            // the page's palette entry: the default dark page, a light page
+            // and a named page all have to map somewhere else.
+            for page in [page, light, Color::Red] {
+                let hovered = hover_bg(Color::Reset, Some(page), depth);
+                let (resting, lifted) = (
+                    shown(page, depth).expect("the page has a palette entry"),
+                    shown(hovered, depth).expect("hover paints a colour"),
+                );
+                assert_ne!(
+                    resting, lifted,
+                    "Reset on {page:?} must change the mapped background at {depth:?}"
+                );
+            }
+        }
+    }
+
+    /// At 16 colours the terminal picks its own RGB for the names it is given,
+    /// so no contrast can be measured there: hover keeps the cell's foreground
+    /// even where the truecolour calculation would have raised it.
+    #[test]
+    fn hover_at_16_colours_leaves_the_foreground_untouched() {
+        // A mid grey on a dark surface clears AA, and a 10% lift of the
+        // background drops it below the line — the pair truecolour raises back.
+        let fg = Color::Rgb(0x90, 0x90, 0x90);
+        let bg = Color::Rgb(0x20, 0x20, 0x20);
+        let (raised, _) = hover_colors(fg, bg, None, ColorDepth::TrueColor);
+        assert_ne!(raised, fg, "truecolour raises the pair back to AA");
+        let hovered_bg = hover_bg(bg, None, ColorDepth::Ansi16);
+        assert_ne!(
+            hovered_bg, bg,
+            "the 16-colour hover still shifts the background"
+        );
+        assert_eq!(
+            hover_colors(fg, bg, None, ColorDepth::Ansi16),
+            (fg, hovered_bg),
+            "16 colours keeps the foreground it cannot measure"
+        );
+    }
+
+    /// A hovered cell keeps the theme's `muted` text readable at the AA line —
+    /// on the default dark theme and a light fixture, at truecolour and 256
+    /// colours, for every surface a hover target can sit on.
+    #[test]
+    fn hovering_a_surface_keeps_muted_text_readable() {
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            let dark = Theme::load(None, depth);
+            let light = fixture(LIGHT_THEME, depth);
+            for (name, t) in [("tokyonight", &dark), ("light", &light)] {
+                for surface in [
+                    t.background,
+                    Some(t.user_bg),
+                    Some(t.command_bg),
+                    Some(t.stats_bg),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let (fg, bg) = hover_colors(t.muted, surface, t.background, depth);
+                    clears(name, "muted on hover", fg, bg, depth);
+                }
+            }
         }
     }
 

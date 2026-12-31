@@ -696,6 +696,12 @@ pub(crate) struct App {
     /// Screen rect of the transcript, set during draw: the region a drag may
     /// select from, and the frame the selected text is read back out of.
     pub(crate) transcript_rect: HitRect,
+    /// Screen rect of the transcript's scrollbar strip, set during draw: a click
+    /// or drag on one of its rows scrolls to that position in the session.
+    pub(crate) scrollbar_rect: HitRect,
+    /// Whether the left button went down on the scrollbar and is dragging its
+    /// position with the pointer.
+    pub(crate) scrollbar_dragging: bool,
     /// Screen rect of the input pane, set during draw: mouse select-to-copy
     /// works there too, not just over the transcript.
     pub(crate) input_rect: HitRect,

@@ -31,6 +31,13 @@ impl App {
     /// a notice popup (selectors intercept all mouse events beyond `[X]`).
     /// Otherwise checks the floating jump buttons, the status bar's background
     /// count, live-panel rows, and tool/thought blocks in that order.
+    ///
+    /// Hover targets are exactly the published click/expand targets, so a block
+    /// with no action (a verbose-expanded section, a full-fit `edit`/`replace`
+    /// diff) has no rect here, and a future clickable panel (a truncated diff)
+    /// becomes hoverable by publishing its rect in `tool_hits`. The scrollbar is
+    /// deliberately click-only: its rect spans the whole column, so a hover
+    /// highlight would paint the entire strip rather than the thumb.
     pub(crate) fn hovered_rect(&self) -> Option<HitRect> {
         let (col, row) = self.hover?;
         if self.modal_owns_page() {
@@ -94,6 +101,14 @@ impl App {
         {
             self.hover = None;
         }
+    }
+
+    /// Move the transcript to the position of screen row `row` on the
+    /// scrollbar. `scroll_offset` is measured up from the bottom, so the
+    /// from-top position the scrollbar maps is subtracted from `max_scroll`.
+    fn scroll_to_scrollbar_row(&mut self, row: u16) {
+        let scroll = crate::ui::scrollbar_scroll_for_row(self.scrollbar_rect, row, self.max_scroll);
+        self.scroll_offset = self.max_scroll.saturating_sub(scroll);
     }
 
     /// Mouse: wheel scrolls the transcript; a left click on the follow button
@@ -207,8 +222,12 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.selection = None;
+                self.scrollbar_dragging = false;
                 // The END/HOME buttons ride on the transcript, so a page over it
                 // hides them; the status bar's count below the page stays live.
+                // The buttons are hit-tested before the scrollbar because at a
+                // narrow width the HOME pill reaches the scrollbar column and
+                // the button is the specific target there.
                 if !self.modal_owns_page() {
                     if let Some(rect) = self.end_button
                         && rect.contains(m.column, m.row)
@@ -220,6 +239,13 @@ impl App {
                         && rect.contains(m.column, m.row)
                     {
                         self.scroll_offset = self.max_scroll; // jump to the top
+                        return true;
+                    }
+                    // A press on the scrollbar starts a scroll drag; the column
+                    // holds no text, so it never starts a selection.
+                    if self.scrollbar_rect.contains(m.column, m.row) {
+                        self.scrollbar_dragging = true;
+                        self.scroll_to_scrollbar_row(m.row);
                         return true;
                     }
                 }
@@ -255,6 +281,18 @@ impl App {
                 });
             }
             MouseEventKind::Drag(MouseButton::Left) => {
+                // The scrollbar drag follows the pointer's row, clamped to its
+                // track; no text selection is in flight from that press. A
+                // modal that took the page mid-drag owns the transcript now, so
+                // the drag is dropped rather than scrolling what it hides.
+                if self.scrollbar_dragging {
+                    if self.modal_owns_page() {
+                        self.scrollbar_dragging = false;
+                        return true;
+                    }
+                    self.scroll_to_scrollbar_row(m.row);
+                    return true;
+                }
                 // `MouseSelection` is `Copy`: take it out, move the head, put it
                 // back — `area_rect` borrows `self` while the selection's own
                 // borrow is live, so the two cannot overlap.
@@ -270,6 +308,9 @@ impl App {
                 self.selection = Some(sel);
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                if std::mem::take(&mut self.scrollbar_dragging) {
+                    return true;
+                }
                 let Some(sel) = &mut self.selection else {
                     return true;
                 };

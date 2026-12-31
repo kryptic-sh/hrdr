@@ -609,11 +609,11 @@ async fn dragging_the_status_bar_selects_and_copies() {
     );
 }
 
-/// Moving the pointer over a clickable row or status-bar segment paints
-/// `Modifier::UNDERLINED` across its cells; with no pointer input or when the
-/// pointer moves elsewhere, the cells stay un-underlined.
+/// Moving the pointer over a clickable row or status-bar segment shifts every
+/// cell's background, paints no underline, leaves other targets alone, and
+/// restores the cells when the pointer moves off.
 #[tokio::test]
-async fn hovering_a_clickable_row_or_segment_underlines_its_cells_and_clears_elsewhere() {
+async fn hovering_a_clickable_row_or_segment_shifts_its_background_and_clears_elsewhere() {
     use ratatui::style::Modifier;
 
     let mut h = Harness::native().await;
@@ -621,6 +621,7 @@ async fn hovering_a_clickable_row_or_segment_underlines_its_cells_and_clears_els
 
     let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let baseline = term.backend().buffer().clone();
 
     let bg_btn = h
         .app
@@ -633,12 +634,34 @@ async fn hovering_a_clickable_row_or_segment_underlines_its_cells_and_clears_els
         .find_map(|(r, hit)| matches!(hit, ui::RowHit::Background(41, None)).then_some(*r))
         .expect("running command publishes a clickable panel row");
 
-    let rect_all_underlined = |term: &Terminal<TestBackend>, rect: crate::app::HitRect| -> bool {
-        let buf = term.backend().buffer();
+    let rect_background_changed =
+        |term: &Terminal<TestBackend>, rect: crate::app::HitRect| -> bool {
+            let after = term.backend().buffer();
+            (rect.y..rect.y + rect.h).all(|y| {
+                (rect.x..rect.x + rect.w).all(|x| {
+                    let pos = Position::new(x, y);
+                    match (baseline.cell(pos), after.cell(pos)) {
+                        (Some(before), Some(after)) => {
+                            before.bg != after.bg && !after.modifier.contains(Modifier::UNDERLINED)
+                        }
+                        _ => false,
+                    }
+                })
+            })
+        };
+    let rect_unchanged = |term: &Terminal<TestBackend>, rect: crate::app::HitRect| -> bool {
+        let after = term.backend().buffer();
         (rect.y..rect.y + rect.h).all(|y| {
             (rect.x..rect.x + rect.w).all(|x| {
-                buf.cell(Position::new(x, y))
-                    .is_some_and(|c| c.modifier.contains(Modifier::UNDERLINED))
+                let pos = Position::new(x, y);
+                match (baseline.cell(pos), after.cell(pos)) {
+                    (Some(before), Some(after)) => {
+                        before.bg == after.bg
+                            && before.fg == after.fg
+                            && before.modifier == after.modifier
+                    }
+                    _ => false,
+                }
             })
         })
     };
@@ -654,48 +677,101 @@ async fn hovering_a_clickable_row_or_segment_underlines_its_cells_and_clears_els
 
     assert!(
         !rect_any_underlined(&term, bg_row) && !rect_any_underlined(&term, bg_btn),
-        "no hover modifier is painted before the terminal reports pointer motion"
+        "no hover underline is painted before the terminal reports pointer motion"
     );
 
     assert!(h.app.on_mouse(mouse_move(bg_row.x + 1, bg_row.y)));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     assert!(
-        rect_all_underlined(&term, bg_row),
-        "hovering a clickable row underlines every cell in its hit rect"
+        rect_background_changed(&term, bg_row),
+        "hovering a clickable row changes every cell's background"
     );
     assert!(
-        !rect_any_underlined(&term, bg_btn),
-        "other clickable rects stay un-underlined"
+        !rect_any_underlined(&term, bg_row),
+        "hovering a clickable row paints no underline"
+    );
+    assert!(
+        rect_unchanged(&term, bg_btn),
+        "other clickable rects keep their background"
     );
 
     assert!(h.app.on_mouse(mouse_move(bg_btn.x + 1, bg_btn.y)));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     assert!(
-        rect_all_underlined(&term, bg_btn),
-        "hovering the status bar's bg count segment underlines its cells"
+        rect_background_changed(&term, bg_btn),
+        "hovering the status bar's bg count segment changes its background"
     );
     assert!(
-        !rect_any_underlined(&term, bg_row),
-        "moving away from the row clears its hover underline"
+        !rect_any_underlined(&term, bg_btn),
+        "the status bar segment paints no underline"
+    );
+    assert!(
+        rect_unchanged(&term, bg_row),
+        "moving away from the row restores its background"
     );
 
     assert!(h.app.on_mouse(mouse_move(0, 0)));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     assert!(
-        !rect_any_underlined(&term, bg_row) && !rect_any_underlined(&term, bg_btn),
+        rect_unchanged(&term, bg_row) && rect_unchanged(&term, bg_btn),
         "moving onto a non-clickable cell clears hover everywhere"
+    );
+    assert!(
+        !rect_any_underlined(&term, bg_row) && !rect_any_underlined(&term, bg_btn),
+        "never an underline on the cleared frame"
     );
 }
 
-/// Hover is a cell modifier (`UNDERLINED`), not a glyph, so it survives both
-/// the ASCII glyph pass and monochrome (`ColorDepth::None`) sanitization on a
-/// modal's `[X]` close button (such as the `?` / `/help` layout).
+/// Hover is a background shift, not a glyph or a modifier, so it survives the
+/// ASCII glyph pass on a modal's `[X]` close button (such as the `?` / `/help`
+/// layout) without changing the label.
 #[tokio::test]
-async fn hover_modifier_survives_ascii_and_monochrome_sanitization_on_modal_close() {
+async fn hover_background_survives_ascii_sanitization_on_modal_close() {
     use ratatui::style::Modifier;
 
     let mut h = Harness::native().await;
     h.app.glyphs = hrdr_app::Glyphs::Ascii;
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let baseline = term.backend().buffer().clone();
+    let close = h.app.modal_close.expect("the help modal publishes its [X]");
+
+    assert!(h.app.on_mouse(mouse_move(close.x + 1, close.y)));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+
+    let buf = term.backend().buffer();
+    let label: String = (close.x..close.x + close.w)
+        .filter_map(|x| buf.cell(Position::new(x, close.y)).map(|c| c.symbol()))
+        .collect();
+    assert_eq!(label, "[X]", "the close rect covers the [X] button");
+    for x in close.x..close.x + close.w {
+        let pos = Position::new(x, close.y);
+        let before = baseline.cell(pos).unwrap();
+        let after = buf.cell(pos).unwrap();
+        assert_ne!(
+            after.bg, before.bg,
+            "cell at ({x}, {}) must keep its hover background after ASCII sanitize",
+            close.y
+        );
+        assert!(
+            !after.modifier.contains(Modifier::UNDERLINED),
+            "cell at ({x}, {}) must not be underlined by hover",
+            close.y
+        );
+    }
+}
+
+/// With colours off (`ColorDepth::None`) every background is reset before it
+/// reaches the terminal, so hover has nothing to shift; it must not fall back
+/// to an underline or alter the label.
+#[tokio::test]
+async fn hover_paints_no_underline_at_monochrome_depth() {
+    use ratatui::style::Modifier;
+
+    let mut h = Harness::native().await;
     h.app.color_depth = hrdr_app::ColorDepth::None;
     h.type_str("/help");
     h.press(KeyCode::Enter);
@@ -715,11 +791,438 @@ async fn hover_modifier_survives_ascii_and_monochrome_sanitization_on_modal_clos
     for x in close.x..close.x + close.w {
         let cell = buf.cell(Position::new(x, close.y)).unwrap();
         assert!(
-            cell.modifier.contains(Modifier::UNDERLINED),
-            "cell at ({x}, {}) must keep UNDERLINED after ASCII/monochrome sanitize",
+            !cell.modifier.contains(Modifier::UNDERLINED),
+            "cell at ({x}, {}) must not be underlined at monochrome depth",
             close.y
         );
     }
+}
+
+/// A block with no click or expand action is not a hover target: a verbose-mode
+/// activity section is already fully expanded, a full-fit `edit`/`replace` diff
+/// is not collapsible, and ordinary assistant/user blocks have no action.
+/// An expandable section summary and its children stay hoverable when clicking
+/// them does something.
+#[tokio::test]
+async fn non_actionable_blocks_are_not_hover_targets() {
+    use ratatui::style::Modifier;
+
+    let long_output: String = (0..12).map(|i| format!("line {i}\n")).collect();
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::user("PROMPT-BLOCK"));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "e1".into(),
+        name: "edit".into(),
+        args: r#"{"path":"src/lib.rs","old_string":"a","new_string":"b"}"#.into(),
+        result: "@@ -1 +1 @@\n-a\n+b".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "r1".into(),
+        name: "replace".into(),
+        args: r#"{"pattern":"old","replace":"new"}"#.into(),
+        result: "@@ -1 +1 @@\n-old\n+new".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::reasoning("thinking"));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "c1".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: long_output,
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::assistant("PLAIN-REPLY"));
+
+    let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let baseline = term.backend().buffer().clone();
+
+    let rect_any_underlined = |term: &Terminal<TestBackend>, row: u16| -> bool {
+        let buf = term.backend().buffer();
+        (0..buf.area.width).any(|x| {
+            buf.cell(Position::new(x, row))
+                .is_some_and(|c| c.modifier.contains(Modifier::UNDERLINED))
+        })
+    };
+    let row_unchanged = |term: &Terminal<TestBackend>, row: u16| -> bool {
+        let after = term.backend().buffer();
+        (0..after.area.width).all(|x| {
+            let pos = Position::new(x, row);
+            match (baseline.cell(pos), after.cell(pos)) {
+                (Some(before), Some(after)) => {
+                    before.bg == after.bg
+                        && before.fg == after.fg
+                        && before.modifier == after.modifier
+                }
+                _ => false,
+            }
+        })
+    };
+
+    // Full-fit edit/replace diffs hold no click or hover target.
+    for needle in ["edit src/lib.rs", "replace"] {
+        let row = screen_row_of(&term, needle).unwrap_or_else(|| panic!("{needle} rendered"));
+        assert!(
+            h.app.tool_hits.iter().all(|(r, _)| !r.contains(2, row)),
+            "{needle} publishes no hit rect"
+        );
+        let _ = h.app.on_mouse(mouse_move(2, row));
+        assert_eq!(
+            h.app.hovered_rect(),
+            None,
+            "a full-fit {needle} diff must not be a hover target"
+        );
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        assert!(
+            row_unchanged(&term, row),
+            "{needle} paints no hover highlight"
+        );
+        assert!(!rect_any_underlined(&term, row));
+    }
+
+    // Ordinary non-clickable blocks are not hover targets either.
+    for needle in ["PROMPT-BLOCK", "PLAIN-REPLY"] {
+        let row = screen_row_of(&term, needle).unwrap_or_else(|| panic!("{needle} rendered"));
+        let _ = h.app.on_mouse(mouse_move(2, row));
+        assert_eq!(
+            h.app.hovered_rect(),
+            None,
+            "{needle} must not be a hover target"
+        );
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        assert!(
+            row_unchanged(&term, row),
+            "{needle} paints no hover highlight"
+        );
+    }
+
+    // Collapsed, the shell section's summary is a click/expand target and
+    // hoverable.
+    let summary_row = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    assert!(h.app.on_mouse(mouse_move(2, summary_row)));
+    assert!(
+        h.app.hovered_rect().is_some(),
+        "a collapsed section summary is a hover target"
+    );
+
+    // Under /verbose the section is already fully expanded, so its summary and
+    // rendered tool calls hold no action and are not hover targets.
+    h.app.verbose = true;
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let verbose_summary_row =
+        screen_row_of(&term, "ran 1 command").expect("verbose summary rendered");
+    let _ = h.app.on_mouse(mouse_move(2, verbose_summary_row));
+    assert_eq!(
+        h.app.hovered_rect(),
+        None,
+        "a verbose-expanded section summary must not be hoverable"
+    );
+    let seq = h.app.tool_hits.clone();
+    assert!(
+        seq.iter()
+            .all(|(_, target)| !matches!(target, ui::ChunkTarget::SectionSummary(_))),
+        "verbose-expanded section summaries publish no hit target"
+    );
+
+    // Move off and capture the verbose frame, then hover each verbose section
+    // row and confirm nothing highlights.
+    let _ = h.app.on_mouse(mouse_move(0, 0));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let verbose_baseline = term.backend().buffer().clone();
+    let verbose_unchanged = |term: &Terminal<TestBackend>, row: u16| -> bool {
+        let after = term.backend().buffer();
+        (0..after.area.width).all(|x| {
+            let pos = Position::new(x, row);
+            match (verbose_baseline.cell(pos), after.cell(pos)) {
+                (Some(before), Some(after)) => {
+                    before.bg == after.bg
+                        && before.fg == after.fg
+                        && before.modifier == after.modifier
+                }
+                _ => false,
+            }
+        })
+    };
+    for needle in ["ran 1 command", "✓ shell"] {
+        let row = screen_row_of(&term, needle).unwrap_or_else(|| panic!("{needle} rendered"));
+        let _ = h.app.on_mouse(mouse_move(2, row));
+        assert_eq!(
+            h.app.hovered_rect(),
+            None,
+            "verbose-expanded section {needle:?} must not be a hover target"
+        );
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        assert!(
+            verbose_unchanged(&term, row),
+            "verbose-expanded section {needle:?} paints no hover highlight"
+        );
+        assert!(!rect_any_underlined(&term, row));
+    }
+
+    // Without /verbose, expanding the section by clicking it puts its tool call
+    // on screen as part of the collapsible section, so it stays hoverable.
+    h.app.verbose = false;
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let summary_row = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    click_at(&mut h.app, 2, summary_row);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let _ = h.app.on_mouse(mouse_move(0, 0));
+    let tool_row = screen_row_of(&term, "✓ shell").expect("expanded tool rendered");
+    assert!(
+        h.app.on_mouse(mouse_move(2, tool_row)),
+        "entering an expanded section's tool block triggers a hover redraw"
+    );
+    assert!(
+        h.app.hovered_rect().is_some(),
+        "an expanded section's tool block is a hover target (click collapses it)"
+    );
+}
+
+/// Clicking a position on the transcript's scrollbar scrolls the transcript to
+/// that position: the arrow heads jump to the top and bottom, the track maps in
+/// order across the session, and a drag follows the pointer without starting a
+/// text selection.
+#[tokio::test]
+async fn clicking_or_dragging_the_scrollbar_scrolls_to_that_position() {
+    use crossterm::event::{
+        KeyModifiers,
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
+    const WIDTH: u16 = 60;
+    const HEIGHT: u16 = 20;
+
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::user("start"));
+    for i in 0..40 {
+        h.app.push_entry(Entry::assistant(format!("message {i}")));
+    }
+
+    let mut term = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.max_scroll > 0,
+        "the transcript overflows the viewport"
+    );
+
+    let transcript = h.app.transcript_rect;
+    let scrollbar_col = WIDTH - 1;
+    assert_eq!(
+        transcript.x + transcript.w,
+        scrollbar_col,
+        "the scrollbar sits one column past the content band"
+    );
+    let top_row = transcript.y;
+    let bottom_row = transcript.y + transcript.h - 1;
+    assert!(
+        transcript.h > 2,
+        "the scrollbar has a track between its arrows"
+    );
+    let mouse = |kind, row| MouseEvent {
+        kind,
+        column: scrollbar_col,
+        row,
+        modifiers: KeyModifiers::empty(),
+    };
+    let click = |h: &mut Harness, row: u16| {
+        h.app
+            .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), row));
+        h.app
+            .on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), row));
+    };
+
+    // Top arrow: the top of the session; bottom arrow: following the newest.
+    click(&mut h, top_row);
+    assert_eq!(
+        h.app.scroll_offset, h.app.max_scroll,
+        "clicking the top arrow jumps to the top"
+    );
+    assert!(
+        h.app.selection.is_none(),
+        "the scrollbar is not text and starts no selection"
+    );
+    click(&mut h, bottom_row);
+    assert_eq!(
+        h.app.scroll_offset, 0,
+        "clicking the bottom arrow resumes following"
+    );
+
+    // The track maps in order from the top of the session to the bottom.
+    let track_last = transcript.h - 3;
+    let click_track = |h: &mut Harness, track_row: u16| click(h, top_row + 1 + track_row);
+    click_track(&mut h, 0);
+    let top_track = h.app.scroll_offset;
+    click_track(&mut h, track_last / 2);
+    let middle = h.app.scroll_offset;
+    click_track(&mut h, track_last);
+    let bottom_track = h.app.scroll_offset;
+    assert_eq!(
+        top_track, h.app.max_scroll,
+        "the first track row reaches the top"
+    );
+    assert_eq!(bottom_track, 0, "the last track row reaches the bottom");
+    assert!(
+        top_track > middle && middle > bottom_track,
+        "track clicks scroll monotonically downward: {top_track} > {middle} > {bottom_track}"
+    );
+
+    // Dragging: press on the top arrow, drag to the bottom arrow, release.
+    h.app
+        .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), top_row));
+    assert_eq!(h.app.scroll_offset, h.app.max_scroll);
+    h.app
+        .on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), bottom_row));
+    assert_eq!(
+        h.app.scroll_offset, 0,
+        "dragging the scrollbar follows the pointer"
+    );
+    h.app
+        .on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bottom_row));
+    assert_eq!(h.app.scroll_offset, 0);
+    assert!(
+        h.app.selection.is_none(),
+        "a scrollbar drag selects no text"
+    );
+}
+
+/// At a narrow width the END and HOME pills fill the banner row and the HOME
+/// pill's rightmost cell lands in the scrollbar's column. The button is the
+/// specific target there, so a click on that cell jumps to the top instead of
+/// starting a scrollbar drag.
+#[tokio::test]
+async fn a_narrow_home_button_wins_over_the_scrollbar_column() {
+    use crossterm::event::{
+        KeyModifiers,
+        MouseEvent,
+        MouseEventKind,
+    };
+    const WIDTH: u16 = 32;
+    const HEIGHT: u16 = 20;
+
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::user("start"));
+    for i in 0..40 {
+        h.app.push_entry(Entry::assistant(format!("message {i}")));
+    }
+
+    let mut term = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.max_scroll > 0,
+        "the transcript overflows the viewport"
+    );
+
+    // Wheel up one notch so the END/HOME pills render.
+    h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 1,
+        row: h.app.transcript_rect.y,
+        modifiers: KeyModifiers::empty(),
+    });
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+
+    let home = h.app.home_button.expect("the banner publishes HOME");
+    let scrollbar_col = h.app.scrollbar_rect.x;
+    assert!(
+        home.x <= scrollbar_col && scrollbar_col < home.x + home.w,
+        "the HOME pill covers the scrollbar column at this width: {home:?} vs column {scrollbar_col}"
+    );
+    assert!(
+        h.app.scroll_offset > 0 && h.app.scroll_offset < h.app.max_scroll,
+        "the click starts between the ends of the session"
+    );
+
+    click_at(&mut h.app, scrollbar_col, home.y);
+    assert_eq!(
+        h.app.scroll_offset, h.app.max_scroll,
+        "the HOME button wins over the scrollbar column"
+    );
+    assert!(!h.app.scrollbar_dragging, "and starts no scrollbar drag");
+}
+
+/// A scrollbar drag stops when a modal takes the page: the modal owns every
+/// mouse event beyond its `[X]`, so a drag over it must neither scroll the
+/// transcript behind the modal nor leave the drag armed.
+#[tokio::test]
+async fn a_scrollbar_drag_stops_when_a_modal_takes_the_page() {
+    use crossterm::event::{
+        KeyModifiers,
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
+    const WIDTH: u16 = 60;
+    const HEIGHT: u16 = 20;
+
+    let mut h = Harness::native().await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::user("start"));
+    for i in 0..40 {
+        h.app.push_entry(Entry::assistant(format!("message {i}")));
+    }
+
+    let mut term = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let transcript = h.app.transcript_rect;
+    let scrollbar_col = WIDTH - 1;
+    let top_row = transcript.y;
+    let bottom_row = transcript.y + transcript.h - 1;
+    let mouse = |kind, row| MouseEvent {
+        kind,
+        column: scrollbar_col,
+        row,
+        modifiers: KeyModifiers::empty(),
+    };
+
+    // A press on the top arrow arms the drag at the top of the session.
+    h.app
+        .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), top_row));
+    assert_eq!(h.app.scroll_offset, h.app.max_scroll);
+    assert!(
+        h.app.scrollbar_dragging,
+        "the press armed the scrollbar drag"
+    );
+
+    // A full-page modal opens before the pointer moves.
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(h.app.modal_close.is_some(), "the help modal owns the page");
+    // Park the transcript mid-session: a drag to the bottom arrow would move it
+    // to the bottom if the modal did not own the page.
+    let mid = h.app.max_scroll / 2;
+    assert!(mid > 0, "the transcript has a middle to park at");
+    h.app.scroll_offset = mid;
+
+    h.app
+        .on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), bottom_row));
+    assert_eq!(
+        h.app.scroll_offset, mid,
+        "a drag under a modal must not scroll the transcript it hides"
+    );
+    assert!(
+        !h.app.scrollbar_dragging,
+        "the modal drops the scrollbar drag"
+    );
+    h.app
+        .on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), bottom_row));
+    assert!(h.app.selection.is_none(), "and leaves no selection behind");
 }
 
 /// `MouseEventKind::Moved` reports a redraw only when the hovered hit rect

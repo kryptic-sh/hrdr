@@ -48,8 +48,8 @@ box can occupy the whole TUI.
   status-bar chunks; `draw_input` owns the input pane and publishes
   `App::input_rect`. Hit rects live on `App` (`input_rect`, `row_hits`,
   `background_button`, …) and resolve through `App::hovered_rect` and
-  `App::on_mouse`; `draw_hover` → `paint_hover` currently underlines the hovered
-  rect (the backlog has a pending change to a background tint instead).
+  `App::on_mouse`; `draw_hover` → `paint_hover` shifts the hovered rect's
+  background (`theme::hover_colors`) instead of underlining it.
   `glyphs::sanitize` runs after drawing and converts colour depth/ASCII mode.
 - **Session events:** the main agent's `AgentEvent`s reach `App::apply_event`
   through `TurnMsg::Event`; an idle/timed ticker in `tui.rs` redrives the loop

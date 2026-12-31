@@ -25,6 +25,7 @@ use ratatui::widgets::{
     Wrap,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{
     Hash,
@@ -47,8 +48,10 @@ use crate::app::{
 };
 use crate::theme::{
     Theme,
+    hover_colors,
     lighten_block_bg,
 };
+use hrdr_app::ColorDepth;
 use hrdr_transcript::human_duration;
 
 mod assembly;
@@ -273,7 +276,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         None
     };
 
-    // Last, over everything: the hover modifier on the clickable target under
+    // Last, over everything: the hover highlight on the clickable target under
     // the pointer, the mouse selection (which reads the cells the rest of the
     // frame just painted), and the toast stack.
     draw_hover(f, app);
@@ -294,26 +297,38 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
 
 /// Paint the hover state onto whichever clickable rectangle the pointer
 /// currently rests on, if any. Runs after every widget has published its hit
-/// rects for this frame and before [`crate::glyphs::sanitize`] so the modifier
-/// survives ASCII and monochrome fallbacks.
+/// rects for this frame and before [`crate::glyphs::sanitize`] so the shifted
+/// background is lowered to the terminal's colour depth with the rest of the
+/// frame.
 fn draw_hover(f: &mut Frame, app: &App) {
     let Some(rect) = app.hovered_rect() else {
         return;
     };
-    paint_hover(f.buffer_mut(), rect);
+    paint_hover(f.buffer_mut(), rect, &app.theme, app.color_depth);
 }
 
-/// Apply the hover modifier (`UNDERLINED`) to every cell in `rect`, preserving
-/// each cell's existing theme colours and other modifiers so contrast and
-/// monochrome/ASCII fallbacks stay intact.
-pub(crate) fn paint_hover(buf: &mut Buffer, rect: HitRect) {
-    let style = Style::default().add_modifier(Modifier::UNDERLINED);
+/// Paint the hover highlight onto every cell in `rect`: each cell's background
+/// moves one small step away from its resting colour (darker on a light
+/// surface, lighter on a dark one) while its symbol and other modifiers stay
+/// untouched. A readable foreground stays readable where its colours can be
+/// measured (truecolour and 256 colours) — [`hover_colors`] raises it back to
+/// the AA line only if the shift would cost that — and the ASCII glyph pass
+/// leaves the highlight alone.
+///
+/// Resolved once per distinct `(fg, bg)` pair the rect holds: a hovered block
+/// is mostly one styled run over hundreds of cells, and each resolution costs
+/// a contrast measurement and a palette mapping at quantized depths.
+pub(crate) fn paint_hover(buf: &mut Buffer, rect: HitRect, theme: &Theme, depth: ColorDepth) {
+    let mut cache: HashMap<(Color, Color), (Color, Color)> = HashMap::new();
     for row in rect.y..rect.y.saturating_add(rect.h) {
         for col in rect.x..rect.x.saturating_add(rect.w) {
             let Some(cell) = buf.cell_mut(Position::new(col, row)) else {
                 continue;
             };
-            cell.set_style(style);
+            let (fg, bg) = *cache
+                .entry((cell.fg, cell.bg))
+                .or_insert_with(|| hover_colors(cell.fg, cell.bg, theme.background, depth));
+            cell.set_style(Style::default().fg(fg).bg(bg));
         }
     }
 }
@@ -733,7 +748,7 @@ fn viewport_rows(chunks: &[Chunk<'_>], skip: usize, take: usize) -> Vec<Line<'st
 }
 
 /// The scrollbar: total session length, and where the reader is within it.
-fn draw_scrollbar(f: &mut Frame, app: &App, area: Rect, max_scroll: usize, offset: usize) {
+fn draw_scrollbar(f: &mut Frame, app: &mut App, area: Rect, max_scroll: usize, offset: usize) {
     // ratatui maps `position` over `0..=content_length-1`, so content_length is the
     // number of scroll positions (max_scroll + 1) — not the raw row total, or the
     // thumb never reaches the bottom when following.
@@ -755,7 +770,48 @@ fn draw_scrollbar(f: &mut Frame, app: &App, area: Rect, max_scroll: usize, offse
         width: 1,
         ..area
     };
+    // Publish the strip the click handler hit-tests against, only when it is a
+    // real column on screen.
+    app.scrollbar_rect = if area.width > 0 && area.height > 0 {
+        HitRect::from(sb_area)
+    } else {
+        HitRect {
+            x: area.x,
+            y: area.y,
+            w: 0,
+            h: 0,
+        }
+    };
     f.render_stateful_widget(scrollbar, sb_area, &mut sb_state);
+}
+
+/// The transcript scroll position (rows from the top of the session: `0` is
+/// the top, `max_scroll` the bottom) that a pointer on screen row `row` picks
+/// on the scrollbar laid out in `rect`. The first and last rows are the `↑`/`↓`
+/// arrow heads and jump to the ends; the track rows between them map linearly
+/// across `0..=max_scroll`.
+pub(crate) fn scrollbar_scroll_for_row(rect: HitRect, row: u16, max_scroll: usize) -> usize {
+    if max_scroll == 0 || rect.h == 0 {
+        return 0;
+    }
+    let last_row = rect.y.saturating_add(rect.h).saturating_sub(1);
+    let offset = row.clamp(rect.y, last_row) - rect.y;
+    if offset == 0 {
+        return 0;
+    }
+    if offset >= rect.h - 1 {
+        return max_scroll;
+    }
+    // The track sits between the two arrow rows (ratatui reserves one row per
+    // arrow head), so its last row is `h - 3` from the top.
+    let track_length = usize::from(rect.h - 2);
+    if track_length <= 1 {
+        return 0;
+    }
+    let track_row = u64::from(offset - 1);
+    let last_track = (track_length - 1) as u64;
+    let scroll = (track_row * max_scroll as u64 + last_track / 2) / last_track;
+    (scroll as usize).min(max_scroll)
 }
 
 /// The 4-of-8-dot braille spinner: a four-dot window sliding one dot at a time

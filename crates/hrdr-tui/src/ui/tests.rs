@@ -886,3 +886,62 @@ mod block_tests {
         assert_eq!(hrdr_transcript::activity_section_head(&one, 501), None);
     }
 }
+
+/// The transcript scrollbar's row-to-scroll mapping.
+#[cfg(test)]
+mod scrollbar_tests {
+    use super::{
+        HitRect,
+        scrollbar_scroll_for_row,
+    };
+
+    /// The scrollbar's arrow rows jump to the ends and its track rows map in
+    /// order across `0..=max_scroll`; out-of-range rows clamp, and a transcript
+    /// with nothing to scroll stays at the top.
+    #[test]
+    fn scrollbar_rows_map_to_scroll_positions() {
+        let rect = HitRect {
+            x: 10,
+            y: 5,
+            w: 1,
+            h: 12,
+        };
+        assert_eq!(scrollbar_scroll_for_row(rect, 5, 100), 0, "top arrow");
+        assert_eq!(scrollbar_scroll_for_row(rect, 16, 100), 100, "bottom arrow");
+        assert_eq!(
+            scrollbar_scroll_for_row(rect, 6, 100),
+            0,
+            "first track row is the top"
+        );
+        assert_eq!(
+            scrollbar_scroll_for_row(rect, 15, 100),
+            100,
+            "last track row is the bottom"
+        );
+        // Concrete mid-track positions, rather than a mirror of the formula.
+        assert_eq!(scrollbar_scroll_for_row(rect, 8, 100), 22, "row 8");
+        assert_eq!(scrollbar_scroll_for_row(rect, 11, 100), 56, "row 11");
+        let track: Vec<usize> = (6..=15)
+            .map(|row| scrollbar_scroll_for_row(rect, row, 100))
+            .collect();
+        assert!(
+            track.windows(2).all(|pair| pair[0] < pair[1]),
+            "track rows scroll in order: {track:?}"
+        );
+        assert_eq!(
+            scrollbar_scroll_for_row(rect, 0, 100),
+            0,
+            "above the strip clamps to the top"
+        );
+        assert_eq!(
+            scrollbar_scroll_for_row(rect, 40, 100),
+            100,
+            "below the strip clamps to the bottom"
+        );
+        assert_eq!(
+            scrollbar_scroll_for_row(rect, 8, 0),
+            0,
+            "with nothing to scroll the top stands"
+        );
+    }
+}

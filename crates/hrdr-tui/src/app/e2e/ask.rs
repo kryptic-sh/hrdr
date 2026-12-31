@@ -19,11 +19,32 @@ fn ask_call(question: &str, options: &[&str]) -> MockReply {
     }
 }
 
-fn rect_all_underlined(buf: &Buffer, rect: crate::app::HitRect) -> bool {
+fn rect_all_background_changed(before: &Buffer, after: &Buffer, rect: crate::app::HitRect) -> bool {
     (rect.y..rect.y + rect.h).all(|y| {
         (rect.x..rect.x + rect.w).all(|x| {
-            buf.cell(Position::new(x, y))
-                .is_some_and(|c| c.modifier.contains(Modifier::UNDERLINED))
+            let pos = Position::new(x, y);
+            match (before.cell(pos), after.cell(pos)) {
+                (Some(before), Some(after)) => {
+                    after.bg != before.bg && !after.modifier.contains(Modifier::UNDERLINED)
+                }
+                _ => false,
+            }
+        })
+    })
+}
+
+fn rect_unchanged(before: &Buffer, after: &Buffer, rect: crate::app::HitRect) -> bool {
+    (rect.y..rect.y + rect.h).all(|y| {
+        (rect.x..rect.x + rect.w).all(|x| {
+            let pos = Position::new(x, y);
+            match (before.cell(pos), after.cell(pos)) {
+                (Some(before), Some(after)) => {
+                    before.bg == after.bg
+                        && before.fg == after.fg
+                        && before.modifier == after.modifier
+                }
+                _ => false,
+            }
         })
     })
 }
@@ -38,7 +59,7 @@ fn rect_any_underlined(buf: &Buffer, rect: crate::app::HitRect) -> bool {
 }
 
 #[tokio::test]
-async fn ask_modal_renders_question_options_and_chat_row_and_hover_underlines_option_row() {
+async fn ask_modal_renders_question_options_and_chat_row_and_hover_highlights_option_row() {
     let mut h = Harness::new(vec![
         ask_call("Which database should we use?", &["SQLite", "Postgres"]),
         MockReply::Text("Using Postgres.".to_string()),
@@ -76,33 +97,42 @@ async fn ask_modal_renders_question_options_and_chat_row_and_hover_underlines_op
         .modal_close
         .expect("ask modal should publish [X] close rect");
 
+    let before = h.frame();
     assert!(
-        !rect_any_underlined(&buf, row1),
+        !rect_any_underlined(&before, row1) && !rect_any_underlined(&before, row0),
         "no hover underline before pointer motion"
     );
 
     // Hover the second option row.
     assert!(h.app.on_mouse(mouse_move(row1.x + 1, row1.y)));
-    let buf = h.frame();
+    let hovered = h.frame();
     assert!(
-        rect_all_underlined(&buf, row1),
-        "hovering an ask option row should underline all its cells"
+        rect_all_background_changed(&before, &hovered, row1),
+        "hovering an ask option row should change every cell's background without an underline"
     );
     assert!(
-        !rect_any_underlined(&buf, row0),
-        "non-hovered ask option rows should stay un-underlined"
+        rect_unchanged(&before, &hovered, row0),
+        "non-hovered ask option rows should keep their cells unchanged"
+    );
+
+    // Moving off the row clears the highlight.
+    assert!(h.app.on_mouse(mouse_move(0, 0)));
+    let cleared = h.frame();
+    assert!(
+        rect_unchanged(&before, &cleared, row1),
+        "moving off the option row should restore its background"
     );
 
     // Move hover onto [X].
     assert!(h.app.on_mouse(mouse_move(close.x, close.y)));
-    let buf = h.frame();
+    let close_hovered = h.frame();
     assert!(
-        rect_all_underlined(&buf, close),
-        "hovering [X] on the ask modal should underline it"
+        rect_all_background_changed(&cleared, &close_hovered, close),
+        "hovering [X] on the ask modal should change its background without an underline"
     );
     assert!(
-        !rect_any_underlined(&buf, row1),
-        "moving off the option row should clear its underline"
+        rect_unchanged(&before, &close_hovered, row1),
+        "hovering [X] should leave the option row unchanged"
     );
 
     // Pick option 2 via number key while composer is empty.

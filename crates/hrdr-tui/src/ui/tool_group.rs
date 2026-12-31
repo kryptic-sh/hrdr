@@ -65,7 +65,9 @@ pub(super) fn activity_summary_block(
         body,
         lent: Vec::new(),
         body_key,
-        hit_target: Some(ChunkTarget::SectionSummary(section.head)),
+        // Under `/verbose` every section is already fully expanded and a click
+        // has nothing to toggle, so the summary is no click or hover target.
+        hit_target: (!app.verbose).then_some(ChunkTarget::SectionSummary(section.head)),
         msgs: 0,
     }
 }
@@ -119,7 +121,9 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
         },
         lent: Vec::new(),
         body_key,
-        hit_target: Some(ChunkTarget::Entry(idx)),
+        // A click on an expanded call folds its section back; under `/verbose`
+        // the section stays open, so the call is neither click nor hover target.
+        hit_target: (!app.verbose).then_some(ChunkTarget::Entry(idx)),
         msgs: 0,
     }
 }
