@@ -22,6 +22,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **In-place `rebirth` for the interactive TUI (Unix only):** a main-agent-only
+  `rebirth` tool gracefully ends the running TUI, saves the session — the
+  one-shot `SessionState.continuation` marker carries the continuation note —
+  and relaunches the new binary in place: `apps/hrdr/src/relaunch.rs` resolves
+  the binary (`current_exe()` when that path still exists, else `hrdr` on
+  `PATH`), rebuilds argv without the trailing startup command, sets
+  `HRDR_REBIRTH_SESSION=<session id>` and `exec`s on Unix (same PID, shell
+  waits), and the new process resumes that exact session, shows a rebirth notice
+  naming its binary path and crate version and submits the note as the first
+  turn. Preconditions refuse with every live blocker named while sub-agents,
+  background work, parked calls, queued input, unsent drafts, compaction, hub
+  attachment or a missing session id remain; `hrdr run`, `hrdr mcp`, `hrdr acp`,
+  sub-agents and jailed sessions never get the tool. Windows refuses ("rebirth
+  is not supported on Windows yet") and its runtime is unverified; other
+  non-Unix platforms refuse too (`apps/hrdr`, `crates/hrdr-tui`,
+  `crates/hrdr-agent`, `crates/hrdr-tools`).
 - **Nurture GitHub watch tools (poll, arm and wake):** `nurture_poll`,
   `nurture_status` and `nurture_ack` manage saved watch specs and poll GitHub
   through a sandboxed `gh` runner (`find_program`, `Shell::quote`,

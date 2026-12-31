@@ -18,26 +18,6 @@ use hrdr_tools::{
 };
 use tokio::sync::oneshot;
 
-/// Why this platform cannot perform a rebirth yet, if it cannot.
-///
-/// Windows has no verified spawn-and-wait/exec path; any other non-Unix platform
-/// lacks the exec implementation too, and both refuse before any save or quit
-/// side effect rather than silently appearing to restart.
-fn platform_refusal() -> Option<&'static str> {
-    #[cfg(windows)]
-    {
-        Some("rebirth is not supported on Windows yet")
-    }
-    #[cfg(all(not(windows), not(unix)))]
-    {
-        Some("rebirth is not supported on this platform: no process-exec support")
-    }
-    #[cfg(unix)]
-    {
-        None
-    }
-}
-
 /// The visible transcript notice a restarted process shows, naming the binary
 /// it actually runs from and its version so a stale build is visible.
 fn rebirth_notice(session_id: &str, exe: &str, version: &str) -> String {
@@ -121,7 +101,7 @@ impl App {
     /// Why a rebirth request must be refused right now, before any side effect:
     /// platform support and every live precondition, each named.
     pub(crate) fn rebirth_preflight(&self) -> Result<(), String> {
-        if let Some(reason) = platform_refusal() {
+        if let Some(reason) = crate::rebirth_platform_refusal() {
             return Err(reason.to_string());
         }
         validate_rebirth_preconditions(&self.rebirth_preconditions())
@@ -310,18 +290,18 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::platform_refusal;
+    use crate::rebirth_platform_refusal;
 
     #[cfg(unix)]
     #[test]
     fn unix_supports_rebirth_preflight() {
-        assert_eq!(platform_refusal(), None);
+        assert_eq!(rebirth_platform_refusal(), None);
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_rebirth_preflight_refuses_clearly() {
-        let reason = platform_refusal().expect("Windows must refuse rebirth");
+        let reason = rebirth_platform_refusal().expect("Windows must refuse rebirth");
         assert!(
             reason.contains("Windows") && reason.contains("not supported"),
             "the refusal names Windows as unsupported: {reason}"

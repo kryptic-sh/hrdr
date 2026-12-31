@@ -277,9 +277,8 @@ type Tui = Terminal<cursor_backend::CursorBackend<CrosstermBackend<Stdout>>>;
 /// What a rebirth relaunch needs from the frontend that saved the session: the
 /// resumed session id and the continuation prompt the restarted process submits
 /// as its first turn. The original TUI startup command is deliberately dropped,
-/// because the continuation replaces it. The relaunch itself (resolving and
-/// exec'ing the new binary from this plan) is slice 3 and not implemented in
-/// this build.
+/// because the continuation replaces it. `main.rs` resolves the binary and
+/// execs the relaunch from this plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebirthPlan {
     /// The persisted session id the new process must resume explicitly.
@@ -288,15 +287,36 @@ pub struct RebirthPlan {
     pub note: String,
 }
 
+/// Why this platform cannot perform a rebirth, if it cannot.
+///
+/// Windows has no verified exec/spawn-and-wait path; any other non-Unix platform
+/// lacks the exec implementation too. Both refuse before any save or quit side
+/// effect, and `main.rs` checks the same refusal before it execs, rather than
+/// silently appearing to restart.
+pub fn rebirth_platform_refusal() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        Some("rebirth is not supported on Windows yet")
+    }
+    #[cfg(all(not(windows), not(unix)))]
+    {
+        Some("rebirth is not supported on this platform: no process exec support")
+    }
+    #[cfg(unix)]
+    {
+        None
+    }
+}
+
 /// How the interactive TUI ended: an ordinary exit, or a rebirth whose session
 /// is saved and open-lock released for `main.rs` to relaunch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
     /// The user quit the TUI normally.
     Exit,
-    /// The session was saved and closed for an in-place restart. The actual
-    /// relaunch is slice 3 and not implemented in this build; `main.rs` reports
-    /// the saved plan and exits.
+    /// The session was saved and closed for an in-place restart; `main.rs`
+    /// resolves the binary, rebuilds argv and execs the relaunch (Unix only,
+    /// with `HRDR_REBIRTH_SESSION` set).
     Rebirth(RebirthPlan),
 }
 
@@ -401,8 +421,8 @@ fn enter_screen(terminal: &mut Tui) -> Result<()> {
 /// session's model. Manual `/resume` still adopts the selected session's model.
 /// `startup.rebirth_target` is the exact session id read and stripped from
 /// `HRDR_REBIRTH_SESSION` by `main.rs` before the Tokio runtime (or passed
-/// directly by a test); `None` is an ordinary launch. The relaunch that sets
-/// that variable is slice 3 and not implemented in this build.
+/// directly by a test); `None` is an ordinary launch. The relaunch in
+/// `main.rs` sets that variable on the exec'd process.
 pub async fn run(
     config: AgentConfig,
     ui: hrdr_app::UiConfig,

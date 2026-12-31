@@ -96,24 +96,46 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   terminal (`drop(terminal)` / `drop(_guard)`) and drops `App` — releasing the
   session open-lock (`App::active_lock`) — before returning the outcome to
   `main.rs`. The plan carries the session id and continuation note; the original
-  TUI startup command is dropped because the continuation replaces it. The
-  relaunch/exec itself is slice 3 and not implemented in this build; `main.rs`
-  currently reports the saved plan and exits.
-- **Platform preflight.** `#[cfg(windows)]` refuses with "rebirth is not
-  supported on Windows yet" before any save or quit side effect; any other
-  non-Unix platform refuses with its own no-process-exec-support message; only
-  Unix performs a rebirth.
+  TUI startup command is dropped because the continuation replaces it.
+- **Relaunch (`apps/hrdr/src/relaunch.rs`, Unix only).** On
+  `RunOutcome::Rebirth`, `main.rs` calls `relaunch::relaunch`, which resolves
+  the binary (`current_exe()` when that path still exists, else `hrdr` found on
+  `PATH` through `find_program`; neither existing is a clear failure), rebuilds
+  argv from the launch command line captured before clap — dropping the trailing
+  TUI startup-command words and the `--` that introduced them while keeping
+  every flag — sets `HRDR_REBIRTH_SESSION=<session id>` on the child and `exec`s
+  in place (`std::os::unix::process::CommandExt::exec`): same PID, so the shell
+  waits for the new process and the terminal the TUI restored is reused.
+  Environment, working directory and stdio are inherited; the internal variable
+  was already stripped from this process's environment at startup, so the child
+  receives exactly the explicit target. A failed `exec` is reported on stderr
+  with a nonzero exit, never an apparent success. Known limit: when the running
+  binary is a different install from the one `cargo install` updated (running
+  `target/release/hrdr` while `~/.cargo/bin/hrdr` is replaced), `current_exe()`
+  still exists and the old build is relaunched; the new process's rebirth notice
+  prints the binary path and version it actually runs from, so a stale binary is
+  visible rather than silent.
+- **Platform preflight and refusal.** `#[cfg(windows)]` refuses with "rebirth is
+  not supported on Windows yet" before any save or quit side effect; any other
+  non-Unix platform refuses with its own no-exec-support message; only Unix
+  performs a rebirth. Both come from `hrdr_tui::rebirth_platform_refusal`, which
+  the TUI preflight and the relaunch module both consult, so a rebirth that
+  somehow gets past the TUI still refuses there rather than appearing to
+  restart. Windows support waits on a spawn-and-wait path verified on a real
+  console and is not claimed: the `#[cfg(windows)]` refusal is checked from
+  Linux by the windows-gnu clippy cross-check, and Windows runtime behaviour is
+  unverified.
 - **Explicit resume by id and continuation.** `apps/hrdr/src/main.rs` reads and
   strips `HRDR_REBIRTH_SESSION` before the Tokio runtime is built
-  (single-threaded startup) and passes the target into `hrdr_tui::run` (slice
-  3's relaunch will set the variable). When set, `App::resume_rebirth_session`
-  opens that exact session id through `list_sessions` + `Session::open_path`,
-  refuses loudly when it is missing, unreadable or busy in another window (never
-  falling back to a fresh or latest session), shows a visible `Entry::notice`
-  naming the new process's `current_exe()` and crate version, and returns the
-  continuation note. `App::startup_command` runs the note through the existing
-  startup-command path (`dispatch_launch_command`, ignoring the original startup
-  command). See
+  (single-threaded startup) and passes the target into `hrdr_tui::run`; the
+  relaunch above sets the variable on the exec'd process. When set,
+  `App::resume_rebirth_session` opens that exact session id through
+  `list_sessions` + `Session::open_path`, refuses loudly when it is missing,
+  unreadable or busy in another window (never falling back to a fresh or latest
+  session), shows a visible `Entry::notice` naming the new process's
+  `current_exe()` and crate version, and returns the continuation note.
+  `App::startup_command` runs the note through the existing startup-command path
+  (`dispatch_launch_command`, ignoring the original startup command). See
   [sessions.md](sessions.md#rebirth-continuation-and-startup-resume) for the
   persisted marker.
 - **In-flight tool call.** A cancelled turn's open `rebirth` tool block is
@@ -121,6 +143,12 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   `App::settle_interrupted_turn`; the next turn's `INTERRUPTED_TOOL_RESULT`
   backfill in `turn_loop.rs` repairs the dangling assistant tool call in saved
   history before the continuation request is sent.
+- **Non-goals.** No self-update or network download of binaries — the agent runs
+  `cargo install` itself and then calls `rebirth`; no rebirth for headless
+  `hrdr run`, `hrdr mcp` or `hrdr acp` (the capability and hook are never
+  attached); no revival of a hub-attached session (the preconditions refuse it,
+  and hub re-registration after restart is out of scope); no general process
+  supervisor — one Unix `exec` path, with Windows refused rather than claimed.
 
 ## Behaviour by design
 

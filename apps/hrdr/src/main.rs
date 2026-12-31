@@ -30,6 +30,7 @@ mod logging;
 mod mcp_cli;
 mod models;
 mod peer_cli;
+mod relaunch;
 #[cfg(windows)]
 mod sandbox_exec;
 mod session_cli;
@@ -68,6 +69,7 @@ use startup::{
     settle_identity,
     startup_checks,
 };
+use std::ffi::OsString;
 use trust_gate::{
     TrustFlag,
     TrustGate,
@@ -120,14 +122,16 @@ fn main() -> std::process::ExitCode {
         }));
     }
 
-    // Single-threaded startup: consume and strip the rebirth target before the
-    // runtime and any worker thread exists.
+    // Single-threaded startup: capture the launch command line once (a rebirth
+    // relaunch rebuilds its argv from these exact words), and consume and strip
+    // the rebirth target before the runtime and any worker thread exists.
+    let launch_argv: Vec<OsString> = std::env::args_os().collect();
     let rebirth_target = take_rebirth_session_env();
 
     // Parse the CLI and handle synchronous exits before building the Tokio
     // runtime so clap's large debug frames do not stack with `Runtime::block_on`
     // and the async state machine on Windows's 1 MiB default main-thread stack.
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(&launch_argv);
     if matches!(cli.command, Some(Command::Mcp { .. }))
         && let Some(error) =
             mcp_cli::nested_mcp_refusal(std::env::var_os(hrdr_agent::MCP_SESSION_ENV))
@@ -184,7 +188,9 @@ fn main() -> std::process::ExitCode {
     };
     // Box the root and subcommand futures so the debug state machine stays off
     // the main thread's 1 MiB stack on Windows.
-    std::process::ExitCode::from(runtime.block_on(box_future(|| run_main(cli, rebirth_target))))
+    std::process::ExitCode::from(
+        runtime.block_on(box_future(|| run_main(cli, rebirth_target, &launch_argv))),
+    )
 }
 
 /// Construct and pin a future inside its own stack frame so debug builds do
@@ -197,7 +203,7 @@ where
     Box::pin(build())
 }
 
-async fn run_main(cli: Cli, rebirth_target: Option<String>) -> u8 {
+async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsString]) -> u8 {
     let forwarded_config_args = cli.forwarded_config_args();
     let is_run = matches!(&cli.command, Some(Command::Run { .. }));
     let run_json = matches!(&cli.command, Some(Command::Run { json: true, .. }));
@@ -826,7 +832,8 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>) -> u8 {
         // line the input box would take. Joined, so `hrdr /model gpt-5` and
         // `hrdr "/model gpt-5"` mean the same thing.
         None => {
-            let command = (!cli.input.is_empty()).then(|| cli.input.join(" "));
+            let startup_words = cli.input;
+            let command = (!startup_words.is_empty()).then(|| startup_words.join(" "));
             let explicit_model = cli.model.is_some();
             match box_future(|| {
                 hrdr_tui::run(
@@ -845,13 +852,13 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>) -> u8 {
             .await
             {
                 Ok(hrdr_tui::RunOutcome::Exit) => 0,
-                Ok(hrdr_tui::RunOutcome::Rebirth(plan)) => {
-                    // The relaunch itself is not wired yet; say so loudly
-                    // rather than exiting silently after the session was saved.
+                Ok(hrdr_tui::RunOutcome::Rebirth(rebirth)) => {
+                    // A successful `exec` never returns on Unix; any message
+                    // here means the relaunch failed after the session was
+                    // saved, and is reported loudly rather than exiting 0.
                     eprintln!(
-                        "hrdr: rebirth saved session '{}', but relaunching is not implemented \
-                         in this build",
-                        plan.session_id
+                        "hrdr: {}",
+                        relaunch::relaunch(&rebirth, launch_argv, &startup_words)
                     );
                     run_exit::OTHER
                 }
@@ -875,7 +882,7 @@ mod tests {
     /// path directly.
     #[test]
     fn run_main_future_stays_small_on_the_stack() {
-        let future = run_main(Cli::parse_from(["hrdr", "models"]), None);
+        let future = run_main(Cli::parse_from(["hrdr", "models"]), None, &[]);
         let size = std::mem::size_of_val(&future);
         assert!(
             size <= 8 * 1024,
@@ -888,6 +895,7 @@ mod tests {
         use std::cell::RefCell;
         use std::ffi::OsString;
 
+        assert_eq!(REBIRTH_SESSION_ENV, "HRDR_REBIRTH_SESSION");
         let removed = RefCell::new(None);
         let read = take_rebirth_session_with(
             |name| {

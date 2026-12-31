@@ -248,21 +248,23 @@ The durable contract every writer of session files has to match
   it cannot survive into the resumed process, and the explicit rebirth resume
   persists the cleared state before the continuation turn runs, so a second
   resume cannot replay it.
-- **Explicit startup target.** Slice 3's relaunch (not implemented in this
-  build) will set the internal `HRDR_REBIRTH_SESSION=<id>` variable.
-  `apps/hrdr/src/main.rs` reads and strips it at the top of `main` before the
-  Tokio runtime is built (single-threaded startup), and passes the target into
-  `hrdr_tui::run`, which resumes that exact session id with
-  `App::resume_rebirth_session` (`list_sessions` + `Session::open_path`, taking
-  the open-lock). A missing, unreadable or busy id fails loudly and never falls
-  back to a fresh or latest session. The resumed process shows a visible notice
-  carrying its `current_exe()` and crate version, and submits the continuation
-  note through the ordinary startup-command path with the original TUI startup
-  command ignored.
+- **Explicit startup target.** The relaunch (`apps/hrdr/src/relaunch.rs`, called
+  from `main.rs`) sets the internal `HRDR_REBIRTH_SESSION=<id>` variable on the
+  exec'd process (Unix `exec` in place; Windows and other non-Unix platforms
+  refuse with a clear unsupported message — see [tui.md](tui.md#rebirth)).
+  `main.rs` reads and strips it at the top of `main` before the Tokio runtime is
+  built (single-threaded startup), and passes the target into `hrdr_tui::run`,
+  which resumes that exact session id with `App::resume_rebirth_session`
+  (`list_sessions` + `Session::open_path`, taking the open-lock). A missing,
+  unreadable or busy id fails loudly and never falls back to a fresh or latest
+  session. The resumed process shows a visible notice carrying its
+  `current_exe()` and crate version, and submits the continuation note through
+  the ordinary startup-command path with the original TUI startup command
+  ignored.
 - **TUI side.** Hook attachment, preconditions, the graceful exit, the
-  `RunOutcome` and platform preflight are described in [tui.md](tui.md#rebirth).
-  The relaunch/exec itself is slice 3 and not implemented in this build;
-  `main.rs` currently reports the saved plan.
+  `RunOutcome` and platform preflight are described in [tui.md](tui.md#rebirth),
+  which also owns the resolve-and-exec relaunch; a failed `exec` reports the
+  error and exits nonzero rather than claiming a restart.
 
 ## Headless runs
 

@@ -409,6 +409,11 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   across the restart. A peer message accepted while admission is closing is
   caught by the post-admission re-check, refused, and kept queued on the live
   mailbox.
+- **Relaunch (Unix only).** A rebirth execs hrdr in place on Unix so the same
+  session resumes on the new binary; Windows refuses ("rebirth is not supported
+  on Windows yet") and other non-Unix platforms refuse with their own
+  no-exec-support message. Resolution, argv rebuild, the resume variable and the
+  stale-binary limit are in [tui.md](tui.md#rebirth).
 
 ## Shell timeouts and lock waits
 
