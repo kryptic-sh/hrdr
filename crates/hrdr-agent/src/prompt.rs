@@ -759,18 +759,33 @@ pub fn commands_section(tools: &ToolRegistry, commands: &[crate::Command]) -> St
 /// `skill` tool's own result names the base directory, where it costs nothing
 /// shared and is exactly where relative paths need resolving.
 pub fn skills_section(tools: &ToolRegistry, skills: &[crate::Skill]) -> String {
-    if skills.is_empty() || !tools.defs().iter().any(|d| d.function.name == "skill") {
+    let tool_names = crate::skills::tool_names(tools);
+    if !tool_names.iter().any(|name| name == "skill") {
+        return String::new();
+    }
+    // A built-in skill's required tools are embedded metadata keyed by bundle
+    // name (never read from its editable SKILL.md); do not list a skill whose
+    // tools this agent does not hold.
+    let visible: Vec<&crate::Skill> = skills
+        .iter()
+        .filter(|skill| {
+            crate::builtin_skills::required_tools_available(&skill.name, |tool| {
+                tool_names.iter().any(|name| name == tool)
+            })
+        })
+        .collect();
+    if visible.is_empty() {
         return String::new();
     }
     let header = "\n\nSkills — procedure bundles (an Agent Skill: a `SKILL.md` plus the scripts, \
-                  references and assets beside it) installed by the user or this project. Load one \
-                  with the `skill` tool (by name) when the task matches its description, and follow \
-                  it. The bodies are not here — the tool returns them, along with the base \
-                  directory the bundle's own relative paths resolve against.\n";
+                  references and assets beside it) installed by the user, shipped by hrdr, or this \
+                  project. Load one with the `skill` tool (by name) when the task matches its \
+                  description, and follow it. The bodies are not here — the tool returns them, \
+                  along with the base directory the bundle's own relative paths resolve against.\n";
     name_description_listing(
         header,
-        skills
-            .iter()
+        visible
+            .into_iter()
             .map(|s| (s.name.as_str(), s.description.as_str())),
     )
 }

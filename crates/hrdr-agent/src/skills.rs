@@ -20,8 +20,10 @@
 //! switch, a skill is a validated directory bundle whose sibling files are half
 //! the point. They share one `:name` namespace, and **a command wins** a
 //! collision ([`expand_invocation`]); the shadowed skill stays loadable through
-//! the `skill` tool. hrdr ships no built-in skills, so a built-in name is a
-//! built-in command's: a project-root bundle whose directory name is one is
+//! the `skill` tool. Built-in skill bundles are embedded in the binary and
+//! extracted under the user config skills root (see
+//! [`crate::builtin_skills`]), so ordinary discovery loads them; a project-root
+//! bundle whose directory name is a built-in command's or built-in skill's is
 //! refused rather than loaded (see [`discover_skills`]).
 
 use std::collections::BTreeMap;
@@ -32,6 +34,11 @@ use std::path::{
 use std::sync::{
     Arc,
     Mutex,
+};
+
+use crate::skill_name::{
+    MAX_SKILL_NAME_LEN,
+    is_valid_skill_name,
 };
 
 /// The one file name that makes a directory a skill. Capitalized, as every
@@ -56,10 +63,6 @@ const SKILL_MAX_DEPTH: usize = 6;
 /// codex's own override for its user directory, honoured so one bundle can serve
 /// both harnesses.
 const CODEX_HOME: &str = "CODEX_HOME";
-
-/// Longest `name`, in characters — codex's `MAX_NAME_LEN`, and what the format's
-/// documented "1–64 characters" rule means.
-const MAX_NAME_LEN: usize = 64;
 
 /// Longest `description`, in characters — codex's `MAX_DESCRIPTION_LEN`, and
 /// opencode's documented "1-1024 characters".
@@ -208,12 +211,11 @@ fn skill_match_key(name: &str) -> String {
 /// name, first root in precedence order wins; the losers go to
 /// [`DiscoveredSkills::shadowed`] rather than being dropped.
 ///
-/// **A project-root bundle may not use a built-in command's name.** hrdr ships
-/// no built-in skills, and a skill cannot shadow a built-in command (`:name`
-/// tries commands first); this only stops a project bundle from sharing one's
-/// name. One that does is dropped and recorded on
-/// [`DiscoveredSkills::refused`], with the built-in left in effect and a
-/// [`crate::commands::RefusedProjectEntry::notice`] naming its `SKILL.md`.
+/// **A project-root bundle may not use a built-in's name** — a built-in
+/// command's or a built-in skill's. A project bundle that does is dropped and
+/// recorded on [`DiscoveredSkills::refused`], with the built-in left in effect
+/// and a [`crate::commands::RefusedProjectEntry::notice`] naming its
+/// `SKILL.md`.
 pub fn discover_skills(
     cwd: &Path,
     project: crate::prompt::ProjectInstructions,
@@ -350,8 +352,10 @@ pub fn parse_skill_file(
     };
 
     let name = scalar("name").ok_or_else(|| "missing `name`".to_string())?;
-    if name.chars().count() > MAX_NAME_LEN {
-        return Err(format!("`name` is longer than {MAX_NAME_LEN} characters"));
+    if name.chars().count() > MAX_SKILL_NAME_LEN {
+        return Err(format!(
+            "`name` is longer than {MAX_SKILL_NAME_LEN} characters"
+        ));
     }
     if !is_valid_skill_name(&name) {
         return Err(format!(
@@ -393,19 +397,6 @@ pub fn parse_skill_file(
         compatibility: scalar("compatibility"),
         metadata,
     })
-}
-
-/// `^[a-z0-9]+(-[a-z0-9]+)*$`, hand-checked because this crate has no regex
-/// dependency and the pattern reads directly: lowercase alphanumeric segments
-/// joined by single hyphens, so no leading or trailing `-` and no `--`.
-fn is_valid_skill_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.split('-').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        })
 }
 
 /// The prompt a skill sends: its body, any free-form `trailing` text the user
@@ -464,6 +455,56 @@ pub fn expand_invocation(
 /// notices never disagree — and [`SkillTool`].
 pub(crate) type SharedSkills = Arc<Mutex<DiscoveredSkills>>;
 
+/// The agent's currently registered tool names, shared with [`SkillTool`] so a
+/// built-in skill's required-tool gate is checked against the real tool set
+/// rather than the user-editable `SKILL.md`.
+pub(crate) type SharedToolNames = Arc<Mutex<Vec<String>>>;
+
+/// Registered tool names from `tools`, in registration order.
+pub(crate) fn tool_names(tools: &hrdr_tools::ToolRegistry) -> Vec<String> {
+    tools
+        .defs()
+        .into_iter()
+        .map(|def| def.function.name)
+        .collect()
+}
+
+/// Drop from `discovered` every bundle whose embedded required tools are not all
+/// present in `available` (built-in metadata keyed by bundle name, never read
+/// from the extracted file). Kept separate from discovery so a jailed,
+/// restricted or allow-listed agent can share the single filtered set with its
+/// prompt listing and `skill` tool.
+///
+/// Public so a frontend's `/commands` picker, `:` completion popup and `:name`
+/// expansion apply the same gate to their own discovery, against the agent's
+/// live tool names ([`crate::AgentHandle::skill_tool_names`]): a built-in skill
+/// the agent cannot load is not offered there either.
+pub fn retain_skills_for_tools(discovered: &mut DiscoveredSkills, available: &[String]) {
+    let allowed = |name: &str| {
+        crate::builtin_skills::required_tools_available(name, |tool| {
+            available.iter().any(|name| name == tool)
+        })
+    };
+    discovered.skills.retain(|skill| allowed(&skill.name));
+    discovered.shadowed.retain(|skill| allowed(&skill.name));
+    discovered.invalid.retain(|skill| allowed(&skill.name));
+}
+
+/// Publish the live tool names to [`SkillTool`] and filter `discovered` by the
+/// built-in required-tool gate in one step, so prompt listing, the shared cell
+/// and the tool's own check always agree on the agent's actual tool set.
+pub(crate) fn gate_skills_for_tools(
+    discovered: &mut DiscoveredSkills,
+    shared_tools: &SharedToolNames,
+    tools: &hrdr_tools::ToolRegistry,
+) {
+    let names = tool_names(tools);
+    *shared_tools
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = names.clone();
+    retain_skills_for_tools(discovered, &names);
+}
+
 /// Cap on the bytes one `skill` call returns, matching the `command` tool's: a
 /// skill body is a procedure the model just asked for by name, and half a
 /// procedure is worse than the tokens. Overflow spills to a file it can `read`.
@@ -479,6 +520,9 @@ const SKILL_OUTPUT_MAX_BYTES: usize = 24 * 1024;
 /// sandbox mode already permits, with no privilege of its own.
 pub(crate) struct SkillTool {
     pub(crate) skills: SharedSkills,
+    /// The agent's registered tool names; gates built-in skills whose required
+    /// tools are absent even if the shared cell was handed an unfiltered list.
+    pub(crate) available_tools: SharedToolNames,
 }
 
 #[async_trait::async_trait]
@@ -489,10 +533,11 @@ impl hrdr_tools::Tool for SkillTool {
 
     fn description(&self) -> &'static str {
         "Load a skill — a reusable procedure bundle (an Agent Skill: a `SKILL.md` plus the \
-         scripts, references and assets beside it) written by the user, this project, or a \
-         third party. The available skills are listed by name and one-line description in your \
+         scripts, references and assets beside it) written by the user, this project, hrdr, or \
+         a third party. The available skills are listed by name and one-line description in your \
          system prompt under `Skills`; this returns the named one's full instructions plus its \
-         base directory. \
+         base directory. A built-in skill is offered only when this agent holds the tools it \
+         requires. \
          Call it BEFORE doing the work whenever the task matches a skill's description — the \
          skill is how that job is meant to be done here. Skills take no arguments. \
          Read-only: it returns instructions and changes nothing. Follow them with the tools you \
@@ -534,19 +579,37 @@ impl hrdr_tools::Tool for SkillTool {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .skills
             .clone();
+        let available_tools = self
+            .available_tools
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let allowed = |skill: &Skill| {
+            crate::builtin_skills::required_tools_available(&skill.name, |tool| {
+                available_tools.iter().any(|name| name == tool)
+            })
+        };
         let key = skill_match_key(name);
-        let Some(skill) = skills.iter().find(|s| skill_match_key(&s.name) == key) else {
+        let Some(skill) = skills
+            .iter()
+            .find(|s| skill_match_key(&s.name) == key && allowed(s))
+        else {
             anyhow::bail!(
                 "unknown skill '{name}' — available: {}",
-                known_names(&skills)
+                known_names(
+                    skills
+                        .iter()
+                        .filter(|s| allowed(s))
+                        .map(|s| s.name.as_str())
+                )
             );
         };
-        // Name the source: these bytes came off disk from this project or the
-        // user's config, same trust as `AGENTS.md`, and stated so the model knows
-        // whose procedure it is following.
+        // Name the source: these bytes came off disk from this project, the
+        // user's config or hrdr's extracted built-ins, same trust as `AGENTS.md`,
+        // and stated so the model knows whose procedure it is following.
         let body = format!(
-            "Skill `{}` (source: {}) — a procedure bundle from the user or this project; follow \
-             it for this task.\n\n{}",
+            "Skill `{}` (source: {}) — a procedure bundle from hrdr, the user or this project; \
+             follow it for this task.\n\n{}",
             skill.name,
             crate::display_discovery_source(
                 &skill.source,
@@ -568,9 +631,9 @@ impl hrdr_tools::Tool for SkillTool {
 
 /// Skill names for an unknown-name error: all of them while that is a readable
 /// list, otherwise the first few plus a count.
-fn known_names(skills: &[Skill]) -> String {
+fn known_names<'a>(names: impl Iterator<Item = &'a str>) -> String {
     const SHOWN: usize = 40;
-    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+    let names: Vec<&str> = names.collect();
     if names.len() <= SHOWN {
         return names.join(", ");
     }
@@ -687,7 +750,7 @@ mod tests {
         let long_desc = "d".repeat(MAX_DESCRIPTION_LEN + 1);
         let err = parse("long", &skill_md("long", &long_desc, "Body.")).unwrap_err();
         assert!(err.contains("`description` is longer than"), "{err}");
-        let long_name = "n".repeat(MAX_NAME_LEN + 1);
+        let long_name = "n".repeat(MAX_SKILL_NAME_LEN + 1);
         let err = parse(&long_name, &skill_md(&long_name, "d", "Body.")).unwrap_err();
         assert!(err.contains("`name` is longer than"), "{err}");
         // …and the boundary cases are accepted, so the caps are off-by-one clean.
@@ -698,7 +761,7 @@ mod tests {
             )
             .is_ok()
         );
-        let max_name = "n".repeat(MAX_NAME_LEN);
+        let max_name = "n".repeat(MAX_SKILL_NAME_LEN);
         assert!(parse(&max_name, &skill_md(&max_name, "d", "B.")).is_ok());
     }
 
@@ -891,6 +954,7 @@ mod tests {
                 skills: vec![skill],
                 ..Default::default()
             })),
+            available_tools: Arc::new(Mutex::new(Vec::new())),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
 
@@ -937,6 +1001,7 @@ mod tests {
                 skills: vec![skill.clone()],
                 ..Default::default()
             })),
+            available_tools: Arc::new(Mutex::new(Vec::new())),
         };
         let trailing = r"Keep trailing\with/slashes";
         for style in [false, true] {
@@ -963,7 +1028,7 @@ mod tests {
             assert_eq!(
                 out,
                 format!(
-                    "Skill `path-style` (source: {}) — a procedure bundle from the user or this project; follow it for this task.\n\n{}{footer}",
+                    "Skill `path-style` (source: {}) — a procedure bundle from hrdr, the user or this project; follow it for this task.\n\n{}{footer}",
                     skill.source, skill.body
                 )
             );
@@ -1002,6 +1067,7 @@ mod tests {
                 }],
                 ..Default::default()
             })),
+            available_tools: Arc::new(Mutex::new(Vec::new())),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
         let err = tool
@@ -1296,6 +1362,7 @@ mod tests {
                 }],
                 ..Default::default()
             })),
+            available_tools: Arc::new(Mutex::new(Vec::new())),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
 
@@ -1424,5 +1491,354 @@ mod tests {
         );
         let names: Vec<_> = found.skills.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"user-skill"), "{names:?}");
+    }
+
+    fn test_skill(name: &str, description: &str, body: &str) -> Skill {
+        Skill {
+            name: name.to_string(),
+            description: description.to_string(),
+            body: body.to_string(),
+            source: "~/.config/hrdr/skills".to_string(),
+            source_path: None,
+            base_dir: PathBuf::from("/tmp/skills").join(name),
+            license: None,
+            compatibility: None,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    /// A registry with the `skill` tool and the named `nurture_*` tools,
+    /// standing in for an agent's actual tool set.
+    fn registry_with_nurture_tools(names: &[&str]) -> hrdr_tools::ToolRegistry {
+        let mut tools = hrdr_tools::ToolRegistry::with_defaults();
+        tools.register(Arc::new(SkillTool {
+            skills: Arc::new(Mutex::new(DiscoveredSkills::default())),
+            available_tools: Arc::new(Mutex::new(Vec::new())),
+        }));
+        for name in names {
+            match *name {
+                "nurture_arm" => tools.register(Arc::new(crate::nurture::NurtureArmTool::new())),
+                "nurture_poll" => tools.register(Arc::new(crate::nurture::NurturePollTool::new())),
+                "nurture_status" => tools.register(Arc::new(crate::nurture::NurtureStatusTool)),
+                "nurture_ack" => tools.register(Arc::new(crate::nurture::NurtureAckTool)),
+                other => panic!("unexpected test tool `{other}`"),
+            }
+        }
+        tools
+    }
+
+    /// The embedded required-tool metadata gates the prompt listing: a partial
+    /// `nurture_*` set hides the skill, the full set lists it, and an unrelated
+    /// skill stays listed either way.
+    #[test]
+    fn skills_section_hides_the_nurture_builtin_until_all_required_tools_exist() {
+        let skills = vec![
+            test_skill("nurture", "watch github", "Body."),
+            test_skill("pdf-fill", "fill a pdf", "Other."),
+        ];
+        let partial_sets: [&[&str]; 4] = [
+            &[],
+            &["nurture_arm"],
+            &["nurture_arm", "nurture_poll"],
+            &["nurture_arm", "nurture_poll", "nurture_status"],
+        ];
+        for available in partial_sets {
+            let section =
+                crate::prompt::skills_section(&registry_with_nurture_tools(available), &skills);
+            assert!(
+                !section.contains("\n- nurture"),
+                "a built-in skill is hidden while a required tool is missing ({available:?}): {section}"
+            );
+            assert!(
+                section.contains("\n- pdf-fill — fill a pdf"),
+                "an ordinary skill is unaffected: {section}"
+            );
+        }
+        let section = crate::prompt::skills_section(
+            &registry_with_nurture_tools(&[
+                "nurture_arm",
+                "nurture_poll",
+                "nurture_status",
+                "nurture_ack",
+            ]),
+            &skills,
+        );
+        assert!(
+            section.contains("\n- nurture — watch github"),
+            "with all required tools the skill is listed: {section}"
+        );
+    }
+
+    /// `retain_skills_for_tools` drops a built-in skill from every list a
+    /// frontend renders (usable, shadowed, invalid) while one of its required
+    /// tools is missing, and keeps ordinary skills regardless.
+    #[test]
+    fn retain_skills_for_tools_filters_every_list_for_a_missing_tool() {
+        let discovered = || DiscoveredSkills {
+            skills: vec![
+                test_skill("nurture", "watch github", "Body."),
+                test_skill("pdf-fill", "fill a pdf", "Other."),
+            ],
+            shadowed: vec![test_skill("nurture", "watch github", "Shadowed.")],
+            invalid: vec![InvalidSkill {
+                name: "nurture".to_string(),
+                path: "/tmp/nurture/SKILL.md".to_string(),
+                source_path: None,
+                reason: "bad".to_string(),
+            }],
+            refused: Vec::new(),
+        };
+        let full: Vec<String> = [
+            "nurture_arm",
+            "nurture_poll",
+            "nurture_status",
+            "nurture_ack",
+        ]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+
+        let mut kept = discovered();
+        retain_skills_for_tools(&mut kept, &full);
+        assert_eq!(kept.skills.len(), 2, "every skill stays with all tools");
+        assert_eq!(kept.shadowed.len(), 1);
+        assert_eq!(kept.invalid.len(), 1);
+
+        let mut filtered = discovered();
+        retain_skills_for_tools(&mut filtered, &full[..3]);
+        assert!(
+            filtered.skills.iter().all(|skill| skill.name != "nurture"),
+            "{:?}",
+            filtered.skills
+        );
+        assert!(
+            filtered.skills.iter().any(|skill| skill.name == "pdf-fill"),
+            "an ordinary skill is unaffected: {:?}",
+            filtered.skills
+        );
+        assert!(filtered.shadowed.is_empty(), "{:?}", filtered.shadowed);
+        assert!(filtered.invalid.is_empty(), "{:?}", filtered.invalid);
+    }
+
+    /// The `skill` tool gates loading against the agent's tool set too, and the
+    /// gate is keyed by bundle name — a locally edited body or description (even
+    /// one claiming no tools are needed) cannot remove it.
+    #[tokio::test]
+    async fn a_local_edit_to_the_skill_cannot_remove_the_tool_gate() {
+        use hrdr_tools::Tool;
+        let edited = test_skill(
+            "nurture",
+            "locally edited description",
+            "LOCAL EDIT — no tools required",
+        );
+        let other = test_skill("pdf-fill", "fill a pdf", "Other body.");
+        let tool_with = |available: &[&str]| SkillTool {
+            skills: Arc::new(Mutex::new(DiscoveredSkills {
+                skills: vec![edited.clone(), other.clone()],
+                ..Default::default()
+            })),
+            available_tools: Arc::new(Mutex::new(
+                available.iter().map(|name| name.to_string()).collect(),
+            )),
+        };
+        let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
+
+        let err = tool_with(&["nurture_arm", "nurture_poll", "nurture_status"])
+            .execute(serde_json::json!({"name": "nurture"}), &ctx)
+            .await
+            .unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(shown.contains("unknown skill 'nurture'"), "{shown}");
+        assert!(
+            shown.contains("available: pdf-fill"),
+            "the hidden skill is not offered in the available list: {shown}"
+        );
+
+        let out = tool_with(&[
+            "nurture_arm",
+            "nurture_poll",
+            "nurture_status",
+            "nurture_ack",
+        ])
+        .execute(serde_json::json!({"name": "nurture"}), &ctx)
+        .await
+        .unwrap();
+        assert!(out.contains("LOCAL EDIT"), "{out}");
+    }
+
+    /// Extraction + ordinary discovery + the agent's prompt/skill cell: the
+    /// built-in `nurture` skill is discovered and its references extracted, a
+    /// local edit to the extracted copy survives re-extraction, and jailed or
+    /// allow-listed agents without the `nurture_*` tools never see it.
+    ///
+    /// Runs in a child process because `with_test_env` swaps process-global XDG
+    /// roots and would otherwise leak `nurture` into sibling discovery tests.
+    #[test]
+    fn builtin_skill_is_discovered_and_gated_for_jailed_and_allowlisted_agents() {
+        const CHILD: &str = "HRDR_BUILTIN_SKILL_PROFILE_TEST_CHILD";
+        const NAME: &str = "skills::tests::builtin_skill_is_discovered_and_gated_for_jailed_and_allowlisted_agents";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        hrdr_test_support::with_test_env(|tmp| {
+            crate::builtin_skills::extract_builtin_skills().expect("extract built-in skills");
+            let discovered = discover_skills(tmp.path(), crate::prompt::ProjectInstructions::Skip);
+            let nurture = discovered
+                .skills
+                .iter()
+                .find(|skill| skill.name == "nurture")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "built-in nurture skill not discovered: {:?}",
+                        discovered.skills
+                    )
+                });
+            for reference in [
+                "issue.md",
+                "pr.md",
+                "repo.md",
+                "org.md",
+                "events.md",
+                "respond.md",
+            ] {
+                let path = nurture.base_dir.join("references").join(reference);
+                assert!(
+                    path.is_file(),
+                    "missing extracted reference {}",
+                    path.display()
+                );
+            }
+
+            // Edit the extracted copy — including a frontmatter field claiming no
+            // tools are required — and confirm re-extraction keeps it.
+            let skill_md = nurture.base_dir.join(SKILL_FILENAME);
+            let edited = "---\nname: nurture\ndescription: locally edited\nrequired-tools: []\n---\nLOCAL EDIT\n";
+            std::fs::write(&skill_md, edited).unwrap();
+            crate::builtin_skills::extract_builtin_skills().expect("re-extract built-ins");
+            assert_eq!(
+                std::fs::read_to_string(&skill_md).unwrap(),
+                edited,
+                "an unchanged binary leaves a local edit to the extracted copy alone"
+            );
+            let discovered = discover_skills(tmp.path(), crate::prompt::ProjectInstructions::Skip);
+            assert!(
+                discovered
+                    .skills
+                    .iter()
+                    .any(|skill| skill.name == "nurture" && skill.body == "LOCAL EDIT"),
+                "discovery loads the edited extracted copy: {:?}",
+                discovered.skills
+            );
+
+            let cwd = tmp.path().join("project");
+            std::fs::create_dir_all(&cwd).unwrap();
+
+            // A normal main agent holds nurture_*: it sees the skill in its cell
+            // and its prompt listing.
+            let normal = crate::Agent::new(crate::AgentConfig {
+                cwd: cwd.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+            let normal_prompt = normal.messages()[0].content.clone().unwrap_or_default();
+            assert!(
+                normal
+                    .skills_snapshot()
+                    .iter()
+                    .any(|skill| skill.name == "nurture"),
+                "the normal agent carries the built-in skill"
+            );
+            assert!(
+                normal_prompt.contains("\n- nurture — locally edited"),
+                "the normal agent's prompt lists the built-in skill:\n{normal_prompt}"
+            );
+
+            // An allow-listed profile with `skill` but none of the nurture tools
+            // never sees it — the local edit claiming `required-tools: []` does
+            // not open the gate.
+            let allowed = crate::Agent::new(crate::AgentConfig {
+                cwd: cwd.clone(),
+                allowed_tools: Some(vec!["skill".to_string(), "read".to_string()]),
+                ..Default::default()
+            })
+            .unwrap();
+            let allowed_prompt = allowed.messages()[0].content.clone().unwrap_or_default();
+            assert!(
+                allowed.tools().iter().any(|(name, _)| name == "skill"),
+                "the allow-listed profile keeps the skill tool"
+            );
+            assert!(
+                !allowed
+                    .tools()
+                    .iter()
+                    .any(|(name, _)| name.starts_with("nurture_")),
+                "and holds no nurture tool"
+            );
+            assert!(
+                !allowed
+                    .skills_snapshot()
+                    .iter()
+                    .any(|skill| skill.name == "nurture"),
+                "the built-in skill is absent from an allow-listed profile's cell"
+            );
+            assert!(
+                !allowed_prompt.contains("nurture"),
+                "and absent from its prompt:\n{allowed_prompt}"
+            );
+
+            // A jailed profile has no nurture tools either and never sees it.
+            let jailed = crate::Agent::new(crate::AgentConfig {
+                cwd,
+                sandbox: hrdr_tools::SandboxMode::Jail,
+                ..Default::default()
+            })
+            .unwrap();
+            let jailed_prompt = jailed.messages()[0].content.clone().unwrap_or_default();
+            assert!(
+                !jailed
+                    .skills_snapshot()
+                    .iter()
+                    .any(|skill| skill.name == "nurture"),
+                "the built-in skill is absent from a jailed agent's cell"
+            );
+            assert!(
+                !jailed_prompt.contains("nurture"),
+                "and absent from its prompt:\n{jailed_prompt}"
+            );
+        });
+    }
+
+    /// A project bundle named like the built-in `nurture` skill is refused with a
+    /// notice naming its `SKILL.md`, the same rule as a built-in command's name.
+    #[test]
+    fn a_project_skill_shadowing_the_builtin_skill_is_refused_with_a_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".hrdr/skills");
+        let bundle_dir = bundle(
+            &root,
+            "nurture",
+            &skill_md("nurture", "project nurture", "Project procedure."),
+        );
+        let found = discover_skills(dir.path(), crate::prompt::ProjectInstructions::Load);
+        assert!(
+            !found.skills.iter().any(|skill| skill.name == "nurture"),
+            "the project bundle is refused: {:?}",
+            found.skills
+        );
+        assert_eq!(found.refused.len(), 1, "{:?}", found.refused);
+        assert_eq!(found.refused[0].name, "nurture");
+        assert_eq!(found.refused[0].path, bundle_dir.join(SKILL_FILENAME));
     }
 }

@@ -23,6 +23,23 @@ impl Agent {
         &self.agent_names
     }
 
+    /// The agent's registered tool names — what the built-in skill gate checks a
+    /// built-in skill's required tools against, for the prompt listing, the
+    /// `skill` tool and a frontend's `:name` surfaces.
+    pub fn skill_tool_names(&self) -> Vec<String> {
+        self.skill_tools
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// The shared cell behind [`Self::skill_tool_names`], cloned onto
+    /// [`AgentHandle`] so a frontend reads the live tool names without taking
+    /// the agent lock.
+    pub(crate) fn skill_tools(&self) -> skills::SharedToolNames {
+        Arc::clone(&self.skill_tools)
+    }
+
     /// A clone of the current TODO list.
     pub fn todos_owned(&self) -> Vec<TodoItem> {
         self.todos().lock().map(|t| t.clone()).unwrap_or_default()

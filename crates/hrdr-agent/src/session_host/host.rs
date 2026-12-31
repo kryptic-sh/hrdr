@@ -1251,6 +1251,7 @@ impl SessionHandle {
             cwd: guard.cwd(),
             project_instructions: guard.project_instructions(),
             todos: guard.todos_owned(),
+            tool_names: guard.skill_tool_names(),
             unix_style_paths: guard.unix_style_paths(),
         }
     }

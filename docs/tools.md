@@ -84,6 +84,19 @@ decisions, and tool designs already declined.
   in the read-only set — and if its calls are order-sensitive, it opts out of
   `concurrent()` separately, which defaults to `read_only()`.
 
+## Skill tool
+
+`skill` loads one Agent Skill bundle by name from the agent's already-discovered
+set: the prompt lists names and descriptions, and the tool returns the body plus
+its base directory. A built-in skill's required-tool metadata is embedded by
+bundle name (never read from the extracted user-editable `SKILL.md`) and checked
+against the agent's registered tools for listing, loading, the unknown-name
+available list and the frontend's `:name` surfaces (picker, completion and
+expansion), so a restricted or jailed agent never sees a built-in skill whose
+tools it lacks and a local edit to the extracted copy cannot remove the gate.
+The tool is read-only, so a read-only profile keeps it; a profile whose `tools:`
+allow-list drops `skill` loses both the tool and the listing.
+
 ## Edit and write
 
 - **`edit` matches the live file, not a read record** (owner, 2026-12-21).

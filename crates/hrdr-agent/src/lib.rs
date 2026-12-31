@@ -15,13 +15,16 @@ extern crate hrdr_test_support;
 mod agents_dir;
 mod auth;
 mod auth_store;
+mod builtin_skills;
 mod models_tool;
 mod nurture;
 mod prompt;
+mod skill_name;
 mod store_lock;
 mod system_prompt;
 
 pub use agents_dir::split_fence;
+pub use builtin_skills::extract_builtin_skills;
 
 pub use auth::{
     auth_file_path,
@@ -100,6 +103,7 @@ pub use skills::{
     Skill,
     discover_skills,
     expand_invocation,
+    retain_skills_for_tools,
 };
 mod model_ref;
 pub use model_ref::{
@@ -980,6 +984,10 @@ pub struct Agent {
     /// The skill bundles this agent can load, shared with the `skill` tool — the
     /// same one-cell arrangement as `commands`, re-discovered on `clear`/`set_cwd`.
     skills: skills::SharedSkills,
+    /// The agent's current tool names, shared with the `skill` tool so a
+    /// built-in skill whose required tools are absent stays hidden from the
+    /// prompt listing and from loading.
+    skill_tools: skills::SharedToolNames,
     /// `JoinHandle`s for all running background sub-agent tasks (`task` with
     /// `background: true`), keyed by task id. Stored so [`Self::clear`] can
     /// abort them and so callers can query the live count.

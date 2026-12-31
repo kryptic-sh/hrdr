@@ -246,8 +246,8 @@ pub(crate) fn refusal_notices(
 /// The match keys of hrdr's built-in commands, parsed once.
 ///
 /// The one `:name` namespace's built-in surface: a project command or skill
-/// claiming one of these keys is refused. hrdr ships no built-in skills, so the
-/// built-in commands' names are the whole set.
+/// claiming one of these keys (or a built-in skill bundle's name, checked beside
+/// them in [`shadows_builtin`]) is refused.
 fn builtin_keys() -> &'static [String] {
     static KEYS: LazyLock<Vec<String>> = LazyLock::new(|| {
         builtin_commands()
@@ -262,6 +262,7 @@ fn builtin_keys() -> &'static [String] {
 /// entry may not claim.
 pub(crate) fn shadows_builtin(name: &str) -> bool {
     builtin_keys().contains(&command_match_key(name))
+        || crate::builtin_skills::is_builtin_skill(name)
 }
 
 /// What [`discover_commands`] found: the commands in effect, and the project
@@ -828,6 +829,7 @@ mod tests {
                 skills,
                 ..Default::default()
             })),
+            available_tools: Arc::new(Mutex::new(Vec::new())),
         };
         let mut ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
         for style in [false, true, false] {

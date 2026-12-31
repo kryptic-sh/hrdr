@@ -548,13 +548,19 @@ pub fn prepare_outgoing_via(
     // reads to the model as nothing at all rather than as a label for a picture
     // it never got.
     let policy = agent.sandbox_policy();
+    let names = agent_names(agent);
+    let todos = agent_todos(agent);
+    let tools = agent.skill_tool_names();
     crate::prepare_outgoing_tracked(
         &policy,
         input,
-        &agent_names(agent),
+        &crate::OutgoingAgent {
+            names: &names,
+            todos: &todos,
+            tools: &tools,
+        },
         &agent_cwd(agent),
         project,
-        &agent_todos(agent),
         unix_style_paths,
     )
 }
@@ -573,13 +579,18 @@ pub fn prepare_outgoing_relayed(
     // `&[]`: `todo#N` expansion resolves against the *receiving* agent's list, and
     // this message is not going to the one whose list is in reach here.
     let policy = agent.sandbox_policy();
+    let names = agent_names(agent);
+    let tools = agent.skill_tool_names();
     crate::prepare_outgoing_tracked(
         &policy,
         input,
-        &agent_names(agent),
+        &crate::OutgoingAgent {
+            names: &names,
+            todos: &[],
+            tools: &tools,
+        },
         &agent_cwd(agent),
         project,
-        &[],
         unix_style_paths,
     )
 }

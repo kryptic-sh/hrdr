@@ -353,6 +353,7 @@ mod tests {
         }));
         tools.register(std::sync::Arc::new(super::skills::SkillTool {
             skills: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+            available_tools: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }));
         let messaging_live = super::AgentRegistry::new();
         tools.register(std::sync::Arc::new(super::session_tools::SessionListTool {

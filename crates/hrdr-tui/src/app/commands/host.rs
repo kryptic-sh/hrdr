@@ -476,11 +476,12 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // Skills join them: one `:name` namespace, one picker.
         let cwd = std::path::PathBuf::from(self.app.current_cwd());
         let project = self.app.project_instructions;
-        let entries = hrdr_app::prompt_entries(
-            &hrdr_app::discover_commands(&cwd, project).commands,
-            &hrdr_app::discover_skills(&cwd, project),
-            self.app.unix_style_paths(),
-        );
+        let commands = hrdr_app::discover_commands(&cwd, project).commands;
+        let mut skills = hrdr_app::discover_skills(&cwd, project);
+        // Same gate as the completion popup and the send path: a built-in skill
+        // the agent's tool set cannot load is not offered in the picker either.
+        hrdr_app::retain_skills_for_tools(&mut skills, &self.app.agent.skill_tool_names());
+        let entries = hrdr_app::prompt_entries(&commands, &skills, self.app.unix_style_paths());
         self.app.command_selector = Some(super::command_selector(entries));
     }
     fn begin_model_selector(&mut self) {

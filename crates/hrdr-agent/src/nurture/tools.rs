@@ -207,7 +207,7 @@ impl hrdr_tools::Tool for NurtureArmTool {
             "properties": {
                 "watch_id": {
                     "type": "string",
-                    "description": "Saved watch id (1-64 letters, digits, `-`, `_` or `.`)."
+                    "description": "Saved watch id (1-64 letters, digits, `-`, `_` or `.`, starting with a letter or digit)."
                 },
                 "targets": {
                     "type": "array",
@@ -334,7 +334,7 @@ impl hrdr_tools::Tool for NurturePollTool {
             "properties": {
                 "watch_id": {
                     "type": "string",
-                    "description": "Saved watch id (1-64 letters, digits, `-`, `_` or `.`)."
+                    "description": "Saved watch id (1-64 letters, digits, `-`, `_` or `.`, starting with a letter or digit)."
                 },
                 "targets": {
                     "type": "array",

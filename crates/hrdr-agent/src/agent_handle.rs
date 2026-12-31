@@ -184,6 +184,10 @@ struct HandleInner {
     /// The live ACP session's quota source, shared with the agent so it can be
     /// read and refreshed without waiting for a running turn's lock.
     acp_quota: crate::acp::quota::AcpQuotaSlot,
+    /// The agent's registered tool names, shared with the agent's `skill` tool so
+    /// a frontend's picker, completion popup and `:name` expansion read the live
+    /// tool set for the built-in skill gate without taking the agent lock.
+    skill_tools: crate::skills::SharedToolNames,
 }
 
 impl AgentHandle {
@@ -195,6 +199,7 @@ impl AgentHandle {
         let lsp = agent.own_lsp.clone();
         let stamp = agent.stamp_source();
         let acp_quota = agent.acp_quota_slot();
+        let skill_tools = agent.skill_tools();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
@@ -206,8 +211,22 @@ impl AgentHandle {
                 lsp,
                 stamp,
                 acp_quota,
+                skill_tools,
             }),
         }
+    }
+
+    /// The agent's live registered tool names, readable without taking the agent
+    /// lock: a frontend's `/commands` picker, `:` completion popup and `:name`
+    /// expansion apply the built-in skill gate
+    /// ([`crate::retain_skills_for_tools`]) against these while a turn holds the
+    /// lock.
+    pub fn skill_tool_names(&self) -> Vec<String> {
+        self.inner
+            .skill_tools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The agent's canonical-event counter, readable without taking the agent

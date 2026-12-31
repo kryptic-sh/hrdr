@@ -182,6 +182,9 @@ pub struct PromptContext {
     pub project_instructions: crate::ProjectInstructions,
     /// The agent's current TODO list.
     pub todos: Vec<hrdr_tools::TodoItem>,
+    /// The agent's registered tool names, for the built-in skill gate on `:name`
+    /// expansion ([`crate::retain_skills_for_tools`]).
+    pub tool_names: Vec<String>,
     /// Whether tool-result path labels use Unix-style separators.
     pub unix_style_paths: bool,
 }

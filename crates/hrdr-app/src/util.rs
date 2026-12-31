@@ -313,6 +313,22 @@ pub fn expand_mentions_tracked(
     }
 }
 
+/// The receiving agent's inputs to message preparation besides its cwd and
+/// project policy: the sub-agent names `@name` routes to, its TODO list for
+/// `todo#N` references, and its registered tool names for the built-in skill
+/// gate ([`crate::retain_skills_for_tools`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OutgoingAgent<'a> {
+    /// Sub-agent names for `@name` mention routing.
+    pub names: &'a [String],
+    /// The agent's TODO list for `todo#N` / `task#N` expansion.
+    pub todos: &'a [hrdr_tools::TodoItem],
+    /// The agent's registered tool names
+    /// ([`hrdr_agent::AgentHandle::skill_tool_names`]), which gate built-in
+    /// skills.
+    pub tools: &'a [String],
+}
+
 /// Prepare an outgoing user message for sending to the model: expand a
 /// `:command` invocation into its prompt template (via [`crate::expand_command`]),
 /// then `@file` mentions into their contents (via [`expand_mentions`]) and,
@@ -326,17 +342,28 @@ pub fn expand_mentions_tracked(
 pub fn prepare_outgoing(
     policy: &hrdr_tools::SandboxPolicy,
     input: &str,
-    names: &[String],
+    agent: &OutgoingAgent<'_>,
     cwd: &Path,
     project: hrdr_agent::ProjectInstructions,
     unix_style_paths: bool,
 ) -> String {
-    prepare_outgoing_tracked(policy, input, names, cwd, project, &[], unix_style_paths).into_text()
+    prepare_outgoing_tracked(
+        policy,
+        input,
+        &OutgoingAgent {
+            todos: &[],
+            ..*agent
+        },
+        cwd,
+        project,
+        unix_style_paths,
+    )
+    .into_text()
 }
 
 /// [`prepare_outgoing`], as the [`Outgoing`] it really is: the text and the
-/// attachments an `@image.png` / `@doc.pdf` mention produced. `todos` is the
-/// agent's TODO list, used to expand `todo#N` / `task#N` references (see
+/// attachments an `@image.png` / `@doc.pdf` mention produced. `agent.todos` is
+/// the agent's TODO list, used to expand `todo#N` / `task#N` references (see
 /// [`expand_todo_refs`]).
 ///
 /// `project` decides whether a `:name` may resolve to a **project** command or
@@ -345,25 +372,27 @@ pub fn prepare_outgoing(
 /// is the path that turns a typed `:name` into the text the model receives, so
 /// a session the user declined to trust must not expand the repository's own
 /// files through it. Built-ins resolve either way.
+///
+/// `agent.tools` is the receiving agent's registered tool names: discovered
+/// skills pass through [`crate::retain_skills_for_tools`], so a built-in skill
+/// the agent cannot load is not expanded from a typed `:name` either.
 pub fn prepare_outgoing_tracked(
     policy: &hrdr_tools::SandboxPolicy,
     input: &str,
-    names: &[String],
+    agent: &OutgoingAgent<'_>,
     cwd: &Path,
     project: hrdr_agent::ProjectInstructions,
-    todos: &[hrdr_tools::TodoItem],
     unix_style_paths: bool,
 ) -> Outgoing {
     // A `:command` template or `:skill` body may itself carry `@file` / `@agent`
     // mentions — they get the same expansion below.
     let expanded;
     let input = if input.trim_start().starts_with(':') {
-        match crate::expand_invocation(
-            input,
-            &crate::discover_commands(cwd, project).commands,
-            &crate::discover_skills(cwd, project).skills,
-            unix_style_paths,
-        ) {
+        let commands = crate::discover_commands(cwd, project);
+        let mut skills = crate::discover_skills(cwd, project);
+        crate::retain_skills_for_tools(&mut skills, agent.tools);
+        match crate::expand_invocation(input, &commands.commands, &skills.skills, unix_style_paths)
+        {
             Some(prompt) => {
                 expanded = prompt;
                 expanded.as_str()
@@ -373,15 +402,16 @@ pub fn prepare_outgoing_tracked(
     } else {
         input
     };
-    match extract_agent_mention(input, names) {
-        Some((agent, body)) => {
+    match extract_agent_mention(input, agent.names) {
+        Some((agent_name, body)) => {
             let mut out = expand_mentions_tracked(policy, &body, cwd, unix_style_paths);
-            out.text = agent_mention_message(&agent, &expand_todo_refs(&out.text, todos));
+            out.text =
+                agent_mention_message(&agent_name, &expand_todo_refs(&out.text, agent.todos));
             out
         }
         None => {
             let mut out = expand_mentions_tracked(policy, input, cwd, unix_style_paths);
-            out.text = expand_todo_refs(&out.text, todos);
+            out.text = expand_todo_refs(&out.text, agent.todos);
             out
         }
     }
@@ -941,6 +971,20 @@ mod tests {
     /// The answer a directory the user declined gets (see [`hrdr_agent::trust`]).
     const SKIP: hrdr_agent::ProjectInstructions = hrdr_agent::ProjectInstructions::Skip;
 
+    /// The receiving agent's inputs for a test message: `names` sub-agent names
+    /// for `@mention` routing and `todos` for `todo#N`, with no registered tool
+    /// names (the built-in skill gate has its own test).
+    fn agent_inputs<'a>(
+        names: &'a [String],
+        todos: &'a [hrdr_tools::TodoItem],
+    ) -> OutgoingAgent<'a> {
+        OutgoingAgent {
+            names,
+            todos,
+            tools: &[],
+        }
+    }
+
     #[test]
     fn expand_mentions_attaches_readable_files_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -1134,8 +1178,14 @@ mod tests {
                 } else {
                     prose.clone()
                 };
-                let out =
-                    prepare_outgoing_tracked(&unconfined(), &input, &names, root, LOAD, &[], style);
+                let out = prepare_outgoing_tracked(
+                    &unconfined(),
+                    &input,
+                    &agent_inputs(&names, &[]),
+                    root,
+                    LOAD,
+                    style,
+                );
                 assert_eq!(
                     out.text(),
                     if routed {
@@ -1159,10 +1209,9 @@ mod tests {
             let out = prepare_outgoing_tracked(
                 &unconfined(),
                 &media_input,
-                &names,
+                &agent_inputs(&names, &[]),
                 root,
                 LOAD,
-                &[],
                 style,
             );
             assert_eq!(out.text(), media_input);
@@ -1186,10 +1235,9 @@ mod tests {
         let out = prepare_outgoing_tracked(
             &unconfined(),
             "read @note.txt",
-            &names,
+            &agent_inputs(&names, &[]),
             root,
             LOAD,
-            &[],
             true,
         );
         assert!(out.text().contains("the note"));
@@ -1197,10 +1245,9 @@ mod tests {
         let out = prepare_outgoing_tracked(
             &unconfined(),
             "@explorer read @note.txt",
-            &names,
+            &agent_inputs(&names, &[]),
             root,
             LOAD,
-            &[],
             true,
         );
         assert!(out.text().contains("`explorer`") && out.text().contains("the note"));
@@ -1271,10 +1318,9 @@ mod tests {
         let sent = prepare_outgoing_tracked(
             &unconfined(),
             "read @note.txt then todo#2",
-            &names,
+            &agent_inputs(&names, &todos),
             root,
             LOAD,
-            &todos,
             true,
         )
         .into_text();
@@ -1288,10 +1334,9 @@ mod tests {
         let sent = prepare_outgoing_tracked(
             &unconfined(),
             "@explorer do todo#2",
-            &names,
+            &agent_inputs(&names, &todos),
             root,
             LOAD,
-            &todos,
             true,
         )
         .into_text();
@@ -1385,10 +1430,9 @@ mod tests {
             let out = prepare_outgoing_tracked(
                 &unconfined(),
                 &format!(":footer-style {trailing}"),
-                &[],
+                &OutgoingAgent::default(),
                 &root,
                 LOAD,
-                &[],
                 style,
             );
             let raw = base.display().to_string();
@@ -1422,10 +1466,9 @@ mod tests {
                 prepare_outgoing_tracked(
                     &unconfined(),
                     &format!(":footer-command {trailing}"),
-                    &[],
+                    &OutgoingAgent::default(),
                     &root,
                     LOAD,
-                    &[],
                     style
                 )
                 .text(),
@@ -1441,17 +1484,38 @@ mod tests {
         std::fs::create_dir_all(&commands).unwrap();
         std::fs::write(commands.join("ship.md"), "Run the checklist for $ARGUMENTS").unwrap();
 
-        let out = prepare_outgoing(&unconfined(), ":ship v2", &[], dir.path(), LOAD, true);
+        let out = prepare_outgoing(
+            &unconfined(),
+            ":ship v2",
+            &OutgoingAgent::default(),
+            dir.path(),
+            LOAD,
+            true,
+        );
         assert_eq!(out, "Run the checklist for v2");
         // An unknown :name goes to the model verbatim.
         assert_eq!(
-            prepare_outgoing(&unconfined(), ":nope", &[], dir.path(), LOAD, true),
+            prepare_outgoing(
+                &unconfined(),
+                ":nope",
+                &OutgoingAgent::default(),
+                dir.path(),
+                LOAD,
+                true
+            ),
             ":nope"
         );
         // A command body's own @file mentions expand too.
         std::fs::write(dir.path().join("notes.txt"), "note body").unwrap();
         std::fs::write(commands.join("verify.md"), "Check @notes.txt please").unwrap();
-        let out = prepare_outgoing(&unconfined(), ":verify", &[], dir.path(), LOAD, true);
+        let out = prepare_outgoing(
+            &unconfined(),
+            ":verify",
+            &OutgoingAgent::default(),
+            dir.path(),
+            LOAD,
+            true,
+        );
         assert!(out.contains("note body"), "{out}");
     }
 
@@ -1481,34 +1545,141 @@ mod tests {
 
         // Control: a trusted session expands both.
         assert!(
-            prepare_outgoing(&unconfined(), ":ship", &[], root, LOAD, true)
-                .contains("PROJECT-COMMAND-BODY"),
+            prepare_outgoing(
+                &unconfined(),
+                ":ship",
+                &OutgoingAgent::default(),
+                root,
+                LOAD,
+                true
+            )
+            .contains("PROJECT-COMMAND-BODY"),
             "control: a trusted project's command expands"
         );
         assert!(
-            prepare_outgoing(&unconfined(), ":proj-skill", &[], root, LOAD, true)
-                .contains("PROJECT-SKILL-BODY"),
+            prepare_outgoing(
+                &unconfined(),
+                ":proj-skill",
+                &OutgoingAgent::default(),
+                root,
+                LOAD,
+                true
+            )
+            .contains("PROJECT-SKILL-BODY"),
             "control: a trusted project's skill expands"
         );
 
         // Declined: the repository's own files reach the model through neither.
         assert_eq!(
-            prepare_outgoing(&unconfined(), ":ship", &[], root, SKIP, true),
+            prepare_outgoing(
+                &unconfined(),
+                ":ship",
+                &OutgoingAgent::default(),
+                root,
+                SKIP,
+                true
+            ),
             ":ship",
             "an untrusted project's command must go verbatim"
         );
         assert_eq!(
-            prepare_outgoing(&unconfined(), ":proj-skill", &[], root, SKIP, true),
+            prepare_outgoing(
+                &unconfined(),
+                ":proj-skill",
+                &OutgoingAgent::default(),
+                root,
+                SKIP,
+                true
+            ),
             ":proj-skill",
             "an untrusted project's skill must go verbatim"
         );
 
         // The vetted built-ins are unaffected — a jailed session still has them.
-        let built_in = prepare_outgoing(&unconfined(), ":commit", &[], root, SKIP, true);
+        let built_in = prepare_outgoing(
+            &unconfined(),
+            ":commit",
+            &OutgoingAgent::default(),
+            root,
+            SKIP,
+            true,
+        );
         assert_ne!(
             built_in, ":commit",
             "the built-in still expands: {built_in}"
         );
+    }
+
+    /// The built-in skill gate reaches the `:name` send path: `:nurture` expands
+    /// only when the receiving agent's tool set holds every tool it requires,
+    /// and goes verbatim when it lacks even one.
+    #[test]
+    fn prepare_outgoing_gates_a_builtin_skill_on_the_agents_tools() {
+        hrdr_test_support::with_test_env(|tmp| {
+            // User scope: a project-root bundle named `nurture` is refused as a
+            // built-in shadow, which is a different gate.
+            let bundle = tmp
+                .path()
+                .join("config")
+                .join("hrdr")
+                .join("skills")
+                .join("nurture");
+            std::fs::create_dir_all(&bundle).unwrap();
+            std::fs::write(
+                bundle.join("SKILL.md"),
+                "---\nname: nurture\ndescription: watch github\n---\nNURTURE-BODY",
+            )
+            .unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let tools = |names: &[&str]| -> Vec<String> {
+                names.iter().map(|name| (*name).to_string()).collect()
+            };
+            let full = tools(&[
+                "nurture_arm",
+                "nurture_poll",
+                "nurture_status",
+                "nurture_ack",
+            ]);
+
+            let expanded = prepare_outgoing(
+                &unconfined(),
+                ":nurture",
+                &OutgoingAgent {
+                    tools: &full,
+                    ..Default::default()
+                },
+                root.path(),
+                LOAD,
+                true,
+            );
+            assert!(
+                expanded.contains("NURTURE-BODY"),
+                "all four tools expand the built-in: {expanded}"
+            );
+
+            for missing in [
+                tools(&[]),
+                tools(&["nurture_arm"]),
+                tools(&["nurture_arm", "nurture_poll"]),
+                tools(&["nurture_arm", "nurture_poll", "nurture_status"]),
+            ] {
+                assert_eq!(
+                    prepare_outgoing(
+                        &unconfined(),
+                        ":nurture",
+                        &OutgoingAgent {
+                            tools: &missing,
+                            ..Default::default()
+                        },
+                        root.path(),
+                        LOAD,
+                        true
+                    ),
+                    ":nurture",
+                    "a profile missing a required tool ({missing:?}) must not expand it"
+                );
+            }
+        });
     }
 
     #[test]
@@ -1524,7 +1695,7 @@ mod tests {
         let out = prepare_outgoing(
             &unconfined(),
             "@bot check @note.txt please",
-            &names,
+            &agent_inputs(&names, &[]),
             root,
             LOAD,
             true,
@@ -1539,7 +1710,14 @@ mod tests {
         );
 
         // Plain input with a resolvable @file: no delegation, just expansion.
-        let out = prepare_outgoing(&unconfined(), "look at @note.txt", &names, root, LOAD, true);
+        let out = prepare_outgoing(
+            &unconfined(),
+            "look at @note.txt",
+            &agent_inputs(&names, &[]),
+            root,
+            LOAD,
+            true,
+        );
         assert!(
             !out.contains("[Directed to"),
             "no agent mention, should not route: {out}"
@@ -1550,7 +1728,14 @@ mod tests {
         );
 
         // No matches at all: passes through unchanged.
-        let out = prepare_outgoing(&unconfined(), "just some text", &names, root, LOAD, true);
+        let out = prepare_outgoing(
+            &unconfined(),
+            "just some text",
+            &agent_inputs(&names, &[]),
+            root,
+            LOAD,
+            true,
+        );
         assert_eq!(out, "just some text");
     }
 
@@ -1914,10 +2099,9 @@ mod tests {
         let out = prepare_outgoing_tracked(
             &unconfined(),
             "read @note.txt and @shot.png",
-            &names,
+            &agent_inputs(&names, &[]),
             root,
             LOAD,
-            &[],
             true,
         );
         assert!(out.text().contains("the note"));
@@ -1926,10 +2110,9 @@ mod tests {
         let out = prepare_outgoing_tracked(
             &unconfined(),
             "@explorer what is @shot.png",
-            &names,
+            &agent_inputs(&names, &[]),
             root,
             LOAD,
-            &[],
             true,
         );
         assert!(out.text().contains("`explorer`"), "{:?}", out.text());
@@ -2368,10 +2551,12 @@ mod mention_seam_tests {
             let out = prepare_outgoing_tracked(
                 &unconfined(),
                 input,
-                &names,
+                &OutgoingAgent {
+                    names: &names,
+                    ..Default::default()
+                },
                 root,
                 hrdr_agent::ProjectInstructions::Load,
-                &[],
                 true,
             );
             assert_eq!(out.notices().len(), 1, "{input}: {:?}", out.notices());

@@ -454,6 +454,90 @@ async fn a_skill_bundle_completes_and_expands_like_a_command() {
     );
 }
 
+/// A built-in skill whose required tools the profile lacks is absent from the
+/// completion popup, the `/commands` picker and `:name` expansion — the same
+/// gate the prompt listing and `skill` tool apply. A profile holding all four
+/// tools lists and expands it, which is what makes the hidden half mean
+/// something.
+#[tokio::test]
+async fn a_builtin_skill_missing_a_required_tool_is_hidden_from_picker_completion_and_expansion() {
+    // Declared before the harnesses so it drops after them: the private root
+    // stays put for the whole test and no sibling test sees this bundle.
+    let _data_home = isolated_data_home();
+    let bundle = hrdr_agent::config_dir()
+        .expect("isolated config dir")
+        .join("skills")
+        .join("nurture");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("SKILL.md"),
+        "---\nname: nurture\ndescription: watch github\n---\nNURTURE-BODY",
+    )
+    .unwrap();
+
+    let reply = || vec![MockReply::Text("ok".to_string())];
+    let allow_listed =
+        Harness::build_with(reply(), 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+            cfg.allowed_tools = Some(vec!["skill".to_string(), "read".to_string()]);
+        })
+        .await;
+    assert!(
+        !allow_listed
+            .app
+            .agent
+            .skill_tool_names()
+            .iter()
+            .any(|name| name.starts_with("nurture_")),
+        "the allow-listed profile holds no nurture tool"
+    );
+    let jailed = Harness::jailed(reply()).await;
+    let full = Harness::new(reply()).await;
+
+    for (mut h, visible, label) in [
+        (allow_listed, false, "allow-listed profile"),
+        (jailed, false, "jailed profile"),
+        (full, true, "profile holding all four tools"),
+    ] {
+        // Completion popup.
+        h.type_str(":nur");
+        let screen = h.render();
+        assert_eq!(
+            screen.contains(":nurture"),
+            visible,
+            "{label}: completion popup:\n{screen}"
+        );
+        h.app.editor.set_content("");
+
+        // `/commands` picker, filtered to the skill's name.
+        h.submit("/commands").await;
+        h.type_str("nurture");
+        let screen = h.render();
+        assert_eq!(
+            screen.contains(":nurture"),
+            visible,
+            "{label}: /commands picker:\n{screen}"
+        );
+        h.press(KeyCode::Esc);
+
+        // `:name` expansion on the send path.
+        h.submit(":nurture").await;
+        let user = h
+            .app
+            .state()
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == hrdr_agent::MessageRole::User)
+            .and_then(|m| m.content.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            user.contains("NURTURE-BODY"),
+            visible,
+            "{label}: :nurture expansion sent: {user:?}"
+        );
+    }
+}
+
 /// A bundle that failed validation still gets a row in `/commands`, carrying
 /// the reason — "my skill is not showing up" has to be answerable from the
 /// screen rather than from reading the source.

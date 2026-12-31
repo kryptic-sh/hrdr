@@ -20,7 +20,9 @@ impl App {
     pub(super) fn rediscover(&mut self, cwd: &std::path::Path) {
         self.extensions_generation = self.extensions_generation.wrapping_add(1);
         self.commands = hrdr_app::discover_commands(cwd, self.project_instructions).commands;
-        self.skills = hrdr_app::discover_skills(cwd, self.project_instructions);
+        let mut skills = hrdr_app::discover_skills(cwd, self.project_instructions);
+        hrdr_app::retain_skills_for_tools(&mut skills, &self.agent.skill_tool_names());
+        self.skills = skills;
         self.bump_completion_generation();
     }
 
@@ -32,12 +34,14 @@ impl App {
         let generation = self.extensions_generation;
         let cwd = self.dir_cwd.clone();
         let project_instructions = self.project_instructions;
+        let tools = self.agent.skill_tool_names();
         let tx = self.tx.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let discovered = tokio::task::spawn_blocking(move || {
                     let commands = hrdr_app::discover_commands(&cwd, project_instructions).commands;
-                    let skills = hrdr_app::discover_skills(&cwd, project_instructions);
+                    let mut skills = hrdr_app::discover_skills(&cwd, project_instructions);
+                    hrdr_app::retain_skills_for_tools(&mut skills, &tools);
                     (commands, skills)
                 })
                 .await;
@@ -53,7 +57,9 @@ impl App {
             });
         } else {
             self.commands = hrdr_app::discover_commands(&cwd, project_instructions).commands;
-            self.skills = hrdr_app::discover_skills(&cwd, project_instructions);
+            let mut skills = hrdr_app::discover_skills(&cwd, project_instructions);
+            hrdr_app::retain_skills_for_tools(&mut skills, &tools);
+            self.skills = skills;
             self.bump_completion_generation();
         }
     }

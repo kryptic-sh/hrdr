@@ -208,10 +208,13 @@ pub(crate) async fn run_headless(
     let outgoing = hrdr_app::prepare_outgoing_tracked(
         &context.sandbox_policy,
         &prompt,
-        &context.agent_names,
+        &hrdr_app::OutgoingAgent {
+            names: &context.agent_names,
+            todos: &context.todos,
+            tools: &context.tool_names,
+        },
         &context.cwd,
         context.project_instructions,
-        &context.todos,
         context.unix_style_paths,
     );
     let display = outgoing.text().to_string();

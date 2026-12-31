@@ -70,8 +70,8 @@ are baked into the binary by `build.rs` — adding one is adding a file.
 They sit last in the discovery order, so a user command file with the same name
 overrides them. A project-root command with a built-in's name is refused with a
 notice naming its path, and the built-in stays; a project-root skill whose
-directory name is a built-in command's is refused the same way (a skill cannot
-shadow a built-in command — `:name` tries commands first).
+directory name is a built-in command's or built-in skill's is refused the same
+way (a skill cannot shadow a built-in command — `:name` tries commands first).
 
 In `.hrdr/commands/triage.md`:
 
@@ -97,8 +97,17 @@ Bundles are discovered from `.hrdr/skills/`, `.agents/skills/`,
 Each root is walked recursively, so a grouping directory is fine
 (`skills/docs/pdf-fill/SKILL.md`); the skill's name always comes from the
 directory immediately containing `SKILL.md`. A project-root bundle whose
-directory name is a built-in command's is refused with a notice naming it;
-user-scope bundles are not.
+directory name is a built-in command's or built-in skill's is refused with a
+notice naming it; user-scope bundles are not.
+
+hrdr ships built-in skills as embedded bundles extracted at startup to
+`~/.config/hrdr/skills/.builtin/`, which ordinary discovery then loads. The
+`nurture` skill (watching GitHub issues, pull requests, repositories and
+organisations for events that need attention) requires the `nurture_arm`,
+`nurture_poll`, `nurture_status` and `nurture_ack` tools and is shown only to an
+agent that holds them. Extraction is fingerprint-guarded and idempotent while
+the binary's copy is unchanged, so local edits to the extracted copy are kept; a
+bundle update leaves a locally edited file in place while updating the rest.
 
 `SKILL.md` must open with YAML frontmatter:
 

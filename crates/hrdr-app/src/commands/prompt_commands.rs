@@ -30,6 +30,7 @@ pub use hrdr_agent::{
     discover_skills,
     expand_command,
     expand_invocation,
+    retain_skills_for_tools,
 };
 
 /// What a `:name` row is, and — for a skill — whether it is usable.

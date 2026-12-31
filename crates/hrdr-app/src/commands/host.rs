@@ -501,9 +501,15 @@ pub trait CommandHost {
         // is never empty — no "no commands yet" fallback needed here.
         let cwd = self.cwd();
         let project = self.project_instructions();
+        let tool_names = self
+            .agent()
+            .map(|agent| agent.skill_tool_names())
+            .unwrap_or_default();
+        let mut skills = crate::discover_skills(&cwd, project);
+        crate::retain_skills_for_tools(&mut skills, &tool_names);
         let entries = crate::prompt_entries(
             &crate::discover_commands(&cwd, project).commands,
-            &crate::discover_skills(&cwd, project),
+            &skills,
             self.unix_style_paths(),
         );
         let mut s = format!(

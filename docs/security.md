@@ -228,26 +228,45 @@ does **not** answer is what a trusted directory's files may then do:
 - **A project command or skill may not take a built-in's name** (owner,
   2026-12-21; built). A project-root entry whose name — a command's path or
   frontmatter `name:`, a skill's directory name (which its frontmatter must
-  match) — is a built-in command's is refused before it can claim the slot.
-  Discovery drops it, leaves the vetted built-in in effect, and records it on
-  `refused`; `Agent::new` and `refresh_system` queue a notice naming the file on
-  the same channel and with the same forget-and-re-announce lifecycle as a
-  skipped `AGENTS.md`. User-scope commands are the operator's own and still
-  override a built-in, and user-scope skills still load. A skill cannot shadow a
-  built-in command anyway (`:name` tries commands first, and hrdr ships no
-  built-in skills), so the skill check only stops a project bundle from using a
-  built-in command's name. A root that is both project and user (`~/.claude/…`
-  when cwd is `$HOME`, in any spelling, compared after `canonicalize_nearest`)
-  counts as user scope. Covered by
+  match) — is a built-in command's or built-in skill bundle's is refused before
+  it can claim the slot. Discovery drops it, leaves the vetted built-in in
+  effect, and records it on `refused`; `Agent::new` and `refresh_system` queue a
+  notice naming the file on the same channel and with the same
+  forget-and-re-announce lifecycle as a skipped `AGENTS.md`. User-scope commands
+  are the operator's own and still override a built-in, and user-scope skills
+  still load. A skill cannot shadow a built-in command anyway (`:name` tries
+  commands first), so the skill check stops a project bundle from using either a
+  built-in command's name or a built-in skill's. A root that is both project and
+  user (`~/.claude/…` when cwd is `$HOME`, in any spelling, compared after
+  `canonicalize_nearest`) counts as user scope. Covered by
   `a_project_command_shadowing_a_builtin_is_refused_with_a_notice`,
   `a_frontmatter_name_shadowing_a_builtin_is_refused`,
   `a_case_folded_builtin_collision_is_refused` and
   `a_user_command_still_overrides_a_builtin` (`commands.rs`),
   `cwd_equal_to_a_user_root_is_user_scope` (`commands.rs`),
-  `a_project_skill_shadowing_a_builtin_is_refused_with_a_notice` and
+  `a_project_skill_shadowing_a_builtin_is_refused_with_a_notice`,
+  `a_project_skill_shadowing_the_builtin_skill_is_refused_with_a_notice` and
   `a_user_root_skill_named_like_a_builtin_is_not_refused` (`skills.rs`), and
   `a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction`
   (`lib_tests/prompt.rs`).
+
+- **A built-in skill's required-tool gate is embedded metadata, not the
+  extracted file's.** Built-in bundles are extracted to
+  `~/.config/hrdr/skills/.builtin/` owner-only and are user-editable, so their
+  `SKILL.md` cannot be trusted to say which tools they need. Required tools are
+  embedded keyed by bundle name (`nurture` requires `nurture_arm`,
+  `nurture_poll`, `nurture_status`, `nurture_ack`) and checked against the
+  agent's actual registered tool set for the prompt listing, the `skill` tool's
+  loading path and its available-name list, and — through
+  `retain_skills_for_tools` against the same live tool names — the frontend's
+  `/commands` picker, `:` completion popup and `:name` expansion, so a local
+  edit cannot remove the gate and jailed, restricted or allow-listed profiles
+  never see a skill naming tools they lack. Covered by
+  `skills_section_hides_the_nurture_builtin_until_all_required_tools_exist`,
+  `a_local_edit_to_the_skill_cannot_remove_the_tool_gate`,
+  `retain_skills_for_tools_filters_every_list_for_a_missing_tool` and
+  `builtin_skill_is_discovered_and_gated_for_jailed_and_allowlisted_agents`
+  (`skills.rs`).
 
 - **A write sub-agent may still edit `AGENTS.md`** (owner, 2026-12-21). The
   harness still allows it; the prompt now tells a sub-agent to report the fact

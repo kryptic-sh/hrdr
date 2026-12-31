@@ -201,9 +201,12 @@ impl App {
         let (commands, skills) = if defer_startup_io {
             (Vec::new(), hrdr_app::DiscoveredSkills::default())
         } else {
+            let mut skills = hrdr_app::discover_skills(&cwd_for_commands, project_instructions);
+            // The built-in skill gate, against the tool set the new agent holds.
+            hrdr_app::retain_skills_for_tools(&mut skills, &agent.skill_tool_names());
             (
                 hrdr_app::discover_commands(&cwd_for_commands, project_instructions).commands,
-                hrdr_app::discover_skills(&cwd_for_commands, project_instructions),
+                skills,
             )
         };
         let config_stamp = current_config_stamp();

@@ -150,6 +150,7 @@ fn tools_with_skill() -> ToolRegistry {
     let mut tools = ToolRegistry::with_defaults();
     tools.register(std::sync::Arc::new(crate::skills::SkillTool {
         skills: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+        available_tools: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
     }));
     tools
 }

@@ -304,6 +304,14 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
         }
     }
 
+    // Built-in skill bundles are embedded in the binary; extract them before any
+    // frontend discovers skills. Owner-only, fingerprint-guarded and idempotent
+    // while the binary's copy is unchanged (local edits to the extracted copy are
+    // kept), so ordinary skill discovery finds them already in place.
+    if let Err(error) = hrdr_agent::extract_builtin_skills() {
+        eprintln!("hrdr: warning: built-in skills could not be extracted: {error}");
+    }
+
     // Parse `--sandbox` before the trust decision so a mistyped value's warning
     // precedes a refusal, and `explicit_jail` sees the parsed mode. Its valid
     // value is applied before `--agent` and recorded in `sandbox_flag`: an

@@ -61,6 +61,17 @@ impl Agent {
             }
             _ => MemoryIndex::default(),
         };
+        // Tool registration can change whether a built-in skill's required tools
+        // are present; keep the skill tool's gate and the prompt listing on the
+        // same filtered set before rendering.
+        skills::gate_skills_for_tools(
+            &mut self
+                .skills
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            &self.skill_tools,
+            &self.tools,
+        );
         let Ok((system, system_cache_split)) = build_system_prompt(
             &self.tools,
             &self.ctx.cwd,
@@ -197,7 +208,10 @@ impl Agent {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = commands.clone();
         // Skills likewise, through their own cell — a project switch that changes
         // the listing must change what the `skill` tool serves in the same step.
-        let skills = discover_skills(&self.ctx.resolved_cwd, self.project_instructions);
+        // Filter built-in skills by the current tool set before publishing the
+        // cell, so prompt, listing and tool share one gated answer.
+        let mut skills = discover_skills(&self.ctx.resolved_cwd, self.project_instructions);
+        skills::gate_skills_for_tools(&mut skills, &self.skill_tools, &self.tools);
         *self
             .skills
             .lock()

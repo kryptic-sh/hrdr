@@ -333,8 +333,10 @@ impl Agent {
         let refused_skill_notices =
             commands::refusal_notices(&discovered_skills.refused, config.unix_style_paths);
         let skills: skills::SharedSkills = Arc::new(Mutex::new(discovered_skills));
+        let skill_tools: skills::SharedToolNames = Arc::new(Mutex::new(Vec::new()));
         tools.register(Arc::new(skills::SkillTool {
             skills: Arc::clone(&skills),
+            available_tools: Arc::clone(&skill_tools),
         }));
         // Scope the tool set for a restricted sub-agent: an explicit allow-list
         // wins; else, for a read-only agent, the plain read-only set.
@@ -391,6 +393,18 @@ impl Agent {
             // all of them better; carrying them costs a decision on every turn.
             tools.drop_jail_only_tools();
         }
+        // Gate built-in skills on the tool set that survived scoping. The
+        // required-tool metadata lives beside the embedded bundle, not in its
+        // editable `SKILL.md`, so a jailed, restricted or allow-listed profile
+        // never sees a skill naming tools it does not hold — and a local edit to
+        // the extracted copy cannot change that.
+        skills::gate_skills_for_tools(
+            &mut skills
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            &skill_tools,
+            &tools,
+        );
         let delegation_enabled = tools.defs().iter().any(|d| d.function.name == "agent");
         if let Ok(mut runtime) = delegation_runtime.lock() {
             runtime.public.delegation_enabled = delegation_enabled;
@@ -779,6 +793,7 @@ impl Agent {
             agent_names,
             commands,
             skills,
+            skill_tools,
             bg_handles,
             subagent_slots,
             cost_total,
