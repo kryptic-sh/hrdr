@@ -18,7 +18,9 @@ where they differ (composer, state, session/sub-agent navigation, slash
 commands, asks, attachments, etc.) instead of treating the TUI's keyboard-first
 layout as the target. The TUI-style collapsed summary lines for thinking, tool
 calls and file reads are tracked in
-[Group thinking and tool calls into transcript sections](thinking-tool-grouping.md).
+[Group thinking and tool calls into transcript sections](thinking-tool-grouping.md),
+and per-tool visual renderers in
+[Custom hub renderers for every tool call](hub-tool-call-renderers.md).
 Coordinate with [hub-tui-parity](../plan/hub-tui-parity.md) Slices 10, 11, 14,
 15 and 17, and with the existing [hub page UX points](hub-page-ux-points.md)
 item.
