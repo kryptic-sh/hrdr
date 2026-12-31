@@ -44,7 +44,6 @@
 
 - [Command-agnostic sub-argument completions for all slash commands](command-agnostic-completions.md)
 - [Move `cli`, `deps`, `ci` and `tickets` to skill bundles](commands-cli-deps-ci-tickets-to-skills.md)
-- [Refuse a project command or skill that shadows a built-in](refuse-project-command-shadowing-builtin.md)
 - [Slash command to change sub-agent concurrency limits](slash-limit-subagent-caps.md)
 - [`/memories` slash command to view saved memories](slash-memories.md)
 

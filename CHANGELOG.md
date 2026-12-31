@@ -66,6 +66,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Project commands and skills can no longer shadow built-ins.** A project-root
+  command or skill whose name matches a built-in command (case-folded, by
+  path-derived or frontmatter name) is dropped with a notice naming its path
+  while the built-in stays; user-scope commands still override and user-scope
+  skills still load, including when a root is also a user root (`cwd` at
+  `$HOME`), compared through canonicalized paths (`crates/hrdr-agent`,
+  `crates/hrdr-app`, `crates/hrdr-tui`).
 - **Peer messages render as distinct sent and received blocks.** Received peer
   messages (`EntryKind::PeerReceived` / `DisplayEntry::PeerReceived`) and
   sent/relayed messages (`PeerRelayed`) now render with their own blocks instead
