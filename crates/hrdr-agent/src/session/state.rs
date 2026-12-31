@@ -268,7 +268,9 @@ impl PersistedSubagentRun {
     ///
     /// Resolved from the dir + stem, never from anywhere else: a run whose
     /// snapshot was compressed (or whose jsonl outlived it) still resolves here
-    /// as long as anything of it survives.
+    /// as long as anything of it survives. A `transcript_stem` that is not one
+    /// writer-minted file name (see [`Self::has_valid_stem`]) resolves to `None`
+    /// without ever being joined into a path.
     pub fn resolve_transcript(&self, session_dir: &Path) -> Option<PathBuf> {
         if !self.has_valid_stem() {
             return None;
@@ -289,10 +291,12 @@ impl PersistedSubagentRun {
     /// that, on default usage: nothing settled, so there are no counters to show.
     ///
     /// `Ok(None)` means the run's history is gone: no snapshot and no `.jsonl`
-    /// (never written, or purged by retention), or a snapshot whose folded
-    /// transcript is empty with no `.jsonl` beside it. An `Err` means a file is
-    /// there and cannot be read. A restore treats gone and unreadable the same
-    /// way: the row survives, its history does not.
+    /// (never written, or purged by retention), a snapshot whose folded
+    /// transcript is empty with no `.jsonl` beside it, or a `transcript_stem`
+    /// that is not one writer-minted file name ([`Self::has_valid_stem`]), which
+    /// is never joined into a path. An `Err` means a file is there and cannot be
+    /// read. A restore treats gone and unreadable the same way: the row
+    /// survives, its history does not.
     pub fn load(&self, session_dir: &Path, unix_style_paths: bool) -> Result<Option<Session>> {
         // A stem that is not one writer-shaped component names no run — never
         // join it into a path.
