@@ -59,7 +59,7 @@ const POLL_JITTER_MAX_SECS: u64 = 5;
 
 /// The poll interval is jittered by up to this divisor of itself, so a short
 /// test interval adds no delay while the default interval spreads watches out.
-const POLL_JITTER_DIVISOR: u64 = 10;
+const JITTER_DIVISOR: u64 = 10;
 
 /// How long a same-process arm or one-shot poll waits for a stopping watcher
 /// to release its per-watch lock before reporting that it is still stopping.
@@ -420,7 +420,7 @@ fn pending_outcome(pending: &[NurtureEvent]) -> WatchRunOutcome {
 /// to a stored rate-limit or backoff pause when one reaches further out.
 async fn poll_delay(ctx: &ToolContext, state_dir: &Path, watch_id: &str) -> Duration {
     let base = ctx.nurture.poll_interval_secs.max(1);
-    let jitter_max = (base / POLL_JITTER_DIVISOR).min(POLL_JITTER_MAX_SECS);
+    let jitter_max = (base / JITTER_DIVISOR).min(POLL_JITTER_MAX_SECS);
     let jitter = if jitter_max == 0 {
         0
     } else {
