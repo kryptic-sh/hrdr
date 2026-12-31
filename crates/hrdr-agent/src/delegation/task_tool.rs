@@ -530,16 +530,15 @@ impl hrdr_tools::Tool for SubagentTool {
         // merge, while a linked worktree of its own does not.
         let tree = slot_tree(&resolved_cwd.canonical);
         let same_tree = tree.shares_parent_tree(&slot_tree(&ctx.resolved_cwd));
-        cfg.resolved_cwd = Some(resolved_cwd.canonical);
         // The run's recorded folder, relative to the owning session's working
         // directory, so a session tree keeps its meaning under another root.
-        // Both sides are canonical plain spellings: `resolved_cwd.plain` is the
-        // resolved child, and the session's stored `cwd` resolves to the same
-        // suffix as its resolved form.
-        let relative_cwd = SessionRelativePath::relative_to(
-            &hrdr_tools::plain_spelling(&ctx.resolved_cwd),
-            &resolved_cwd.plain,
-        )?;
+        // Both sides are the canonical spelling `contained_cwd` compared — a
+        // Windows verbatim `\\?\` path over MAX_PATH included — so the child
+        // always strips from its parent; the session's stored `cwd` resolves to
+        // the same suffix.
+        let relative_cwd =
+            SessionRelativePath::relative_to(&ctx.resolved_cwd, &resolved_cwd.canonical)?;
+        cfg.resolved_cwd = Some(resolved_cwd.canonical);
         // Inherit the parent's resolved memory roots, so the sub-agent shares the
         // repo's PROJECT memory rather than deriving a scope of its own.
         cfg.memory_roots = ctx.memory_project.clone().zip(ctx.memory_global.clone());

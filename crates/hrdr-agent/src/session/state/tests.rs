@@ -2250,3 +2250,61 @@ fn a_run_with_a_traversing_or_absolute_path_is_refused_on_read() {
         }
     }
 }
+
+/// A transcript stem is a file name, not a path: one that tries to leave the
+/// session (`../..`, a separator, a dot name) resolves to nothing and loads as
+/// gone — even when a file exists where joining it would have landed.
+#[test]
+fn a_traversing_transcript_stem_resolves_nothing_and_loads_gone() {
+    let outer = tempfile::tempdir().unwrap();
+    let session_dir = outer.path().join("sessions/slug");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    // Files exactly where an unvalidated join would look.
+    let escaped = outer.path().join("escape.json");
+    Session::new(SessionState {
+        model: "local://m".parse().unwrap(),
+        messages: vec![crate::Message::user("escaped")],
+        ..Default::default()
+    })
+    .save_to_path(&escaped, true)
+    .unwrap();
+    std::fs::write(outer.path().join("escape.jsonl"), "{}\n").unwrap();
+
+    for stem in [
+        "../escape",
+        "../../escape",
+        "..",
+        ".",
+        "000-explore/../../escape",
+        "subagents\\escape",
+        "000-explore ",
+        "-slug",
+        "12-short",
+        "000-",
+    ] {
+        let run = PersistedSubagentRun {
+            transcript_stem: stem.to_string(),
+            ..Default::default()
+        };
+        assert!(
+            !run.has_valid_stem(),
+            "{stem:?} must not pass stem validation"
+        );
+        assert_eq!(
+            run.resolve_transcript(&session_dir),
+            None,
+            "{stem:?} must not resolve a transcript"
+        );
+        assert!(
+            matches!(run.load(&session_dir, true), Ok(None)),
+            "{stem:?} must load as gone, not escape the session"
+        );
+    }
+
+    // The writer's own shape is accepted.
+    let valid = PersistedSubagentRun {
+        transcript_stem: "003-explore-the-repo".to_string(),
+        ..Default::default()
+    };
+    assert!(valid.has_valid_stem());
+}

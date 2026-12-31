@@ -3,6 +3,21 @@
 
 use super::*;
 
+/// A record's stem must be the one-file name the writer mints (`NNN-<slug>`)
+/// before any path is built from it.
+fn check_stem(record: &crate::PersistedSubagentRun) -> std::result::Result<(), String> {
+    if record.transcript_stem.trim().is_empty() {
+        return Err("missing transcript stem".to_string());
+    }
+    if !record.has_valid_stem() {
+        return Err(format!(
+            "invalid transcript stem '{}'",
+            record.transcript_stem
+        ));
+    }
+    Ok(())
+}
+
 /// Reconstruct a live [`Agent`] from a persisted sub-agent run record and its
 /// settled snapshot, failing closed (`Err(reason)`) whenever the scope the
 /// active `parent_cfg` requires cannot be verified. `parent_resolved` is the
@@ -18,9 +33,7 @@ pub fn rebuild_restored_agent(
     record: &crate::PersistedSubagentRun,
     saved: &crate::Session,
 ) -> std::result::Result<Agent, String> {
-    if record.transcript_stem.trim().is_empty() {
-        return Err("missing transcript stem".to_string());
-    }
+    check_stem(record)?;
     if record.resolve_transcript(session_dir).is_none() {
         return Err("no settled state snapshot (.json) on disk".to_string());
     }
@@ -258,6 +271,7 @@ impl Agent {
         if record.released {
             return Ok(None);
         }
+        check_stem(record)?;
         let parent_now = hrdr_tools::canonicalize_nearest(&self.ctx.cwd);
         if parent_now != self.ctx.resolved_cwd {
             let parent_now_shown = hrdr_tools::plain_spelling(&parent_now);

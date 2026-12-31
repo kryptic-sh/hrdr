@@ -61,6 +61,14 @@ fn traversal_and_absolute_spellings_are_refused() {
         "C:/Windows",
         "C:relative",
         "c:",
+        "a/C:escape",
+        "a/b:c",
+        "subagents/c:x",
+        "subagents/.. ",
+        ".. /.. ",
+        ".. .",
+        "subagents/foo.",
+        "a/b ",
         "subagents\\x",
         "..\\x",
         "a\0b",
@@ -80,10 +88,10 @@ fn traversal_and_absolute_spellings_are_refused() {
         SessionRelativePath::parse("a/./b").unwrap().to_string(),
         "a/b"
     );
-    // A drive-like name later on is an ordinary folder, not a prefix.
+    // An ordinary colon later in a component is not a drive prefix.
     assert_eq!(
-        SessionRelativePath::parse("a/b:c").unwrap().to_string(),
-        "a/b:c"
+        SessionRelativePath::parse("a/bc:d").unwrap().to_string(),
+        "a/bc:d"
     );
 }
 
@@ -139,4 +147,14 @@ fn a_child_transcript_dir_carries_its_absolute_and_relative_forms() {
     );
     // A directory outside the session directory is refused.
     assert!(ChildTranscriptDir::new(session_dir, PathBuf::from("/elsewhere")).is_err());
+    // Both halves agree on a path spelled with `.` components: the machine dir
+    // is the resolved stored form.
+    let dotted = ChildTranscriptDir::new(
+        session_dir,
+        session_dir.join(".").join("subagents").join("s1"),
+    )
+    .expect("under the session dir");
+    assert_eq!(dotted.relative().to_string(), "subagents/s1");
+    assert_eq!(dotted.dir(), dir);
+    assert_eq!(dotted, made);
 }

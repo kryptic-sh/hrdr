@@ -51,8 +51,11 @@ impl std::error::Error for InvalidSessionPath {}
 /// The empty path names the base itself: `""` in JSON, which is how a run
 /// scoped to the session's own tree is stored. Construction and deserialization
 /// refuse anything that could name a place outside that base — an absolute
-/// path, a root or drive prefix, `..`, or a `\` inside a component (a separator
-/// on Windows, so one spelling means one place on every platform).
+/// path, a root or drive prefix (at any position, since `PathBuf::push` lets a
+/// drive-prefixed component replace the whole path), `..`, a component ending
+/// in a space or dot (which Windows drops, turning `".. "` into `..`), or a
+/// `\` inside a component (a separator on Windows, so one spelling means one
+/// place on every platform).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SessionRelativePath {
@@ -94,7 +97,16 @@ impl SessionRelativePath {
                     "a session-relative path cannot contain a NUL",
                 ));
             }
-            if out.is_empty() && is_drive_prefix(component) {
+            if component.ends_with(' ') || component.ends_with('.') {
+                // Windows strips trailing spaces and dots from a component when
+                // opening it, so `".. "` or `".. ."` would resolve as `..` there.
+                return Err(InvalidSessionPath::new(format!(
+                    "'{component}' ends with a space or dot, which Windows drops"
+                )));
+            }
+            if is_drive_prefix(component) {
+                // `PathBuf::push` replaces the whole path with a component that
+                // has a drive prefix, so this must be refused at every position.
                 return Err(InvalidSessionPath::new(format!(
                     "'{component}' begins with a drive prefix"
                 )));
@@ -226,6 +238,10 @@ impl ChildTranscriptDir {
     /// directory (`session_dir`).
     pub fn new(session_dir: &Path, dir: PathBuf) -> Result<Self, InvalidSessionPath> {
         let relative = SessionRelativePath::relative_to(session_dir, &dir)?;
+        // Keep the halves from disagreeing: the machine directory is the
+        // resolved relative form, so a `.` the stored form drops is dropped here
+        // too.
+        let dir = relative.resolve(session_dir);
         Ok(Self { dir, relative })
     }
 

@@ -248,3 +248,73 @@ async fn background_subagent_persists_its_own_session_state() {
         session.state.transcript
     );
 }
+
+/// A `task` call given a `cwd` below the session stores that folder relative
+/// to the session's working directory — through a symlinked session cwd too —
+/// and it resolves back to the same folder.
+#[tokio::test]
+async fn a_task_cwd_below_the_session_is_recorded_relative_to_the_session_cwd() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "report"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    let sub = real.join("sub");
+    let ts_dir = root.path().join("subagents");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&ts_dir).unwrap();
+    let link = root.path().join("link");
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let live = super::AgentRegistry::new();
+    let mut cfg = test_cfg(server.base_url(), &link);
+    cfg.read_only = true;
+    let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
+    let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
+        super::test_child_dir(&ts_dir),
+    ))));
+    let tool = SubagentTool::new(
+        cfg,
+        runtime,
+        Vec::new(),
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        std::sync::Arc::new(std::sync::Mutex::new(0.0f64)),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        cell,
+        live.clone(),
+    );
+    // The session opened in the symlinked folder; its stored cwd is the link.
+    let ctx = hrdr_tools::ToolContext::new(link.clone());
+    tool.execute(
+        json!({"prompt": "p", "description": "d", "cwd": "sub"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let result = await_background(&tool, &ctx).await;
+    assert_eq!(result, "report", "the run settled with its report");
+
+    let runs = live.subagent_runs();
+    assert_eq!(runs.len(), 1, "the spawn recorded one run: {runs:?}");
+    assert_eq!(
+        runs[0].cwd.to_string(),
+        "sub",
+        "the folder is stored relative to the session's cwd: {runs:?}"
+    );
+    assert_eq!(
+        runs[0].resolve_cwd(&link),
+        link.join("sub"),
+        "and resolves under the session's cwd"
+    );
+    assert_eq!(
+        hrdr_tools::canonicalize_nearest(&runs[0].resolve_cwd(&link)),
+        hrdr_tools::canonicalize_nearest(&sub),
+        "which is the folder the symlink names"
+    );
+}

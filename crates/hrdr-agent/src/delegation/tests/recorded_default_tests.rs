@@ -3597,3 +3597,59 @@ async fn a_flag_restore_keeps_allowed_tools_outside_the_default_registry() {
     tools.sort();
     assert_eq!(tools, ["read", "skill"]);
 }
+
+/// A record whose stem is not one writer-minted `NNN-<slug>` file name is
+/// refused: a restore fails closed instead of joining a path that would leave
+/// the session directory.
+#[tokio::test]
+async fn restore_refuses_a_traversing_transcript_stem() {
+    let work = tempfile::tempdir().unwrap();
+    let session_dir = work.path().join("session");
+    let sub_dir = session_dir.join("subagents");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        work.path(),
+        "000-explore",
+        work.path(),
+        base_url,
+        41,
+        "inspect auth",
+        "done",
+    );
+    // A valid snapshot one level above the session dir, where an unvalidated
+    // join of `../escape` would land.
+    crate::Session::new(crate::SessionState {
+        name: "escaped".into(),
+        model: "local://m".parse().unwrap(),
+        messages: vec![crate::Message::user("escaped")],
+        ..Default::default()
+    })
+    .save_to_path(&work.path().join("escape.json"), true)
+    .unwrap();
+    record.transcript_dir = crate::SessionRelativePath::default();
+    record.transcript_stem = "../escape".to_string();
+    assert_eq!(
+        record.resolve_transcript(&session_dir),
+        None,
+        "the traversing stem resolves no transcript"
+    );
+    assert!(
+        matches!(record.load(&session_dir, true), Ok(None)),
+        "the traversing stem loads as gone"
+    );
+
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    let err = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), &session_dir)
+        .expect_err("an invalid stem must fail closed");
+    assert!(err.contains("invalid transcript stem"), "{err}");
+}

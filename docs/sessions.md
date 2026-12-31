@@ -253,7 +253,8 @@ The durable contract every writer of session files has to match
   ([transcript-core.md](transcript-core.md#hub-state-directory)) — reads the
   same tree; `PersistedSubagentRun::{resolve_transcript,load}` take that session
   directory. A record with an absolute path, `..`, a drive prefix or a `\` in a
-  component is refused. A run recorded against a folder the session later left
+  component is refused, as is a `transcript_stem` that is not one writer-minted
+  `NNN-<slug>` file name. A run recorded against a folder the session later left
   with `/cwd` no longer resolves and its restore fails closed. No migration
   before 1.0.
 - **Beside them**, in the same per-cwd directory: `.{id}.open.lock` open-locks

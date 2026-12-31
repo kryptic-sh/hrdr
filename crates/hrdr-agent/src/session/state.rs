@@ -241,6 +241,15 @@ impl Default for PersistedSubagentRun {
 }
 
 impl PersistedSubagentRun {
+    /// Whether [`Self::transcript_stem`] has the shape the writer mints
+    /// (`child_transcript_id`): a zero-padded run number, a dash, then the
+    /// non-empty label slug. The stem names one file in
+    /// [`Self::transcript_dir`] — never a path — so a stored value that is not
+    /// one plain component is refused before it is ever joined.
+    pub fn has_valid_stem(&self) -> bool {
+        transcript_stem_is_valid(&self.transcript_stem)
+    }
+
     /// The directory this run's transcript lives in on this machine, under the
     /// owning session's directory `session_dir`.
     pub fn transcript_dir_in(&self, session_dir: &Path) -> PathBuf {
@@ -261,6 +270,9 @@ impl PersistedSubagentRun {
     /// snapshot was compressed (or whose jsonl outlived it) still resolves here
     /// as long as anything of it survives.
     pub fn resolve_transcript(&self, session_dir: &Path) -> Option<PathBuf> {
+        if !self.has_valid_stem() {
+            return None;
+        }
         let json = self
             .transcript_dir_in(session_dir)
             .join(format!("{}.json", self.transcript_stem));
@@ -282,6 +294,11 @@ impl PersistedSubagentRun {
     /// there and cannot be read. A restore treats gone and unreadable the same
     /// way: the row survives, its history does not.
     pub fn load(&self, session_dir: &Path, unix_style_paths: bool) -> Result<Option<Session>> {
+        // A stem that is not one writer-shaped component names no run — never
+        // join it into a path.
+        if !self.has_valid_stem() {
+            return Ok(None);
+        }
         let jsonl = self
             .transcript_dir_in(session_dir)
             .join(format!("{}.jsonl", self.transcript_stem));
@@ -311,6 +328,20 @@ impl PersistedSubagentRun {
             None => Ok(None),
         }
     }
+}
+
+/// Whether `stem` is a stem the writer mints (`child_transcript_id`): at least
+/// three ASCII digits of the run number, a dash, then a non-empty label slug of
+/// letters, digits or dashes. Anything else is refused rather than used as a
+/// file name.
+fn transcript_stem_is_valid(stem: &str) -> bool {
+    let Some((id, slug)) = stem.split_once('-') else {
+        return false;
+    };
+    id.len() >= 3
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && !slug.is_empty()
+        && slug.chars().all(|c| c.is_alphanumeric() || c == '-')
 }
 
 /// Persisted remote ACP session binding so a resumed `hrdr` session can
