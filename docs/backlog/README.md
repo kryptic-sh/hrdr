@@ -61,6 +61,7 @@
 - [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
+- [Hub desktop composer: Enter sends, Shift+Enter adds a newline](hub-desktop-enter-sends.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [More UX points on the hub page](hub-page-ux-points.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
