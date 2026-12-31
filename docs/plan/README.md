@@ -56,10 +56,12 @@ features. The backlog's Next list is the work queue.
   API and fetch-on-demand, opening a hub-stored session in the TUI, PWA
   offline/rendering parity, reasoning stats, authorization policy, composer
   parity, attachment uploads (Slice 15 split into 15a upload API and host
-  delivery, 15b PWA composer, 15c transcript rendering/history/lifecycle; it
-  needs agent-seam 5.1–5.3, Slice 13's authorization policy and
-  [messaging-router](messaging-router.md) slice 3); the owner decisions are in
-  the plan
+  delivery, 15b PWA composer, 15c transcript rendering/history/lifecycle; among
+  other prerequisites it needs agent-seam 5.1–5.3, Slice 8's history API,
+  [transcript-core](transcript-core.md) Slice 5's attachment-reference record
+  field, Slice 13's authorization policy and
+  [messaging-router](messaging-router.md) slice 3 — the dependencies are in the
+  plan); the owner decisions are in the plan
 - [Nurture: babysitting tool and layered skills](nurture.md) — **slice 5 only**
   — slices 0–4 shipped 2026-12-31 – 2027-01-01: the shared watch seam
   (`e936ff6`, `0b02ab7`, `40dbc73`), the `nurture` module with one-shot poll,
@@ -261,7 +263,8 @@ can run in parallel.
    agent-seam 5.1–5.3, Slice 13's authorization policy and messaging-router
    slice 3; 15b (PWA composer) and then 15c (transcript rendering, history and
    lifecycle, which also needs step 3's [transcript-core](transcript-core.md)
-   Slice 2d/5 record field and Slice 8's history API) follow 15a.
+   Slice 5 attachment-reference record field — 2d landed without it — and Slice
+   8's history API) follow 15a.
 6. [hrdr-acp](hrdr-acp.md) slices 3–6: all its prerequisites landed
    ([agent-seam](agent-seam.md) slice 2, the shared MCP protocol module from
    `hrdr mcp`, [transcript-core](transcript-core.md) display Slice B), so it can
