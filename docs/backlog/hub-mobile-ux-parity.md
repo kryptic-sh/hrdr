@@ -16,9 +16,12 @@ copying the TUI. Concrete design changes the owner asked for:
 Also audit the TUI surface against the PWA and adapt features for web/mobile
 where they differ (composer, state, session/sub-agent navigation, slash
 commands, asks, attachments, etc.) instead of treating the TUI's keyboard-first
-layout as the target. Coordinate with
-[hub-tui-parity](../plan/hub-tui-parity.md) Slices 10, 11, 14, 15 and 17, and
-with the existing [hub page UX points](hub-page-ux-points.md) item.
+layout as the target. The TUI-style collapsed summary lines for thinking, tool
+calls and file reads are tracked in
+[Group thinking and tool calls into transcript sections](thinking-tool-grouping.md).
+Coordinate with [hub-tui-parity](../plan/hub-tui-parity.md) Slices 10, 11, 14,
+15 and 17, and with the existing [hub page UX points](hub-page-ux-points.md)
+item.
 
 **What it takes:** a small design pass on the Svelte PWA (`App.svelte`,
 `app.css`, composer/header components) with Playwright mobile-viewport coverage
