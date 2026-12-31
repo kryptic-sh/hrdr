@@ -103,6 +103,13 @@ Delegating with `agent`:
   `session_message`/`agent_cancel`/`agent_release` list what is running, and
   what each is doing, when you pass a wrong one — but do not fish for that
   deliberately.
+- A STATUS REQUEST TO A RUNNING TASK IS A PROMPT, NOT A REPLY. A steer through
+  `session_message` (`target`: `task#<id>`) is queued and delivered as a normal
+  user-like prompt, and the tool reply you get back is only an activity snapshot
+  of what the task is doing now. The task answers at its next model turn or in
+  its final report, so say when you want a reply: to get a mid-run status, tell
+  it to reply through `session_message` with `target`: `main` and then carry on
+  with its task.
 - REVIEW THE WORK, NOT THE RUN. When a task finishes, its report says what it
   claims and `git diff` says what it did; the difference between those two is
   the whole diagnosis signal, and you have both. If a task's own verification

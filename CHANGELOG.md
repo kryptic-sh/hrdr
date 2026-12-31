@@ -87,6 +87,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The delegation prompt tells the main agent how to ask a running sub-agent
+  for status.** A `session_message` steer is queued as a normal prompt and the
+  tool reply is only an activity snapshot, so to get a mid-run answer the prompt
+  now says to tell the sub-agent to reply through `session_message` with
+  `target`: `main` and then continue its task, otherwise the answer comes at the
+  sub-agent's next model turn or final report (`crates/hrdr-agent`,
+  `docs/agents.md`).
 - **Project commands and skills can no longer shadow built-ins.** A project-root
   command or skill whose name matches a built-in command (case-folded, by
   path-derived or frontmatter name) is dropped with a notice naming its path

@@ -183,6 +183,26 @@ fn messaging_guidance_is_gated_on_the_real_message_tools() {
 }
 
 #[test]
+fn a_delegating_main_agent_is_told_to_ask_a_running_task_to_reply_via_the_message_seam() {
+    let main = render_flags(false, true, false, None, true);
+    assert!(
+        says(&main, "is only an activity snapshot"),
+        "the steer reply is only an activity snapshot: {main}"
+    );
+    assert!(
+        says(
+            &main,
+            "reply through `session_message` with `target`: `main` and then carry on"
+        ),
+        "{main}"
+    );
+    assert!(
+        says(&main, "next model turn") && says(&main, "final report"),
+        "{main}"
+    );
+}
+
+#[test]
 fn base_prompt_states_instruction_provenance_and_peer_trust() {
     let base = base_section();
     assert!(

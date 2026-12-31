@@ -37,6 +37,15 @@ list are built in `delegation/activity.rs`.
   background commands too: it can settle with one still running, and that
   command is what the parent needs to see.
 
+**The reply to a steer is an activity snapshot, not an answer.** The instruction
+is queued to the running sub-agent as a normal user-like prompt
+(`AgentRegistry::send_prompt` / `Router::deliver_prompt`); the tool reply the
+parent gets says only what the task is doing now. The sub-agent answers at its
+next model turn or in its final report unless the parent asks for a mid-run
+answer — tell it to reply through the message seam (`session_message` with
+`target`: `main`) and then continue its task. Nothing forces an immediate
+answer, so even when asked, it responds when it reaches the message in its turn.
+
 **The call in flight** comes from the open-calls index the agent's event log
 already keeps (`Events::open_tools`): each `OpenTool` holds the call's name, the
 instant its `ToolStart` was recorded and a tail of its streamed output bounded
