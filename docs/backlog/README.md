@@ -56,6 +56,7 @@
 
 ## Hub
 
+- [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
@@ -121,6 +122,7 @@
 
 ## Sessions and persistence
 
+- [Long-running session memory growth](session-memory-growth.md)
 - [Run state split across overlapping fields](background-task-state-enums.md)
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
