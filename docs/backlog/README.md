@@ -73,6 +73,7 @@
 
 ## Messaging and transcript
 
+- [Agent messages render as expandable summary lines](peer-message-summary-lines.md)
 - [Steer naming and the two wire formats](steer-naming-and-wire-formats.md)
 
 ## Performance and research
