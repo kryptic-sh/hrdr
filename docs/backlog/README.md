@@ -80,6 +80,7 @@
 
 ## Prompt and memory
 
+- [Delegating prompt tells a main agent to message without the messaging tools](delegate-prompt-when-messaging-is-disabled.md)
 - [Compaction: summarize only what would be lost, and nudge afterwards](compaction-summary-and-nudge.md)
 - [Memory: flag what may be out of date](memory-drift-detection.md)
 - [Prompt introspection is missing](prompt-introspection-missing.md)
