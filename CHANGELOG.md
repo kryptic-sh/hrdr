@@ -110,6 +110,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Hover highlights use a background tint, and the scrollbar is clickable.**
+  Hovered cells shift their background slightly (light surfaces darker, dark
+  surfaces lighter) at every colour depth where a shift is measurable, keep AA
+  contrast where measurable, and only actionable targets are hoverable
+  (verbose-expanded activity summaries and full-fit edit/replace diffs are not).
+  The transcript scrollbar now supports click-to-jump and drag, with modal and
+  HOME/END-button priority handled (`crates/hrdr-tui`, `docs/tui-guide.md`).
 - **The delegation prompt tells the main agent how to ask a running sub-agent
   for status.** A `session_message` steer is queued as a normal prompt and the
   tool reply is only an activity snapshot, so to get a mid-run answer the prompt

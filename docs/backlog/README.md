@@ -146,7 +146,6 @@
 - [hudr status row: compatibility shapes, a row that grows, and a panicking runner](hudr-status-row.md)
 - [The single `turn_handle` slot: a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
-- [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
 - [Show generation performance stats without verbose mode](tui-perf-stats-without-verbose.md)
 - [Small UX points in the TUI](tui-small-ux-points.md)
 - [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
