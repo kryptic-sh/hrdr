@@ -285,6 +285,22 @@ impl Agent {
         } else {
             prompt::ProjectInstructions::Load
         };
+        let mut ctx = ToolContext::new(config.cwd.clone());
+        ctx.narrowing = config.narrowing;
+        ctx.nurture = config.nurture.clone();
+        ctx.nurture_state_dir = crate::nurture::default_state_dir();
+        if let Some(resolved) = &config.resolved_cwd {
+            ctx.resolved_cwd = resolved.clone();
+        }
+        // Ids minted by this agent's tools come from its registry's counter —
+        // the session's, for the agent a frontend or a headless run owns. A
+        // delegated agent is re-pointed at its parent session's in
+        // `attach_live`.
+        ctx.ids = registry.ids();
+        ctx.background_gate = registry.background_gate();
+        ctx.unix_style_paths = config.unix_style_paths;
+        ctx.lsp = lsp;
+        let own_lsp = ctx.lsp.clone();
         // Commands: discovered here so the model can load one itself. The cell is
         // shared with the tool, so a `set_cwd` that finds a different project's
         // commands updates both the listing in the prompt and what the tool serves.
@@ -302,8 +318,11 @@ impl Agent {
         // behind both the prompt listing and the `skill` tool, and read-only, so a
         // read-only explorer keeps it. The invalid bundles discovery reports are for
         // the frontends' picker; the agent carries only what it can actually load.
-        let skill_root = config.resolved_cwd.as_deref().unwrap_or(&config.cwd);
-        let discovered_skills = skills::discover_skills(skill_root, project_instructions);
+        // Discovered under `ctx.resolved_cwd`, the same root `refresh_system`
+        // re-discovers from: a raw spelling that resolves differently (macOS
+        // `/var`→`/private/var`, Windows `\\?\`) would make the refusal notices
+        // differ from refresh's, and the first refresh would re-announce them.
+        let discovered_skills = skills::discover_skills(&ctx.resolved_cwd, project_instructions);
         let refused_skill_notices =
             commands::refusal_notices(&discovered_skills.refused, config.unix_style_paths);
         let skills: skills::SharedSkills = Arc::new(Mutex::new(discovered_skills));
@@ -369,22 +388,6 @@ impl Agent {
         if let Ok(mut runtime) = delegation_runtime.lock() {
             runtime.public.delegation_enabled = delegation_enabled;
         }
-        let mut ctx = ToolContext::new(config.cwd.clone());
-        ctx.narrowing = config.narrowing;
-        ctx.nurture = config.nurture.clone();
-        ctx.nurture_state_dir = crate::nurture::default_state_dir();
-        if let Some(resolved) = &config.resolved_cwd {
-            ctx.resolved_cwd = resolved.clone();
-        }
-        // Ids minted by this agent's tools come from its registry's counter —
-        // the session's, for the agent a frontend or a headless run owns. A
-        // delegated agent is re-pointed at its parent session's in
-        // `attach_live`.
-        ctx.ids = registry.ids();
-        ctx.background_gate = registry.background_gate();
-        ctx.unix_style_paths = config.unix_style_paths;
-        ctx.lsp = lsp;
-        let own_lsp = ctx.lsp.clone();
         // Every jailed agent gets its own isolated scratch and tool-output roots,
         // so one jailed agent cannot read a parent's or sibling's saved output or
         // scratch. Outside jail the process-wide roots stay in use.
@@ -400,22 +403,13 @@ impl Agent {
                 hrdr_tools::tool_output_dir(),
             )
         });
-        let mut sandbox = match &config.resolved_cwd {
-            Some(resolved) => hrdr_tools::SandboxPolicy::for_agent_with_dirs_resolved(
-                sandbox_mode,
-                resolved,
-                &config.sandbox_writable_roots,
-                &scratch,
-                &output,
-            ),
-            None => hrdr_tools::SandboxPolicy::for_agent_with_dirs(
-                sandbox_mode,
-                &config.cwd,
-                &config.sandbox_writable_roots,
-                &scratch,
-                &output,
-            ),
-        };
+        let mut sandbox = hrdr_tools::SandboxPolicy::for_agent_with_dirs_resolved(
+            sandbox_mode,
+            &ctx.resolved_cwd,
+            &config.sandbox_writable_roots,
+            &scratch,
+            &output,
+        );
         // Wrapping defaults on in every mode. Outside jail config can turn it
         // off (`wrap_tool_results = false`); inside jail it stays on no matter
         // what config says, so a config file cannot silently remove the marking
@@ -432,7 +426,7 @@ impl Agent {
         // Exactly the roots `discover_skills` walks (one definition, so the grant
         // cannot drift from the discovery), and read access only — a bundled
         // `scripts/` gets no execution privilege from this.
-        sandbox.allow_read(skills::skill_dirs(skill_root, project_instructions));
+        sandbox.allow_read(skills::skill_dirs(&ctx.resolved_cwd, project_instructions));
         // No git lock and no network confinement, for anybody. An agent working in
         // the user's project — main or delegated — is assumed to have authority
         // over that project: it commits, it pushes, it fetches dependencies. The

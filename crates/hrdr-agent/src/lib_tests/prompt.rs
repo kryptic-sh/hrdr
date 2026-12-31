@@ -322,16 +322,13 @@ fn an_oversized_agents_md_queues_a_notice_at_construction() {
     );
 }
 
-/// A project command or skill that shadows a built-in is refused on the notice
-/// channel at construction — naming the file — and neither reaches the agent:
-/// the built-in `:commit` remains what the prompt and `command` tool serve.
-#[test]
-fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
-    let dir = tempfile::tempdir().unwrap();
-    let command = dir.path().join(".hrdr/commands/commit.md");
+/// Write a project command and skill that both shadow the built-in `commit`
+/// under `root`, returning the two files' paths.
+fn write_shadowing_entries(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let command = root.join(".hrdr/commands/commit.md");
     std::fs::create_dir_all(command.parent().unwrap()).unwrap();
     std::fs::write(&command, "project commit must not win").unwrap();
-    let skill_dir = dir.path().join(".hrdr/skills/commit");
+    let skill_dir = root.join(".hrdr/skills/commit");
     std::fs::create_dir_all(&skill_dir).unwrap();
     let skill_file = skill_dir.join("SKILL.md");
     std::fs::write(
@@ -339,6 +336,16 @@ fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
         "---\nname: commit\ndescription: project commit skill\n---\nProject procedure.",
     )
     .unwrap();
+    (command, skill_file)
+}
+
+/// A project command or skill that shadows a built-in is refused on the notice
+/// channel at construction — naming the file — and neither reaches the agent:
+/// the built-in `:commit` remains what the prompt and `command` tool serve.
+#[test]
+fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (command, skill_file) = write_shadowing_entries(dir.path());
 
     let mut agent = Agent::new(AgentConfig {
         cwd: dir.path().to_path_buf(),
@@ -387,6 +394,68 @@ fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
         1,
         "returning announces the refusal once: {back:?}"
     );
+}
+
+/// A cwd spelled through a symlink resolves to a different canonical path. The
+/// constructor and `refresh_system` must discover skills under the same resolved
+/// root, or the refusal notice recorded at construction never matches refresh's
+/// and is re-announced on the first refresh.
+#[test]
+fn a_shadowing_entry_behind_a_symlinked_cwd_is_announced_once() {
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().join("real");
+    let link = work.path().join("link");
+    let _ = write_shadowing_entries(&real);
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let resolved = hrdr_tools::canonicalize_nearest(&real);
+    assert_ne!(
+        resolved, link,
+        "the link must resolve to a differently spelled path or the test proves nothing"
+    );
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: link.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    let style = agent.unix_style_paths();
+    let command_shown = hrdr_tools::display_path(&link.join(".hrdr/commands/commit.md"), style);
+    let skill_shown =
+        hrdr_tools::display_path(&resolved.join(".hrdr/skills/commit/SKILL.md"), style);
+    let notices = agent.take_pending_notices();
+    agent.refresh_system();
+    assert!(
+        agent.take_pending_notices().is_empty(),
+        "the first refresh must not re-announce the refusals"
+    );
+    for shown in [&command_shown, &skill_shown] {
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains(shown) && n.contains("built-in")),
+            "{shown} must be named on the notice channel: {notices:?}"
+        );
+    }
+    // Moving away forgets them, and returning announces each once.
+    let other = tempfile::tempdir().unwrap();
+    agent.set_cwd(other.path().to_path_buf());
+    let away = agent.take_pending_notices();
+    assert!(
+        away.iter()
+            .all(|n| !n.contains(&command_shown) && !n.contains(&skill_shown)),
+        "no stale notice about the folder left: {away:?}"
+    );
+    agent.set_cwd(link.clone());
+    let back = agent.take_pending_notices();
+    for shown in [&command_shown, &skill_shown] {
+        assert_eq!(
+            back.iter().filter(|n| n.contains(shown)).count(),
+            1,
+            "returning announces {shown} once: {back:?}"
+        );
+    }
 }
 
 /// Writing `size` bytes of `AGENTS.md` under `dir`.
