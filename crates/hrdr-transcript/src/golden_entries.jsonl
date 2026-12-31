@@ -7,4 +7,6 @@
 {"kind":"system","data":"note","time":1700000000}
 {"kind":"notice","data":"resumed","time":1700000000}
 {"kind":"stats","data":"1.2s","time":1700000000}
+{"kind":"peer_received","data":{"sender":{"session_id":"peer-session","session_name":"reviewer","cwd":"repo","agent":"reviewer","machine":"box"},"text":"in"},"time":1700000000}
+{"kind":"peer_relayed","data":{"from":"task#8","to":"main","text":"out"},"time":1700000000}
 {"kind":"diff","data":"--- a\n+++ b","time":-1}

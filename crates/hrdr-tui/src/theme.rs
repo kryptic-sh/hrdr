@@ -52,8 +52,16 @@ pub struct Theme {
     pub command_bg: Color,
     /// Per-turn stats block background.
     pub stats_bg: Color,
+    /// Sent/relayed peer message block background.
+    pub peer_sent_bg: Color,
+    /// Received peer message block background.
+    pub peer_received_bg: Color,
     /// The bar down the left of the user's own surfaces (prompt + input pane).
     pub prompt_border: Color,
+    /// The bar down the left of a sent/relayed peer message block.
+    pub peer_sent_border: Color,
+    /// The bar down the left of a received peer message block.
+    pub peer_received_border: Color,
     /// Success marks (tool ✓).
     pub success: Color,
     /// Error marks (tool ✗, the failed-turn bar) and the quit-confirm banner's
@@ -108,13 +116,40 @@ impl Theme {
         let c =
             |rgb: Option<Rgb>, fb: Color| rgb.map(|(r, g, b)| Color::Rgb(r, g, b)).unwrap_or(fb);
         let user_bg = c(p.user_bg, Color::Rgb(0, 48, 60));
-        let command_bg = c(p.command_bg, Color::Rgb(32, 34, 58));
+        let command_bg_rgb = p.command_bg.unwrap_or((32, 34, 58));
+        let command_bg = Color::Rgb(command_bg_rgb.0, command_bg_rgb.1, command_bg_rgb.2);
         let stats_bg = c(p.stats_bg, Color::Rgb(25, 27, 43));
+        let sent_accent = p.accent.unwrap_or((0x7a, 0xa2, 0xf7));
+        let received_accent = distinct_accent(p.accent2.unwrap_or((0xbb, 0x9a, 0xf7)), sent_accent);
+        let peer_sent_rgb =
+            p.peer_sent_bg
+                .unwrap_or(mix_rgb(command_bg_rgb, sent_accent, PEER_BG_ACCENT_MIX));
+        let peer_received_rgb = p.peer_received_bg.unwrap_or(mix_rgb(
+            command_bg_rgb,
+            received_accent,
+            PEER_BG_ACCENT_MIX,
+        ));
+        let peer_sent_bg = Color::Rgb(peer_sent_rgb.0, peer_sent_rgb.1, peer_sent_rgb.2);
+        let peer_received_bg = Color::Rgb(
+            peer_received_rgb.0,
+            peer_received_rgb.1,
+            peer_received_rgb.2,
+        );
         let background = p.background.map(|(r, g, b)| Color::Rgb(r, g, b));
         let user = c(p.user, Color::Cyan);
         let assistant = c(p.assistant, Color::White);
         let warn = c(p.warn, Color::Yellow);
         let prompt_border = c(p.prompt_border, Color::Rgb(0xc0, 0x99, 0xff));
+        let sent_border_rgb = p.peer_sent_border.unwrap_or(sent_accent);
+        let received_border_rgb = p
+            .peer_received_border
+            .unwrap_or_else(|| distinct_accent(received_accent, sent_border_rgb));
+        let peer_sent_border = Color::Rgb(sent_border_rgb.0, sent_border_rgb.1, sent_border_rgb.2);
+        let peer_received_border = Color::Rgb(
+            received_border_rgb.0,
+            received_border_rgb.1,
+            received_border_rgb.2,
+        );
         let success = c(p.success, Color::Green);
         let error = c(p.error, Color::Red);
         let accent = c(p.accent, Color::Blue);
@@ -123,10 +158,17 @@ impl Theme {
         // The surfaces muted text is drawn on: the page where the theme names
         // one (hrdr paints none itself) plus the block backgrounds, fallbacks
         // applied — the colours the frame actually paints.
-        let surfaces: Vec<Rgb> = [p.background, rgb(user_bg), rgb(command_bg), rgb(stats_bg)]
-            .into_iter()
-            .flatten()
-            .collect();
+        let surfaces: Vec<Rgb> = [
+            p.background,
+            rgb(user_bg),
+            Some(command_bg_rgb),
+            rgb(stats_bg),
+            Some(peer_sent_rgb),
+            Some(peer_received_rgb),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         // Error text lives inside the command and tool blocks only.
         let error_surfaces: Vec<Rgb> = [rgb(command_bg), rgb(user_bg)]
             .into_iter()
@@ -145,7 +187,15 @@ impl Theme {
             // banner's text falls back to white.
             // One light block is enough for the greys: the darker pair still
             // reads better on a dark block than the lighter on a light one.
-            let light = [user_bg, command_bg, stats_bg].into_iter().any(is_light);
+            let light = [
+                user_bg,
+                command_bg,
+                stats_bg,
+                peer_sent_bg,
+                peer_received_bg,
+            ]
+            .into_iter()
+            .any(is_light);
             let (faint, muted) = if light {
                 (Color::Gray, Color::DarkGray)
             } else {
@@ -188,7 +238,11 @@ impl Theme {
             warn,
             command_bg,
             stats_bg,
+            peer_sent_bg,
+            peer_received_bg,
             prompt_border,
+            peer_sent_border,
+            peer_received_border,
             success,
             error,
             error_text,
@@ -218,6 +272,36 @@ impl Theme {
 
 /// How much of a color's brightness reasoning text keeps.
 const REASONING_DIM: f32 = 0.55;
+
+/// How far a peer block's fallback background is blended from the command
+/// block's background toward its accent, so sent and received blocks get their
+/// own surface on a theme that names none of the peer palette keys.
+const PEER_BG_ACCENT_MIX: f32 = 0.22;
+
+/// Blend `from` toward `to` by `t`, rounded per channel.
+fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
+    let blend = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    (
+        blend(from.0, to.0),
+        blend(from.1, to.1),
+        blend(from.2, to.2),
+    )
+}
+
+/// `preferred` unless it equals `other`, in which case the next accent that
+/// differs, so a theme resolving both accents to one colour still gets two
+/// peer directions apart.
+fn distinct_accent(preferred: Rgb, other: Rgb) -> Rgb {
+    if preferred != other {
+        return preferred;
+    }
+    // Whichever of the two fallback accents the other side is not using.
+    if other == (0xbb, 0x9a, 0xf7) {
+        (0x7a, 0xa2, 0xf7)
+    } else {
+        (0xbb, 0x9a, 0xf7)
+    }
+}
 
 /// Whether a block background is light: black reads better on it than white.
 /// Judged by the theme's own RGB, since the name a 16-colour terminal is given
@@ -488,7 +572,11 @@ mod theme_tests {
         assert_eq!(hex(t.user_bg), "#1e2030", "bg_dark (moon)");
         assert_eq!(hex(t.command_bg), "#24283b", "bg_storm");
         assert_eq!(hex(t.stats_bg), "#222436", "bg_moon");
+        assert_eq!(hex(t.peer_sent_bg), "#374364", "bg_peer_sent");
+        assert_eq!(hex(t.peer_received_bg), "#454164", "bg_peer_received");
         assert_eq!(hex(t.prompt_border), "#c099ff", "magenta (moon)");
+        assert_eq!(hex(t.peer_sent_border), "#7aa2f7", "blue");
+        assert_eq!(hex(t.peer_received_border), "#bb9af7", "magenta");
     }
 
     /// The two accents must differ.
@@ -554,6 +642,8 @@ mod theme_tests {
                     Some(t.user_bg),
                     Some(t.command_bg),
                     Some(t.stats_bg),
+                    Some(t.peer_sent_bg),
+                    Some(t.peer_received_bg),
                 ]
                 .into_iter()
                 .flatten()
@@ -608,6 +698,21 @@ mod theme_tests {
             assert_eq!(t.faint, Color::DarkGray, "{name}");
             assert_ne!(t.muted, t.faint, "{name}");
             assert_eq!(t.error_text, Color::LightRed, "{name}");
+            // The peer roles are lowered to base-16 names too (dark surfaces
+            // may share a name there — see `docs/tui-guide.md`).
+            for (role, color) in [
+                ("peer_sent_bg", t.peer_sent_bg),
+                ("peer_received_bg", t.peer_received_bg),
+                ("peer_sent_border", t.peer_sent_border),
+                ("peer_received_border", t.peer_received_border),
+            ] {
+                assert_ne!(color, Color::Reset, "{name}: {role}");
+                let mapped = capr::map_color(color, ColorDepth::Ansi16);
+                assert!(
+                    !matches!(mapped, Color::Rgb(..) | Color::Indexed(..) | Color::Reset),
+                    "{name}: {role} maps to a base-16 name, got {mapped:?}"
+                );
+            }
         }
     }
 
@@ -665,6 +770,94 @@ mod theme_tests {
         assert_eq!(t.muted, Color::Gray);
         assert_eq!(t.faint, Color::DarkGray);
         assert_eq!(t.background, None, "it names no background either");
+    }
+
+    /// Every built-in theme gives sent and received peer blocks their own
+    /// surfaces and left bars, distinct as painted at truecolor: from each
+    /// other, from every block background and from the prompt bar. At 16
+    /// colours the terminal quantizes every dark background to the same
+    /// base-16 name, so that depth cannot keep them apart; the direction header
+    /// and clean body carry the distinction there.
+    #[test]
+    fn every_builtin_theme_gives_peer_blocks_their_own_surfaces_and_bars() {
+        assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
+        for (name, _) in hrdr_app::BUILTIN_THEMES {
+            let t = Theme::load(Some(name), ColorDepth::TrueColor);
+            let colors = [
+                ("peer_sent_bg", t.peer_sent_bg),
+                ("peer_received_bg", t.peer_received_bg),
+                ("peer_sent_border", t.peer_sent_border),
+                ("peer_received_border", t.peer_received_border),
+                ("user_bg", t.user_bg),
+                ("command_bg", t.command_bg),
+                ("stats_bg", t.stats_bg),
+                ("prompt_border", t.prompt_border),
+            ];
+            let as_painted = |c: Color| painted(c, c, ColorDepth::TrueColor).0;
+            for (role, color) in colors {
+                assert_ne!(color, Color::Reset, "{name}: {role} must name a colour");
+            }
+            for (i, (a_role, a)) in colors.iter().enumerate() {
+                for (b_role, b) in &colors[i + 1..] {
+                    assert_ne!(
+                        as_painted(*a),
+                        as_painted(*b),
+                        "{name} at truecolour: {a_role} and {b_role} must differ"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A theme naming no peer keys derives its peer surfaces from the command
+    /// background and its two accents, so they stay distinct there too.
+    #[test]
+    fn peer_surfaces_fall_back_to_distinct_derived_colours() {
+        let t = Theme::from_palette(&ChatPalette::default(), ColorDepth::TrueColor);
+        let colors = [
+            ("peer_sent_bg", t.peer_sent_bg),
+            ("peer_received_bg", t.peer_received_bg),
+            ("peer_sent_border", t.peer_sent_border),
+            ("peer_received_border", t.peer_received_border),
+            ("command_bg", t.command_bg),
+            ("user_bg", t.user_bg),
+            ("stats_bg", t.stats_bg),
+        ];
+        for (i, (a_role, a)) in colors.iter().enumerate() {
+            for (b_role, b) in &colors[i + 1..] {
+                assert_ne!(a, b, "fallback {a_role} and {b_role} must differ");
+            }
+        }
+    }
+
+    /// A theme naming one accent — so both accent roles resolve to that same
+    /// colour — still gives the peer directions their own surfaces and bars.
+    #[test]
+    fn one_accent_theme_still_separates_the_peer_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("one-accent.toml");
+        std::fs::write(&path, ONE_ACCENT_THEME).unwrap();
+        let spec = path.to_str().unwrap();
+        let palette = ChatPalette::load(Some(spec));
+        assert_eq!(
+            palette.accent, palette.accent2,
+            "the fixture resolves both accents to blue"
+        );
+        let t = Theme::load(Some(spec), ColorDepth::TrueColor);
+        let colors = [
+            ("peer_sent_bg", t.peer_sent_bg),
+            ("peer_received_bg", t.peer_received_bg),
+            ("peer_sent_border", t.peer_sent_border),
+            ("peer_received_border", t.peer_received_border),
+            ("command_bg", t.command_bg),
+            ("user_bg", t.user_bg),
+            ("stats_bg", t.stats_bg),
+        ];
+        for (i, (a_role, a)) in colors.iter().enumerate() {
+            for (b_role, b) in &colors[i + 1..] {
+                assert_ne!(a, b, "one-accent {a_role} and {b_role} must differ");
+            }
+        }
     }
 
     /// A theme with no `comment`/`gutter` starts at the background instead and
@@ -855,6 +1048,17 @@ foreground = "$fg"
 bg_user = "#f4f0d9"
 bg_command = "#fdf6e3"
 bg_stats = "#e0f2fe"
+"##;
+
+    /// A theme that names one accent only: both accent roles resolve to blue.
+    const ONE_ACCENT_THEME: &str = r##"
+[palette]
+fg = "#d0d8e8"
+comment = "#606a80"
+blue = "#4488ff"
+bg_user = "#181c26"
+bg_command = "#202430"
+bg_stats = "#1c202a"
 "##;
 
     /// A light theme that names one block; the others take the dark fallbacks.

@@ -68,8 +68,8 @@ stays with each renderer. "Hub-only" is network-stack state.
   (text and reasoning coalescing onto the open tail entry, empty deltas opening
   nothing, any non-reasoning event closing an open thought,
   `ToolOutput`/`ToolEnd` landing on the newest open call with that id through
-  `open_tool`, unknown ids ignored, `Notice`/`PeerDelivered` as `System`,
-  `PeerRelayed` as a `[peer DM a → b]` notice, `Steered` as `User`,
+  `open_tool`, unknown ids ignored, `Notice` as `System`, `PeerDelivered` as a
+  received peer entry, `PeerRelayed` as a sent peer entry, `Steered` as `User`,
   `Usage`/`Quota`/`History`/`TurnDone`/`TodoUpdated` folding to nothing);
   `finish_open_reasoning(_at)` (thinking time); `settle_restored_entries`,
   `settle_restored_entries_with_reason`, `settle_interrupted_entries` and

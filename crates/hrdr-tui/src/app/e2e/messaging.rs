@@ -1490,16 +1490,19 @@ async fn subagent_message_wakes_idle_main_with_verified_subagent_marker() {
     assert!(
         transcript.iter().any(|e| matches!(
             &e.kind,
-            EntryKind::Notice(s) if s == "[peer DM task#8 → main] progress: half done"
+            EntryKind::PeerRelayed { from, to, text }
+                if from == "task#8" && to == "main" && text == "progress: half done"
         )),
-        "PeerRelayed notice lands on the main transcript: {transcript:?}"
+        "PeerRelayed lands on the main transcript: {transcript:?}"
     );
     assert!(
         transcript.iter().any(|e| matches!(
             &e.kind,
-            EntryKind::System(s) if s.contains("[Verified sub-agent message")
+            EntryKind::PeerReceived { sender, text }
+                if sender.session_name == "worker"
+                    && text.contains("[Verified sub-agent message")
         )),
-        "PeerDelivered text lands on the main transcript: {transcript:?}"
+        "PeerDelivered lands on the main transcript: {transcript:?}"
     );
 }
 
@@ -1574,4 +1577,308 @@ async fn a_disabled_cross_session_runtime_still_lists_subagents_and_reports_not_
             .contains("cross-session messaging is not running"),
         "{error}"
     );
+}
+
+/// One received and one sent peer message entry, the received text framed the
+/// way delivery stores it: the model-facing provenance header plus the verified
+/// wrapper around the peer's body.
+fn peer_message_entries() -> (Entry, Entry) {
+    let sender = hrdr_agent::PeerIdentity {
+        session_id: "peer-session".into(),
+        session_name: "reviewer".into(),
+        cwd: "/repo".into(),
+        agent: "reviewer".into(),
+        machine: Some("workstation".into()),
+        fingerprint: None,
+        harness: None,
+    };
+    let received = hrdr_agent::PeerMessage {
+        sender: sender.clone(),
+        body: "the peer's line".into(),
+        content_type: hrdr_agent::messaging::DEFAULT_CONTENT_TYPE.into(),
+        attachments: Vec::new(),
+    }
+    .framed();
+    (
+        Entry::now(EntryKind::PeerReceived {
+            sender,
+            text: received,
+        }),
+        Entry::now(EntryKind::PeerRelayed {
+            from: "task#8".into(),
+            to: "main".into(),
+            text: "the reply to the peer".into(),
+        }),
+    )
+}
+
+/// A received and a sent peer message each render as their own block: a
+/// one-line header naming the direction and endpoints, a clean body with the
+/// model-facing provenance header gone, the theme's peer surface behind it and
+/// its own left bar in the peer border colour.
+#[tokio::test]
+async fn peer_messages_render_as_distinct_sent_and_received_blocks() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.clear_transcript();
+    let (received, sent) = peer_message_entries();
+    h.app.push_entry(received);
+    h.app.push_entry(sent);
+
+    let theme = h.app.theme.clone();
+    let buf = h.frame();
+    let screen = buffer_to_string(&buf);
+    let rows: Vec<String> = (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .filter_map(|x| {
+                    buf.cell(Position::new(x, y))
+                        .map(|c| c.symbol().to_string())
+                })
+                .collect()
+        })
+        .collect();
+    let row_of = |needle: &str| -> u16 {
+        rows.iter()
+            .position(|row| row.contains(needle))
+            .map(|i| i as u16)
+            .unwrap_or_else(|| panic!("{needle:?} must render:\n{screen}"))
+    };
+    let cell = |x: u16, y: u16| buf.cell(Position::new(x, y)).expect("cell").clone();
+
+    assert!(
+        screen.contains("← peer message from reviewer@workstation"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("→ peer message from task#8 to main"),
+        "{screen}"
+    );
+    assert!(screen.contains("the peer's line"), "{screen}");
+    assert!(screen.contains("the reply to the peer"), "{screen}");
+    for framing in [
+        "[Verified",
+        "[peer DM",
+        "source: peer agent",
+        "source: sub-agent",
+        "<verified-agent-message",
+        "</verified-agent-message",
+        "[The block above",
+    ] {
+        assert!(!screen.contains(framing), "{framing} surfaced:\n{screen}");
+    }
+
+    let check = |y: u16, border: Color, bg: Color, what: &str| {
+        let bar = cell(0, y);
+        assert_eq!(bar.symbol(), ui::BORDER_BAR, "{what}: left bar:\n{screen}");
+        assert_eq!(bar.fg, border, "{what}: bar colour:\n{screen}");
+        assert_eq!(bar.bg, bg, "{what}: bar background:\n{screen}");
+        assert_eq!(cell(2, y).bg, bg, "{what}: block background:\n{screen}");
+    };
+    check(
+        row_of("the peer's line"),
+        theme.peer_received_border,
+        theme.peer_received_bg,
+        "received body",
+    );
+    check(
+        row_of("← peer message from"),
+        theme.peer_received_border,
+        theme.peer_received_bg,
+        "received header",
+    );
+    check(
+        row_of("the reply to the peer"),
+        theme.peer_sent_border,
+        theme.peer_sent_bg,
+        "sent body",
+    );
+    check(
+        row_of("→ peer message from"),
+        theme.peer_sent_border,
+        theme.peer_sent_bg,
+        "sent header",
+    );
+    assert_ne!(
+        theme.peer_received_bg, theme.peer_sent_bg,
+        "sent and received blocks sit on distinct surfaces"
+    );
+    assert_ne!(
+        theme.peer_received_border, theme.peer_sent_border,
+        "sent and received blocks wear distinct bars"
+    );
+}
+
+/// The peer blocks survive the ASCII and 16-colour fallback: the direction
+/// arrows become their one-cell ASCII substitutes, the headers and clean bodies
+/// stay, and every painted cell is a base-16 colour.
+#[tokio::test]
+async fn peer_message_blocks_survive_the_ascii_ansi16_fallback() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| {
+            ui.glyph_mode = Some("ascii".to_string());
+            ui.color = Some("16".to_string());
+        },
+    )
+    .await;
+    h.app.clear_transcript();
+    let (received, sent) = peer_message_entries();
+    h.app.push_entry(received);
+    h.app.push_entry(sent);
+
+    let buf = h.frame();
+    let screen = buffer_to_string(&buf);
+    assert!(
+        screen.contains("< peer message from reviewer@workstation"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("> peer message from task#8 to main"),
+        "{screen}"
+    );
+    assert!(screen.contains("the peer's line"), "{screen}");
+    assert!(screen.contains("the reply to the peer"), "{screen}");
+    assert!(
+        !screen.contains('←') && !screen.contains('→'),
+        "the arrows map to ASCII:\n{screen}"
+    );
+    for framing in [
+        "[Verified",
+        "[peer DM",
+        "source: peer agent",
+        "source: sub-agent",
+        "<verified-agent-message",
+    ] {
+        assert!(!screen.contains(framing), "{framing} surfaced:\n{screen}");
+    }
+    for cell in &buf.content {
+        assert!(
+            !matches!(cell.fg, Color::Rgb(..) | Color::Indexed(..))
+                && !matches!(cell.bg, Color::Rgb(..) | Color::Indexed(..)),
+            "every painted colour is base 16: {cell:?}"
+        );
+    }
+}
+
+/// A received peer message with attachments renders its clean body and the
+/// `[Attachments]` list with no provenance header, wrapper framing or source
+/// label.
+#[tokio::test]
+async fn a_received_peer_message_with_attachments_renders_cleanly() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.clear_transcript();
+    let sender = hrdr_agent::PeerIdentity {
+        session_id: "peer-session".into(),
+        session_name: "reviewer".into(),
+        cwd: "/repo".into(),
+        agent: "reviewer".into(),
+        machine: Some("workstation".into()),
+        fingerprint: None,
+        harness: None,
+    };
+    let framed = hrdr_agent::PeerMessage {
+        sender: sender.clone(),
+        body: "see the screenshot".into(),
+        content_type: hrdr_agent::messaging::DEFAULT_CONTENT_TYPE.into(),
+        attachments: vec![hrdr_agent::PeerAttachment {
+            filename: "shot.png".into(),
+            media_type: "image/png".into(),
+            byte_len: 3,
+            sha256: "abc123".into(),
+            path: std::path::PathBuf::from("/tmp/shot.png"),
+        }],
+    }
+    .framed();
+    h.app.push_entry(Entry::now(EntryKind::PeerReceived {
+        sender,
+        text: framed,
+    }));
+
+    let buf = h.frame();
+    let screen = buffer_to_string(&buf);
+    assert!(
+        screen.contains("← peer message from reviewer@workstation"),
+        "{screen}"
+    );
+    assert!(screen.contains("see the screenshot"), "{screen}");
+    assert!(screen.contains("[Attachments]"), "{screen}");
+    assert!(screen.contains("filename=shot.png"), "{screen}");
+    assert!(screen.contains("media_type=image/png"), "{screen}");
+    for framing in [
+        "[Verified",
+        "source: peer agent",
+        "<verified-agent-message",
+        "[The block above",
+    ] {
+        assert!(!screen.contains(framing), "{framing} surfaced:\n{screen}");
+    }
+}
+
+/// A resumed session restores stored peer entries and renders them as the
+/// same received and sent peer blocks.
+#[tokio::test]
+async fn a_resumed_session_restores_and_renders_peer_blocks() {
+    let mut h = Harness::new(vec![]).await;
+    let (received, sent) = peer_message_entries();
+    let state = hrdr_app::SessionState {
+        name: "peer chat".into(),
+        model: "local://test-model".parse().unwrap(),
+        base_url: h.app.state().base_url.clone(),
+        cwd: h.app.current_cwd(),
+        messages: vec![hrdr_agent::Message::system("sys")],
+        transcript: vec![received.clone(), sent.clone()],
+        ..Default::default()
+    };
+    h.app
+        .apply_session("peer-chat".into(), hrdr_app::Session::new(state));
+    // The resume toast would otherwise cover the first peer block's header.
+    h.app.toasts = hjkl_holler::HollerBus::new();
+    assert_eq!(h.app.transcript()[0], received);
+    assert_eq!(h.app.transcript()[1], sent);
+
+    let theme = h.app.theme.clone();
+    let buf = h.frame();
+    let screen = buffer_to_string(&buf);
+    assert!(
+        screen.contains("← peer message from reviewer@workstation"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("→ peer message from task#8 to main"),
+        "{screen}"
+    );
+    assert!(screen.contains("the peer's line"), "{screen}");
+    assert!(screen.contains("the reply to the peer"), "{screen}");
+    for framing in ["[Verified", "source: peer agent", "<verified-agent-message"] {
+        assert!(!screen.contains(framing), "{framing} surfaced:\n{screen}");
+    }
+    let rows: Vec<String> = (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .filter_map(|x| {
+                    buf.cell(Position::new(x, y))
+                        .map(|c| c.symbol().to_string())
+                })
+                .collect()
+        })
+        .collect();
+    let row_of = |needle: &str| -> u16 {
+        rows.iter()
+            .position(|row| row.contains(needle))
+            .map(|i| i as u16)
+            .unwrap_or_else(|| panic!("{needle:?} must render:\n{screen}"))
+    };
+    let cell = |x: u16, y: u16| buf.cell(Position::new(x, y)).expect("cell").clone();
+    let received_y = row_of("the peer's line");
+    assert_eq!(cell(0, received_y).symbol(), ui::BORDER_BAR);
+    assert_eq!(cell(0, received_y).fg, theme.peer_received_border);
+    assert_eq!(cell(2, received_y).bg, theme.peer_received_bg);
+    let sent_y = row_of("the reply to the peer");
+    assert_eq!(cell(0, sent_y).symbol(), ui::BORDER_BAR);
+    assert_eq!(cell(0, sent_y).fg, theme.peer_sent_border);
+    assert_eq!(cell(2, sent_y).bg, theme.peer_sent_bg);
 }

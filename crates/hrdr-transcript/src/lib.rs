@@ -17,6 +17,7 @@ mod activity;
 mod display;
 mod event;
 mod harness;
+mod label;
 mod peer;
 mod record;
 mod transcript;
@@ -46,6 +47,10 @@ pub use event::{
 pub use harness::{
     DeliveryShape,
     Harness,
+};
+pub use label::{
+    DISPLAY_LABEL_MAX_CHARS,
+    sanitize_display_label,
 };
 pub use peer::PeerIdentity;
 pub use record::{

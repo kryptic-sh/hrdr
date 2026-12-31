@@ -26,12 +26,17 @@ magenta = "#b48ead" # nord15
 
 # Transcript block backgrounds.
 # (`[palette]` values must be literal hex — only `[ui]` resolves `$refs`.)
-bg_user    = "#242933" # also the tool-call block's background
-bg_command = "#3b4252" # nord1
-bg_stats   = "#292f3b"
+bg_user          = "#242933" # also the tool-call block's background
+bg_command       = "#3b4252" # nord1
+bg_stats         = "#292f3b"
+bg_peer_sent     = "#4a576a" # bg_command blended toward blue
+bg_peer_received = "#565366" # bg_command blended toward magenta
 
-# The bar drawn down the left of the user's own surfaces (prompt + input).
-border_prompt = "#b48ead" # nord15
+# The bar drawn down the left of the user's own surfaces (prompt + input), and
+# of peer message blocks (sent toward blue, received toward teal).
+border_prompt        = "#b48ead" # nord15
+border_peer_sent     = "#81a1c1" # nord9 (blue)
+border_peer_received = "#8fbcbb" # nord7 (teal)
 
 [ui]
 background = "$bg"

@@ -19,12 +19,102 @@ fn verified(body: &str) -> String {
     verified_peer_block(NONCE, "peer", body)
 }
 
+/// A delivered peer message's stored text: the provenance header plus the
+/// verified wrapper, as `PeerMessage::framed()` writes it.
+fn framed_peer(source: &str, body: &str) -> String {
+    format!(
+        "{}\n{}",
+        crate::wrapper::verified_header(
+            crate::wrapper::VERIFIED_HEADER_MARKERS[1],
+            r#"{"session_id":"peer-session","session_name":"reviewer"}"#
+        ),
+        verified_peer_block(NONCE, source, body)
+    )
+}
+
 /// A plain `Entry` at a fixed time, so its serialized form is comparable.
 fn entry(kind: EntryKind) -> Entry {
     Entry::at(
         kind,
         Timestamp::from_second(1_700_000_000).expect("timestamp"),
     )
+}
+
+/// A peer sender identity with every label a received block may show.
+fn sender() -> PeerIdentity {
+    PeerIdentity {
+        session_id: "peer-session".into(),
+        session_name: "reviewer".into(),
+        cwd: "/repo".into(),
+        agent: "reviewer".into(),
+        machine: Some("workstation".into()),
+        fingerprint: None,
+        harness: None,
+    }
+}
+
+/// Both peer directions keep their labels and clean the wrapper framing out
+/// of their text, exactly as every other entry kind does. A received peer
+/// message also loses the model-facing provenance header and the wrapper's
+/// `source:` label.
+#[test]
+fn peer_entries_display_their_labels_and_cleaned_body() {
+    let who = sender();
+    let received = entry(EntryKind::PeerReceived {
+        sender: who.clone(),
+        text: framed_peer("sub-agent", "received body"),
+    });
+    let shown = received.display();
+    assert_eq!(
+        shown,
+        DisplayEntry::PeerReceived {
+            sender: &who,
+            text: Cow::Owned("received body".to_string()),
+        }
+    );
+    let DisplayEntry::PeerReceived { text, .. } = &shown else {
+        panic!("a received peer entry must display as one");
+    };
+    for framing in ["[Verified", "source:", "<verified-agent-message", NONCE] {
+        assert!(!text.contains(framing), "{framing} surfaced in {text:?}");
+    }
+    let relayed = entry(EntryKind::PeerRelayed {
+        from: "task#8".into(),
+        to: "main".into(),
+        text: "relayed body".into(),
+    });
+    assert_eq!(
+        relayed.display(),
+        DisplayEntry::PeerRelayed {
+            from: "task#8",
+            to: "main",
+            text: Cow::Borrowed("relayed body"),
+        }
+    );
+}
+
+/// A received peer message carrying attachments keeps its attachment list in
+/// the clean body, with the header and wrapper framing gone.
+#[test]
+fn a_received_peer_message_with_attachments_displays_its_list_cleanly() {
+    let attachments = "hello\n\n[Attachments]\n\
+        - filename=shot.png media_type=image/png byte_len=3 sha256=abc path=/tmp/shot.png";
+    let received = entry(EntryKind::PeerReceived {
+        sender: sender(),
+        text: framed_peer("peer agent", attachments),
+    });
+    let DisplayEntry::PeerReceived { text, .. } = received.display() else {
+        panic!("a received peer entry must display as one");
+    };
+    assert_eq!(text.as_ref(), attachments);
+    for framing in [
+        "[Verified",
+        "source:",
+        "<verified-agent-message",
+        "[The block above",
+    ] {
+        assert!(!text.contains(framing), "{framing} surfaced in {text:?}");
+    }
 }
 
 /// What `strip_for_display` leaves of a labelled, tagged wrapper.
@@ -101,6 +191,8 @@ fn every_entry_kind_cleans_its_text_fields() {
             | DisplayEntry::Reasoning { text: t, .. }
             | DisplayEntry::System(t)
             | DisplayEntry::Notice(t)
+            | DisplayEntry::PeerReceived { text: t, .. }
+            | DisplayEntry::PeerRelayed { text: t, .. }
             | DisplayEntry::Stats(t)
             | DisplayEntry::Diff(t) => t.as_ref(),
             DisplayEntry::Tool { args, result, .. } => {
@@ -138,6 +230,15 @@ fn a_clean_entry_displays_without_copying() {
         }
         | DisplayEntry::System(Cow::Borrowed(_))
         | DisplayEntry::Notice(Cow::Borrowed(_))
+        | DisplayEntry::PeerReceived {
+            sender: _,
+            text: Cow::Borrowed(_),
+        }
+        | DisplayEntry::PeerRelayed {
+            from: _,
+            to: _,
+            text: Cow::Borrowed(_),
+        }
         | DisplayEntry::Stats(Cow::Borrowed(_))
         | DisplayEntry::Diff(Cow::Borrowed(_)) => {}
         DisplayEntry::Tool {
@@ -168,6 +269,15 @@ fn a_clean_entry_displays_without_copying() {
     }));
     assert_borrowed(entry(EntryKind::System("plain system".into())));
     assert_borrowed(entry(EntryKind::Notice("plain notice".into())));
+    assert_borrowed(entry(EntryKind::PeerReceived {
+        sender: sender(),
+        text: "plain from peer".into(),
+    }));
+    assert_borrowed(entry(EntryKind::PeerRelayed {
+        from: "task#8".into(),
+        to: "main".into(),
+        text: "plain to peer".into(),
+    }));
     assert_borrowed(entry(EntryKind::Stats("1.2s".into())));
     assert_borrowed(entry(EntryKind::Diff("+added".into())));
 }

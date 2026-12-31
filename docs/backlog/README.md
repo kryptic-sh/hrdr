@@ -139,7 +139,6 @@
 - [Colour codes in command output show as escape characters](escape-codes-in-command-output.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
 - [hudr status row: compatibility shapes, a row that grows, and a panicking runner](hudr-status-row.md)
-- [Peer session messages need clearer rendering and sent/received colours](peer-message-rendering-and-colours.md)
 - [The single `turn_handle` slot: a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)

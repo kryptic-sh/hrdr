@@ -131,7 +131,11 @@ mod tests {
                 ("warn", p.warn),
                 ("command_bg", p.command_bg),
                 ("stats_bg", p.stats_bg),
+                ("peer_sent_bg", p.peer_sent_bg),
+                ("peer_received_bg", p.peer_received_bg),
                 ("prompt_border", p.prompt_border),
+                ("peer_sent_border", p.peer_sent_border),
+                ("peer_received_border", p.peer_received_border),
                 ("success", p.success),
                 ("error", p.error),
                 ("accent", p.accent),
@@ -142,6 +146,18 @@ mod tests {
             // The block backgrounds must be tellable apart (the transcript
             // relies on it), and the two accents must differ.
             assert_ne!(p.user_bg, p.command_bg, "{name}: user vs command bg");
+            assert_ne!(
+                p.peer_sent_bg, p.peer_received_bg,
+                "{name}: sent vs received peer bg"
+            );
+            assert_ne!(
+                p.peer_sent_border, p.peer_received_border,
+                "{name}: sent vs received peer border"
+            );
+            assert_ne!(
+                p.peer_received_border, p.prompt_border,
+                "{name}: received peer border shares the prompt border"
+            );
             assert_ne!(p.accent, p.accent2, "{name}: accent2 fell back to accent");
         }
     }

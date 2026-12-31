@@ -25,12 +25,17 @@ magenta = "#d3869b" # purple
 
 # Transcript block backgrounds.
 # (`[palette]` values must be literal hex — only `[ui]` resolves `$refs`.)
-bg_user    = "#1d2021" # bg0_h — also the tool-call block's background
-bg_command = "#3c3836" # bg1
-bg_stats   = "#32302f" # bg0_s
+bg_user          = "#1d2021" # bg0_h — also the tool-call block's background
+bg_command       = "#3c3836" # bg1
+bg_stats         = "#32302f" # bg0_s
+bg_peer_sent     = "#4c504c" # bg_command blended toward blue
+bg_peer_received = "#5d494c" # bg_command blended toward purple
 
-# The bar drawn down the left of the user's own surfaces (prompt + input).
-border_prompt = "#d3869b" # purple
+# The bar drawn down the left of the user's own surfaces (prompt + input), and
+# of peer message blocks (sent toward blue, received toward aqua).
+border_prompt        = "#d3869b" # purple
+border_peer_sent     = "#83a598" # blue
+border_peer_received = "#8ec07c" # aqua
 
 [ui]
 background = "$bg"

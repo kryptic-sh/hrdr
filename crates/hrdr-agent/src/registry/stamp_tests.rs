@@ -297,7 +297,7 @@ fn all_producers_share_one_sequence_and_held_events_keep_their_stamps() {
     assert_eq!(interrupted.len(), 1);
     assert_eq!(interrupted[0].stamp().expect("stamped").seq, 14);
 
-    // 15: the router's PeerRelayed notice on the main entry.
+    // 15: the router's PeerRelayed entry on the main agent's transcript.
     let sender = live.router().sender(1).expect("sub-agent sender");
     let status = live
         .router()

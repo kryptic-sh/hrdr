@@ -979,6 +979,9 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
             | EntryKind::Notice(t)
             | EntryKind::Stats(t)
             | EntryKind::Diff(t) => Some(t.clone()),
+            EntryKind::PeerReceived { text, .. } | EntryKind::PeerRelayed { text, .. } => {
+                Some(text.clone())
+            }
             EntryKind::Reasoning { text, .. } => Some(text.clone()),
             EntryKind::Tool { result, .. } => Some(result.clone()),
             EntryKind::Header => None,

@@ -159,12 +159,12 @@ the section is expanded (or under `/verbose`). Clicking a call in a section you
 expanded folds it back to the summary, while under `/verbose` the section stays
 open. A call without a usable description (or with an empty or whitespace-only
 one) renders exactly as before. The description is sanitized with
-`sanitize_display_label` (in `hrdr-tools`, re-exported by `hrdr-agent`), the
-display-label helper session names also use: one line, control and
-invisible/bidi characters removed, bounded by `DISPLAY_LABEL_MAX_CHARS`. The hub
-PWA reads the same field from `tool_start` args itself because it does not
-consume the shared transcript model yet, and shows the description as the card
-label with the raw args folded behind it.
+`sanitize_display_label` (in `hrdr-transcript`, re-exported by `hrdr-tools` and
+`hrdr-agent`), the display-label helper session names, peer headers and exports
+also use: one line, control and invisible/bidi characters removed, bounded by
+`DISPLAY_LABEL_MAX_CHARS`. The hub PWA reads the same field from `tool_start`
+args itself because it does not consume the shared transcript model yet, and
+shows the description as the card label with the raw args folded behind it.
 
 ## How a command reaches Git Bash
 

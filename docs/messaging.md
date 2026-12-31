@@ -26,9 +26,9 @@ files, shell, MCP, issue/PR bodies) stays fully untrusted.
   run), and a main agent can send plain orchestrator instructions to its own
   sub-agents. Granting `agent_peer_access` additionally lets a live sub-agent
   list and direct-message its siblings, with every relayed message recorded as a
-  `PeerRelayed` observational notice on the main transcript and a
-  `PeerDelivered` notice on whichever agent receives it (main for
-  sub-agent→main, the sibling for sibling→sibling).
+  `PeerRelayed` entry on the main transcript and a `PeerDelivered` entry on
+  whichever agent receives it (main for sub-agent→main, the sibling for
+  sibling→sibling).
 - **Cross-machine agent collaboration:** Ask a session on a GPU or build
   workstation over Tailscale, a LAN, or a VLAN to run an integration suite or
   build a binary, and have it send back logs, screenshots, or build artifacts as
@@ -154,10 +154,11 @@ needs `agent_peer_access`. Sibling-to-sibling DMs are the exception:
 - Access is revoked automatically when the task finishes, is cancelled, or is
   released. Jailed sub-agents (`SandboxMode::Jail`) can never be granted peer
   access and receive no message tools.
-- Every relayed sub-agent message is recorded as an observational `PeerRelayed`
-  notice on the main transcript at acceptance, without steering or interrupting
-  the main agent's turn. `PeerDelivered` appears on whichever agent receives the
-  peer message (main for sub-agent→main, the sibling for sibling→sibling).
+- Every relayed sub-agent message is recorded as a `PeerRelayed` entry on the
+  main transcript at acceptance, without steering or interrupting the main
+  agent's turn. `PeerDelivered` appears on whichever agent receives the peer
+  message (main for sub-agent→main, the sibling for sibling→sibling). Both
+  render as their own peer message blocks in the TUI.
 
 ### Configuration and Environment Variables
 
@@ -518,7 +519,7 @@ same-session sender's identity (`same-session`) is a display label only.
   compared by task id), read under the same lock as the delivery and checked
   before the recipient is resolved, so an ungranted sender is told to ask for
   `agent_peer_access` rather than that the sibling is missing.
-- **Notice:** a same-session peer message (`SubagentToMain`, `SiblingToSibling`)
+- **Entry:** a same-session peer message (`SubagentToMain`, `SiblingToSibling`)
   is recorded as `PeerRelayed` on the session's own agent after the mailbox
   admits it and before a receiver can take it, so the recipient's
   `PeerDelivered` never lands first.

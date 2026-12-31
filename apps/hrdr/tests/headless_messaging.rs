@@ -262,12 +262,9 @@ async fn a_headless_run_with_messaging_off_is_not_discoverable() {
     peer.close().await;
 }
 
-/// A delegated sub-agent's `session_message` to its own main agent wakes an
-/// idle headless run, is delivered into the model request with the verified
-/// sub-agent framing (not the external untrusted wrapper), and records the
-/// `PeerRelayed`/`PeerDelivered` notices even with cross-session messaging off.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() {
+/// A mock server scripted for a main agent that spawns a sub-agent, which sends
+/// it one `session_message` progress note and then finishes.
+fn subagent_progress_server() -> MockServer {
     let agent_call_args = serde_json::json!({
         "agent": "explorer",
         "description": "worker",
@@ -280,7 +277,7 @@ async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() 
     })
     .to_string();
     let sse = |lines: Vec<String>| Chat::Sse(lines);
-    let server = MockServer::start(vec![
+    MockServer::start(vec![
         Chat::When {
             matches: Box::new(|body: &str| {
                 body.contains("spawn a worker")
@@ -346,7 +343,16 @@ async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() 
             stop_chunk("x"),
             "[DONE]".to_string(),
         ]),
-    ]);
+    ])
+}
+
+/// A delegated sub-agent's `session_message` to its own main agent wakes an
+/// idle headless run, is delivered into the model request with the verified
+/// sub-agent framing (not the external untrusted wrapper), and records the
+/// `PeerRelayed`/`PeerDelivered` entries even with cross-session messaging off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() {
+    let server = subagent_progress_server();
 
     let run = spawn_run_args(
         &server,
@@ -369,7 +375,7 @@ async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() 
         stdout.contains("\"type\":\"peer_relayed\"")
             && stdout.contains("\"to\":\"main\"")
             && stdout.contains("progress from worker"),
-        "PeerRelayed notice recorded/emitted: {stdout}"
+        "PeerRelayed event recorded/emitted: {stdout}"
     );
     assert!(
         stdout.contains("\"type\":\"peer\"") && stdout.contains("[Verified sub-agent message"),
@@ -735,7 +741,7 @@ async fn a_retained_subagent_followup_runs_before_headless_exit_and_delivers_pro
     );
     let relayed = stdout
         .find("\"type\":\"peer_relayed\"")
-        .expect("PeerRelayed notice emitted");
+        .expect("PeerRelayed event emitted");
     let delivered = stdout
         .find("\"type\":\"peer\"")
         .expect("PeerDelivered event emitted");
@@ -763,5 +769,47 @@ async fn a_retained_subagent_followup_runs_before_headless_exit_and_delivers_pro
     assert!(
         has("spawn retained worker", "follow-up final report"),
         "main received the follow-up final report: {bodies:?}"
+    );
+}
+
+/// The human chrome reports a relayed peer message on stderr with the clean
+/// direction line, not the old raw `[peer DM …]` framing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_human_chrome_reports_a_relayed_peer_message_cleanly() {
+    let server = subagent_progress_server();
+    let run = spawn_run_args(
+        &server,
+        &[("HRDR_SESSION_MESSAGING", "0")],
+        &["run", "spawn a worker"],
+    );
+    let output = finish(run).await;
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("main handled worker progress"),
+        "main processed the sub-agent message: {stdout}"
+    );
+    assert!(
+        !stdout.contains("[Verified"),
+        "human stdout shows no model wrapper: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = stderr
+        .lines()
+        .find(|line| line.contains("→ peer message from "))
+        .unwrap_or_else(|| panic!("the relayed peer chrome renders: {stderr}"));
+    assert!(line.starts_with("→ peer message from task#"), "{line}");
+    assert!(
+        line.ends_with(" to main: progress from worker"),
+        "the chrome names both endpoints and the message: {line}"
+    );
+    assert!(
+        !stderr.contains("[peer DM"),
+        "old framing is gone: {stderr}"
     );
 }

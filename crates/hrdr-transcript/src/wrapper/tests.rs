@@ -534,3 +534,71 @@ fn a_framing_line_with_a_trailing_space_or_cr_stays_visible() {
         }
     }
 }
+
+/// A verified peer message's stored text — the provenance header plus the
+/// verified wrapper — cleans to just the peer's body: no provenance header,
+/// wrapper framing, `source:` label or nonce survives.
+#[test]
+fn a_verified_peer_message_cleans_to_its_body_only() {
+    let header = verified_header(
+        VERIFIED_HEADER_MARKERS[0],
+        r#"{"session_id":"s1","session_name":"reviewer"}"#,
+    );
+    let framed = format!(
+        "{header}\n{}",
+        verified_peer_block(&nonce_of(40), "peer agent", "line one\nline two")
+    );
+    let shown = strip_verified_peer_for_display(&framed);
+    assert_eq!(shown.as_ref(), "line one\nline two");
+    assert!(!shown.contains("[Verified"));
+    assert!(!shown.contains("source:"));
+    assert!(!shown.contains("<verified-agent-message"));
+    assert!(!shown.contains(&nonce_of(40)));
+    assert!(!shown.contains("[The block above"));
+}
+
+/// A peer message carrying an attachment list keeps it, and a `source:` line
+/// inside the peer's own body is not mistaken for the wrapper's label.
+#[test]
+fn a_verified_peer_message_keeps_its_own_source_lines_and_attachments() {
+    let header = verified_header(VERIFIED_HEADER_MARKERS[1], "{}");
+    let framed = format!(
+        "{header}\n{}",
+        verified_peer_block(&nonce_of(41), "sub-agent", "source: mine\nbody")
+    );
+    assert_eq!(
+        strip_verified_peer_for_display(&framed).as_ref(),
+        "source: mine\nbody"
+    );
+    let attachments = "hello\n\n[Attachments]\n- filename=shot.png media_type=image/png byte_len=3 sha256=abc path=/tmp/shot.png";
+    let framed = format!(
+        "{header}\n{}",
+        verified_peer_block(&nonce_of(42), "sub-agent", attachments)
+    );
+    assert_eq!(
+        strip_verified_peer_for_display(&framed).as_ref(),
+        attachments
+    );
+}
+
+/// Plain text and text without a verified header stay as they are, borrowed.
+#[test]
+fn a_verified_peer_cleaner_leaves_plain_text_alone() {
+    assert!(matches!(
+        strip_verified_peer_for_display("plain body"),
+        Cow::Borrowed("plain body")
+    ));
+    let header = verified_header(VERIFIED_HEADER_MARKERS[2], "{}");
+    let header_then_text = format!("{header}\nplain after header");
+    assert_eq!(
+        strip_verified_peer_for_display(&header_then_text).as_ref(),
+        "plain after header"
+    );
+    for plain in [
+        "[Verified not a marker] x\nbody",
+        "[Verified peer agent message — truncated]\nbody",
+        "",
+    ] {
+        assert_eq!(strip_verified_peer_for_display(plain), plain);
+    }
+}

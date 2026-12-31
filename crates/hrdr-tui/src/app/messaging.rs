@@ -773,7 +773,7 @@ impl App {
             if name.is_empty() {
                 continue;
             }
-            let from = peer_display_label(sender);
+            let from = sender.display_label();
             if self.state().named_by_user {
                 self.system(format!(
                     "peer {from} requested rename to '{name}' (ignored: session name is pinned)"
@@ -870,28 +870,6 @@ impl App {
             ));
         }
         self.launch_turn();
-    }
-}
-
-fn peer_display_label(sender: &hrdr_agent::PeerIdentity) -> String {
-    let base = hrdr_agent::sanitize_display_label(&sender.session_name);
-    let base = if base.is_empty() {
-        hrdr_agent::sanitize_display_label(&sender.session_id)
-    } else {
-        base
-    };
-    let base = if base.is_empty() {
-        "unknown".to_string()
-    } else {
-        base
-    };
-    match sender
-        .machine
-        .as_deref()
-        .map(hrdr_agent::sanitize_display_label)
-    {
-        Some(machine) if !machine.is_empty() => format!("{base}@{machine}"),
-        _ => base,
     }
 }
 

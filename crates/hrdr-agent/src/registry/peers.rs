@@ -83,7 +83,7 @@ impl AgentRegistry {
     /// run.
     ///
     /// Sends an [`Envelope::subagent_to_main`] through the session's router,
-    /// which records the [`crate::AgentEvent::PeerRelayed`] acceptance notice on
+    /// which records the [`crate::AgentEvent::PeerRelayed`] acceptance entry on
     /// [`MAIN_KEY`] and wakes an idle main agent through [`Self::main_wake`].
     /// Returns [`SendStatus::Unavailable`] when no [`MAIN_KEY`] entry is
     /// registered. The sub-agent needs no `peer_access` grant for this route;
@@ -203,7 +203,7 @@ impl AgentRegistry {
     /// checks `from_key` holds `peer_access`, delivers onto the addressed
     /// sibling's [`Mailbox`] (waking its retention `linger`, as
     /// [`Self::send_prompt`] does) and records one
-    /// [`crate::AgentEvent::PeerRelayed`] notice on [`MAIN_KEY`] without
+    /// [`crate::AgentEvent::PeerRelayed`] entry on [`MAIN_KEY`] without
     /// pushing anything into [`MAIN_KEY`]'s mailbox.
     pub fn relay_sibling_dm(
         &self,

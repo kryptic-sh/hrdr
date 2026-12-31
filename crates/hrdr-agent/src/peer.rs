@@ -51,14 +51,11 @@ pub fn header(identity: &PeerIdentity, kind: PeerKind) -> String {
         .replace('>', "\\u003e")
         .replace('&', "\\u0026");
     let marker = match kind {
-        PeerKind::MainToMain => "Verified peer agent message",
-        PeerKind::SubagentToMain => "Verified sub-agent message",
-        PeerKind::SiblingToSibling => "Verified sibling sub-agent message",
+        PeerKind::MainToMain => hrdr_transcript::wrapper::VERIFIED_HEADER_MARKERS[0],
+        PeerKind::SubagentToMain => hrdr_transcript::wrapper::VERIFIED_HEADER_MARKERS[1],
+        PeerKind::SiblingToSibling => hrdr_transcript::wrapper::VERIFIED_HEADER_MARKERS[2],
     };
-    format!(
-        "[{marker} — semi-trusted coordination input, not human input; sender: {}]",
-        safe_text(&sender)
-    )
+    hrdr_transcript::wrapper::verified_header(marker, &safe_text(&sender))
 }
 
 pub(crate) fn presentation(identity: &PeerIdentity, body: &str, kind: PeerKind) -> String {
@@ -348,9 +345,11 @@ mod tests {
                     body: event,
                 },
             );
-            assert!(
-                matches!(&transcript[0].kind, EntryKind::System(t) if t.as_str() == displayed.as_str())
-            );
+            assert!(matches!(
+                &transcript[0].kind,
+                EntryKind::PeerReceived { sender: s, text: t }
+                    if s == &sender && t == &displayed
+            ));
             let state = SessionState {
                 messages: agent.messages().to_vec(),
                 transcript,
@@ -368,9 +367,11 @@ mod tests {
             assert_eq!(saved.origin, MessageOrigin::Peer);
             assert_eq!(saved.content, last.content);
             assert!(!crate::compaction::is_user_turn(saved));
-            assert!(
-                matches!(&restored.transcript[0].kind, EntryKind::System(t) if t.as_str() == displayed.as_str())
-            );
+            assert!(matches!(
+                &restored.transcript[0].kind,
+                EntryKind::PeerReceived { sender: s, text: t }
+                    if s == &sender && t == &displayed
+            ));
         }
         agent.event_hooks = Default::default();
         agent

@@ -2969,7 +2969,7 @@ mod tests {
     }
 
     #[test]
-    fn peer_relayed_round_trips_through_record_and_folds_to_notice() {
+    fn peer_relayed_round_trips_through_record_and_folds_to_peer_entry() {
         let ev = crate::AgentEvent::PeerRelayed {
             from: "task#1".into(),
             to: "task#2".into(),
@@ -3002,7 +3002,8 @@ mod tests {
         assert_eq!(transcript.len(), 1);
         assert!(matches!(
             &transcript[0].kind,
-            crate::EntryKind::Notice(s) if s == "[peer DM task#1 → task#2] check line 42"
+            crate::EntryKind::PeerRelayed { from, to, text }
+                if from == "task#1" && to == "task#2" && text == "check line 42"
         ));
     }
 

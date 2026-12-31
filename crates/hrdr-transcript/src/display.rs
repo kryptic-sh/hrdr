@@ -10,7 +10,11 @@ use std::borrow::Cow;
 
 use crate::Entry;
 use crate::EntryKind;
-use crate::wrapper::strip_for_display;
+use crate::PeerIdentity;
+use crate::wrapper::{
+    strip_for_display,
+    strip_verified_peer_for_display,
+};
 
 /// One transcript entry as a person sees it: every text field cleaned through
 /// [`strip_for_display`], borrowed when nothing was stripped.
@@ -50,6 +54,25 @@ pub enum DisplayEntry<'a> {
     System(Cow<'a, str>),
     /// Session-lifecycle chrome, cleaned.
     Notice(Cow<'a, str>),
+    /// A peer message delivered into this agent's context: who sent it and
+    /// the message body, with the verified provenance header, the wrapper's
+    /// `source:` label and the wrapper framing removed.
+    PeerReceived {
+        /// The verified sender identity the delivery carried.
+        sender: &'a PeerIdentity,
+        /// The message text, cleaned.
+        text: Cow<'a, str>,
+    },
+    /// A peer message sent or relayed from this agent: the two agent labels
+    /// and the message body, cleaned.
+    PeerRelayed {
+        /// The agent label the message came from.
+        from: &'a str,
+        /// The agent label the message went to.
+        to: &'a str,
+        /// The message text, cleaned.
+        text: Cow<'a, str>,
+    },
     /// The per-turn stats line, cleaned.
     Stats(Cow<'a, str>),
     /// A unified diff, cleaned.
@@ -85,6 +108,15 @@ impl Entry {
             },
             EntryKind::System(s) => DisplayEntry::System(strip_for_display(s)),
             EntryKind::Notice(s) => DisplayEntry::Notice(strip_for_display(s)),
+            EntryKind::PeerReceived { sender, text } => DisplayEntry::PeerReceived {
+                sender,
+                text: strip_verified_peer_for_display(text),
+            },
+            EntryKind::PeerRelayed { from, to, text } => DisplayEntry::PeerRelayed {
+                from,
+                to,
+                text: strip_for_display(text),
+            },
             EntryKind::Stats(s) => DisplayEntry::Stats(strip_for_display(s)),
             EntryKind::Diff(s) => DisplayEntry::Diff(strip_for_display(s)),
         }

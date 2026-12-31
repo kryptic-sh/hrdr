@@ -97,7 +97,7 @@ pub enum AgentEvent {
     /// sub-agent→own main, or sibling↔sibling. Attributed to its sender, not
     /// human input.
     PeerDelivered { sender: PeerIdentity, text: String },
-    /// An observational notice of a relayed peer message recorded on the main
+    /// An observational entry of a relayed peer message recorded on the main
     /// agent's transcript: a sibling DM between sub-agents, or a sub-agent's
     /// message to its own main agent. Never pushed into the main mailbox itself.
     PeerRelayed {

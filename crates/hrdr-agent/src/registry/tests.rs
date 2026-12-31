@@ -2772,7 +2772,7 @@ fn peer_access_is_off_by_default_and_refuses_sibling_dm() {
 }
 
 #[test]
-fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_notice() {
+fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_peer_entry() {
     let live = AgentRegistry::new();
     let main_agent = AgentHandle::new(Agent::new(AgentConfig::default()).unwrap());
     let main_mailbox = Mailbox::new();
@@ -2824,7 +2824,7 @@ fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_notice
         "unaddressed sibling must receive nothing"
     );
 
-    // MAIN_KEY records AgentEvent::PeerRelayed as a transcript notice and
+    // MAIN_KEY records AgentEvent::PeerRelayed as a transcript entry and
     // its mailbox remains completely empty (does not steer main).
     assert!(
         main_mailbox.is_empty(),
@@ -2844,7 +2844,8 @@ fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_notice
     crate::apply_event(&mut transcript, &main_events[0].0);
     assert!(matches!(
         &transcript[0].kind,
-        crate::EntryKind::Notice(s) if s == "[peer DM task#10 → task#20] check src/auth.rs"
+        crate::EntryKind::PeerRelayed { from, to, text }
+            if from == "task#10" && to == "task#20" && text == "check src/auth.rs"
     ));
 }
 

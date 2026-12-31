@@ -473,7 +473,11 @@ fn render_record(record: &hrdr_agent::Event, json: bool, quiet: bool, first_inpu
             }
             EventBody::PeerRelayed { from, to, text } if !quiet => chrome_line(
                 crossterm::style::Color::DarkGrey,
-                &sanitize_terminal_text(&format!("[peer DM {from} → {to}] {text}")),
+                &sanitize_terminal_text(&format!(
+                    "→ peer message from {} to {}: {text}",
+                    hrdr_agent::sanitize_display_label(from),
+                    hrdr_agent::sanitize_display_label(to)
+                )),
                 "",
             ),
             EventBody::ToolEnd { name, ok, .. } if !quiet => {

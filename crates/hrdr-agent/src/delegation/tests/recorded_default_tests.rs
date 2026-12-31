@@ -1876,7 +1876,7 @@ async fn task_peer_access_grants_and_revokes_sibling_sessions_and_message_sessio
     assert_eq!(sent_json["target"], "task#12");
 
     // B received Origin::Peer with A's identity; C received nothing; MAIN_KEY
-    // recorded PeerRelayed notice and kept its mailbox empty.
+    // recorded PeerRelayed entry and kept its mailbox empty.
     let b_inbox = live.drain_pending(key_b);
     assert_eq!(b_inbox.len(), 1);
     assert!(matches!(

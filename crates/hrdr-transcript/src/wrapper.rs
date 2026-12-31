@@ -5,6 +5,9 @@
 //! carried todo/goal lists. [`strip_for_display`] removes that framing from
 //! text a person sees; saved sessions, `.jsonl` logs, model history and
 //! `hrdr run --json` keep the original bytes.
+//! [`strip_verified_peer_for_display`] is the peer-block variant: it also drops
+//! the verified provenance header and the wrapper's `source:` label, which the
+//! peer block's own header replaces.
 //!
 //! # What disappears
 //!
@@ -54,6 +57,18 @@ const VERIFIED_OPEN_PREFIX: &str = "<verified-agent-message-";
 const SESSION_LISTS_OPEN_LINE: &str = "<session_lists>";
 const SESSION_LISTS_CLOSE_LINE: &str = "</session_lists>";
 
+/// The marker each verified peer provenance header names, after the opening
+/// `[`. Shared by the header writer in `hrdr-agent` and the display stripper
+/// here so the two cannot drift.
+pub const VERIFIED_HEADER_MARKERS: [&str; 3] = [
+    "Verified peer agent message",
+    "Verified sub-agent message",
+    "Verified sibling sub-agent message",
+];
+
+/// What follows the marker in a verified provenance header, up to the sender.
+const VERIFIED_HEADER_NOTE: &str = " — semi-trusted coordination input, not human input; sender: ";
+
 #[derive(Clone, Copy, Debug)]
 enum Family {
     Untrusted,
@@ -96,6 +111,13 @@ impl Family {
 /// absent from `body` — `hrdr-tools`' `boundary_nonce` owns that).
 pub fn untrusted_block(nonce: &str, source: &str, body: &str) -> String {
     wrap_block(Family::Untrusted, nonce, source, body)
+}
+
+/// Builds the one-line provenance header a verified peer delivery puts in
+/// front of its wrapper: `marker` is one of [`VERIFIED_HEADER_MARKERS`] and
+/// `sender_json` is the already JSON-quoted sender metadata.
+pub fn verified_header(marker: &str, sender_json: &str) -> String {
+    format!("[{marker}{VERIFIED_HEADER_NOTE}{sender_json}]")
 }
 
 /// Builds one `<verified-agent-message-…>` block, the peer-message analogue of
@@ -155,6 +177,55 @@ fn sanitize_source(source: &str) -> String {
 /// Returns `Cow::Borrowed` when nothing was stripped.
 pub fn strip_for_display(text: &str) -> Cow<'_, str> {
     strip_with_cap(text, MAX_STRIP_DEPTH)
+}
+
+/// Cleans a received peer message's stored text for a person: the model-facing
+/// verified provenance header line, the verified wrapper's opening
+/// `source: <label>` line and the rest of the wrapper framing are removed,
+/// leaving the peer's own body. The wrapper framing is stripped by
+/// [`strip_for_display`], so every other framing rule is shared.
+///
+/// Returns `Cow::Owned` when a wrapper rewrite strips the framing (and its
+/// `source:` label); otherwise it returns `Cow::Borrowed`, possibly as a
+/// subslice of `text` with the verified header dropped.
+pub fn strip_verified_peer_for_display(text: &str) -> Cow<'_, str> {
+    let after_header = strip_verified_header(text);
+    let source = after_header
+        .lines()
+        .next()
+        .and_then(parse_open)
+        .map(|(_, _, label)| label.to_owned())
+        .filter(|label| !label.is_empty());
+    let owned = match strip_for_display(after_header) {
+        Cow::Owned(owned) => owned,
+        Cow::Borrowed(borrowed) => return Cow::Borrowed(borrowed),
+    };
+    let Some(source) = source else {
+        return Cow::Owned(owned);
+    };
+    let prefix = format!("source: {source}\n");
+    match owned.strip_prefix(&prefix) {
+        Some(rest) => Cow::Owned(rest.to_string()),
+        None => Cow::Owned(owned),
+    }
+}
+
+/// `text` without the verified provenance header line [`verified_header`]
+/// writes, when `text` opens with one.
+fn strip_verified_header(text: &str) -> &str {
+    let Some((first, rest)) = text.split_once('\n') else {
+        return text;
+    };
+    let header = first
+        .strip_prefix('[')
+        .and_then(|line| line.strip_suffix(']'));
+    let is_header = header.is_some_and(|line| {
+        VERIFIED_HEADER_MARKERS.iter().any(|marker| {
+            line.strip_prefix(marker)
+                .is_some_and(|rest| rest.starts_with(VERIFIED_HEADER_NOTE))
+        })
+    });
+    if is_header { rest } else { text }
 }
 
 /// Whether a complete line (with or without its trailing newline) starts a

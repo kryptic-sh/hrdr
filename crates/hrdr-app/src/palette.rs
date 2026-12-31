@@ -35,9 +35,17 @@ pub struct ChatPalette {
     pub command_bg: Option<Rgb>,
     /// Per-turn stats block background.
     pub stats_bg: Option<Rgb>,
+    /// Sent/relayed peer message block background.
+    pub peer_sent_bg: Option<Rgb>,
+    /// Received peer message block background.
+    pub peer_received_bg: Option<Rgb>,
     /// The bar drawn down the left of the user's own surfaces (the prompt block
     /// and the input pane).
     pub prompt_border: Option<Rgb>,
+    /// The bar drawn down the left of a sent/relayed peer message block.
+    pub peer_sent_border: Option<Rgb>,
+    /// The bar drawn down the left of a received peer message block.
+    pub peer_received_border: Option<Rgb>,
     /// Success marks (tool ✓).
     pub success: Option<Rgb>,
     /// Error marks (tool ✗).
@@ -91,9 +99,13 @@ impl ChatPalette {
                 .or_else(|| pal("ui_cursorline"))
                 .or(Some(panel)),
             stats_bg: pal("bg_stats").or_else(|| pal("ui_cursorline")),
+            peer_sent_bg: pal("bg_peer_sent"),
+            peer_received_bg: pal("bg_peer_received"),
             prompt_border: pal("border_prompt")
                 .or_else(|| pal("magenta_moon"))
                 .or_else(|| pal("magenta")),
+            peer_sent_border: pal("border_peer_sent"),
+            peer_received_border: pal("border_peer_received"),
             success: pal("green"),
             error: t.ui.diagnostic_error.map(rgb).or_else(|| pal("red")),
             accent: pal("blue").or_else(|| pal("cyan")),

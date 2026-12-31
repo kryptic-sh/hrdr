@@ -439,7 +439,7 @@ impl AgentRegistry {
     /// A headless run drives its own `Agent` directly (there is no frontend
     /// pane and no `Agent` handle stored here), but it still needs the session's
     /// main entry so same-session sub-agent messages can relay onto its mailbox,
-    /// record `PeerRelayed`/`PeerDelivered` notices, and wake its wait loop via
+    /// record the `PeerRelayed`/`PeerDelivered` entries, and wake its wait loop via
     /// [`Self::main_wake`]. Idempotent.
     pub fn register_headless_main(
         &self,

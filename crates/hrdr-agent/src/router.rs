@@ -5,7 +5,7 @@
 //! router resolves it to that agent's [`crate::Mailbox`] and applies the
 //! delivery policy once — the peer message body rules, the recipient's
 //! registration, the view-only and retired refusals, sibling `peer_access`, the
-//! `PeerRelayed` notice and the idle wake — so no send path keeps its own copy.
+//! `PeerRelayed` entry and the idle wake — so no send path keeps its own copy.
 //! Queueing itself (bounds, order, the merge rule) stays the mailbox's.
 //!
 //! The in-process routing table is the [`AgentRegistry`]'s entry list: an agent
@@ -149,7 +149,7 @@ impl Router<'_> {
     /// for. `to` must name a registered agent that is not a view-only restored
     /// run, and a sub-agent must still be running or retained with its turn
     /// waiting (`steerable`). A same-session peer message is recorded as a
-    /// `PeerRelayed` notice on the session's own agent before the recipient can
+    /// `PeerRelayed` entry on the session's own agent before the recipient can
     /// see it. Once the mailbox accepts it, an idle recipient is woken: a
     /// retained sub-agent through its waiting turn, the session's own agent
     /// through [`AgentRegistry::main_wake`].
@@ -190,7 +190,7 @@ impl Router<'_> {
             let main_key = main.map(|i| entries[i].key);
             let tap = self.live.event_tap();
             let mailbox = Arc::clone(&entries[target].mailbox);
-            // The notice is recorded after the mailbox admits the envelope but
+            // The entry is recorded after the mailbox admits the envelope but
             // before a receiver can take it, so the recipient's `PeerDelivered`
             // can never land ahead of the `PeerRelayed` it answers.
             let status = mailbox.send_with_before(envelope, || {

@@ -908,6 +908,26 @@ fn assemble_transcript(
                 });
                 (kind, BodySource::Cached(body))
             }
+            // A message exchanged with a peer reads as a message, not as a
+            // notice: its own surface and left bar, a header naming the
+            // direction and endpoints, and the peer's body with the
+            // model-facing verified provenance header and wrapper framing
+            // stripped. The stored entry keeps both for the model and saved
+            // sessions.
+            DisplayEntry::PeerReceived { sender, text } => {
+                let bg = BlockKind::PeerReceived.bg(theme);
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    super::peer::received_lines(sender, &text, theme, &md_theme, bg, inner)
+                });
+                (BlockKind::PeerReceived, BodySource::Cached(body))
+            }
+            DisplayEntry::PeerRelayed { from, to, text } => {
+                let bg = BlockKind::PeerSent.bg(theme);
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    super::peer::relayed_lines(from, to, &text, theme, &md_theme, bg, inner)
+                });
+                (BlockKind::PeerSent, BodySource::Cached(body))
+            }
             // The per-turn stats line belongs to the turn that just ended, so it
             // closes that turn's block rather than opening one of its own.
             DisplayEntry::Stats(text) => {

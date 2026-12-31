@@ -52,8 +52,10 @@ use crate::theme::{
 use hrdr_transcript::human_duration;
 
 mod assembly;
+mod block;
 mod modals;
 mod panels;
+mod peer;
 mod status;
 mod tool_group;
 mod tool_render;
@@ -88,6 +90,15 @@ use status::{
 #[cfg(test)]
 pub(crate) use assembly::block_cache_ptr;
 pub(crate) use assembly::clear_transcript_cache;
+pub(crate) use block::{
+    BLOCK_PAD_X,
+    BORDER_BAR,
+    BlockKind,
+    inner_width,
+    pad_line,
+    render_block,
+    wrap_spans,
+};
 pub(crate) use modals::{
     SessionRows,
     truncate_chars,
@@ -1023,113 +1034,10 @@ fn highlight_lines(lang: &str, content: &str, bg: Color) -> Vec<Line<'static>> {
     lines
 }
 
-// ── Block rendering ────────────────────────────────────────────────────────
-//
-// Every transcript entry is a *block*: a full-width rectangle on its own
-// background with one column of padding on the left/right and one blank row
-// above/below. `render_block` is the single code path all entry kinds go
-// through, so a change to block chrome lands everywhere at once.
-
-/// Columns of padding between a block's edge and its content, per side. The
-/// vertical padding is one blank row above and below (see [`render_block`]).
-pub(crate) const BLOCK_PAD_X: usize = 2;
+// Every transcript entry is a *block*; its chrome lives in [`block`].
 
 /// The input pane wears the same horizontal padding as a transcript block.
 const INPUT_PAD_X: usize = BLOCK_PAD_X;
-
-/// The bar drawn down the left edge of a block that wears one: the user's own
-/// surfaces (the prompt, a queued prompt) and a failed turn's notice.
-pub(crate) const BORDER_BAR: &str = "┃";
-
-/// The visual identity of a transcript block. `bg` is the only thing that
-/// varies between kinds today; text styling is decided by each body builder.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BlockKind {
-    /// The session banner: animated logo + session details.
-    Header,
-    User,
-    Assistant,
-    Reasoning,
-    Tool,
-    /// Slash-command output and system notices (`/diff`, `/sessions`, …).
-    Command,
-    /// A failed turn's error notice: the command background with the bar in
-    /// the error colour and the text in [`Theme::error_text`], so a failure
-    /// reads as one at a glance.
-    Error,
-    /// The per-turn stats line.
-    Stats,
-    /// A queued user message, awaiting its turn.
-    Queued,
-}
-
-impl BlockKind {
-    /// The bar drawn down the block's left edge, if any: the surfaces that
-    /// are the user's own (the prompt, a prompt still queued) in the prompt
-    /// colour, and a failed turn's notice in the error colour.
-    fn border(self, theme: &Theme) -> Option<Color> {
-        match self {
-            BlockKind::User | BlockKind::Queued => Some(theme.prompt_border),
-            BlockKind::Error => Some(theme.error),
-            _ => None,
-        }
-    }
-
-    /// The block's background. This is the override point: give a kind its own
-    /// theme slot here and every line it renders picks it up.
-    fn bg(self, theme: &Theme) -> Color {
-        match self {
-            // A tool call is something the user's turn set in motion, so it
-            // sits on the prompt's background rather than a surface of its own.
-            BlockKind::User | BlockKind::Queued | BlockKind::Tool => theme.user_bg,
-            // An error notice is still a notice — only its colour changes.
-            BlockKind::Command | BlockKind::Error => theme.command_bg,
-            // The banner, the model's output, and its thinking sit on the
-            // terminal's own background — no override, so they read as the page.
-            BlockKind::Header | BlockKind::Assistant | BlockKind::Reasoning => Color::Reset,
-            BlockKind::Stats => theme.stats_bg,
-        }
-    }
-}
-
-/// Width available to a block's *content*, i.e. minus the horizontal padding.
-pub(crate) fn inner_width(width: usize) -> u16 {
-    width.saturating_sub(BLOCK_PAD_X * 2).max(1) as u16
-}
-
-/// Wrap `body` (built at [`inner_width`]) in the shared block chrome: a blank
-/// padded row above and below, and one padded column either side, all filled
-/// with `bg`. Empty bodies render nothing.
-fn render_block(
-    body: Vec<Line<'static>>,
-    width: usize,
-    bg: Color,
-    border: Option<Color>,
-) -> Vec<Line<'static>> {
-    if body.is_empty() {
-        return Vec::new();
-    }
-    let inner = inner_width(width) as usize;
-    let mut out = Vec::with_capacity(body.len() + 2);
-    out.push(pad_line(Vec::new(), width, bg, border));
-    for mut line in body {
-        // Body spans inherit the block's background unless they set their own
-        // (a fenced code block inside a message keeps its distinct bg).
-        for span in &mut line.spans {
-            if span.style.bg.is_none() {
-                span.style = span.style.bg(bg);
-            }
-        }
-        // Wrap to the content width here rather than letting ratatui re-wrap the
-        // padded line: its continuation rows would start at column 0, outside
-        // the block's padding and background.
-        for rows in wrap_spans(line.spans, inner) {
-            out.push(pad_line(rows, width, bg, border));
-        }
-    }
-    out.push(pad_line(Vec::new(), width, bg, border));
-    out
-}
 
 /// Truncate `spans` to at most `max_w` display columns, dropping whole characters
 /// (never half a wide glyph) from the end. The status row is one line tall, so a
@@ -1155,93 +1063,6 @@ fn truncate_spans(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>>
         }
     }
     out
-}
-
-/// Wrap `spans` to `max_w` display columns, preferring to break at the last
-/// whitespace on the row and falling back to a hard break for a single word
-/// longer than the row. Each returned row is a fresh span vector carrying the
-/// original styles.
-fn wrap_spans(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Vec<Span<'static>>> {
-    let total: usize = spans.iter().map(Span::width).sum();
-    if total <= max_w {
-        return vec![spans];
-    }
-    // Flatten to styled characters — the only representation where a break can
-    // land mid-span.
-    let chars: Vec<(char, Style)> = spans
-        .iter()
-        .flat_map(|s| s.content.chars().map(move |c| (c, s.style)))
-        .collect();
-
-    let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
-    let mut start = 0;
-    while start < chars.len() {
-        // Advance by display columns, not chars: a CJK glyph is two columns
-        // wide, and overshooting would push the row past the block's padding.
-        let mut end = start;
-        let mut used = 0usize;
-        while end < chars.len() {
-            let cw = UnicodeWidthChar::width(chars[end].0).unwrap_or(0);
-            if used + cw > max_w {
-                break;
-            }
-            used += cw;
-            end += 1;
-        }
-        // A single glyph wider than the row would loop forever otherwise.
-        if end == start {
-            end += 1;
-        }
-        if end < chars.len() {
-            // Break after the last space that fits, when there is one.
-            if let Some(pos) = chars[start..end]
-                .iter()
-                .rposition(|(c, _)| c.is_whitespace())
-            {
-                end = start + pos + 1;
-            }
-        }
-        rows.push(spans_from_chars(&chars[start..end]));
-        start = end;
-    }
-    rows
-}
-
-/// Rebuild spans from styled characters, coalescing runs that share a style.
-fn spans_from_chars(chars: &[(char, Style)]) -> Vec<Span<'static>> {
-    let mut out: Vec<Span<'static>> = Vec::new();
-    for &(c, style) in chars {
-        match out.last_mut() {
-            Some(last) if last.style == style => last.content.to_mut().push(c),
-            _ => out.push(Span::styled(c.to_string(), style)),
-        }
-    }
-    out
-}
-
-/// Pad a line of spans to full `width` with `bg`-coloured spaces: `BLOCK_PAD_X`
-/// leading columns, then a right fill. When `border` is set, the first of those
-/// columns is a [`BORDER_BAR`] in that color, so the bar runs the block's whole
-/// height — padding rows included.
-fn pad_line(
-    mut spans: Vec<Span<'static>>,
-    width: usize,
-    bg: Color,
-    border: Option<Color>,
-) -> Line<'static> {
-    let bg_only = Style::default().bg(bg);
-    match border {
-        Some(fg) => {
-            spans.insert(0, Span::styled(" ".repeat(BLOCK_PAD_X - 1), bg_only));
-            spans.insert(0, Span::styled(BORDER_BAR, Style::default().fg(fg).bg(bg)));
-        }
-        None => spans.insert(0, Span::styled(" ".repeat(BLOCK_PAD_X), bg_only)),
-    }
-    let used: usize = spans.iter().map(Span::width).sum();
-    if used < width {
-        spans.push(Span::styled(" ".repeat(width - used), bg_only));
-    }
-    Line::from(spans)
 }
 
 /// One painted transcript block, held by the frame that assembles the transcript.
@@ -1454,6 +1275,8 @@ fn entry_block_kind(kind: &EntryKind) -> BlockKind {
         EntryKind::Reasoning { .. } => BlockKind::Reasoning,
         EntryKind::Tool { .. } => BlockKind::Tool,
         EntryKind::System(_) | EntryKind::Notice(_) | EntryKind::Diff(_) => BlockKind::Command,
+        EntryKind::PeerReceived { .. } => BlockKind::PeerReceived,
+        EntryKind::PeerRelayed { .. } => BlockKind::PeerSent,
         EntryKind::Stats(_) => BlockKind::Stats,
     }
 }

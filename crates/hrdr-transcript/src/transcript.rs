@@ -11,6 +11,7 @@
 
 use crate::display::DisplayEntry;
 use crate::event::StoredStamp;
+use crate::peer::PeerIdentity;
 use crate::{
     AgentRef,
     EntryKey,
@@ -135,6 +136,22 @@ pub enum EntryKind {
     /// but **never persisted** — every launch and every resume regenerates its
     /// own, so saving them would accrete a fresh copy per resume.
     Notice(String),
+    /// A peer message delivered into this agent's context. `sender` is the
+    /// verified identity the delivery carried; `text` keeps the model-facing
+    /// provenance header and wrapper framing, which [`DisplayEntry`] strips for
+    /// a person to read.
+    PeerReceived {
+        sender: PeerIdentity,
+        text: String,
+    },
+    /// A peer message sent or relayed from this agent to another peer: `from`
+    /// and `to` are the agent labels the message crossed between, and `text`
+    /// is the message body.
+    PeerRelayed {
+        from: String,
+        to: String,
+        text: String,
+    },
     /// Final per-turn stats line, appended below the last output.
     Stats(String),
     /// A unified diff (e.g. `/diff`), rendered with diff coloring.
@@ -199,6 +216,15 @@ impl Entry {
             | EntryKind::Notice(t)
             | EntryKind::Stats(t)
             | EntryKind::Diff(t) => t.hash(&mut h),
+            EntryKind::PeerReceived { sender, text } => {
+                sender.hash(&mut h);
+                text.hash(&mut h);
+            }
+            EntryKind::PeerRelayed { from, to, text } => {
+                from.hash(&mut h);
+                to.hash(&mut h);
+                text.hash(&mut h);
+            }
             EntryKind::Tool {
                 name,
                 args,
@@ -451,6 +477,15 @@ pub fn transcript_to_text(entries: &[Entry]) -> String {
             DisplayEntry::Diff(s) => out.push_str(&format!("{s}\n\n")),
             DisplayEntry::Tool { name, .. } => out.push_str(&format!("[tool: {name}]\n\n")),
             DisplayEntry::Notice(s) => out.push_str(&format!("[{s}]\n\n")),
+            DisplayEntry::PeerReceived { sender, text } => {
+                out.push_str(&format!(
+                    "[peer message from {}]\n{text}\n\n",
+                    sender.display_label()
+                ));
+            }
+            DisplayEntry::PeerRelayed { from, to, text } => {
+                out.push_str(&format!("[peer message from {from} to {to}]\n{text}\n\n"));
+            }
             DisplayEntry::Reasoning { .. } | DisplayEntry::Stats(_) | DisplayEntry::Header => {}
         }
     }
@@ -626,7 +661,7 @@ fn apply_body(
                 mutation.include(Some(index));
             }
         }
-        EventBody::Notice(text) | EventBody::PeerDelivered { text, .. } => {
+        EventBody::Notice(text) => {
             let index = transcript.len();
             transcript.push(opened_entry(
                 EntryKind::System(text.clone()),
@@ -635,10 +670,26 @@ fn apply_body(
             ));
             mutation.include(Some(index));
         }
+        EventBody::PeerDelivered { sender, text } => {
+            let index = transcript.len();
+            transcript.push(opened_entry(
+                EntryKind::PeerReceived {
+                    sender: sender.clone(),
+                    text: text.clone(),
+                },
+                stamp,
+                fallback_time,
+            ));
+            mutation.include(Some(index));
+        }
         EventBody::PeerRelayed { from, to, text } => {
             let index = transcript.len();
             transcript.push(opened_entry(
-                EntryKind::Notice(format!("[peer DM {from} → {to}] {text}")),
+                EntryKind::PeerRelayed {
+                    from: from.clone(),
+                    to: to.clone(),
+                    text: text.clone(),
+                },
                 stamp,
                 fallback_time,
             ));
@@ -1001,6 +1052,29 @@ mod tests {
             Entry::at(EntryKind::Notice("resumed".into()), t),
             Entry::at(EntryKind::Stats("1.2s".into()), t),
             Entry::at(
+                EntryKind::PeerReceived {
+                    sender: PeerIdentity {
+                        session_id: "peer-session".into(),
+                        session_name: "reviewer".into(),
+                        cwd: "repo".into(),
+                        agent: "reviewer".into(),
+                        machine: Some("box".into()),
+                        fingerprint: None,
+                        harness: None,
+                    },
+                    text: "in".into(),
+                },
+                t,
+            ),
+            Entry::at(
+                EntryKind::PeerRelayed {
+                    from: "task#8".into(),
+                    to: "main".into(),
+                    text: "out".into(),
+                },
+                t,
+            ),
+            Entry::at(
                 EntryKind::Diff("--- a\n+++ b".into()),
                 time_from_unix(-1, Timestamp::UNIX_EPOCH),
             ),
@@ -1241,6 +1315,206 @@ mod apply_event_tests {
             matches!(kinds[2], EntryKind::Assistant(s) if s == "ok"),
             "the reply after steering is a new block, not appended to the old one"
         );
+    }
+
+    /// A delivered peer message's stored text: the provenance header plus the
+    /// verified wrapper, as `PeerMessage::framed()` writes it.
+    fn framed_peer(marker: usize, source: &str, body: &str) -> String {
+        format!(
+            "{}\n{}",
+            crate::wrapper::verified_header(
+                crate::wrapper::VERIFIED_HEADER_MARKERS[marker],
+                r#"{"session_id":"peer-session","session_name":"reviewer"}"#
+            ),
+            crate::wrapper::verified_peer_block("0011223344556677", source, body)
+        )
+    }
+
+    /// The peer events open their own entry kinds with their labels kept,
+    /// instead of folding into generic system/notice text.
+    #[test]
+    fn peer_events_open_received_and_relayed_entries() {
+        let sender = PeerIdentity {
+            session_id: "peer-session".into(),
+            session_name: "reviewer".into(),
+            cwd: "/repo".into(),
+            agent: "reviewer".into(),
+            machine: Some("workstation".into()),
+            fingerprint: None,
+            harness: None,
+        };
+        let framed = framed_peer(1, "sub-agent", "in");
+        let mut t = Vec::new();
+        apply_event(
+            &mut t,
+            &ev(
+                1,
+                1_000,
+                EventBody::PeerDelivered {
+                    sender: sender.clone(),
+                    text: framed.clone(),
+                },
+            ),
+        );
+        apply_event(
+            &mut t,
+            &ev(
+                2,
+                1_100,
+                EventBody::PeerRelayed {
+                    from: "task#8".into(),
+                    to: "main".into(),
+                    text: "out".into(),
+                },
+            ),
+        );
+        assert_eq!(t.len(), 2);
+        assert!(matches!(
+            &t[0].kind,
+            EntryKind::PeerReceived { sender: s, text }
+                if s == &sender && text.as_str() == framed.as_str()
+        ));
+        assert!(matches!(
+            &t[1].kind,
+            EntryKind::PeerRelayed { from, to, text }
+                if from == "task#8" && to == "main" && text == "out"
+        ));
+        assert_eq!(t[0].seq, Some(1));
+        assert_eq!(t[1].first_at_ms, Some(1_100));
+    }
+
+    /// Both peer kinds round-trip through the session file shape, and the
+    /// content hash the render cache keys on covers their labels as well as
+    /// their text.
+    #[test]
+    fn peer_entries_round_trip_and_hash_their_labels() {
+        let received = |name: &str, text: &str| EntryKind::PeerReceived {
+            sender: PeerIdentity {
+                session_id: "s".into(),
+                session_name: name.into(),
+                cwd: "/repo".into(),
+                agent: "main".into(),
+                machine: None,
+                fingerprint: None,
+                harness: None,
+            },
+            text: text.into(),
+        };
+        let relayed = |from: &str, to: &str, text: &str| EntryKind::PeerRelayed {
+            from: from.into(),
+            to: to.into(),
+            text: text.into(),
+        };
+        let at = Timestamp::from_second(1_700_000_000).expect("timestamp");
+        for (kind, tag) in [
+            (received("reviewer", "hello"), "peer_received"),
+            (relayed("task#8", "main", "sent"), "peer_relayed"),
+        ] {
+            let entry = Entry::at(kind, at);
+            let json = serde_json::to_string(&entry).unwrap();
+            assert!(json.contains(&format!(r#""kind":"{tag}""#)), "{json}");
+            assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), entry);
+        }
+        let hash = |kind: EntryKind| Entry::now(kind).content_hash;
+        assert_ne!(
+            hash(received("reviewer", "hello")),
+            hash(received("other", "hello")),
+            "the sender label is content"
+        );
+        assert_ne!(
+            hash(received("reviewer", "hello")),
+            hash(received("reviewer", "bye")),
+            "the received text is content"
+        );
+        assert_ne!(
+            hash(relayed("task#8", "main", "sent")),
+            hash(relayed("task#9", "main", "sent")),
+            "the from label is content"
+        );
+        assert_ne!(
+            hash(relayed("task#8", "main", "sent")),
+            hash(relayed("task#8", "task#2", "sent")),
+            "the to label is content"
+        );
+        assert_ne!(
+            hash(relayed("task#8", "main", "sent")),
+            hash(relayed("task#8", "main", "other")),
+            "the relayed text is content"
+        );
+    }
+
+    /// Peer entries export their labels (through the shared sanitizing rule)
+    /// and cleaned body with no provenance header, wrapper framing or `source:`
+    /// label.
+    #[test]
+    fn peer_entries_export_without_wrapper_framing() {
+        let nonce = "0011223344556677";
+        let framed = framed_peer(1, "sub-agent", "peer line");
+        let sender = PeerIdentity {
+            session_id: "peer-session".into(),
+            session_name: "rev\u{1b}iewer".into(),
+            cwd: "/repo".into(),
+            agent: "reviewer".into(),
+            machine: Some("box".into()),
+            fingerprint: None,
+            harness: None,
+        };
+        let e = vec![
+            Entry::now(EntryKind::PeerReceived {
+                sender,
+                text: framed,
+            }),
+            Entry::now(EntryKind::PeerRelayed {
+                from: "task#8".into(),
+                to: "main".into(),
+                text: "peer line".into(),
+            }),
+        ];
+        let txt = transcript_to_text(&e);
+        for framing in [
+            "[Verified",
+            "source: peer",
+            "source: sub-agent",
+            "<verified-agent-message",
+            "</verified-agent-message",
+            nonce,
+            "[The block above",
+        ] {
+            assert!(!txt.contains(framing), "{framing} surfaced in {txt:?}");
+        }
+        assert!(
+            txt.contains("[peer message from reviewer@box]\npeer line"),
+            "{txt}"
+        );
+        assert!(
+            txt.contains("[peer message from task#8 to main]\npeer line"),
+            "{txt}"
+        );
+        assert_eq!(txt.matches("peer line").count(), 2, "{txt}");
+    }
+
+    /// A session written before the peer entry kinds existed keeps its stored
+    /// `System`/`Notice` peer entries, which still render as generic entries.
+    #[test]
+    fn legacy_peer_entries_stay_generic_entries() {
+        for (kind, text) in [
+            ("system", "[Verified peer agent message] hello"),
+            ("notice", "[peer DM task#8 \u{2192} main] hello"),
+        ] {
+            let json = format!(
+                r#"{{"kind":"{kind}","data":{},"time":1700000000}}"#,
+                serde_json::to_string(text).unwrap()
+            );
+            let entry: Entry =
+                serde_json::from_str(&json).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let shown = entry.display();
+            match (kind, &shown) {
+                ("system", DisplayEntry::System(t)) | ("notice", DisplayEntry::Notice(t)) => {
+                    assert_eq!(t.as_ref(), text);
+                }
+                other => panic!("{kind} displayed as {other:?}"),
+            }
+        }
     }
 
     #[test]

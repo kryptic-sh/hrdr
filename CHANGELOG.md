@@ -58,6 +58,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Peer messages render as distinct sent and received blocks.** Received peer
+  messages (`EntryKind::PeerReceived` / `DisplayEntry::PeerReceived`) and
+  sent/relayed messages (`PeerRelayed`) now render with their own blocks instead
+  of generic system/notice styling: a bold direction header
+  (`← peer message from <label>` / `→ peer message from <from> to <to>`), the
+  peer's body with the model-facing verified provenance header, wrapper framing
+  and `source:` line stripped, a distinct background and a left bar colour per
+  direction. New theme roles `peer_sent_bg`, `peer_received_bg`,
+  `peer_sent_border` and `peer_received_border` map to palette keys
+  `bg_peer_sent`, `bg_peer_received`, `border_peer_sent` and
+  `border_peer_received` in built-in themes (derived fallbacks for incomplete
+  themes; 16-colour terminals may collapse the dark surfaces, so the header
+  carries direction there). Peer labels use a shared
+  `PeerIdentity::display_label` sanitizer for headers, export and headless
+  chrome; the old `[Verified …]`/`[peer DM …]` framing is gone from display and
+  export (`crates/hrdr-transcript`, `crates/hrdr-app`, `crates/hrdr-tui`,
+  `crates/hrdr-tools`, `apps/hrdr`).
 - **The messaging prompt tells the model to coordinate before editing another
   session's tree.** When `session_list` shows a session whose `cwd` is that
   tree, and `git status -sb` shows uncommitted files or an `[ahead …]` branch,

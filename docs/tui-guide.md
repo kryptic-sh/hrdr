@@ -150,9 +150,15 @@ up: the theme's faint colour (or its background, when it names no faint colour)
 is mixed toward its text colour until the pair clears a contrast ratio of 4.5
 (WCAG 2 AA text) on every surface muted text is drawn on — the page background
 plus the block backgrounds — so a user's own theme, light or dark, needs no new
-key to stay readable. A theme that names no colours at all gets the terminal's
-grey for text and `DarkGray` for decoration. A theme without `foreground`, or
-with neither a dim colour nor a background, gets the terminal's grey.
+key to stay readable. Sent and received peer message blocks wear their own
+surfaces and left bars (`bg_peer_sent`, `bg_peer_received`, `border_peer_sent`,
+`border_peer_received`). A theme that omits them gets backgrounds blended from
+the command background toward the theme's two accents, and bars taken from those
+accents (with a distinct fallback for the received direction when both accents
+resolve to the same colour). A theme that names no colours at all gets the
+terminal's grey for text and `DarkGray` for decoration. A theme without
+`foreground`, or with neither a dim colour nor a background, gets the terminal's
+grey.
 
 The calculation follows the colour depth the frame is painted at: at 256 colours
 each colour is measured as the palette entry it maps to, while at 16 colours the
@@ -160,12 +166,14 @@ terminal's own names cannot be measured, so the names follow the theme's block
 backgrounds: with all of them dark (every built-in theme) `muted` is `Gray` and
 `faint` `DarkGray`; as soon as one is light (black reads better on it than
 white) `muted` is `DarkGray` and `faint` `Gray`. Error text is `LightRed`, or
-`Red` when the prompt and command blocks, which carry it, are both light. A
-theme whose text colour does not itself reach 4.5 keeps that colour as `muted` —
-the walk never goes past the text colour toward black or white. hrdr paints no
-page of its own: `muted` is measured against the theme's background, so on the
-page the promise holds as far as the terminal's own background is like the
-theme's.
+`Red` when the prompt and command blocks, which carry it, are both light. At 16
+colours every RGB colour is lowered to a base-16 name, so the dark block
+backgrounds — the peer blocks included — can collapse to the same name; the peer
+blocks' direction header and body carry the distinction there. A theme whose
+text colour does not itself reach 4.5 keeps that colour as `muted` — the walk
+never goes past the text colour toward black or white. hrdr paints no page of
+its own: `muted` is measured against the theme's background, so on the page the
+promise holds as far as the terminal's own background is like the theme's.
 
 Configuration (CLI flags override env):
 

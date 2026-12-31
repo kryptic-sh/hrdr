@@ -406,12 +406,33 @@ mod block_tests {
 
         assert_eq!(BlockKind::Command.bg(&t), t.command_bg);
         assert_eq!(BlockKind::Stats.bg(&t), t.stats_bg);
+        assert_eq!(BlockKind::PeerSent.bg(&t), t.peer_sent_bg);
+        assert_eq!(BlockKind::PeerReceived.bg(&t), t.peer_received_bg);
+
+        // Peer blocks wear their own left bar, distinct per direction and from
+        // the prompt bar the user's own surfaces carry.
+        assert_eq!(BlockKind::PeerSent.border(&t), Some(t.peer_sent_border));
+        assert_eq!(
+            BlockKind::PeerReceived.border(&t),
+            Some(t.peer_received_border)
+        );
+        assert_ne!(
+            BlockKind::PeerSent.border(&t),
+            BlockKind::PeerReceived.border(&t)
+        );
+        assert_ne!(BlockKind::PeerSent.border(&t), BlockKind::User.border(&t));
+        assert_ne!(
+            BlockKind::PeerReceived.border(&t),
+            BlockKind::User.border(&t)
+        );
 
         // The tinted surfaces differ from each other and from the terminal.
         let bgs = [
             BlockKind::User.bg(&t),
             BlockKind::Command.bg(&t),
             BlockKind::Stats.bg(&t),
+            BlockKind::PeerSent.bg(&t),
+            BlockKind::PeerReceived.bg(&t),
         ];
         for (i, a) in bgs.iter().enumerate() {
             assert_ne!(*a, Color::Reset, "tinted blocks carry their own bg");
@@ -443,7 +464,13 @@ mod block_tests {
             Line::from(Span::raw("日本語のテキストは全角です")),
             Line::raw(""),
         ];
-        for kind in [BlockKind::User, BlockKind::Assistant, BlockKind::Command] {
+        for kind in [
+            BlockKind::User,
+            BlockKind::Assistant,
+            BlockKind::Command,
+            BlockKind::PeerSent,
+            BlockKind::PeerReceived,
+        ] {
             let rows = render_block(body.clone(), width, kind.bg(&theme), kind.border(&theme));
             for line in &rows {
                 let w: usize = line.spans.iter().map(Span::width).sum();
