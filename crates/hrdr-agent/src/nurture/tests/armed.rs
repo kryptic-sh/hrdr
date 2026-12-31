@@ -36,7 +36,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Poll interval armed tests use so one quiet tick is quick without jitter.
 const TEST_POLL_INTERVAL_SECS: u64 = 1;
 
-fn run<F: std::future::Future>(future: F) -> F::Output {
+pub(super) fn run<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -45,7 +45,7 @@ fn run<F: std::future::Future>(future: F) -> F::Output {
 }
 
 /// A woken interactive context with a short poll interval.
-fn armed_ctx(root: &Path) -> ToolContext {
+pub(super) fn armed_ctx(root: &Path) -> ToolContext {
     let mut ctx = test_ctx(root);
     ctx.after_turn_end = AfterTurnEnd::Woken;
     ctx.nurture.poll_interval_secs = TEST_POLL_INTERVAL_SECS;
@@ -61,11 +61,11 @@ fn tools_for(fake: &Arc<FakeGh>) -> ToolRegistry {
     registry
 }
 
-fn issue_poll_target() -> Value {
+pub(super) fn issue_poll_target() -> Value {
     json!([{"kind": "issue", "repo": "o/r", "number": 7}])
 }
 
-fn script_issue_baseline(fake: &FakeGh) {
+pub(super) fn script_issue_baseline(fake: &FakeGh) {
     script_viewer(fake);
     fake.script(
         "repos/o/r/issues/7",
@@ -78,12 +78,12 @@ fn script_issue_baseline(fake: &FakeGh) {
     fake.script_list(&comments_page("o/r", 7, None, 1), json!([]));
 }
 
-fn script_quiet_tick(fake: &FakeGh, since: Option<&str>) {
+pub(super) fn script_quiet_tick(fake: &FakeGh, since: Option<&str>) {
     fake.script("repos/o/r/issues/7", not_modified("\"i1\""));
     fake.script_list(&comments_page("o/r", 7, since, 1), json!([]));
 }
 
-fn script_comment_tick(fake: &FakeGh, since: Option<&str>, actor: &str, body: &str) {
+pub(super) fn script_comment_tick(fake: &FakeGh, since: Option<&str>, actor: &str, body: &str) {
     script_comment_tick_at(fake, since, 100, actor, body, COMMENT_AT);
 }
 
@@ -104,13 +104,13 @@ fn script_comment_tick_at(
 
 /// The comment tick's timestamp, which the comment stream stores as its `since`
 /// cursor.
-const COMMENT_AT: &str = "2026-01-02T00:00:00Z";
+pub(super) const COMMENT_AT: &str = "2026-01-02T00:00:00Z";
 
 fn rows(ctx: &ToolContext) -> Vec<BackgroundTask> {
     ctx.background_tasks.lock().unwrap().clone()
 }
 
-fn watch_runs(ctx: &ToolContext, watch: u64) -> Vec<BackgroundTask> {
+pub(super) fn watch_runs(ctx: &ToolContext, watch: u64) -> Vec<BackgroundTask> {
     rows(ctx)
         .into_iter()
         .filter(|t| t.kind == BackgroundKind::WatchRun { watch })
@@ -124,7 +124,7 @@ fn watch_row(ctx: &ToolContext, id: u64) -> BackgroundTask {
         .expect("the watch row is in the registry")
 }
 
-async fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
+pub(super) async fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         if holds() {
@@ -135,7 +135,7 @@ async fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
     }
 }
 
-async fn arm(
+pub(super) async fn arm(
     registry: &ToolRegistry,
     ctx: &ToolContext,
     watch_id: &str,
@@ -152,14 +152,14 @@ async fn arm(
     serde_json::from_str(&out).unwrap_or_else(|err| panic!("arm output is JSON: {err}: {out}"))
 }
 
-fn background_id(armed: &Value) -> u64 {
+pub(super) fn background_id(armed: &Value) -> u64 {
     armed["background_task_id"]
         .as_u64()
         .unwrap_or_else(|| panic!("arm names its background task id: {armed}"))
 }
 
 /// The events in one WatchRun report's JSONL body.
-fn report_events(row: &BackgroundTask) -> Vec<Value> {
+pub(super) fn report_events(row: &BackgroundTask) -> Vec<Value> {
     row.result
         .as_deref()
         .unwrap_or_default()
@@ -178,7 +178,7 @@ async fn stop_via_agent_cancel(ctx: &ToolContext, id: u64) -> String {
         .unwrap_or_else(|err| panic!("agent_cancel {id}: {err:#}"))
 }
 
-async fn stop_watcher(ctx: &ToolContext, state_dir: &Path, watch_id: &str, id: u64) {
+pub(super) async fn stop_watcher(ctx: &ToolContext, state_dir: &Path, watch_id: &str, id: u64) {
     let out = stop_via_agent_cancel(ctx, id).await;
     assert!(
         out.contains("Cancelled repeating watch") || out.contains("Stopped repeating watch"),

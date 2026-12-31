@@ -70,6 +70,8 @@ use crate::store_lock::{
 };
 
 mod armed;
+#[cfg(unix)]
+mod end_to_end;
 mod expand;
 mod robustness;
 
@@ -101,6 +103,16 @@ impl FakeGh {
 
     fn calls(&self) -> Vec<GhRequest> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// Every scripted response, in the order each endpoint was scripted.
+    fn scripted(&self) -> Vec<(String, Vec<GhOutput>)> {
+        self.responses
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(endpoint, queue)| (endpoint.clone(), queue.iter().cloned().collect()))
+            .collect()
     }
 
     fn call_count(&self) -> usize {
