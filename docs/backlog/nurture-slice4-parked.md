@@ -6,8 +6,9 @@ _2026-12-31_
 `feat(skills): embed built-in skills and add nurture playbook`).
 
 Slice 4 of [the nurture plan](../plan/nurture.md) was written and passed its
-local checks, but its independent review (reviewer #100) was still running when
-the session wrapped up. Nothing from slice 4 is on `main` yet.
+local checks, but its independent review had not finished when the session
+wrapped up (the reviewer run was cancelled on wrap-up, so start a fresh review
+on resume). Nothing from slice 4 is on `main` yet.
 
 ## What is left
 
