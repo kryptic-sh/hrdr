@@ -129,6 +129,7 @@
 - [A sub-agent refused at the last moment can leave a file](refused-spawn-leftovers.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
 - [`/resume <name>` takes the text as an id first](resume-takes-an-id-before-a-name.md)
+- [Session transcripts grow forever across compactions](rolling-compaction-transcripts.md)
 - [Session search is missing](session-search-missing.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
 - [The turn retry has no place in the session seam](turn-retry-in-agent-seam.md)
