@@ -7,9 +7,12 @@ Raised 2026-12-20.
 `BackfillSpec { path, end_offset }` / `read_transcript_prefix` /
 `TailTranscriptLoad.prefix_end_offset` are JSONL byte offsets read by the TUI
 itself; `read_transcript_tail` budgets by turns where the hub needs size; the
-layout has one home in `session/store.rs` (`SessionStore`, taken by
-`Session::fork_in`), but `load_path_tail_first` still builds the sibling
-`<id>.jsonl` path itself and `resolve_transcript_path` /
+layout has one owner in `session/store.rs` (`SessionStore`, which
+`Session::fork_in` takes for the copy's own paths), but `load_path_tail_first`'s
+`load_path_inner` and `Session::fork_in` still build the sibling `<id>.jsonl`
+path themselves; `TranscriptLog::create`, `PersistedSubagentRun::load`,
+`delegation/restore.rs`, `session/retention.rs` and `session_host/persist.rs`
+join `<id>.jsonl` by hand; and `resolve_transcript_path` /
 `inspect_transcript_retention` resolve a path they are handed;
 `PersistedSubagentRun` keys runs by `transcript_dir: PathBuf` plus stem; four
 parallel event stores remain (`AgentEntry.events`, the `.jsonl`, the hub client
