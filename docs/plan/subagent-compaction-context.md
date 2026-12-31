@@ -32,8 +32,9 @@ compaction.
 - Compaction happens in `Agent::compact` / the auto-compaction trigger
   (`crates/hrdr-agent/src/compaction.rs` and `compaction/trigger.rs`).
 - Compaction tracking is planned in [session-stats](session-stats.md):
-  `compaction_count` and per-compaction `compactions_at_ms` for the main session
-  and every sub-agent (persisted so retained/restored runs keep timestamps).
+  per-compaction `compactions_at_ms` timestamps for the main session and every
+  sub-agent (persisted so retained/restored runs keep timestamps; count is the
+  list length).
 
 ## Design
 
@@ -84,7 +85,7 @@ compaction.
 ## Depends
 
 - [Session metadata and lifetime stats](session-stats.md) Slice 2's main and
-  sub-agent compaction count + per-compaction timestamps.
+  sub-agent `compactions_at_ms` timestamps (count derived as its length).
 - Existing delegation worker/task/background-report paths; no new external
   dependency.
 

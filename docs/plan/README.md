@@ -45,7 +45,7 @@ the build order below gives dependencies.
   — **planned** — when the main agent has compacted since a sub-agent first
   started, the result handed back includes all prompts given to that run plus
   its end summary so main knows the instructions; depends on session-stats'
-  compaction count/timestamps
+  compaction timestamps
 - [Messaging through one transport router](messaging-router.md) — **planned** —
   the design is decided (owner, 2026-12-21) and the two routers it replaces are
   in the tree; slices 1–4 are not started. Slice 1 is the `MessageRouter::send`
@@ -297,8 +297,7 @@ can run in parallel.
 13. [Session metadata and lifetime stats](session-stats.md): starts after
     [transcript-core](transcript-core.md) Slice 2's session-file work; slice 1
     is the requested `rebirth_count` plus `/usage` display, then lifetime
-    counters (including main/sub-agent compaction count and timestamps) and
-    surfaces.
+    counters (including main/sub-agent compaction timestamps) and surfaces.
 14. [Sub-agent report context after main compaction](subagent-compaction-context.md):
     after session-stats Slice 2's compaction tracking; includes all prompts plus
     the end summary in a sub-agent's result when main compacted since it
