@@ -456,6 +456,7 @@ mod roundtrip_audit {
                 repeat: None,
             }],
             clean_shutdown: true,
+            continuation: Some("continue the work".into()),
             // The durable pointer of a finished run: what a resume finds its
             // transcript and snapshot by.
             subagent_runs: vec![PersistedSubagentRun {
@@ -502,6 +503,10 @@ mod roundtrip_audit {
         assert_eq!(back.usage, state.usage);
         assert_eq!(back.turn_in_progress, state.turn_in_progress);
         assert_eq!(back.clean_shutdown, state.clean_shutdown);
+        assert_eq!(
+            back.continuation, state.continuation,
+            "the one-shot continuation note round-trips when set"
+        );
         assert_eq!(back.active_background_tasks, state.active_background_tasks);
         assert_eq!(
             back.subagent_runs, state.subagent_runs,

@@ -441,6 +441,9 @@ impl App {
                 self.hudr_bar.invalidate();
                 self.maybe_reload_config();
             }
+            TurnMsg::Rebirth(request) => {
+                self.pending_rebirth_request = Some(*request);
+            }
             TurnMsg::StatusLine(generation, result) => {
                 // A failure the reader has not been told about becomes a notice:
                 // a command that quietly paints nothing would otherwise look

@@ -61,6 +61,9 @@ impl App {
         // A new app starts a distinct set of panes but shares this thread's render
         // caches with the prior instance (notably in in-process test/preview hosts).
         crate::ui::clear_transcript_cache();
+        // The interactive TUI is the one frontend that can perform a rebirth;
+        // its main agent gets the `rebirth` tool.
+        config.rebirth = true;
         let identity = config.model.clone();
         // Compute the env-sourced-key warning while `config` is still whole
         // (it is consumed later building the agent); pushed into the transcript
@@ -113,7 +116,9 @@ impl App {
             .with_peers(cfg.peers.clone(), &cfg.cwd)
             .with_peer_listen_addr(cfg.peer_listen_addr.as_deref());
         let session_name = session_name::shared();
+        let (rebirth_hook, rebirth_rx) = hrdr_tools::RebirthHook::channel();
         let mut agent = Agent::new(config)?;
+        agent.set_rebirth_hook(Some(rebirth_hook.clone()));
         let branch = git_branch(
             &cwd_for_commands,
             &agent.sandbox_policy(),
@@ -131,6 +136,7 @@ impl App {
         let goal = agent.goal();
         let registry = agent.registry();
         registry.set_cross_session_messaging(messaging.cross_session_context());
+        registry.set_rebirth_hook(Some(rebirth_hook.clone()));
         let background_tasks = agent.background_tasks();
         let park_intent = agent.park_intent();
         let park_waitouts = agent.park_waitouts();
@@ -143,6 +149,7 @@ impl App {
         let project_instructions = agent.project_instructions();
         let (tx, rx) = mpsc::channel(TUI_EVENT_CAP);
         let main_wake_task = spawn_main_wake_forwarder(&registry, &tx);
+        spawn_rebirth_forwarder(&tx, rebirth_rx);
         let editor: Box<dyn TuiEditorEngine> = if vim_mode {
             Box::new(VimEngine::with_clipboard(make_clipboard()))
         } else {
@@ -331,6 +338,8 @@ impl App {
             todo_ttl,
             todo_panel_max_items,
             mailbox: hrdr_agent::Mailbox::new(),
+            rebirth_hook,
+            pending_rebirth_request: None,
             messaging,
             turn_unseen: false,
             popup: None,
@@ -621,6 +630,25 @@ impl App {
             self.push_entry(Entry::system(notice));
         }
     }
+}
+
+/// Forward the frontend's rebirth hook requests to the UI channel, so the
+/// event loop wakes on them. A no-op outside a tokio runtime.
+pub(super) fn spawn_rebirth_forwarder(
+    tx: &mpsc::Sender<TurnMsg>,
+    mut rx: mpsc::UnboundedReceiver<hrdr_tools::RebirthRequest>,
+) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let tx = tx.clone();
+    handle.spawn(async move {
+        while let Some(request) = rx.recv().await {
+            if tx.send(TurnMsg::Rebirth(Box::new(request))).await.is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// Forward the main agent's message wake to the UI channel, so a queued peer or

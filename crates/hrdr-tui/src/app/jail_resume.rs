@@ -25,6 +25,7 @@ impl App {
             Ok(agent) => agent,
             Err(error) => return Err(format!("could not build a jailed agent: {error:#}")),
         };
+        agent.set_rebirth_hook(Some(self.rebirth_hook.clone()));
         session_name::register_tools(
             &mut agent,
             self.session_name.clone(),
@@ -45,6 +46,7 @@ impl App {
         agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::Woken);
         let registry = agent.registry();
         registry.set_cross_session_messaging(self.messaging.cross_session_context());
+        registry.set_rebirth_hook(Some(self.rebirth_hook.clone()));
         let todos = agent.todos();
         let goal = agent.goal();
         let background_tasks = agent.background_tasks();

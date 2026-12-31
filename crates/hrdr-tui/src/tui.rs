@@ -29,6 +29,7 @@ use crate::app::{
     run_editor,
 };
 use crate::{
+    RunOutcome,
     Tui,
     resume_terminal,
     suspend_terminal,
@@ -246,7 +247,7 @@ pub(crate) async fn run_loop(
     command: Option<String>,
     start_runtime: bool,
     retention_activity: &crate::RetentionActivity,
-) -> Result<()> {
+) -> Result<RunOutcome> {
     if start_runtime {
         // The endpoint health check, the context-window probe (the status bar's
         // gauge and the auto-compaction threshold) and the `session_start` hooks,
@@ -312,6 +313,12 @@ pub(crate) async fn run_loop(
     }
 
     loop {
+        if let Some(request) = app.take_pending_rebirth_request() {
+            if let Some(plan) = app.handle_rebirth_request(request).await {
+                return Ok(RunOutcome::Rebirth(plan));
+            }
+            dirty = true;
+        }
         app.start_due_turns(Instant::now());
         // A warning or error the subscriber captured since the last frame is
         // never drawn over the alt screen; toast it and let `/errors` show it.
@@ -516,7 +523,7 @@ pub(crate) async fn run_loop(
             }
         }
     }
-    Ok(())
+    Ok(RunOutcome::Exit)
 }
 
 /// Never returns once a signal is ending the process: nothing more is started.

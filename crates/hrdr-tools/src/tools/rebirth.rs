@@ -117,6 +117,14 @@ pub struct RebirthPreconditions {
     pub queued_peer_input: usize,
     /// Held commands (`queued_commands`).
     pub held_commands: usize,
+    /// Whether the composer holds non-empty unsent text (`editor.content()`).
+    pub composer_draft: bool,
+    /// Images/PDFs attached to the unsent composer message.
+    pub pending_attachments: usize,
+    /// Drafts put aside with Ctrl+S.
+    pub stashed_drafts: usize,
+    /// Non-empty unsent drafts held on other panes (`PaneView::draft`).
+    pub pane_drafts: usize,
     /// Whether the session is compacting right now.
     pub compacting: bool,
     /// Whether the session is attached to the remote hub.
@@ -133,7 +141,9 @@ pub struct RebirthPreconditions {
 ///
 /// Returns an error naming every live sub-agent, active background command or
 /// watch, parked tool call, queued user prompt or peer message, held command,
-/// in-progress compaction, hub attachment or missing persisted session id.
+/// unsent composer draft, pending attachment, Ctrl+S stashed draft, other-pane
+/// draft, in-progress compaction, hub attachment or missing persisted session
+/// id.
 pub fn validate_rebirth_preconditions(preconditions: &RebirthPreconditions) -> Result<()> {
     let mut blockers: Vec<String> = Vec::new();
     if preconditions.running_subagents > 0 {
@@ -174,6 +184,29 @@ pub fn validate_rebirth_preconditions(preconditions: &RebirthPreconditions) -> R
     }
     if preconditions.held_commands > 0 {
         blockers.push(format!("{} held command(s)", preconditions.held_commands));
+    }
+    if preconditions.composer_draft {
+        blockers.push(
+            "the composer holds an unsent draft — send or clear it before rebirth".to_string(),
+        );
+    }
+    if preconditions.pending_attachments > 0 {
+        blockers.push(format!(
+            "{} pending attachment(s) in the composer — send or remove them before rebirth",
+            preconditions.pending_attachments
+        ));
+    }
+    if preconditions.stashed_drafts > 0 {
+        blockers.push(format!(
+            "{} stashed draft(s) from Ctrl+S — restore or clear them before rebirth",
+            preconditions.stashed_drafts
+        ));
+    }
+    if preconditions.pane_drafts > 0 {
+        blockers.push(format!(
+            "{} unsent draft(s) on other panes — send or clear them before rebirth",
+            preconditions.pane_drafts
+        ));
     }
     if preconditions.compacting {
         blockers.push("the session is compacting".to_string());
@@ -520,7 +553,7 @@ mod tests {
     #[test]
     fn rebirth_preconditions_refuse_every_live_state_and_name_it() {
         type Mutation = fn(&mut RebirthPreconditions);
-        let cases: [(&str, Mutation, &str); 11] = [
+        let cases: [(&str, Mutation, &str); 15] = [
             (
                 "running sub-agent",
                 |p| p.running_subagents = 2,
@@ -552,6 +585,22 @@ mod tests {
                 "1 queued peer message",
             ),
             ("held command", |p| p.held_commands = 4, "4 held command"),
+            (
+                "composer draft",
+                |p| p.composer_draft = true,
+                "unsent draft",
+            ),
+            (
+                "pending attachments",
+                |p| p.pending_attachments = 2,
+                "2 pending attachment",
+            ),
+            ("stashed draft", |p| p.stashed_drafts = 1, "1 stashed draft"),
+            (
+                "pane draft",
+                |p| p.pane_drafts = 2,
+                "2 unsent draft(s) on other panes",
+            ),
             ("compacting", |p| p.compacting = true, "compacting"),
             (
                 "hub attached",

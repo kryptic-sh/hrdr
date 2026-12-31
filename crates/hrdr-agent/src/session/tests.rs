@@ -1818,3 +1818,39 @@ fn saved_session_is_read_only_reads_plain_and_compressed_files_and_rejects_missi
         assert!(!saved_session_is_read_only(&cwd, "bad-zstd"));
     });
 }
+
+/// The rebirth continuation marker is a serde-defaulted one-shot field: a
+/// normal save writes no key, an older file loads it as absent, a state with
+/// the note round-trips it, and adopting the session consumes it.
+#[test]
+fn continuation_marker_is_optional_and_consumed_on_adoption() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_string_lossy().into_owned();
+
+    let mut st = state("rebirth", &cwd);
+    let normal = serde_json::to_string(&st).unwrap();
+    assert!(
+        !normal.contains("continuation"),
+        "a normal save writes no continuation key: {normal}"
+    );
+
+    st.continuation = Some("pick up the deploy".to_string());
+    let with_note = serde_json::to_string(&st).unwrap();
+    assert!(
+        with_note.contains("\"continuation\":\"pick up the deploy\""),
+        "the note is written when set: {with_note}"
+    );
+    let loaded: SessionState = serde_json::from_str(&with_note).unwrap();
+    assert_eq!(loaded.continuation.as_deref(), Some("pick up the deploy"));
+    let adopted = loaded.restored();
+    assert_eq!(
+        adopted.continuation, None,
+        "adopting consumes the marker so it cannot replay"
+    );
+
+    let old: SessionState = serde_json::from_str(r#"{"model":"local://model"}"#).unwrap();
+    assert_eq!(
+        old.continuation, None,
+        "an older file without the key loads as absent"
+    );
+}

@@ -76,6 +76,37 @@ use trust_gate::{
     trust_gate_mode_for_cli,
 };
 
+/// Internal startup variable naming the exact session a rebirth relaunch must
+/// resume. Read and stripped at the top of `main` before the Tokio runtime is
+/// built, so it never reaches an agent's children.
+const REBIRTH_SESSION_ENV: &str = "HRDR_REBIRTH_SESSION";
+
+/// Read and consume the rebirth target through injectable env operations, so
+/// tests can prove the variable is read and stripped without touching the
+/// process environment. A present but blank value is returned as an empty
+/// string rather than treated as absent, so an explicit restart target never
+/// silently falls back to a fresh session.
+fn take_rebirth_session_with(
+    read: impl FnOnce(&str) -> Option<std::ffi::OsString>,
+    remove: impl FnOnce(&str),
+) -> Option<String> {
+    let raw = read(REBIRTH_SESSION_ENV)?;
+    remove(REBIRTH_SESSION_ENV);
+    Some(raw.to_string_lossy().trim().to_string())
+}
+
+fn take_rebirth_session_env() -> Option<String> {
+    take_rebirth_session_with(
+        |name| std::env::var_os(name),
+        |name| {
+            // SAFETY: called at the top of `main` before the Tokio runtime is
+            // built and before any other thread exists, so no concurrent
+            // environment access can race this removal.
+            unsafe { std::env::remove_var(name) };
+        },
+    )
+}
+
 fn main() -> std::process::ExitCode {
     // Before anything else, including the tracing subscriber and clap: this
     // process may be a confinement wrapper rather than an hrdr session.
@@ -88,6 +119,10 @@ fn main() -> std::process::ExitCode {
             i32::from(run_exit::OTHER)
         }));
     }
+
+    // Single-threaded startup: consume and strip the rebirth target before the
+    // runtime and any worker thread exists.
+    let rebirth_target = take_rebirth_session_env();
 
     // Parse the CLI and handle synchronous exits before building the Tokio
     // runtime so clap's large debug frames do not stack with `Runtime::block_on`
@@ -149,7 +184,7 @@ fn main() -> std::process::ExitCode {
     };
     // Box the root and subcommand futures so the debug state machine stays off
     // the main thread's 1 MiB stack on Windows.
-    std::process::ExitCode::from(runtime.block_on(box_future(|| run_main(cli))))
+    std::process::ExitCode::from(runtime.block_on(box_future(|| run_main(cli, rebirth_target))))
 }
 
 /// Construct and pin a future inside its own stack frame so debug builds do
@@ -162,7 +197,7 @@ where
     Box::pin(build())
 }
 
-async fn run_main(cli: Cli) -> u8 {
+async fn run_main(cli: Cli, rebirth_target: Option<String>) -> u8 {
     let forwarded_config_args = cli.forwarded_config_args();
     let is_run = matches!(&cli.command, Some(Command::Run { .. }));
     let run_json = matches!(&cli.command, Some(Command::Run { json: true, .. }));
@@ -798,7 +833,10 @@ async fn run_main(cli: Cli) -> u8 {
                     config,
                     ui,
                     LOGO_ART,
-                    command,
+                    hrdr_tui::StartupInput {
+                        command,
+                        rebirth_target,
+                    },
                     refused_startup,
                     launch_overrides,
                     explicit_model,
@@ -806,7 +844,17 @@ async fn run_main(cli: Cli) -> u8 {
             })
             .await
             {
-                Ok(()) => 0,
+                Ok(hrdr_tui::RunOutcome::Exit) => 0,
+                Ok(hrdr_tui::RunOutcome::Rebirth(plan)) => {
+                    // The relaunch itself is not wired yet; say so loudly
+                    // rather than exiting silently after the session was saved.
+                    eprintln!(
+                        "hrdr: rebirth saved session '{}', but relaunching is not implemented \
+                         in this build",
+                        plan.session_id
+                    );
+                    run_exit::OTHER
+                }
                 Err(error) => {
                     print_error(&error);
                     run_exit::OTHER
@@ -827,11 +875,61 @@ mod tests {
     /// path directly.
     #[test]
     fn run_main_future_stays_small_on_the_stack() {
-        let future = run_main(Cli::parse_from(["hrdr", "models"]));
+        let future = run_main(Cli::parse_from(["hrdr", "models"]), None);
         let size = std::mem::size_of_val(&future);
         assert!(
             size <= 8 * 1024,
             "run_main future is {size} bytes; keep large subcommand futures boxed"
         );
+    }
+
+    #[test]
+    fn rebirth_session_env_is_read_and_stripped() {
+        use std::cell::RefCell;
+        use std::ffi::OsString;
+
+        let removed = RefCell::new(None);
+        let read = take_rebirth_session_with(
+            |name| {
+                assert_eq!(name, REBIRTH_SESSION_ENV);
+                Some(OsString::from("  session-1 \n"))
+            },
+            |name| *removed.borrow_mut() = Some(name.to_string()),
+        );
+        assert_eq!(read.as_deref(), Some("session-1"));
+        assert_eq!(
+            removed.borrow().as_deref(),
+            Some(REBIRTH_SESSION_ENV),
+            "the variable is stripped after reading so children cannot inherit it"
+        );
+    }
+
+    #[test]
+    fn absent_rebirth_env_does_not_strip_or_invent_a_target() {
+        let removed = std::cell::Cell::new(false);
+        let read = take_rebirth_session_with(|_| None, |_| removed.set(true));
+        assert_eq!(read, None);
+        assert!(
+            !removed.get(),
+            "nothing to remove when the variable is absent"
+        );
+    }
+
+    #[test]
+    fn a_blank_rebirth_env_still_strips_and_never_falls_back_silently() {
+        use std::cell::RefCell;
+        use std::ffi::OsString;
+
+        let removed = RefCell::new(None);
+        let read = take_rebirth_session_with(
+            |_| Some(OsString::from("   ")),
+            |name| *removed.borrow_mut() = Some(name.to_string()),
+        );
+        assert_eq!(
+            read.as_deref(),
+            Some(""),
+            "a present blank target is returned for the resume path to refuse"
+        );
+        assert_eq!(removed.borrow().as_deref(), Some(REBIRTH_SESSION_ENV));
     }
 }

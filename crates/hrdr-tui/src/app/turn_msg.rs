@@ -43,6 +43,8 @@ pub(crate) enum TurnMsg {
     /// A same-session sub-agent message reached the main mailbox; the loop
     /// iteration this wakes delivers it like `PeerReady`.
     MainMessageReady,
+    /// The interactive frontend's `rebirth` tool asked to restart the session.
+    Rebirth(Box<hrdr_tools::RebirthRequest>),
     /// A verified `Origin::User` command received from the remote-control hub.
     HubCommand(hrdr_agent::hub::VerifiedHubCommand),
     /// The hub command acknowledgement has been flushed; finish a deferred

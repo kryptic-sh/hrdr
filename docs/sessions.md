@@ -132,12 +132,13 @@ The durable contract every writer of session files has to match
   `named_by_user`, `read_only`, `jailed`, `profile`, `model`, `base_url`, `cwd`,
   `messages` through `persisted_messages`, `todos`, `goal`, `usage`,
   `turn_in_progress`, `failed_turn`, `active_background_tasks`,
-  `clean_shutdown`, `subagent_runs`, `last_id`, `acp_session`). A file written
-  before cron was removed still carries a `crons` list: it loads, the list is
-  ignored, and the next save writes no `crons` key. A file from before `last_id`
-  was saved no longer reserves its old cron ids; nothing refers to them any
-  more. `SessionState.transcript` is never serialized (`skip_serializing`).
-  Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed bytes included.
+  `clean_shutdown`, `continuation`, `subagent_runs`, `last_id`, `acp_session`).
+  A file written before cron was removed still carries a `crons` list: it loads,
+  the list is ignored, and the next save writes no `crons` key. A file from
+  before `last_id` was saved no longer reserves its old cron ids; nothing refers
+  to them any more. `SessionState.transcript` is never serialized
+  (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed
+  bytes included.
 - **`failed_turn` tells a watcher outside that a session is stuck.** From the
   hub or the status line a session whose turns fail looks idle. The TUI writes
   the field with the turn-end save whenever a turn failed, whatever the reason:
@@ -236,6 +237,32 @@ The durable contract every writer of session files has to match
 - **Beside them**, in the same per-cwd directory: `.{id}.open.lock` open-locks
   (`acquire_open_lock`), `.{id}.lock` id reservations, and the content-addressed
   attachment store `blobs/` (`blob_dir_in`).
+
+## Rebirth continuation and startup resume
+
+- **The continuation marker is one-shot.** `SessionState.continuation` is a
+  serde-defaulted `Option<String>` holding the `rebirth` tool's note: it is
+  `None` by default so older files load and normal saves write no key; the TUI
+  sets it before `save_on_graceful_exit`, and that write carries it with
+  `clean_shutdown: true`. `SessionState::restored()` consumes it on adoption so
+  it cannot survive into the resumed process, and the explicit rebirth resume
+  persists the cleared state before the continuation turn runs, so a second
+  resume cannot replay it.
+- **Explicit startup target.** Slice 3's relaunch (not implemented in this
+  build) will set the internal `HRDR_REBIRTH_SESSION=<id>` variable.
+  `apps/hrdr/src/main.rs` reads and strips it at the top of `main` before the
+  Tokio runtime is built (single-threaded startup), and passes the target into
+  `hrdr_tui::run`, which resumes that exact session id with
+  `App::resume_rebirth_session` (`list_sessions` + `Session::open_path`, taking
+  the open-lock). A missing, unreadable or busy id fails loudly and never falls
+  back to a fresh or latest session. The resumed process shows a visible notice
+  carrying its `current_exe()` and crate version, and submits the continuation
+  note through the ordinary startup-command path with the original TUI startup
+  command ignored.
+- **TUI side.** Hook attachment, preconditions, the graceful exit, the
+  `RunOutcome` and platform preflight are described in [tui.md](tui.md#rebirth).
+  The relaunch/exec itself is slice 3 and not implemented in this build;
+  `main.rs` currently reports the saved plan.
 
 ## Headless runs
 

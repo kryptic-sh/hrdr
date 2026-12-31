@@ -274,6 +274,48 @@ fn leave_stdout() {
 
 type Tui = Terminal<cursor_backend::CursorBackend<CrosstermBackend<Stdout>>>;
 
+/// What a rebirth relaunch needs from the frontend that saved the session: the
+/// resumed session id and the continuation prompt the restarted process submits
+/// as its first turn. The original TUI startup command is deliberately dropped,
+/// because the continuation replaces it. The relaunch itself (resolving and
+/// exec'ing the new binary from this plan) is slice 3 and not implemented in
+/// this build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebirthPlan {
+    /// The persisted session id the new process must resume explicitly.
+    pub session_id: String,
+    /// The continuation prompt sent as the first turn after the restart.
+    pub note: String,
+}
+
+/// How the interactive TUI ended: an ordinary exit, or a rebirth whose session
+/// is saved and open-lock released for `main.rs` to relaunch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome {
+    /// The user quit the TUI normally.
+    Exit,
+    /// The session was saved and closed for an in-place restart. The actual
+    /// relaunch is slice 3 and not implemented in this build; `main.rs` reports
+    /// the saved plan and exits.
+    Rebirth(RebirthPlan),
+}
+
+/// The startup input for a TUI launch: the optional startup line and the rebirth
+/// target session id. `main.rs` reads and strips the target from
+/// `HRDR_REBIRTH_SESSION` before the runtime; either may be passed directly by a
+/// test.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartupInput {
+    /// A line of input to run as soon as the session is up, exactly as if typed
+    /// into the input box: `hrdr /new`, `/model`, `!cmd`, `:command`, or a first
+    /// message. Ignored when `rebirth_target` resumes a session with a
+    /// continuation note.
+    pub command: Option<String>,
+    /// The exact session id a rebirth relaunch resumes; `None` for an ordinary
+    /// launch.
+    pub rebirth_target: Option<String>,
+}
+
 /// A startup identity that was refused for access, and what the TUI should do
 /// about it: explain, then open the model picker on its provider's usable models.
 ///
@@ -339,15 +381,15 @@ fn enter_screen(terminal: &mut Tui) -> Result<()> {
 /// `logo` is the ASCII art the session header animates — the caller owns it (the
 /// binary also prints it above `--help`), so the TUI never embeds one.
 ///
-/// `command` is a line of input to run as soon as the session is up, exactly as if
-/// it had been typed into the input box and submitted: `hrdr /new` starts fresh,
-/// `hrdr /model` opens the picker, `hrdr '!git status'` runs the shell escape,
-/// `hrdr ':review src/lib.rs'` expands into a prompt command, and anything else is
-/// a first message to the model. A launch message waits while `refused`'s picker is
-/// open — it is sent when a model is picked, and returned to the input box on
-/// cancel — so that message is never sent on the identity the account just refused.
-/// A local command that starts its own turn (`!cmd`, `/init`, `/goal`, `/compact`)
-/// still does.
+/// `startup.command` is a line of input to run as soon as the session is up,
+/// exactly as if it had been typed into the input box and submitted: `hrdr /new`
+/// starts fresh, `hrdr /model` opens the picker, `hrdr '!git status'` runs the
+/// shell escape, `hrdr ':review src/lib.rs'` expands into a prompt command, and
+/// anything else is a first message to the model. A launch message waits while
+/// `refused`'s picker is open — it is sent when a model is picked, and returned to
+/// the input box on cancel — so that message is never sent on the identity the
+/// account just refused. A local command that starts its own turn (`!cmd`,
+/// `/init`, `/goal`, `/compact`) still does.
 ///
 /// `refused` is a launch identity the account may not run: the session still
 /// starts, its transcript says why, and the model picker opens on that provider's
@@ -357,15 +399,19 @@ fn enter_screen(terminal: &mut Tui) -> Result<()> {
 /// startup `auto_resume` then resumes the latest session's messages/state while
 /// preserving the CLI-specified model instead of overwriting it with the saved
 /// session's model. Manual `/resume` still adopts the selected session's model.
+/// `startup.rebirth_target` is the exact session id read and stripped from
+/// `HRDR_REBIRTH_SESSION` by `main.rs` before the Tokio runtime (or passed
+/// directly by a test); `None` is an ordinary launch. The relaunch that sets
+/// that variable is slice 3 and not implemented in this build.
 pub async fn run(
     config: AgentConfig,
     ui: hrdr_app::UiConfig,
     logo: &'static str,
-    command: Option<String>,
+    startup: StartupInput,
     refused: Option<RefusedDefault>,
     launch_overrides: hrdr_app::LaunchOverrides,
     explicit_model: bool,
-) -> Result<()> {
+) -> Result<RunOutcome> {
     // Install a panic hook that restores the terminal to its normal state
     // *before* the panic message and backtrace are printed.  Without this the
     // message lands inside the alt screen and is immediately cleared on exit —
@@ -447,7 +493,9 @@ pub async fn run(
     apply_refused_default(&mut app, refused);
     app.spawn_connect_mcp();
     app.spawn_discover_extensions();
-    app.spawn_auto_resume();
+    let command = app
+        .startup_command(startup.command, startup.rebirth_target.as_deref())
+        .map_err(anyhow::Error::msg)?;
     app.spawn_auto_connect_hub();
     // Before the first frame, and only on the path that paints one: an explicit
     // `color = "always"` must win over the `NO_COLOR` crossterm memoised, and
@@ -459,12 +507,15 @@ pub async fn run(
     let loop_result =
         tui::run_loop(&mut app, &mut terminal, command, true, &retention_activity).await;
     retention_guard.abort();
-    loop_result?;
+    // Restore the terminal and release the session open-lock (dropping `App`)
+    // before the caller receives the outcome.
     drop(terminal);
     drop(_guard);
+    let outcome = loop_result?;
     report_undelivered_peer_messages(&app);
     report_exit_save_errors(&app);
-    Ok(())
+    drop(app);
+    Ok(outcome)
 }
 
 /// Retry cadence while the session is busy (turn, compaction, `!command`,
@@ -810,7 +861,7 @@ mod color_policy_tests {
             hrdr_agent::AgentConfig::default(),
             ui,
             "",
-            None,
+            crate::StartupInput::default(),
             None,
             hrdr_app::LaunchOverrides::default(),
             false,

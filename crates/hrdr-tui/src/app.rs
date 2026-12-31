@@ -56,6 +56,7 @@ mod messaging;
 mod messaging_tools;
 mod mouse;
 mod panes;
+mod rebirth;
 mod selector;
 mod send;
 mod session;
@@ -580,6 +581,13 @@ pub(crate) struct App {
     /// i.e. right after a round's tool results — so a queued message rides in
     /// with them. Empty when no turn is running.
     mailbox: std::sync::Arc<hrdr_agent::Mailbox>,
+    /// The interactive frontend's rebirth hook, attached to the main agent and
+    /// stored on the registry. Kept so a rebuilt agent (`force_jail_agent`)
+    /// retains the same channel.
+    rebirth_hook: hrdr_tools::RebirthHook,
+    /// A rebirth request received from the hook and waiting for the driver to
+    /// answer it. Set by `on_turn_msg(TurnMsg::Rebirth)`, taken by `run_loop`.
+    pending_rebirth_request: Option<hrdr_tools::RebirthRequest>,
     /// Discovery and peer delivery for this session (`session_messaging`).
     pub(crate) messaging: messaging::MessagingState,
     /// A turn finished and the user has not interacted since: the terminal

@@ -70,6 +70,7 @@ mod persistence;
 mod popups;
 mod queue;
 mod quota;
+mod rebirth;
 mod refused_default;
 mod reload;
 mod resume;

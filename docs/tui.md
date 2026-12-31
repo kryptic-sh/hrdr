@@ -58,6 +58,70 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   hudr's own sandbox segment — unless your config places the segments itself or
   picks another preset (the native bar already had its badge).
 
+## Rebirth
+
+The interactive TUI is the frontend that owns the graceful half of a `rebirth`
+(see [tools.md](tools.md#rebirth) for the tool and its gating):
+
+- **Hook attachment.** `App::new_with_options` sets
+  `AgentConfig::rebirth = true` before `Agent::new`, creates the `RebirthHook`
+  channel, attaches it to the main agent with `Agent::set_rebirth_hook`, stores
+  the same handle on `AgentRegistry::set_rebirth_hook`, and forwards requests as
+  `TurnMsg::Rebirth` to the event loop. `force_jail_agent` rebuilds the agent
+  from `App::cfg` and reattaches the stored hook and registry handle; a jailed
+  main session still has no `rebirth` tool because jail caps the tool set.
+- **Preflight and graceful exit.** `run_loop` only wakes and forwards a request
+  to `App::handle_rebirth_request`. The preflight fills `RebirthPreconditions`
+  from live state (`running_subagents`/`retained_subagents` from the registry,
+  active background commands from the background task registries,
+  `park_waitouts`, `pending_humans(MAIN_KEY)` for queued user prompts,
+  `pending_peers(MAIN_KEY)`, `queued_commands` for held commands, the unsent
+  composer draft, pending attachments, Ctrl+S stash, non-empty drafts on other
+  panes, `compacting`, `hub_client.is_some()` and `App::state().id`), and runs
+  `validate_rebirth_preconditions`. A refusal replies `RebirthReply::Refused`
+  with the named blockers and has no side effects. An accepted request closes
+  peer admission with `shutdown_messaging`, re-checks the whole precondition
+  snapshot (refusing and restoring messaging with `sync_messaging` if a peer
+  message landed before admission closed), replies `RebirthReply::Accepted`, and
+  runs `App::perform_rebirth_exit`: cancel the running turn,
+  `reap_cancelled_turn`, record the one-shot `continuation` marker on
+  `SessionState`, `save_on_graceful_exit` (clean-shutdown marker included), and
+  `run_session_end_hooks`, returning `RebirthPlan { session_id, note }`. A save
+  failure clears the armed marker, restores messaging and its undelivered count,
+  reports the failure in the transcript and returns no plan, so the session
+  stays alive. On success the messaging close matches an ordinary exit
+  (`undelivered_on_exit` is reported once the terminal is restored).
+- **Outcome and lock release.** `hrdr_tui::run` returns
+  `RunOutcome::{Exit, Rebirth(RebirthPlan)}`. On both outcomes it restores the
+  terminal (`drop(terminal)` / `drop(_guard)`) and drops `App` — releasing the
+  session open-lock (`App::active_lock`) — before returning the outcome to
+  `main.rs`. The plan carries the session id and continuation note; the original
+  TUI startup command is dropped because the continuation replaces it. The
+  relaunch/exec itself is slice 3 and not implemented in this build; `main.rs`
+  currently reports the saved plan and exits.
+- **Platform preflight.** `#[cfg(windows)]` refuses with "rebirth is not
+  supported on Windows yet" before any save or quit side effect; any other
+  non-Unix platform refuses with its own no-process-exec-support message; only
+  Unix performs a rebirth.
+- **Explicit resume by id and continuation.** `apps/hrdr/src/main.rs` reads and
+  strips `HRDR_REBIRTH_SESSION` before the Tokio runtime is built
+  (single-threaded startup) and passes the target into `hrdr_tui::run` (slice
+  3's relaunch will set the variable). When set, `App::resume_rebirth_session`
+  opens that exact session id through `list_sessions` + `Session::open_path`,
+  refuses loudly when it is missing, unreadable or busy in another window (never
+  falling back to a fresh or latest session), shows a visible `Entry::notice`
+  naming the new process's `current_exe()` and crate version, and returns the
+  continuation note. `App::startup_command` runs the note through the existing
+  startup-command path (`dispatch_launch_command`, ignoring the original startup
+  command). See
+  [sessions.md](sessions.md#rebirth-continuation-and-startup-resume) for the
+  persisted marker.
+- **In-flight tool call.** A cancelled turn's open `rebirth` tool block is
+  settled by `AgentRegistry::end_open_tools` through
+  `App::settle_interrupted_turn`; the next turn's `INTERRUPTED_TOOL_RESULT`
+  backfill in `turn_loop.rs` repairs the dangling assistant tool call in saved
+  history before the continuation request is sent.
+
 ## Behaviour by design
 
 - **Input-path unification UX.** Since "every user message is a queued `Steer`",

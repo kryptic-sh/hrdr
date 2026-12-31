@@ -491,11 +491,15 @@ impl ParkWaitOuts {
 
     /// Whether every waited-out call has finished.
     pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many waited-out calls are still running.
+    pub fn len(&self) -> usize {
         *self
             .live
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            == 0
     }
 }
 

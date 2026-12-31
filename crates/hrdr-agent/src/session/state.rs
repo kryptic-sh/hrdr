@@ -438,6 +438,12 @@ pub struct SessionState {
     /// i.e. as a crash.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clean_shutdown: bool,
+    /// The one-shot continuation prompt a `rebirth` leaves for the restarted
+    /// process: set on the graceful-exit save and consumed once when the resumed
+    /// session is adopted, so a normal save writes no key and it can never
+    /// replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
     /// The delegated runs this session has spawned, each with the pointer that
     /// outlives the process ([`PersistedSubagentRun`]).
     ///
@@ -505,6 +511,7 @@ impl Default for SessionState {
             failed_turn: None,
             active_background_tasks: Vec::new(),
             clean_shutdown: false,
+            continuation: None,
             subagent_runs: Vec::new(),
             last_id: 0,
             acp_session: None,
@@ -616,6 +623,9 @@ impl<'de> Deserialize<'de> for SessionState {
             active_background_tasks: Vec<PersistedBackgroundTask>,
             #[serde(default)]
             clean_shutdown: bool,
+            /// The one-shot rebirth continuation note, absent on normal saves.
+            #[serde(default)]
+            continuation: Option<String>,
             /// The sub-agent runs recorded when the session was saved — absent
             /// on any file written before runs were persisted.
             #[serde(default)]
@@ -694,6 +704,7 @@ impl<'de> Deserialize<'de> for SessionState {
             failed_turn: raw.failed_turn,
             active_background_tasks: raw.active_background_tasks,
             clean_shutdown: raw.clean_shutdown,
+            continuation: raw.continuation,
             subagent_runs: raw.subagent_runs,
             last_id: raw.last_id,
             acp_session: raw.acp_session,
@@ -876,6 +887,10 @@ impl SessionState {
         // Taking the marker also clears it for this process: a resumed session
         // is live again, so its next save must not claim a clean shutdown.
         let clean_shutdown = std::mem::take(&mut self.clean_shutdown);
+        // A rebirth continuation is one-shot: the caller reads it from the
+        // loaded file before adopting, and adopting consumes it so the marker
+        // cannot survive into this process or replay on a later resume.
+        self.continuation = None;
         let (watches, dead_tasks): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.active_background_tasks)
                 .into_iter()
