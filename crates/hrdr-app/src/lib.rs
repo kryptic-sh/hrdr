@@ -71,6 +71,7 @@ pub use recovery::{
 pub use hrdr_agent::hub;
 pub use hrdr_agent::{
     BackfillSpec,
+    ChildTranscriptDir,
     DEFAULT_TAIL_RESUME_TURNS,
     MAX_SESSION_FILE_BYTES,
     OpenError,
@@ -84,6 +85,7 @@ pub use hrdr_agent::{
     SessionBusy,
     SessionLock,
     SessionMeta,
+    SessionRelativePath,
     SessionState,
     SessionStore,
     SessionUsage,

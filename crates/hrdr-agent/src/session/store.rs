@@ -16,6 +16,10 @@ use crate::cwd_slug_with;
 
 use super::journal_file;
 use super::naming::sanitize_name;
+use super::relative::{
+    ChildTranscriptDir,
+    SessionRelativePath,
+};
 
 /// A sessions root directory and the layout of the files under it.
 #[derive(Debug, Clone)]
@@ -95,6 +99,15 @@ impl SessionStore {
         self.cwd_dir(cwd)
             .join("subagents")
             .join(sanitize_name(session_id))
+    }
+
+    /// [`Self::subagent_dir`] paired with its session-relative form
+    /// (`subagents/<sanitize_name(session_id)>`), as a run record stores it.
+    pub fn child_transcript_dir(&self, cwd: &str, session_id: &str) -> ChildTranscriptDir {
+        ChildTranscriptDir::resolve(
+            &self.cwd_dir(cwd),
+            SessionRelativePath::subagent_dir(session_id),
+        )
     }
 
     /// `<cwd-slug>/.writer-start.lock` — the per-working-directory advisory

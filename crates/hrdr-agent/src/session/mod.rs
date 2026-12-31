@@ -34,6 +34,7 @@ use serde::{
 
 mod lock;
 mod naming;
+mod relative;
 mod retention;
 mod state;
 mod store;
@@ -59,6 +60,11 @@ pub use naming::{
     sanitize_display_label,
     sanitize_name,
     session_name_from,
+};
+pub use relative::{
+    ChildTranscriptDir,
+    InvalidSessionPath,
+    SessionRelativePath,
 };
 pub use retention::{
     RetentionPolicy,
