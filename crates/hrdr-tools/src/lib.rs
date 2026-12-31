@@ -1340,7 +1340,7 @@ mod tests {
     }
 
     /// `nurture_poll` stays available under `no_watches` and `no_background`;
-    /// only the future `nurture_arm` is refused by those narrowings.
+    /// `nurture_arm` is refused by those narrowings.
     #[tokio::test]
     async fn nurture_poll_runs_under_no_watches_while_arm_is_refused() {
         struct PollStub;

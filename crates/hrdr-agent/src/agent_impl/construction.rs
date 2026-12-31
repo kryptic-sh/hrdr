@@ -265,6 +265,7 @@ impl Agent {
         // project), and a delegated sub-agent has no session watches of its
         // own.
         if !config.delegated && sandbox_mode != hrdr_tools::SandboxMode::Jail {
+            tools.register(Arc::new(crate::nurture::NurtureArmTool::new()));
             tools.register(Arc::new(crate::nurture::NurturePollTool::new()));
             tools.register(Arc::new(crate::nurture::NurtureStatusTool));
             tools.register(Arc::new(crate::nurture::NurtureAckTool));

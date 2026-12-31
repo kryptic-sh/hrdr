@@ -22,20 +22,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Nurture GitHub watch tools (one-shot poll):** `nurture_poll`,
+- **Nurture GitHub watch tools (poll, arm and wake):** `nurture_poll`,
   `nurture_status` and `nurture_ack` manage saved watch specs and poll GitHub
   through a sandboxed `gh` runner (`find_program`, `Shell::quote`,
   `sandboxed_shell_command`) with conditional requests, ETag/since cursors,
   pagination, rate-limit/backoff handling, durable per-watch state/locks under
-  `$XDG_STATE_HOME/hrdr/nurture/` and a pending-event journal. The event model
-  covers issue/PR comments, state, reviews, CI, mergeability, mentions and
-  review requests, ignores self-authored activity by default, and supports
-  `issue`, `pr` and filtered `repo` targets (`mine_prs`/`org` are parsed but not
-  polled yet). New `[nurture]` config defaults (`poll_interval_secs`,
-  `max_targets_per_watch`, `max_requests_per_poll`, `owned_repos`) and
-  `HRDR_NURTURE_*` env setters are wired through `ToolContext`; only
-  `nurture_arm` is gated by `no_watches`/`no_background` (`crates/hrdr-agent`,
-  `crates/hrdr-tools`).
+  `$XDG_STATE_HOME/hrdr/nurture/` and a pending-event journal. `nurture_arm`
+  starts one native poll loop per watch as a background watch row
+  (`RepeatSpec::Watch`) that wakes only on pending events (quiet ticks write no
+  row), enforces `AfterTurnEnd::Woken` plus `no_watches`/`no_background`, and
+  stops via `agent_cancel`, session switch or `/clear` while keeping the spec,
+  cursors and pending journal; unacknowledged events are re-emitted until
+  acknowledged. The event model covers issue/PR comments, state, reviews, CI,
+  mergeability, mentions and review requests, ignores self-authored activity by
+  default, and supports `issue`, `pr` and filtered `repo` targets
+  (`mine_prs`/`org` are parsed but not polled yet). New `[nurture]` config
+  defaults (`poll_interval_secs`, `max_targets_per_watch`,
+  `max_requests_per_poll`, `owned_repos`) and `HRDR_NURTURE_*` env setters are
+  wired through `ToolContext` (`crates/hrdr-agent`, `crates/hrdr-tools`).
 - **`hrdr acp` ACP v1 agent server:** a stdio ACP v1 server over the session
   seam with `initialize` (protocol version 1, initial capabilities,
   `authMethods: []`), `session/new` (absolute `cwd` and trust-gate validation,

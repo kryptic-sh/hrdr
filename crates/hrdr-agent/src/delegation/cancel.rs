@@ -26,6 +26,17 @@ struct CancelSnapshot {
     finished: Option<hrdr_tools::FinishedBackground>,
     /// The row is a repeating watch, which may be waiting between two runs.
     repeating: bool,
+    /// A native `nurture` watch's persisted watch id, when the repeating row is
+    /// one.
+    native_watch: Option<String>,
+}
+
+/// The persisted watch id of a native watch row, if `repeat` names one.
+fn native_watch_id(repeat: &Option<hrdr_tools::RepeatSpec>) -> Option<String> {
+    match repeat {
+        Some(hrdr_tools::RepeatSpec::Watch(id)) => Some(id.to_string()),
+        _ => None,
+    }
 }
 
 /// The reply for a cancel that found the row already ended with nothing
@@ -35,13 +46,15 @@ fn already_finished_reply(
     id: u64,
     row: &hrdr_tools::FinishedBackground,
     repeating: bool,
+    native_watch: Option<&str>,
 ) -> String {
-    let subject = match row.kind {
-        hrdr_tools::BackgroundKind::Task => "Background task",
-        hrdr_tools::BackgroundKind::Command if repeating => "Repeating watch",
-        hrdr_tools::BackgroundKind::Command => "Background command",
-        hrdr_tools::BackgroundKind::Tool => "Background detached tool call",
-        hrdr_tools::BackgroundKind::WatchRun { .. } => "Background watch run",
+    let subject = match (row.kind, native_watch) {
+        (_, Some(watch_id)) => format!("Native nurture watch {watch_id:?}"),
+        (hrdr_tools::BackgroundKind::Task, None) => "Background task".to_string(),
+        (hrdr_tools::BackgroundKind::Command, None) if repeating => "Repeating watch".to_string(),
+        (hrdr_tools::BackgroundKind::Command, None) => "Background command".to_string(),
+        (hrdr_tools::BackgroundKind::Tool, None) => "Background detached tool call".to_string(),
+        (hrdr_tools::BackgroundKind::WatchRun { .. }, None) => "Background watch run".to_string(),
     };
     let ending = if row.cancelled {
         // Not "its result was discarded": a row cancelled mid-flight never
@@ -166,6 +179,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
             already_released,
             finished,
             repeating,
+            native_watch,
         } = {
             let v = ctx
                 .background_tasks
@@ -180,6 +194,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                     CancelSnapshot {
                         finished: Some(hrdr_tools::FinishedBackground::from(t)),
                         repeating: t.repeat.is_some(),
+                        native_watch: native_watch_id(&t.repeat),
                         ..Default::default()
                     }
                 }
@@ -220,6 +235,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 },
                 Some(t) => CancelSnapshot {
                     repeating: t.repeat.is_some(),
+                    native_watch: native_watch_id(&t.repeat),
                     ..Default::default()
                 },
                 None => CancelSnapshot::default(),
@@ -227,7 +243,12 @@ impl hrdr_tools::Tool for TaskCancelTool {
         };
         // Nothing was running, so nothing is aborted, cancelled or stamped.
         if let Some(row) = finished {
-            return Ok(already_finished_reply(id, &row, repeating));
+            return Ok(already_finished_reply(
+                id,
+                &row,
+                repeating,
+                native_watch.as_deref(),
+            ));
         }
         // Abort the worker if it is still running, and AWAIT the aborted task so
         // its future is fully dropped before we report — otherwise the worker could
@@ -273,7 +294,12 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 Some(hrdr_tools::CancelOutcome::AlreadyFinished(row))
                     if row.kind != hrdr_tools::BackgroundKind::Task =>
                 {
-                    return Ok(already_finished_reply(id, &row, repeating));
+                    return Ok(already_finished_reply(
+                        id,
+                        &row,
+                        repeating,
+                        native_watch.as_deref(),
+                    ));
                 }
                 // A sub-agent row whose report already reached the parent owes
                 // nothing, so the cancel itself took nothing from it — and the
@@ -388,11 +414,19 @@ impl hrdr_tools::Tool for TaskCancelTool {
             // cannot turn a killed subprocess into one that exited on its own.
             hrdr_tools::BackgroundKind::Command => {
                 if finished_on_its_own && repeating {
-                    Ok(format!(
-                        "Stopped repeating watch #{id}. It had just finished on its own, so its \
-                         last report will not be delivered; anything it had already written to \
-                         your working directory remains there.{dependents}"
-                    ))
+                    if let Some(watch_id) = &native_watch {
+                        Ok(format!(
+                            "Stopped repeating watch #{id} (`nurture` watch {watch_id}). It had \
+                             just finished on its own, so its last report will not be delivered; \
+                             its saved spec, cursors and pending events are kept.{dependents}"
+                        ))
+                    } else {
+                        Ok(format!(
+                            "Stopped repeating watch #{id}. It had just finished on its own, so \
+                             its last report will not be delivered; anything it had already \
+                             written to your working directory remains there.{dependents}"
+                        ))
+                    }
                 } else if finished_on_its_own {
                     Ok(format!(
                         "Stopped background command #{id}. It had just finished on its own, so \
@@ -400,9 +434,22 @@ impl hrdr_tools::Tool for TaskCancelTool {
                          your working directory remains there.{dependents}"
                     ))
                 } else if repeating {
-                    Ok(format!(
-                        "Cancelled repeating watch #{id}. It will not run again, any run in progress was terminated, and the report of its last run will not be delivered if you have not received it; anything it had already written to your working directory remains there.{dependents}"
-                    ))
+                    if let Some(watch_id) = &native_watch {
+                        Ok(format!(
+                            "Cancelled repeating watch #{id} (`nurture` watch {watch_id}). It will \
+                             not run again, and the report of its last run will not be delivered \
+                             if you have not received it; its saved spec, cursors and pending \
+                             events are kept, so a later `nurture_arm` or `nurture_poll` \
+                             re-emits unacknowledged events.{dependents}"
+                        ))
+                    } else {
+                        Ok(format!(
+                            "Cancelled repeating watch #{id}. It will not run again, any run in \
+                             progress was terminated, and the report of its last run will not be \
+                             delivered if you have not received it; anything it had already \
+                             written to your working directory remains there.{dependents}"
+                        ))
+                    }
                 } else {
                     Ok(format!(
                         "Cancelled background command #{id}. Its subprocess was terminated and \

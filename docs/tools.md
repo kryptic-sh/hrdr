@@ -439,15 +439,17 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   `Report(text)` pushes a `WatchRun` row and wakes the model, `Quiet` adds no
   row and does not wake (a native tick with nothing new), and `Stop(error)` ends
   the watch with that report. `shell` maps exit 0 to `Report` and any other end
-  to `Stop`.
+  to `Stop`; the native `nurture` watcher runs its own poll loop over the same
+  seam, with its long-lived row carrying `RepeatSpec::Watch(WatchId)` and its
+  reports the same `WatchRun` rows.
 - **Only where a report wakes the agent.** `ToolContext::after_turn_end` is
   `AfterTurnEnd::Woken` for the main agent of a TUI session alone, and
-  `repeat: true` is refused elsewhere. Nothing touches a sub-agent's own rows
-  when it is released, cancelled, expires or its parent clears, and a settled
-  sub-agent is not woken by them, so its watch would run unread until hrdr
-  exits. `hrdr run` takes another turn for each report, so a repeating watch
-  could keep it from ending. The signal is not derived from `ask`, which a user
-  can turn off.
+  `repeat: true` and `nurture_arm` are refused elsewhere. Nothing touches a
+  sub-agent's own rows when it is released, cancelled, expires or its parent
+  clears, and a settled sub-agent is not woken by them, so its watch would run
+  unread until hrdr exits. `hrdr run` takes another turn for each report, so a
+  repeating watch could keep it from ending. The signal is not derived from
+  `ask`, which a user can turn off.
 - **One row for the watch, one per report.** The watch's `Command` row stays
   running, so its id, the panel and `agent_cancel` hold for its whole life. Each
   successful run is pushed as a finished row of its own
@@ -520,33 +522,56 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 
 ## Nurture tools
 
-- **`nurture_poll`, `nurture_status` and `nurture_ack`** watch GitHub through
-  the user's `gh` login (`gh api -i`), spawned through the sandboxed shell with
-  every argument quoted; hrdr stores and prints no token. Watch specs,
-  per-target cursors/ETags and the pending event journal live under the user
-  state directory (`$XDG_STATE_HOME/hrdr/nurture/watches/<watch-id>.json`,
-  owner-only on Unix), never in config or the project checkout. `[nurture]` in
-  config carries defaults only: `poll_interval_secs`, `max_targets_per_watch`,
+- **`nurture_arm`, `nurture_poll`, `nurture_status` and `nurture_ack`** watch
+  GitHub through the user's `gh` login (`gh api -i`), spawned through the
+  sandboxed shell with every argument quoted; hrdr stores and prints no token.
+  Watch specs, per-target cursors/ETags and the pending event journal live under
+  the user state directory
+  (`$XDG_STATE_HOME/hrdr/nurture/watches/<watch-id>.json`, owner-only on Unix),
+  never in config or the project checkout. `[nurture]` in config carries
+  defaults only: `poll_interval_secs`, `max_targets_per_watch`,
   `max_requests_per_poll` and `owned_repos`, each with an `HRDR_NURTURE_*` env
   override. `max_requests_per_poll` accepts at least 8 requests, the worst-case
   PR poll (object, commit author, timeline events, comments, review comments,
   reviews, check-runs and status), so a tight budget cannot starve later stages.
+- **`nurture_arm` creates or updates a saved spec and arms its native watcher.**
+  It makes the watch's first poll and starts one background poll loop per watch
+  (not per target) as a `Command` row with `RepeatSpec::Watch(WatchId)`, driven
+  like a repeating `shell` watch: the background panel shows it,
+  `agent_cancel <background_task_id>` stops it, and session switch/`/clear` stop
+  it through `stop_repeating_watches`. The loop polls on
+  `nurture.poll_interval_secs` (default 60 s) with jitter and honours
+  rate-limit/backoff pauses. Quiet ticks produce no `WatchRun` row and no wake;
+  only pending unacknowledged events become a `WatchRun` report whose body is
+  JSONL (one event per line) followed by the shared still-listening footline, at
+  most one unread report per watch at a time. The first poll catches missing
+  `gh`, auth/scope failures and unsupported targets before a row exists, so a
+  path that cannot arm fails clearly instead of starting a silent broken loop.
+  Arming requires `AfterTurnEnd::Woken` (the main agent of an interactive
+  session); headless `hrdr run`/`mcp`/`acp` stay on one-shot `nurture_poll`, and
+  narrowing refuses `nurture_arm` under `no_watches` and `no_background`.
 - **`nurture_poll` is a one-shot poll.** It emits one JSON object per pending
   unacknowledged event (JSONL, stable ids) and returns nothing on a quiet tick.
-  State advances only after events enter the journal, so an unacknowledged or
-  dropped report is re-emitted by the next poll; `nurture_ack` drops acked ids.
-  Targets are `issue`, `pr`, `repo` (issue/PR filters), `mine_prs` and `org`;
-  `issue`, `pr` and `repo` are polled, while `mine_prs` and `org` are accepted
-  and stored but not polled yet (reported as status notes, and refused as a
-  watch's only targets). Event kinds are `issue.comment`, `issue.state`,
-  `pr.comment`, `pr.review`, `pr.review_comment`, `pr.ci`, `pr.mergeable`,
-  `pr.ready_for_review`, `pr.state`, `item.opened`, `mention` and
-  `review_requested`. Events authored by the user's own login are ignored by
-  default — including state, label and assignee transitions from timeline actors
-  and mergeability/CI changes driven by our own head-changing push;
-  mergeability/CI changes on an unchanged own-authored head (a base conflict, a
-  CI rerun) still emit. An unknown/null first `mergeable` read produces no
-  event, only a known-to-known change does.
+  While this session has the watch armed, `nurture_poll` refuses and names the
+  armed background watch id, pointing at `nurture_ack` or `agent_cancel <id>`
+  instead of polling by hand. Event ids enter the pending journal before a
+  report is emitted and cursors advance only after that, so an unacknowledged or
+  dropped report is re-emitted by the next `nurture_poll`, by `nurture_arm` of
+  the same saved spec, or by the next armed run after re-arming; `nurture_ack`
+  drops acked ids (including while the watch is armed in the same process).
+  Stopping a watcher keeps its spec, cursor and pending journal; only explicit
+  state deletion discards them. Targets are `issue`, `pr`, `repo` (issue/PR
+  filters), `mine_prs` and `org`; `issue`, `pr` and `repo` are polled, while
+  `mine_prs` and `org` are accepted and stored but not polled yet (reported as
+  status notes, and refused as a watch's only targets). Event kinds are
+  `issue.comment`, `issue.state`, `pr.comment`, `pr.review`,
+  `pr.review_comment`, `pr.ci`, `pr.mergeable`, `pr.ready_for_review`,
+  `pr.state`, `item.opened`, `mention` and `review_requested`. Events authored
+  by the user's own login are ignored by default — including state, label and
+  assignee transitions from timeline actors and mergeability/CI changes driven
+  by our own head-changing push; mergeability/CI changes on an unchanged
+  own-authored head (a base conflict, a CI rerun) still emit. An unknown/null
+  first `mergeable` read produces no event, only a known-to-known change does.
 - **Polling resumes from stored cursors.** Timeline events start at the stored
   last page, and a paginated read cut short by the request budget saves its page
   cursor (timeline events, comments, review comments, reviews and a repo
@@ -565,12 +590,21 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   next poll and the others rotate fairly after it. A budget that exactly fits
   the polled targets completes cleanly with no early-stop note. GitHub's
   `merged` + `closed` pair emits one `pr.state` event.
-- **One live watcher per watch.** A per-watch lock prevents two sessions from
-  polling the same spec and double-emitting: state-mutating calls refuse with
-  the live holder named, and `nurture_status` stays readable (showing only a
-  live lock holder, not a dead PID). Transient failures back off with jitter and
-  stay quiet; authentication or scope errors fail clearly. These three tools
-  remain available under `narrowing.no_watches`.
+- **One live watcher per watch.** A per-watch lock (`StoreKind::NurtureWatch`)
+  prevents two sessions from polling the same spec and double-emitting: an armed
+  watcher holds it for its whole life, `nurture_arm` and state-mutating
+  `nurture_poll` refuse with the live holder named, a stale lock is reaped by
+  its PID check, and `nurture_status` stays readable (showing only a live lock
+  holder, not a dead PID). `nurture_ack` coordinates with a live armed watcher
+  in the same process instead of taking the file lock it holds. Transient
+  failures back off with jitter and stay quiet; authentication or scope errors
+  stop the armed watcher once with a clear report. A same-process re-arm or poll
+  waits briefly for a stopped watcher to release its lock before reporting that
+  it is still stopping, and cancelling a native watch keeps its saved spec,
+  cursors and pending events and says so (the shell-flavoured working-directory
+  note applies only to shell commands). `nurture_poll`, `nurture_status` and
+  `nurture_ack` remain available under `narrowing.no_watches`; `nurture_arm` is
+  refused by it and by `no_background`.
 
 ## Lessons
 

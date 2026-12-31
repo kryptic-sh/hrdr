@@ -468,6 +468,17 @@ pub(super) fn max_timestamp(current: Option<String>, candidate: Option<String>) 
     }
 }
 
+/// One JSON object per event (JSONL), the shared shape of a `nurture_poll`
+/// result and an armed watch's `WatchRun` report body.
+pub(crate) fn events_jsonl(events: &[NurtureEvent]) -> Result<String> {
+    let mut out = String::new();
+    for event in events {
+        out.push_str(&serde_json::to_string(event)?);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 /// Run one poll of `watch_id`'s saved spec, creating/updating it when
 /// `requested_targets` is given. Returns the watch's pending unacknowledged
 /// events after the state was saved.
@@ -481,11 +492,25 @@ pub(crate) async fn poll_watch(
 ) -> Result<Vec<NurtureEvent>> {
     validate_watch_id(watch_id)?;
     let _lock = acquire_watch_lock(state_dir, watch_id, ctx.unix_style_paths)?;
+    poll_watch_locked(runner, ctx, state_dir, watch_id, requested_targets, now).await
+}
+
+/// [`poll_watch`] with the per-watch lock already held by the caller, for an
+/// armed watcher that owns the lock for its lifetime.
+pub(crate) async fn poll_watch_locked(
+    runner: &dyn GhRunner,
+    ctx: &ToolContext,
+    state_dir: &Path,
+    watch_id: &str,
+    requested_targets: Option<Vec<NurtureTarget>>,
+    now: u64,
+) -> Result<Vec<NurtureEvent>> {
+    validate_watch_id(watch_id)?;
     let mut state = match load_watch(state_dir, watch_id)? {
         Some(state) => state,
         None => {
             let targets = requested_targets.clone().ok_or_else(|| {
-                anyhow!("no saved watch {watch_id:?}; pass `targets` to create it before polling")
+                anyhow!("no saved watch {watch_id:?}; pass `targets` to create it")
             })?;
             WatchState::new(watch_id, targets)
         }

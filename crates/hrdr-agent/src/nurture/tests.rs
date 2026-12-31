@@ -60,6 +60,7 @@ use super::state::{
 use super::targets::NurtureTarget;
 use super::tools::{
     NurtureAckTool,
+    NurtureArmTool,
     NurturePollTool,
     NurtureStatusTool,
 };
@@ -68,6 +69,7 @@ use crate::store_lock::{
     StoreLock,
 };
 
+mod armed;
 mod robustness;
 
 const NOW: u64 = 1_800_000_000;
