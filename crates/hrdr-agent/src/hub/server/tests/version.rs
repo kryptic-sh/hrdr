@@ -70,11 +70,12 @@ async fn every_hub_http_response_carries_the_configured_build_version() {
     assert_eq!(sessions.status().as_u16(), 200);
     assert_eq!(response_build_version(&sessions), Some(expected));
 
-    // Static PWA shell, service worker and hashed assets.
+    // Static PWA shell, session deep links, service worker and hashed assets.
     let (asset_path, _, _) = HUB_PWA_ASSETS.first().expect("embedded PWA assets");
     for path in [
         "/",
         "/index.html",
+        "/hs_a",
         "/sw.js",
         "/manifest.webmanifest",
         asset_path,
