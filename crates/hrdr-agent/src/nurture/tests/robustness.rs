@@ -1187,8 +1187,9 @@ fn minimum_budget_reaches_pr_ci_status_and_emits_ci() {
         assert!(events.is_empty());
         assert_eq!(
             fake.call_count() - before,
-            hrdr_tools::MIN_NURTURE_MAX_REQUESTS,
-            "the baseline spends exactly the minimum budget"
+            8,
+            "a base-repo PR poll spends eight requests; the ninth of the minimum \
+             budget covers a fork head's commit lookup"
         );
         let state = load_watch(&state_dir, "min-budget-pr").unwrap().unwrap();
         assert_eq!(state.last_success_at, Some(NOW));
@@ -1286,10 +1287,12 @@ fn budget_stop_note_names_stopped_target_and_prioritizes_it() {
         let script_partial = |number: u64| {
             fake.script(&format!("repos/o/r/pulls/{number}"), not_modified("\"p\""));
             fake.script_list(&comments_page("o/r", number, None, 1), json!([]));
+            fake.script_list(&review_comments_page("o/r", number, None, 1), json!([]));
         };
 
-        // Poll 1: target 9 takes six requests and finishes; target 10 gets two
-        // for primary plus conversation comments, then stops at review comments.
+        // Poll 1: target 9 takes six requests and finishes; target 10 gets three
+        // for primary, conversation comments and review comments, then stops at
+        // reviews under the nine-request minimum budget.
         script_full(9, "sha9", "2027-01-15T08:00:10Z", 1);
         script_partial(10);
         let events = block_on(poll_watch(

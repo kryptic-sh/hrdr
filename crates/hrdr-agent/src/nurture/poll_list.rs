@@ -1,5 +1,7 @@
-//! The `repo` target: watch a repository's items for newly opened issues/PRs
+//! The `repo` listing: watch a repository's items for newly opened issues/PRs
 //! (`item.opened`), applying the repo target's author/label/kind/state filters.
+//! An `org` target expands each of its repositories into the same listing with
+//! the default filters.
 
 use serde_json::Value;
 
@@ -24,6 +26,31 @@ use super::targets::{
     NurtureTarget,
 };
 
+/// The whole-repository filters a `repo` listing applies locally.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RepoFilters {
+    pub include_issues: bool,
+    pub include_prs: bool,
+    pub authors: Vec<String>,
+    pub labels: Vec<String>,
+    pub state: ItemState,
+}
+
+impl Default for RepoFilters {
+    /// The filters an `org` target's expanded repositories use: every open
+    /// issue and PR, any author, any label.
+    fn default() -> Self {
+        Self {
+            include_issues: true,
+            include_prs: true,
+            authors: Vec::new(),
+            labels: Vec::new(),
+            state: ItemState::Open,
+        }
+    }
+}
+
+/// Poll a `repo` target's listing under its own filters and state key.
 pub(super) async fn poll_repo(
     p: &mut PollCtx<'_>,
     viewer: &str,
@@ -40,8 +67,25 @@ pub(super) async fn poll_repo(
     else {
         unreachable!("poll_repo is called only for a repo target");
     };
-    let key = target.id();
-    let mut ts = target_state(p.state, &key);
+    let filters = RepoFilters {
+        include_issues: *include_issues,
+        include_prs: *include_prs,
+        authors: authors.clone(),
+        labels: labels.clone(),
+        state: *state,
+    };
+    poll_repo_listing(p, viewer, repo, &target.id(), &filters).await
+}
+
+/// Poll one repository's item listing under `key`, applying `filters`.
+pub(super) async fn poll_repo_listing(
+    p: &mut PollCtx<'_>,
+    viewer: &str,
+    repo: &str,
+    key: &str,
+    filters: &RepoFilters,
+) -> std::result::Result<(), ApiError> {
+    let mut ts = target_state(p.state, key);
     let path = format!("repos/{repo}/issues");
     // Fetch every state so an item that later matches a state filter is still
     // remembered as already seen; the target's state filter applies locally.
@@ -62,7 +106,11 @@ pub(super) async fn poll_repo(
     };
     let mut known = ts.known_items.clone().unwrap_or_default();
     let mut latest_since = max_timestamp(ts.repo_pending_since.clone(), ts.repo_since.clone());
-    let wanted_labels: Vec<String> = labels.iter().map(|label| label.to_lowercase()).collect();
+    let wanted_labels: Vec<String> = filters
+        .labels
+        .iter()
+        .map(|label| label.to_lowercase())
+        .collect();
     for item in &batch.items {
         let Some(number) = item.get("number").and_then(Value::as_u64) else {
             continue;
@@ -82,11 +130,11 @@ pub(super) async fn poll_repo(
         }
         if !matches_repo_filters(
             item,
-            *include_issues,
-            *include_prs,
-            authors,
+            filters.include_issues,
+            filters.include_prs,
+            &filters.authors,
             &wanted_labels,
-            *state,
+            filters.state,
         ) {
             continue;
         }
@@ -108,7 +156,7 @@ pub(super) async fn poll_repo(
         ts.repo_page = batch.resume_page;
     }
     ts.known_items = Some(known);
-    p.state.targets_state.insert(key, ts);
+    p.state.targets_state.insert(key.to_string(), ts);
     if batch.budget_stopped {
         return Err(ApiError::BudgetExhausted);
     }

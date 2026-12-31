@@ -192,11 +192,13 @@ impl hrdr_tools::Tool for NurtureArmTool {
          for the stopped watcher to release its lock. Requires an interactive main agent woken \
          by background reports — refused under `no_watches`/`no_background` and for headless \
          `hrdr run`/`mcp`/`acp`, which use one-shot `nurture_poll` instead. Targets are objects \
-         with `kind`: issue, pr, mine_prs, repo or org; issue, pr and repo are polled, while \
-         mine_prs and org are accepted and stored but not polled yet (refused when a watch has \
-         only those). Fails clearly when `gh` is missing or not authenticated, the lock is held, \
-         targets are invalid, or background work is stopped. GitHub is reached through the \
-         user's `gh` login inside the active sandbox."
+         with `kind`: issue, pr, mine_prs (pull requests our login authored in a repo, watched \
+         for reviews, comments, CI and mergeability from others), repo (new issues/PRs through \
+         its kind/author/label/state filters) or org (each selected repository of an org, from a \
+         cached repo list). Every kind is polled; one poll shares a request budget across all its \
+         targets and expanded repositories or pull requests. Fails clearly when `gh` is missing or \
+         not authenticated, the lock is held, targets are invalid, or background work is stopped. \
+         GitHub is reached through the user's `gh` login inside the active sandbox."
     }
 
     fn parameters(&self) -> Value {
@@ -312,8 +314,10 @@ impl hrdr_tools::Tool for NurturePollTool {
          mine_prs, repo or org (`{\"kind\":\"issue\",\"repo\":\"owner/name\",\"number\":123}`, \
          `{\"kind\":\"pr\",...}`, `{\"kind\":\"mine_prs\",\"repo\":\"owner/name\"}`, repo \
          filters `include_issues`/`include_prs`/`authors`/`labels`/`state`, or an `org` \
-         target). issue, pr and repo are polled; mine_prs and org are accepted and stored \
-         but not polled yet (reported as a `nurture_status` note). Emits one JSON event \
+         target with `include_repos`/`exclude_repos`/`include_archived`/`include_forks`/\
+         `max_repos`). Every kind is polled; `mine_prs` watches our authored pull requests for \
+         reviews, comments, CI and mergeability from others, and `org` expands its repositories \
+         from a cached repo list (refreshed per `nurture.org_repo_cache_refresh_secs`). Emits one JSON event \
          object per line (JSONL) for the watch's pending unacknowledged events with stable \
          ids; a quiet poll returns nothing. GitHub is reached through the user's `gh` login \
          inside the active sandbox; rate limits pause and transient failures stay quiet, \

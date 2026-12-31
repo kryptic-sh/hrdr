@@ -37,6 +37,8 @@ use super::gh::{
 };
 use super::poll_issue::poll_issue;
 use super::poll_list::poll_repo;
+use super::poll_mine::poll_mine_prs;
+use super::poll_org::poll_org;
 use super::poll_pr::poll_pr;
 use super::state::{
     TargetState,
@@ -53,6 +55,9 @@ use super::targets::NurtureTarget;
 pub(super) enum ApiError {
     /// Authentication, scope, request or config failure: stop clearly.
     Fatal(String),
+    /// GitHub answered 404: fatal for a watch's own target, skipped for one
+    /// child of an expanded target.
+    NotFound(String),
     /// Transient failure: stay quiet and back off.
     Transient(String),
     /// Rate limit: pause and go quiet.
@@ -64,9 +69,10 @@ pub(super) enum ApiError {
 impl ApiError {
     pub(super) fn message(&self) -> Option<&str> {
         match self {
-            Self::Fatal(message) | Self::Transient(message) | Self::RateLimited(message) => {
-                Some(message)
-            }
+            Self::Fatal(message)
+            | Self::NotFound(message)
+            | Self::Transient(message)
+            | Self::RateLimited(message) => Some(message),
             Self::BudgetExhausted => None,
         }
     }
@@ -88,11 +94,30 @@ pub(super) struct PollCtx<'a> {
     pub(super) runner: &'a dyn GhRunner,
     pub(super) ctx: &'a ToolContext,
     pub(super) state: &'a mut WatchState,
+    /// The nurture state root, for polls that keep their own cache beside the
+    /// watch state (the org repo list).
+    pub(super) state_dir: &'a Path,
     pub(super) now: u64,
     pub(super) budget: usize,
 }
 
 impl PollCtx<'_> {
+    /// Reclassify a 404 from a secondary endpoint as a transient failure: only
+    /// the primary fetch of a child resource (the PR object or a repository
+    /// listing) means the child itself is gone. A secondary endpoint such as
+    /// comments, reviews or check runs answering 404 must never look like a
+    /// vanished child, so it becomes a transient error and records the poll's
+    /// transient backoff like any other transient failure.
+    pub(super) fn secondary(&mut self, error: ApiError) -> ApiError {
+        match error {
+            ApiError::NotFound(message) => {
+                self.state.rate_limit.mark_transient(self.now);
+                ApiError::Transient(message)
+            }
+            other => other,
+        }
+    }
+
     /// Make one rate-limit-aware request, updating the stored rate-limit state.
     pub(super) async fn request(
         &mut self,
@@ -144,7 +169,16 @@ impl PollCtx<'_> {
                 self.state.rate_limit.mark_transient(self.now);
                 Err(ApiError::Transient(message))
             }
-            GhVerdict::Fatal(message) => Err(ApiError::Fatal(message)),
+            GhVerdict::Fatal(message) => {
+                // A 404 is typed so an expanded target's child poll can tell a
+                // gone child from a failure; primary callers propagate it and
+                // secondary endpoints reclassify it through `secondary`.
+                if response.as_ref().is_some_and(|resp| resp.status == 404) {
+                    Err(ApiError::NotFound(message))
+                } else {
+                    Err(ApiError::Fatal(message))
+                }
+            }
         }
     }
 
@@ -529,20 +563,7 @@ pub(crate) async fn poll_watch_locked(
             state.targets.len()
         );
     }
-    state.notes = state
-        .targets
-        .iter()
-        .filter_map(NurtureTarget::unsupported_note)
-        .collect();
-    if !state.notes.is_empty() && state.targets.iter().all(|target| !target.is_pollable()) {
-        let message = format!(
-            "watch {watch_id:?} has no pollable targets: {}",
-            state.notes.join("; ")
-        );
-        state.last_error = Some(message.clone());
-        save_watch(state_dir, &state)?;
-        bail!(message);
-    }
+    state.notes.clear();
     state.last_poll_at = Some(now);
     if state.rate_limit.is_paused(now) {
         save_watch(state_dir, &state)?;
@@ -554,6 +575,7 @@ pub(crate) async fn poll_watch_locked(
             runner,
             ctx,
             state: &mut state,
+            state_dir,
             now,
             budget,
         };
@@ -572,7 +594,7 @@ pub(crate) async fn poll_watch_locked(
             ));
         }
         Err(error) => {
-            if let ApiError::Fatal(message) = &error {
+            if let ApiError::Fatal(message) | ApiError::NotFound(message) = &error {
                 state.last_error = Some(message.clone());
                 save_watch(state_dir, &state)?;
                 return Err(anyhow!("{message}"));
@@ -597,7 +619,12 @@ fn apply_targets(state: &mut WatchState, targets: Vec<NurtureTarget>) -> Result<
     state.targets = targets;
     let keep: std::collections::BTreeSet<String> =
         state.targets.iter().map(NurtureTarget::id).collect();
-    state.targets_state.retain(|id, _| keep.contains(id));
+    state.targets_state.retain(|key, _| {
+        keep.contains(key)
+            || keep
+                .iter()
+                .any(|parent| super::poll_expand::is_child_state_key(parent, key))
+    });
     Ok(())
 }
 
@@ -613,19 +640,14 @@ async fn poll_all_targets(p: &mut PollCtx<'_>) -> std::result::Result<Option<Str
         return Ok(None);
     }
     if p.budget == 0 {
-        if let Some((index, target)) = targets.iter().enumerate().find(|(_, t)| t.is_pollable()) {
-            p.state.next_target_index = index;
-            return Ok(Some(target.label()));
-        }
-        return Ok(None);
+        let index = p.state.next_target_index % len;
+        p.state.next_target_index = index;
+        return Ok(Some(targets[index].label()));
     }
     let start = p.state.next_target_index % len;
     for offset in 0..len {
         let index = (start + offset) % len;
         let target = &targets[index];
-        if !target.is_pollable() {
-            continue;
-        }
         if p.budget == 0 {
             p.state.next_target_index = index;
             return Ok(Some(target.label()));
@@ -633,9 +655,12 @@ async fn poll_all_targets(p: &mut PollCtx<'_>) -> std::result::Result<Option<Str
         let budget_before = p.budget;
         let result = match target {
             NurtureTarget::Issue { repo, number } => poll_issue(p, &viewer, repo, *number).await,
-            NurtureTarget::Pr { repo, number } => poll_pr(p, &viewer, repo, *number).await,
+            NurtureTarget::Pr { repo, number } => {
+                poll_pr(p, &viewer, repo, *number, &target.id()).await
+            }
+            NurtureTarget::MinePrs { repo } => poll_mine_prs(p, &viewer, repo, &target.id()).await,
             NurtureTarget::Repo { .. } => poll_repo(p, &viewer, target).await,
-            NurtureTarget::MinePrs { .. } | NurtureTarget::Org { .. } => Ok(()),
+            NurtureTarget::Org { .. } => poll_org(p, &viewer, target).await,
         };
         if p.budget < budget_before {
             p.state.next_target_index = (index + 1) % len;

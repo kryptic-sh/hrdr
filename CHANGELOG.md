@@ -35,11 +35,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cursors and pending journal; unacknowledged events are re-emitted until
   acknowledged. The event model covers issue/PR comments, state, reviews, CI,
   mergeability, mentions and review requests, ignores self-authored activity by
-  default, and supports `issue`, `pr` and filtered `repo` targets
-  (`mine_prs`/`org` are parsed but not polled yet). New `[nurture]` config
-  defaults (`poll_interval_secs`, `max_targets_per_watch`,
-  `max_requests_per_poll`, `owned_repos`) and `HRDR_NURTURE_*` env setters are
-  wired through `ToolContext` (`crates/hrdr-agent`, `crates/hrdr-tools`).
+  default, and supports `issue`, `pr`, filtered `repo`, `mine_prs` and `org`
+  targets; org repo discovery is cached under the state dir and refreshed on
+  `org_repo_cache_refresh_secs` (default 900), with
+  include/exclude/archived/fork filters and `max_repos` selection. New
+  `[nurture]` config defaults (`poll_interval_secs`, `max_targets_per_watch`,
+  `max_requests_per_poll` min 9, `org_repo_cache_refresh_secs`, `owned_repos`)
+  and `HRDR_NURTURE_*` env setters are wired through `ToolContext`
+  (`crates/hrdr-agent`, `crates/hrdr-tools`).
 - **`hrdr acp` ACP v1 agent server:** a stdio ACP v1 server over the session
   seam with `initialize` (protocol version 1, initial capabilities,
   `authMethods: []`), `session/new` (absolute `cwd` and trust-gate validation,

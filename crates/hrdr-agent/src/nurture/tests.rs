@@ -70,6 +70,7 @@ use crate::store_lock::{
 };
 
 mod armed;
+mod expand;
 mod robustness;
 
 const NOW: u64 = 1_800_000_000;
@@ -532,13 +533,6 @@ fn targets_parse_defaults_round_trip_ids_and_refuse_bad_shapes() {
         assert_eq!(&decoded, target);
         assert_eq!(target.id(), *expected_id);
     }
-    assert!(targets[0].0.is_pollable());
-    assert!(targets[1].0.is_pollable());
-    assert!(!targets[2].0.is_pollable());
-    assert!(targets[2].0.unsupported_note().is_some());
-    assert!(targets[3].0.is_pollable());
-    assert!(!targets[4].0.is_pollable());
-    assert!(targets[4].0.unsupported_note().is_some());
     let other_filters = NurtureTarget::parse(&json!({
         "kind": "repo",
         "repo": "o/r",
@@ -2237,6 +2231,7 @@ fn agent_registers_nurture_tools_outside_jail_and_passes_config_through() {
                 poll_interval_secs: 42,
                 max_targets_per_watch: 3,
                 max_requests_per_poll: 9,
+                org_repo_cache_refresh_secs: 120,
                 owned_repos: vec!["me/repo".to_string()],
             },
             ..Default::default()
@@ -2245,6 +2240,7 @@ fn agent_registers_nurture_tools_outside_jail_and_passes_config_through() {
         assert_eq!(configured.ctx.nurture.poll_interval_secs, 42);
         assert_eq!(configured.ctx.nurture.max_targets_per_watch, 3);
         assert_eq!(configured.ctx.nurture.max_requests_per_poll, 9);
+        assert_eq!(configured.ctx.nurture.org_repo_cache_refresh_secs, 120);
         assert_eq!(
             configured.ctx.nurture.owned_repos,
             vec!["me/repo".to_string()]
@@ -2253,138 +2249,7 @@ fn agent_registers_nurture_tools_outside_jail_and_passes_config_through() {
     });
 }
 
-// ── unsupported targets, self-authored transitions and review/CI edges ────
-
-#[test]
-fn mine_prs_and_org_are_refused_up_front_instead_of_dead_or_fatal_mid_loop() {
-    with_root(|root| {
-        let ctx = test_ctx(root);
-        let state_dir = root.join("state");
-        let fake = FakeGh::new();
-        let mine_prs = NurtureTarget::parse(&json!({"kind": "mine_prs", "repo": "o/r"})).unwrap();
-        let err = block_on(poll_watch(
-            fake.as_ref(),
-            &ctx,
-            &state_dir,
-            "mine-prs",
-            Some(vec![mine_prs]),
-            NOW,
-        ))
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("mine_prs"), "{err}");
-        assert!(err.contains("not polled yet"), "{err}");
-        assert_eq!(
-            fake.call_count(),
-            0,
-            "unsupported target is refused before any request, not silently dead"
-        );
-        let state = load_watch(&state_dir, "mine-prs").unwrap().unwrap();
-        assert_eq!(state.notes.len(), 1);
-        assert!(state.notes[0].contains("mine_prs"));
-        assert!(
-            state
-                .last_error
-                .as_deref()
-                .is_some_and(|e| e.contains("mine_prs"))
-        );
-
-        let org = NurtureTarget::parse(&json!({"kind": "org", "org": "acme"})).unwrap();
-        let err = block_on(poll_watch(
-            fake.as_ref(),
-            &ctx,
-            &state_dir,
-            "org-only",
-            Some(vec![org]),
-            NOW,
-        ))
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("org acme"), "{err}");
-        assert!(err.contains("not polled yet"), "{err}");
-        assert_eq!(
-            fake.call_count(),
-            0,
-            "org-only watch refused before any request"
-        );
-    });
-}
-
-#[test]
-fn org_target_is_noted_while_the_supported_target_still_polls() {
-    with_root(|root| {
-        let ctx = test_ctx(root);
-        let state_dir = root.join("state");
-        let fake = FakeGh::new();
-        let targets = vec![
-            issue_target("o/r", 7),
-            NurtureTarget::parse(&json!({"kind": "org", "org": "acme"})).unwrap(),
-        ];
-        script_viewer(&fake);
-        fake.script(
-            "repos/o/r/issues/7",
-            json_http(
-                issue_json("open", &[], &[], "2026-01-01T00:00:00Z"),
-                "\"i1\"",
-            ),
-        );
-        script_events(&fake, "o/r", 7, json!([]));
-        fake.script_list(&comments_page("o/r", 7, None, 1), json!([]));
-        let events = block_on(poll_watch(
-            fake.as_ref(),
-            &ctx,
-            &state_dir,
-            "mixed",
-            Some(targets),
-            NOW,
-        ))
-        .unwrap();
-        assert!(events.is_empty());
-        let state = load_watch(&state_dir, "mixed").unwrap().unwrap();
-        assert!(state.last_error.is_none(), "org does not abort the watch");
-        assert_eq!(state.notes.len(), 1, "{:?}", state.notes);
-        assert!(state.notes[0].contains("org acme"));
-
-        fake.script(
-            "repos/o/r/issues/7",
-            json_http(
-                issue_json("open", &[], &[], "2026-01-02T00:00:00Z"),
-                "\"i1\"",
-            ),
-        );
-        script_events(&fake, "o/r", 7, json!([]));
-        fake.script_list(
-            &comments_page("o/r", 7, None, 1),
-            json!([comment_json(
-                1,
-                "bob",
-                "still watching",
-                "2026-01-02T00:00:00Z"
-            )]),
-        );
-        let events = block_on(poll_watch(
-            fake.as_ref(),
-            &ctx,
-            &state_dir,
-            "mixed",
-            None,
-            NOW + 60,
-        ))
-        .unwrap();
-        assert_eq!(events.len(), 1, "supported target still emits: {events:?}");
-        assert_eq!(events[0].kind, EventKind::IssueComment);
-        let status =
-            block_on(NurtureStatusTool.execute(json!({"watch_id": "mixed"}), &ctx)).unwrap();
-        let status: Value = serde_json::from_str(&status).unwrap();
-        assert_eq!(status["watches"][0]["notes"].as_array().unwrap().len(), 1);
-        assert!(
-            status["watches"][0]["notes"][0]
-                .as_str()
-                .unwrap()
-                .contains("org acme")
-        );
-    });
-}
+// ── self-authored transitions and review/CI edges ─────────────────────────
 
 #[test]
 fn pr_ci_emits_on_new_head_and_revisited_transitions_get_distinct_ids() {

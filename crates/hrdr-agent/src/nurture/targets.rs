@@ -1,9 +1,10 @@
 //! Watch targets and the shapes their `targets: []` objects take.
 //!
 //! Every target is parsed from the model's JSON with strict field checks, so a
-//! typo in a target name is refused before a watch spec is saved. `issue`, `pr`
-//! and `repo` targets are polled by the one-shot poll; `mine_prs` and `org`
-//! targets are parsed, stored and reported, but are not polled yet.
+//! typo in a target name is refused before a watch spec is saved. Every kind is
+//! polled: `issue` and `pr` watch one item, `mine_prs` the pull requests our
+//! login authored in a repository, `repo` a repository's newly opened items
+//! through its filters, and `org` each repository of an organisation.
 
 use anyhow::{
     Result,
@@ -262,23 +263,6 @@ impl NurtureTarget {
                 "include_forks": include_forks,
                 "max_repos": max_repos,
             }),
-        }
-    }
-
-    /// Whether this target kind is polled by the one-shot poll. `mine_prs` and
-    /// `org` are accepted in a spec but reported as not polled yet.
-    pub(crate) fn is_pollable(&self) -> bool {
-        !matches!(self, Self::MinePrs { .. } | Self::Org { .. })
-    }
-
-    /// A status note when this target kind is accepted but not polled yet.
-    pub(crate) fn unsupported_note(&self) -> Option<String> {
-        match self {
-            Self::MinePrs { repo } => Some(format!("mine_prs {repo} is not polled yet")),
-            Self::Org { org, .. } => Some(format!(
-                "org {org} is not polled yet (org discovery is not available yet)"
-            )),
-            _ => None,
         }
     }
 

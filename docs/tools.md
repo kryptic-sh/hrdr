@@ -528,12 +528,16 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   Watch specs, per-target cursors/ETags and the pending event journal live under
   the user state directory
   (`$XDG_STATE_HOME/hrdr/nurture/watches/<watch-id>.json`, owner-only on Unix),
-  never in config or the project checkout. `[nurture]` in config carries
-  defaults only: `poll_interval_secs`, `max_targets_per_watch`,
-  `max_requests_per_poll` and `owned_repos`, each with an `HRDR_NURTURE_*` env
-  override. `max_requests_per_poll` accepts at least 8 requests, the worst-case
-  PR poll (object, commit author, timeline events, comments, review comments,
-  reviews, check-runs and status), so a tight budget cannot starve later stages.
+  never in config or the project checkout; the org repo-list cache lives beside
+  them in `nurture/orgs/<org>.json` (owner-only, `0700` directory). `[nurture]`
+  in config carries defaults only: `poll_interval_secs`,
+  `max_targets_per_watch`, `max_requests_per_poll`,
+  `org_repo_cache_refresh_secs` and `owned_repos`, each with an `HRDR_NURTURE_*`
+  env override. `max_requests_per_poll` accepts at least 9 requests, the
+  worst-case PR poll (the pull request object, the base head-commit lookup, a
+  fork head's commit lookup in its head repository, timeline events, comments,
+  review comments, reviews, check-runs and status), so a tight budget cannot
+  starve later stages.
 - **`nurture_arm` creates or updates a saved spec and arms its native watcher.**
   It makes the watch's first poll and starts one background poll loop per watch
   (not per target) as a `Command` row with `RepeatSpec::Watch(WatchId)`, driven
@@ -545,11 +549,11 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   only pending unacknowledged events become a `WatchRun` report whose body is
   JSONL (one event per line) followed by the shared still-listening footline, at
   most one unread report per watch at a time. The first poll catches missing
-  `gh`, auth/scope failures and unsupported targets before a row exists, so a
-  path that cannot arm fails clearly instead of starting a silent broken loop.
-  Arming requires `AfterTurnEnd::Woken` (the main agent of an interactive
-  session); headless `hrdr run`/`mcp`/`acp` stay on one-shot `nurture_poll`, and
-  narrowing refuses `nurture_arm` under `no_watches` and `no_background`.
+  `gh`, auth/scope failures and invalid targets before a row exists, so a path
+  that cannot arm fails clearly instead of starting a silent broken loop. Arming
+  requires `AfterTurnEnd::Woken` (the main agent of an interactive session);
+  headless `hrdr run`/`mcp`/`acp` stay on one-shot `nurture_poll`, and narrowing
+  refuses `nurture_arm` under `no_watches` and `no_background`.
 - **`nurture_poll` is a one-shot poll.** It emits one JSON object per pending
   unacknowledged event (JSONL, stable ids) and returns nothing on a quiet tick.
   While this session has the watch armed, `nurture_poll` refuses and names the
@@ -561,10 +565,56 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   drops acked ids (including while the watch is armed in the same process).
   Stopping a watcher keeps its spec, cursor and pending journal; only explicit
   state deletion discards them. Targets are `issue`, `pr`, `repo` (issue/PR
-  filters), `mine_prs` and `org`; `issue`, `pr` and `repo` are polled, while
-  `mine_prs` and `org` are accepted and stored but not polled yet (reported as
-  status notes, and refused as a watch's only targets). Event kinds are
-  `issue.comment`, `issue.state`, `pr.comment`, `pr.review`,
+  filters), `mine_prs` and `org`, and every kind is polled:
+  - **`mine_prs`** lists the repository's open pull requests our login authored
+    and polls each one exactly like a `pr` target (reviews, review comments,
+    conversation comments, CI and mergeability from others) under its own child
+    state beside the parent target. It never emits `item.opened` for our own
+    pull requests, and the shared self-authored rules ignore activity by our own
+    login. A pull request that drops out of the open listing while it was open
+    gets one final poll so its close or merge is seen, then stops being polled.
+    That final poll treats it as known open even when the budget never let its
+    first poll run. When a poll's timeline read carries the close or merge event
+    (even one the baseline skipped) the `pr.state` event reuses its actor, id
+    and timestamp, so our own merge stays ignored and a later timeline report
+    dedupes. Until a timeline read reports that event, the dropped pull request
+    stays in the expansion and no unattributed event is invented; it leaves once
+    the timeline transition has emitted.
+  - **`org`** discovers the organisation's repositories from the cached repo
+    list (refreshed when older than `org_repo_cache_refresh_secs`, default 900
+    s), selects them by `include_repos` (an allowlist of `name` or
+    `owner/name`), `exclude_repos`, `include_archived` and `include_forks`
+    (sorted by name, capped at `max_repos`), and polls each selected repository
+    as a `repo` listing with the default filters (every open issue and PR from
+    any author `item.opened`). A repository named explicitly in `include_repos`
+    is kept even when it is archived or a fork and those flags are off; an
+    explicitly excluded one is always dropped. A status note names
+    `include_repos` entries that match no repository of the org, or that the
+    selection is empty. A refresh cut short by the request budget saves its page
+    and accumulated entries in the cache file and resumes there next poll. A
+    refresh that fails transiently or on a rate limit serves the last complete
+    list with a status note instead of failing the watch, while an auth,
+    permission or not-found failure is reported as usual.
+  - **Shared budget and rotation.** All targets and every expanded child (org
+    repositories, `mine_prs` pull requests) share one poll's request budget and
+    rate-limit pause. A budget stop mid-way saves the stopped target's next
+    child index as well as the child's own page cursor, so the next poll resumes
+    at that child and then rotates through the rest instead of restarting at the
+    first. A child whose primary fetch (the pull request object or the repo
+    listing) GitHub answers 404 for is skipped with a status note naming it,
+    leaving the other children polling; a 404 from a secondary endpoint
+    (comments, reviews, check runs, timeline events) becomes a transient failure
+    that backs off, and a fork head commit not resolvable in the base repository
+    is looked up in the pull request's head repository, only an unresolved one
+    leaving the head author unknown, so neither prunes a live child. Child state
+    for repositories or pull requests no longer in the expansion is reaped after
+    a completed pass that visited the whole expansion, and kept while a pass is
+    stopped so an in-flight child is never dropped. A reaped child that
+    reappears (a reopened pull request, a re-selected repository) starts fresh
+    and its first poll re-baselines silently, so what happened while it was
+    reaped is not replayed.
+
+  Event kinds are `issue.comment`, `issue.state`, `pr.comment`, `pr.review`,
   `pr.review_comment`, `pr.ci`, `pr.mergeable`, `pr.ready_for_review`,
   `pr.state`, `item.opened`, `mention` and `review_requested`. Events authored
   by the user's own login are ignored by default — including state, label and
@@ -572,6 +622,7 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   by our own head-changing push; mergeability/CI changes on an unchanged
   own-authored head (a base conflict, a CI rerun) still emit. An unknown/null
   first `mergeable` read produces no event, only a known-to-known change does.
+
 - **Polling resumes from stored cursors.** Timeline events start at the stored
   last page, and a paginated read cut short by the request budget saves its page
   cursor (timeline events, comments, review comments, reviews and a repo
@@ -589,7 +640,14 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   stopped target by name in `nurture_status`; that target gets first turn on the
   next poll and the others rotate fairly after it. A budget that exactly fits
   the polled targets completes cleanly with no early-stop note. GitHub's
-  `merged` + `closed` pair emits one `pr.state` event.
+  `merged` + `closed` pair emits one `pr.state` event. A `pr.state` whose
+  timeline event the poll's events read saw (even one the baseline skipped) is
+  emitted once the object shows that state, reusing the event's actor, id and
+  timestamp, so a self-authored close or merge stays ignored and a later
+  timeline report dedupes; this applies to any target. When a read has not seen
+  the event yet, the transition waits for the timeline to report it — an
+  ordinary `pr` target keeps fetching events, and a dropped `mine_prs` child
+  stays in the expansion until it does.
 - **One live watcher per watch.** A per-watch lock (`StoreKind::NurtureWatch`)
   prevents two sessions from polling the same spec and double-emitting: an armed
   watcher holds it for its whole life, `nurture_arm` and state-mutating

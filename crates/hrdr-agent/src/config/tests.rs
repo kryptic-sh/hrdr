@@ -2711,14 +2711,16 @@ fn nurture_table_parses_defaults_and_validates_bounds() {
     let mut cfg = AgentConfig::default();
     let fc: FileConfig = toml::from_str(
         "[nurture]\npoll_interval_secs = 30\nmax_targets_per_watch = 4\n\
-         max_requests_per_poll = 8\nowned_repos = [\"me/repo\"]\n",
+         max_requests_per_poll = 9\norg_repo_cache_refresh_secs = 600\n\
+         owned_repos = [\"me/repo\"]\n",
     )
     .unwrap();
     assert!(fc.validate(true).is_empty());
     cfg.apply_file(fc);
     assert_eq!(cfg.nurture.poll_interval_secs, 30);
     assert_eq!(cfg.nurture.max_targets_per_watch, 4);
-    assert_eq!(cfg.nurture.max_requests_per_poll, 8);
+    assert_eq!(cfg.nurture.max_requests_per_poll, 9);
+    assert_eq!(cfg.nurture.org_repo_cache_refresh_secs, 600);
     assert_eq!(cfg.nurture.owned_repos, vec!["me/repo".to_string()]);
 
     // An empty table takes every default.
@@ -2729,16 +2731,18 @@ fn nurture_table_parses_defaults_and_validates_bounds() {
     // hard config-file errors.
     let bad: FileConfig = toml::from_str(
         "[nurture]\npoll_interval_secs = 0\nmax_targets_per_watch = 0\n\
-         max_requests_per_poll = 7\nowned_repos = [\"nope\", \"a/b/c\"]\n",
+         max_requests_per_poll = 8\norg_repo_cache_refresh_secs = 0\n\
+         owned_repos = [\"nope\", \"a/b/c\"]\n",
     )
     .unwrap();
     let errors = bad.validate(true);
-    assert_eq!(errors.len(), 5, "{errors:?}");
+    assert_eq!(errors.len(), 6, "{errors:?}");
     for needle in [
         "nurture.poll_interval_secs = 0",
         "nurture.max_targets_per_watch = 0",
-        "nurture.max_requests_per_poll = 7",
-        "at least 8 requests",
+        "nurture.max_requests_per_poll = 8",
+        "nurture.org_repo_cache_refresh_secs = 0",
+        "at least 9 requests",
         "owned_repos entry \"nope\"",
         "owned_repos entry \"a/b/c\"",
     ] {
@@ -2764,11 +2768,13 @@ fn nurture_env_setters_apply_and_validate() {
     let mut cfg = AgentConfig::default();
     find("HRDR_NURTURE_POLL_INTERVAL_SECS")(&mut cfg, "15").unwrap();
     find("HRDR_NURTURE_MAX_TARGETS_PER_WATCH")(&mut cfg, "4").unwrap();
-    find("HRDR_NURTURE_MAX_REQUESTS_PER_POLL")(&mut cfg, "8").unwrap();
+    find("HRDR_NURTURE_MAX_REQUESTS_PER_POLL")(&mut cfg, "9").unwrap();
+    find("HRDR_NURTURE_ORG_REPO_CACHE_REFRESH_SECS")(&mut cfg, "120").unwrap();
     find("HRDR_NURTURE_OWNED_REPOS")(&mut cfg, "me/one, org/two").unwrap();
     assert_eq!(cfg.nurture.poll_interval_secs, 15);
     assert_eq!(cfg.nurture.max_targets_per_watch, 4);
-    assert_eq!(cfg.nurture.max_requests_per_poll, 8);
+    assert_eq!(cfg.nurture.max_requests_per_poll, 9);
+    assert_eq!(cfg.nurture.org_repo_cache_refresh_secs, 120);
     assert_eq!(
         cfg.nurture.owned_repos,
         vec!["me/one".to_string(), "org/two".to_string()]
@@ -2777,13 +2783,14 @@ fn nurture_env_setters_apply_and_validate() {
     for (name, bad) in [
         ("HRDR_NURTURE_POLL_INTERVAL_SECS", "0"),
         ("HRDR_NURTURE_MAX_TARGETS_PER_WATCH", "0"),
+        ("HRDR_NURTURE_ORG_REPO_CACHE_REFRESH_SECS", "0"),
         ("HRDR_NURTURE_OWNED_REPOS", "me/one,bad"),
     ] {
         assert!(find(name)(&mut cfg, bad).is_err(), "{name} refuses {bad:?}");
     }
-    let err = find("HRDR_NURTURE_MAX_REQUESTS_PER_POLL")(&mut cfg, "7").unwrap_err();
-    assert!(err.contains("at least 8 requests"), "{err}");
-    assert_eq!(cfg.nurture.max_requests_per_poll, 8);
+    let err = find("HRDR_NURTURE_MAX_REQUESTS_PER_POLL")(&mut cfg, "8").unwrap_err();
+    assert!(err.contains("at least 9 requests"), "{err}");
+    assert_eq!(cfg.nurture.max_requests_per_poll, 9);
     assert_eq!(cfg.nurture.poll_interval_secs, 15);
     assert_eq!(cfg.nurture.owned_repos.len(), 2);
     find("HRDR_NURTURE_OWNED_REPOS")(&mut cfg, "  ").unwrap();

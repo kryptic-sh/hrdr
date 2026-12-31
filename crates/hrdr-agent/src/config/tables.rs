@@ -519,10 +519,16 @@ pub(super) fn validate_nurture(nurture: &NurtureConfig) -> Vec<String> {
     if nurture.max_requests_per_poll < hrdr_tools::MIN_NURTURE_MAX_REQUESTS {
         errors.push(format!(
             "nurture.max_requests_per_poll = {} is invalid; it must be at least {} requests so \
-             a PR target can reach its CI status stage",
+             a PR target, including a fork head commit lookup, can reach its CI status stage",
             nurture.max_requests_per_poll,
             hrdr_tools::MIN_NURTURE_MAX_REQUESTS
         ));
+    }
+    if nurture.org_repo_cache_refresh_secs == 0 {
+        errors.push(
+            "nurture.org_repo_cache_refresh_secs = 0 is invalid; it must be at least 1 second"
+                .to_string(),
+        );
     }
     for repo in &nurture.owned_repos {
         if !crate::nurture::is_repo_name(repo) {

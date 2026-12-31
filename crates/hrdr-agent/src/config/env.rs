@@ -404,6 +404,14 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         c.nurture.max_requests_per_poll = n;
         Ok(())
     }),
+    ("HRDR_NURTURE_ORG_REPO_CACHE_REFRESH_SECS", |c, v| {
+        let secs: u64 = env_parse(v, "a whole number of seconds ≥ 1")?;
+        if secs == 0 {
+            return Err("must be at least 1 second".to_string());
+        }
+        c.nurture.org_repo_cache_refresh_secs = secs;
+        Ok(())
+    }),
     ("HRDR_NURTURE_OWNED_REPOS", |c, v| {
         let repos: Vec<String> = v
             .split(',')

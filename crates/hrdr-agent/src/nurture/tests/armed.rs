@@ -773,8 +773,8 @@ fn arm_refuses_non_woken_narrowed_stopped_and_bad_requests() {
                     "duplicate target",
                 ),
                 (
-                    json!({"watch_id": "unsupported", "targets": [{"kind": "org", "org": "acme"}]}),
-                    "not polled yet",
+                    json!({"watch_id": "bad-org", "targets": [{"kind": "org", "org": "not an org"}]}),
+                    "is invalid",
                 ),
                 (
                     json!({"watch_id": "bad-kind", "targets": [{"kind": "wat", "repo": "o/r"}]}),
@@ -790,7 +790,7 @@ fn arm_refuses_non_woken_narrowed_stopped_and_bad_requests() {
             }
             assert!(rows(&ctx).is_empty(), "no broken watcher row was started");
             assert!(lock_holder(&state_dir, "dup").is_none());
-            assert!(lock_holder(&state_dir, "unsupported").is_none());
+            assert!(lock_holder(&state_dir, "bad-org").is_none());
             assert_eq!(
                 fake.call_count(),
                 0,

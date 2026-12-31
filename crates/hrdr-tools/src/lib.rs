@@ -140,6 +140,7 @@ pub use memory::{
 pub use nurture_config::{
     DEFAULT_NURTURE_MAX_REQUESTS,
     DEFAULT_NURTURE_MAX_TARGETS_PER_WATCH,
+    DEFAULT_NURTURE_ORG_REPO_CACHE_REFRESH_SECS,
     DEFAULT_NURTURE_POLL_INTERVAL_SECS,
     MIN_NURTURE_MAX_REQUESTS,
     NurtureConfig,
@@ -1416,6 +1417,7 @@ mod tests {
         assert_eq!(cfg.poll_interval_secs, 60);
         assert_eq!(cfg.max_targets_per_watch, 10);
         assert_eq!(cfg.max_requests_per_poll, 120);
+        assert_eq!(cfg.org_repo_cache_refresh_secs, 900);
         assert!(cfg.owned_repos.is_empty());
     }
 

@@ -7,7 +7,10 @@
 //! the same atomic write, so a crash or failed save neither loses an event nor
 //! advances past one that was never journaled.
 
-use std::collections::BTreeMap;
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 use std::path::{
     Path,
     PathBuf,
@@ -234,7 +237,20 @@ pub(crate) struct TargetState {
     pub repo_page: u64,
     /// Whether the first full `repo` listing baseline has completed.
     pub repo_baseline_done: bool,
-    pub known_items: Option<std::collections::BTreeSet<u64>>,
+    pub known_items: Option<BTreeSet<u64>>,
+    /// Round-robin index into an expanded target's children (org repositories,
+    /// `mine_prs` pull requests); the child at this index is polled first next.
+    pub child_index: usize,
+    /// Next page of an in-progress `mine_prs` authored-PR listing; 1 when idle.
+    pub mine_list_page: u64,
+    /// Authored open pull requests accumulated across a partially fetched
+    /// `mine_prs` listing, folded into `mine_open` once the listing completes.
+    pub mine_list_pending: Option<BTreeSet<u64>>,
+    /// Authored open pull requests from the last completed `mine_prs` listing.
+    pub mine_open: Option<BTreeSet<u64>>,
+    /// Pull requests open at an earlier listing but absent from the latest one,
+    /// kept until they have been polled once for their close/merge transition.
+    pub mine_dropping: BTreeSet<u64>,
 }
 
 /// GitHub rate-limit state and the pause/backoff a poll honours before making
