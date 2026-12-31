@@ -17,14 +17,17 @@ Raised 2026-12-20 (live defect).
   [agent-seam](../plan/agent-seam.md) slices 5.1 and 5.2 and
   [hub-tui-parity](../plan/hub-tui-parity.md) Slice 10. `docs/hub.md` records
   the replay behaviour.
-- The PWA's initial transcript load/render is not bounded by size: load and
-  render only the newest transcript entries within a transcript size budget
-  (define the exact payload/render byte budget in
-  [hub-tui-parity](../plan/hub-tui-parity.md) Slice 10; always include the
-  newest entry even if it exceeds the budget), and lazy-load older entries from
-  durable history when the user scrolls above the loaded transcript while
-  preserving the scroll anchor. The earlier “last N turns” idea is replaced by a
-  size budget.
+- The PWA's initial transcript load/render is not bounded by the current
+  viewport: load newest messages first and render only the newest events needed
+  to fill **two lengths of the current screen/window** (measure the rendered
+  transcript against the viewport, e.g. `2 * innerHeight` or its scroll
+  container; always include the newest entry even if it alone exceeds the
+  budget; recalculate on resize/rotation). Then lazy-load older transcript
+  events when the user scrolls up, preserving the scroll anchor, instead of
+  fetching or rendering the whole history up front; merge lazy pages with live
+  SSE/dedupe by stable entry identity. Define the exact initial batch and
+  fetch-page metric in [hub-tui-parity](../plan/hub-tui-parity.md) Slice 10. The
+  earlier “last N turns” idea is replaced by this viewport-based budget.
 
 **What it takes:** durable history API
 ([hub-tui-parity](../plan/hub-tui-parity.md) Slices 7-10) plus the PWA lazy-load
