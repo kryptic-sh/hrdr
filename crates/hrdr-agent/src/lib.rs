@@ -16,6 +16,7 @@ mod agents_dir;
 mod auth;
 mod auth_store;
 mod models_tool;
+mod nurture;
 mod prompt;
 mod store_lock;
 mod system_prompt;

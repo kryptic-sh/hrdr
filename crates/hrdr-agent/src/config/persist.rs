@@ -429,6 +429,9 @@ impl AgentConfig {
                 self.lsp_servers = l.servers;
             }
         }
+        if let Some(nurture) = fc.nurture {
+            self.nurture = nurture;
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 //! checks.
 
 use super::auto_compact_size::de_auto_compact_size;
+use super::tables::validate_nurture;
 use super::*;
 
 /// Subset of config.toml we parse; all fields are optional.
@@ -101,6 +102,8 @@ pub(crate) struct FileConfig {
     pub(crate) hub: Option<HubConfig>,
     pub(crate) prompt_cache: Option<String>,
     pub(crate) lsp: Option<LspFileConfig>,
+    /// `[nurture]` defaults for the `nurture_*` GitHub watch tools.
+    pub(crate) nurture: Option<NurtureConfig>,
 
     // ── The FRONTEND's keys ─────────────────────────────────────────────────
     //
@@ -334,6 +337,9 @@ impl FileConfig {
         errors.extend(crate::messaging::validate_peers(&self.peers));
         if let Some(hub) = &self.hub {
             errors.extend(hub.validate());
+        }
+        if let Some(nurture) = &self.nurture {
+            errors.extend(validate_nurture(nurture));
         }
         let mut provider_names: Vec<&String> = self.providers.keys().collect();
         provider_names.sort();

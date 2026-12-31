@@ -70,6 +70,7 @@ use crate::model_ref::{
 use crate::models::model_for_provider;
 use crate::oauth::has_oauth_credentials;
 use crate::session::SessionNaming;
+pub use hrdr_tools::NurtureConfig;
 
 use hrdr_llm::CacheMode;
 use hrdr_llm::{
@@ -746,6 +747,11 @@ pub struct AgentConfig {
     /// delegated sub-agents: read-only, background commands, watches and
     /// cross-session messaging. Runtime-only; never read from config.
     pub narrowing: hrdr_tools::Narrowing,
+    /// Defaults for the `nurture_*` GitHub watch tools (`[nurture]` in
+    /// `config.toml`): poll interval, target/request caps and owned
+    /// repositories. The tools never write config; watch specs and cursors live
+    /// under the user state directory.
+    pub nurture: NurtureConfig,
     /// The chosen sandbox mode for this agent before [`effective_sandbox`]
     /// applies its [`read_only`](Self::read_only) posture in `Agent::new`: a
     /// command-line sandbox flag when one was given (except the built-in
@@ -905,6 +911,7 @@ impl Default for AgentConfig {
             allowed_tools: None,
             read_only: false,
             narrowing: hrdr_tools::Narrowing::default(),
+            nurture: NurtureConfig::default(),
             sandbox: SandboxMode::Write,
             declared_sandbox: None,
             session_sandbox: SandboxMode::Write,

@@ -1,7 +1,7 @@
 //! Cross-process write lock for hrdr's on-disk stores.
 //!
-//! Two stores use it, for the same underlying reason — an atomic rename protects
-//! *readers* but does not serialize *writers*:
+//! Three stores use it, for the same underlying reason — an atomic rename
+//! protects *readers* but does not serialize *writers*:
 //!
 //! * The **credential store** (`auth.json`) is updated read-modify-write: read
 //!   the whole store, change one entry, then atomically rename a temp over the
@@ -13,6 +13,9 @@
 //!   the session file that references it. Both sides take this lock — the writer
 //!   across blob write + session write, the collector across mark + sweep — so
 //!   the collector never observes the gap between the two.
+//! * A **nurture watch** (`nurture/watches/<watch-id>.json`) is a saved spec and
+//!   cursor store that only one poll or armed watcher may advance at a time, so
+//!   two sessions cannot poll the same watch and double-emit its events.
 //!
 //! This module closes that gap with an advisory cross-process lock built on the
 //! same zero-dependency `O_EXCL` reservation scheme the session store uses (see
@@ -93,6 +96,12 @@ const SLOW_FS_BYTES_PER_SEC: u64 = 1024 * 1024;
 const BLOB_STORE_STALE_LOCK_AGE_SECS: u64 =
     2 * crate::session::MAX_SESSION_FILE_BYTES / SLOW_FS_BYTES_PER_SEC;
 
+/// [`StoreKind::NurtureWatch`]'s staleness age. A watch lock is held across a
+/// one-shot poll (a few `gh` requests) or, for an armed watcher, a live
+/// process; the PID liveness probe keeps a live holder's lock whatever its age,
+/// so this only bounds how long a crashed poller's lock outlives it.
+const NURTURE_WATCH_STALE_LOCK_AGE_SECS: u64 = 60;
+
 /// How many times [`StoreLock::acquire`] retries a lock held by the **same**
 /// holder before giving up. With [`LOCK_RETRY_DELAY`] this bounds the wait so an
 /// unwritable directory (every attempt fails) or a wedged peer cannot hang a
@@ -138,6 +147,10 @@ pub enum StoreKind {
     /// *and* the session file that names them, which is tens of megabytes once a
     /// conversation carries images or PDFs.
     BlobStore,
+    /// One saved nurture watch's state (`watches/<watch-id>.json`). Held by the
+    /// one-shot poll or armed watcher that owns the watch, so two sessions
+    /// cannot poll the same spec and double-emit its events.
+    NurtureWatch,
 }
 
 impl StoreKind {
@@ -146,7 +159,24 @@ impl StoreKind {
         match self {
             Self::SmallFileRewrite => SMALL_FILE_STALE_LOCK_AGE_SECS,
             Self::BlobStore => BLOB_STORE_STALE_LOCK_AGE_SECS,
+            Self::NurtureWatch => NURTURE_WATCH_STALE_LOCK_AGE_SECS,
         }
+    }
+}
+
+/// The owner named in a lock file: its PID and the Unix time it was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockHolder {
+    pub pid: u32,
+    pub acquired_at: u64,
+}
+
+impl LockHolder {
+    fn parse(content: &str) -> Option<Self> {
+        let mut parts = content.split_whitespace();
+        let pid = parts.next()?.parse().ok()?;
+        let acquired_at = parts.next()?.parse().ok()?;
+        Some(Self { pid, acquired_at })
     }
 }
 
@@ -206,19 +236,7 @@ impl StoreLock {
                     // Record owner PID + creation time so a concurrent process
                     // can later judge this lock's staleness. Best-effort: even
                     // an empty lock file is reap-able (aged by mtime).
-                    let mut content = format!(
-                        "{} {} {}",
-                        std::process::id(),
-                        hrdr_tools::unix_now(),
-                        ACQUISITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    );
-                    // The owner's process lease, at `STORE_LOCK_LEASE_FIELD`.
-                    if let Some(lease) = hrdr_tools::current_process_lease() {
-                        content.push_str(&format!(" {}", lease.created));
-                    }
-                    let _ = f.write_all(content.as_bytes());
-                    let _ = f.flush();
-                    drop(f);
+                    record_lock_owner(&mut f);
                     return Ok(StoreLock {
                         lock_path,
                         pid: std::process::id(),
@@ -269,6 +287,131 @@ impl StoreLock {
             hrdr_tools::display_path(&lock_path, unix_style_paths)
         ))
     }
+
+    /// Try once to take the lock, reaping a stale one, and refuse immediately
+    /// when a live process holds it — naming that holder in the error.
+    ///
+    /// For callers whose contention is a user-visible refusal rather than a
+    /// short wait: a nurture watch owned by another live session, where the
+    /// tool must say whose lock it is instead of spinning out a retry budget.
+    pub fn try_acquire(store_path: &Path, kind: StoreKind, unix_style_paths: bool) -> Result<Self> {
+        let lock_path = hrdr_llm::sibling_with_suffix(store_path, ".lock");
+        let stale_age_secs = kind.stale_age_secs();
+        // Two passes: one to reap a stale lock, one to win the create that
+        // follows. A second contention is a live holder that took it in between.
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut f) => {
+                    record_lock_owner(&mut f);
+                    return Ok(StoreLock {
+                        lock_path,
+                        pid: std::process::id(),
+                    });
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) =>
+                {
+                    if is_stale_lock(&lock_path, stale_age_secs, STORE_LOCK_LEASE_FIELD) {
+                        let _ = std::fs::remove_file(&lock_path);
+                        continue;
+                    }
+                    let shown = hrdr_tools::display_path(&lock_path, unix_style_paths);
+                    let holder = std::fs::read_to_string(&lock_path)
+                        .ok()
+                        .and_then(|content| LockHolder::parse(&content));
+                    return Err(anyhow!(match holder {
+                        Some(holder) => format!(
+                            "lock {shown} is held by live process {} (since {}); wait for that \
+                             session to finish or stop its watcher",
+                            holder.pid, holder.acquired_at
+                        ),
+                        None => format!("lock {shown} is held by another live process"),
+                    }));
+                }
+                Err(e) => {
+                    return Err(anyhow!(
+                        "acquiring lock {}: {e}",
+                        hrdr_tools::display_path(&lock_path, unix_style_paths)
+                    ));
+                }
+            }
+        }
+        Err(anyhow!(
+            "lock {} is held by another live process",
+            hrdr_tools::display_path(&lock_path, unix_style_paths)
+        ))
+    }
+
+    /// The owner recorded in `store_path`'s sibling lock file, if one exists —
+    /// readable without taking the lock (for tests comparing recorded and live
+    /// holders).
+    #[cfg(test)]
+    pub fn current_holder(store_path: &Path) -> Option<LockHolder> {
+        let lock_path = hrdr_llm::sibling_with_suffix(store_path, ".lock");
+        std::fs::read_to_string(lock_path)
+            .ok()
+            .and_then(|content| LockHolder::parse(&content))
+    }
+
+    /// The live owner recorded in `store_path`'s sibling lock file: `None` when
+    /// no lock exists or its recorded owner is no longer running (stale).
+    pub fn current_live_holder(store_path: &Path) -> Option<LockHolder> {
+        let lock_path = hrdr_llm::sibling_with_suffix(store_path, ".lock");
+        let content = std::fs::read_to_string(lock_path).ok()?;
+        if holder_is_live(&content) {
+            LockHolder::parse(&content)
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether the owner recorded in a lock file is still running, using the same
+/// PID + process-lease probe as [`is_stale_lock`].
+fn holder_is_live(content: &str) -> bool {
+    let Some(holder) = LockHolder::parse(content) else {
+        return false;
+    };
+    let created = content
+        .split_whitespace()
+        .nth(STORE_LOCK_LEASE_FIELD)
+        .and_then(|field| field.parse().ok());
+    if let Some(created) = created {
+        match hrdr_tools::process_lease_liveness(hrdr_tools::ProcessLease {
+            pid: holder.pid,
+            created,
+        }) {
+            hrdr_tools::ProcessLiveness::Live => return true,
+            hrdr_tools::ProcessLiveness::Dead | hrdr_tools::ProcessLiveness::Replaced => {
+                return false;
+            }
+            hrdr_tools::ProcessLiveness::Unknown => {}
+        }
+    }
+    process_alive(holder.pid)
+}
+
+/// Write this process's identity into a freshly created lock file: PID, Unix
+/// time, acquisition counter and — where the platform has one — the process
+/// lease at [`STORE_LOCK_LEASE_FIELD`]. Best-effort: even an empty lock file is
+/// reap-able (aged by mtime).
+fn record_lock_owner(f: &mut std::fs::File) {
+    let mut content = format!(
+        "{} {} {}",
+        std::process::id(),
+        hrdr_tools::unix_now(),
+        ACQUISITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    if let Some(lease) = hrdr_tools::current_process_lease() {
+        content.push_str(&format!(" {}", lease.created));
+    }
+    let _ = f.write_all(content.as_bytes());
+    let _ = f.flush();
 }
 
 /// Where a [`StoreLock`] file records its owner's process-lease creation time:
@@ -493,6 +636,82 @@ mod tests {
         assert!(
             lock.exists(),
             "the old owner's drop must not delete the new owner's lock"
+        );
+    }
+
+    /// `try_acquire` refuses a live holder at once, naming it, and still reaps
+    /// a dead holder's stale lock. A live process's lock is never reaped on age
+    /// alone, however old — the PID check is what decides staleness.
+    #[test]
+    fn try_acquire_names_the_live_holder_and_reaps_a_stale_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("watch.json");
+        let lock = dir.path().join("watch.json.lock");
+        let old = hrdr_tools::unix_now().saturating_sub(NURTURE_WATCH_STALE_LOCK_AGE_SECS + 60);
+
+        let held = format!("{} {} 0", std::process::id(), hrdr_tools::unix_now());
+        std::fs::write(&lock, &held).unwrap();
+        let err = StoreLock::try_acquire(&store, StoreKind::NurtureWatch, false)
+            .expect_err("a live holder keeps the lock")
+            .to_string();
+        assert!(
+            err.contains(&format!("held by live process {}", std::process::id())),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&lock).unwrap(),
+            held,
+            "the refused acquirer leaves the holder's lock alone"
+        );
+        assert_eq!(
+            StoreLock::current_holder(&store).map(|holder| holder.pid),
+            Some(std::process::id())
+        );
+
+        // Age alone does not make a live process's lock stale either.
+        std::fs::write(&lock, format!("{} {old} 0", std::process::id())).unwrap();
+        let err = StoreLock::try_acquire(&store, StoreKind::NurtureWatch, false)
+            .expect_err("a live holder is not reaped by age")
+            .to_string();
+        assert!(err.contains("held by live process"), "{err}");
+
+        // A dead owner's old lock is reaped and re-claimed; before the reap it
+        // is a recorded holder, but not a live one.
+        std::fs::write(&lock, format!("4294967294 {old}")).unwrap();
+        assert!(
+            StoreLock::current_holder(&store).is_some(),
+            "the dead holder is still recorded on disk"
+        );
+        assert!(
+            StoreLock::current_live_holder(&store).is_none(),
+            "a dead owner is not a live holder"
+        );
+        let guard = StoreLock::try_acquire(&store, StoreKind::NurtureWatch, false)
+            .expect("a dead holder's stale lock is reaped");
+        assert_eq!(
+            StoreLock::current_holder(&store).map(|holder| holder.pid),
+            Some(std::process::id())
+        );
+        drop(guard);
+        assert!(!lock.exists(), "drop releases the re-claimed lock");
+        assert!(StoreLock::current_holder(&store).is_none());
+    }
+
+    /// `StoreKind::NurtureWatch` has its own staleness window and the lease is
+    /// recorded where the staleness check reads it.
+    #[test]
+    fn nurture_watch_locks_record_the_owner_lease() {
+        let Some(lease) = hrdr_tools::current_process_lease() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("watch.json");
+        let _guard = StoreLock::try_acquire(&store, StoreKind::NurtureWatch, false).unwrap();
+        let content = std::fs::read_to_string(dir.path().join("watch.json.lock")).unwrap();
+        assert_eq!(
+            content.split_whitespace().nth(STORE_LOCK_LEASE_FIELD),
+            Some(lease.created.to_string().as_str()),
+            "{content}"
         );
     }
 

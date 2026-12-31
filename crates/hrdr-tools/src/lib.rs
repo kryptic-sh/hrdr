@@ -39,6 +39,7 @@ pub mod local_ipc;
 mod lsp;
 pub mod mcp;
 pub mod memory;
+mod nurture_config;
 mod output;
 mod paths;
 mod presentation;
@@ -135,6 +136,13 @@ pub use memory::{
     MemorySearchTool,
     MemoryViewTool,
     MemoryWriteTool,
+};
+pub use nurture_config::{
+    DEFAULT_NURTURE_MAX_REQUESTS,
+    DEFAULT_NURTURE_MAX_TARGETS_PER_WATCH,
+    DEFAULT_NURTURE_POLL_INTERVAL_SECS,
+    MIN_NURTURE_MAX_REQUESTS,
+    NurtureConfig,
 };
 pub use output::{
     OVERFLOW_READ_HINT,
@@ -377,13 +385,14 @@ pub struct Narrowing {
     /// Run read-only: the registry keeps only read-only tools (plus a shell
     /// confined by the read sandbox) and the session cannot write.
     pub read_only: bool,
-    /// Refuse detached background work (`shell` with `background: true`) and
-    /// `agent` delegation.
+    /// Refuse detached background work (`shell` with `background: true`),
+    /// `agent` delegation and `nurture_arm`.
     pub no_background: bool,
     /// Refuse detached `shell` background commands only, leaving `agent`
-    /// delegation allowed.
+    /// delegation and `nurture_arm` allowed.
     pub no_background_shell: bool,
-    /// Refuse repeating background watches (`shell` with `type: "watch"`).
+    /// Refuse repeating background watches (`shell` with `type: "watch"`) and
+    /// `nurture_arm`.
     pub no_watches: bool,
     /// Disable cross-session messaging tools and transport.
     pub no_messaging: bool,
@@ -420,9 +429,10 @@ pub fn is_messaging_tool(name: &str) -> bool {
 }
 
 /// Enforce a session's [`Narrowing`] against a tool call before the tool runs:
-/// cross-session messaging tools under `no_messaging`, `agent` under
-/// `no_background`, and shell `background` calls under `no_background` or
-/// `no_background_shell`, and watch/repeat calls under `no_watches`.
+/// cross-session messaging tools under `no_messaging`, `agent` and
+/// `nurture_arm` under `no_background`, shell `background` calls under
+/// `no_background` or `no_background_shell`, and watch/repeat calls plus
+/// `nurture_arm` under `no_watches`.
 ///
 /// # Errors
 ///
@@ -468,7 +478,39 @@ pub fn check_narrowing(
              foreground instead"
         );
     }
+    if narrowing.no_watches && tool_name == "nurture_arm" {
+        bail!(
+            "background watches are disabled in this session: `nurture_arm` is not available; \
+             poll the watch once with `nurture_poll` instead"
+        );
+    }
+    if narrowing.no_background && tool_name == "nurture_arm" {
+        bail!(
+            "background arming is disabled in this session: `nurture_arm` starts a background \
+             watcher; poll the watch once with `nurture_poll` instead"
+        );
+    }
     Ok(())
+}
+
+/// Enforce the wake gate on `nurture_arm`: only the main agent of an
+/// interactive session, which a background report wakes after its turn ends
+/// ([`AfterTurnEnd::Woken`]), may arm a native watcher.
+///
+/// # Errors
+///
+/// Returns a refusal naming the one-shot `nurture_poll` fallback when the agent
+/// is not woken once its turn ends.
+pub fn require_woken_for_nurture_arm(after_turn_end: AfterTurnEnd) -> Result<()> {
+    if after_turn_end == AfterTurnEnd::Woken {
+        return Ok(());
+    }
+    bail!(
+        "`nurture_arm` works only for the main agent of an interactive session, which a report \
+         wakes when it is idle; a sub-agent is not woken once its turn ends, and `hrdr run` \
+         takes another turn for each report, so an armed watch could keep it from ending. Poll \
+         the watch once with `nurture_poll` instead"
+    )
 }
 
 /// Shared execution context handed to every tool call.
@@ -628,6 +670,13 @@ pub struct ToolContext {
     /// Frontend policy narrowing applied to this agent's tools: background
     /// commands, watches and cross-session messaging fail closed when set.
     pub narrowing: Narrowing,
+    /// Defaults for the `nurture_*` GitHub watch tools, from `[nurture]` in
+    /// config.
+    pub nurture: NurtureConfig,
+    /// Storage root for nurture watch specs, cursors and pending events.
+    /// `None` resolves under the user state directory (`nurture/` below
+    /// `$XDG_STATE_HOME/hrdr`, default `~/.local/state/hrdr`).
+    pub nurture_state_dir: Option<PathBuf>,
 }
 
 impl ToolContext {
@@ -666,6 +715,8 @@ impl ToolContext {
             output_dir: None,
             enforce_timeout_floor: true,
             narrowing: Narrowing::default(),
+            nurture: NurtureConfig::default(),
+            nurture_state_dir: None,
         };
         ctx.set_cwd(cwd.into());
         ctx
@@ -1286,6 +1337,86 @@ mod tests {
             .is_err()
         );
         assert!(Narrowing::default().merge(narrowing).no_background_shell);
+    }
+
+    /// `nurture_poll` stays available under `no_watches` and `no_background`;
+    /// only the future `nurture_arm` is refused by those narrowings.
+    #[tokio::test]
+    async fn nurture_poll_runs_under_no_watches_while_arm_is_refused() {
+        struct PollStub;
+        #[async_trait]
+        impl Tool for PollStub {
+            fn name(&self) -> &'static str {
+                "nurture_poll"
+            }
+            fn description(&self) -> &'static str {
+                "one-shot poll"
+            }
+            fn parameters(&self) -> serde_json::Value {
+                serde_json::json!({"type": "object", "properties": {"watch_id": {"type": "string"}}, "required": ["watch_id"], "additionalProperties": false})
+            }
+            async fn execute(&self, _a: serde_json::Value, _c: &ToolContext) -> Result<String> {
+                Ok("ran".to_string())
+            }
+        }
+        let mut registry = ToolRegistry::new();
+        registry.register(std::sync::Arc::new(PollStub));
+        let mut ctx = ToolContext::new(PathBuf::from("."));
+        ctx.narrowing.no_watches = true;
+        ctx.narrowing.no_background = true;
+        assert_eq!(
+            registry
+                .execute(
+                    "nurture_poll",
+                    serde_json::json!({"watch_id": "nightly"}),
+                    &ctx
+                )
+                .await
+                .expect("the one-shot poll is still available"),
+            "ran"
+        );
+        for narrowing in [
+            Narrowing {
+                no_watches: true,
+                ..Default::default()
+            },
+            Narrowing {
+                no_background: true,
+                ..Default::default()
+            },
+        ] {
+            let err = check_narrowing("nurture_arm", &serde_json::json!({}), &narrowing)
+                .expect_err("arming is refused by narrowing");
+            assert!(err.to_string().contains("disabled"), "{err}");
+            assert!(err.to_string().contains("nurture_poll"), "{err}");
+            for tool in ["nurture_poll", "nurture_status", "nurture_ack"] {
+                assert!(
+                    check_narrowing(tool, &serde_json::json!({"watch_id": "w"}), &narrowing)
+                        .is_ok(),
+                    "{tool} stays available under this narrowing"
+                );
+            }
+        }
+    }
+
+    /// Arming a native watcher needs an interactive main agent a report wakes
+    /// after its turn ends; the other `AfterTurnEnd` shapes get the one-shot
+    /// poll instead.
+    #[test]
+    fn only_a_woken_main_agent_may_arm_a_nurture_watch() {
+        require_woken_for_nurture_arm(AfterTurnEnd::Woken).expect("a woken agent may arm");
+        for end in [AfterTurnEnd::WaitedFor, AfterTurnEnd::NotWoken] {
+            let err = require_woken_for_nurture_arm(end)
+                .expect_err("a non-woken agent may not arm")
+                .to_string();
+            assert!(err.contains("nurture_arm"), "{err}");
+            assert!(err.contains("nurture_poll"), "{err}");
+        }
+        let cfg = NurtureConfig::default();
+        assert_eq!(cfg.poll_interval_secs, 60);
+        assert_eq!(cfg.max_targets_per_watch, 10);
+        assert_eq!(cfg.max_requests_per_poll, 120);
+        assert!(cfg.owned_repos.is_empty());
     }
 
     #[test]

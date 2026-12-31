@@ -376,6 +376,49 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         c.session_messaging = env_bool(v)?;
         Ok(())
     }),
+    ("HRDR_NURTURE_POLL_INTERVAL_SECS", |c, v| {
+        let secs: u64 = env_parse(v, "a whole number of seconds ≥ 1")?;
+        if secs == 0 {
+            return Err("must be at least 1 second".to_string());
+        }
+        c.nurture.poll_interval_secs = secs;
+        Ok(())
+    }),
+    ("HRDR_NURTURE_MAX_TARGETS_PER_WATCH", |c, v| {
+        let n: usize = env_parse(v, "a whole number ≥ 1")?;
+        if n == 0 {
+            return Err("must be at least 1 target".to_string());
+        }
+        c.nurture.max_targets_per_watch = n;
+        Ok(())
+    }),
+    ("HRDR_NURTURE_MAX_REQUESTS_PER_POLL", |c, v| {
+        let expected = format!("a whole number ≥ {}", hrdr_tools::MIN_NURTURE_MAX_REQUESTS);
+        let n: usize = env_parse(v, &expected)?;
+        if n < hrdr_tools::MIN_NURTURE_MAX_REQUESTS {
+            return Err(format!(
+                "must be at least {} requests",
+                hrdr_tools::MIN_NURTURE_MAX_REQUESTS
+            ));
+        }
+        c.nurture.max_requests_per_poll = n;
+        Ok(())
+    }),
+    ("HRDR_NURTURE_OWNED_REPOS", |c, v| {
+        let repos: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|repo| !repo.is_empty())
+            .map(str::to_string)
+            .collect();
+        for repo in &repos {
+            if !crate::nurture::is_repo_name(repo) {
+                return Err(format!("{repo:?} is not \"owner/name\""));
+            }
+        }
+        c.nurture.owned_repos = repos;
+        Ok(())
+    }),
     ("HRDR_PEER_LISTEN_ADDR", |c, v| {
         let trimmed = v.trim();
         if trimmed.is_empty() {

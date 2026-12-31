@@ -22,6 +22,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Nurture GitHub watch tools (one-shot poll):** `nurture_poll`,
+  `nurture_status` and `nurture_ack` manage saved watch specs and poll GitHub
+  through a sandboxed `gh` runner (`find_program`, `Shell::quote`,
+  `sandboxed_shell_command`) with conditional requests, ETag/since cursors,
+  pagination, rate-limit/backoff handling, durable per-watch state/locks under
+  `$XDG_STATE_HOME/hrdr/nurture/` and a pending-event journal. The event model
+  covers issue/PR comments, state, reviews, CI, mergeability, mentions and
+  review requests, ignores self-authored activity by default, and supports
+  `issue`, `pr` and filtered `repo` targets (`mine_prs`/`org` are parsed but not
+  polled yet). New `[nurture]` config defaults (`poll_interval_secs`,
+  `max_targets_per_watch`, `max_requests_per_poll`, `owned_repos`) and
+  `HRDR_NURTURE_*` env setters are wired through `ToolContext`; only
+  `nurture_arm` is gated by `no_watches`/`no_background` (`crates/hrdr-agent`,
+  `crates/hrdr-tools`).
 - **`hrdr acp` ACP v1 agent server:** a stdio ACP v1 server over the session
   seam with `initialize` (protocol version 1, initial capabilities,
   `authMethods: []`), `session/new` (absolute `cwd` and trust-gate validation,

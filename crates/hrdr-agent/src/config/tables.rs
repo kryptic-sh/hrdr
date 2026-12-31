@@ -499,3 +499,37 @@ fn positional_args(args: &[String]) -> Vec<&str> {
     }
     out
 }
+
+/// Validate the `[nurture]` defaults table's bounds and shapes: a zero interval
+/// or cap would disable the tool or wedge a watch, and an owned repo entry is
+/// an `owner/name` slug.
+pub(super) fn validate_nurture(nurture: &NurtureConfig) -> Vec<String> {
+    let mut errors = Vec::new();
+    if nurture.poll_interval_secs == 0 {
+        errors.push(
+            "nurture.poll_interval_secs = 0 is invalid; it must be at least 1 second".to_string(),
+        );
+    }
+    if nurture.max_targets_per_watch == 0 {
+        errors.push(
+            "nurture.max_targets_per_watch = 0 is invalid; a watch with no targets polls nothing"
+                .to_string(),
+        );
+    }
+    if nurture.max_requests_per_poll < hrdr_tools::MIN_NURTURE_MAX_REQUESTS {
+        errors.push(format!(
+            "nurture.max_requests_per_poll = {} is invalid; it must be at least {} requests so \
+             a PR target can reach its CI status stage",
+            nurture.max_requests_per_poll,
+            hrdr_tools::MIN_NURTURE_MAX_REQUESTS
+        ));
+    }
+    for repo in &nurture.owned_repos {
+        if !crate::nurture::is_repo_name(repo) {
+            errors.push(format!(
+                "nurture.owned_repos entry {repo:?} is invalid; expected \"owner/name\""
+            ));
+        }
+    }
+    errors
+}

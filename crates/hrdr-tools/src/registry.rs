@@ -1166,8 +1166,9 @@ mod tests {
     }
 
     /// The registry enforces the session's capability narrowing for every tool:
-    /// messaging tools under `no_messaging`, `agent` and background shells under
-    /// `no_background`, and watch/repeat shells under `no_watches`.
+    /// messaging tools under `no_messaging`, `agent`, background shells and
+    /// `nurture_arm` under `no_background`, and watch/repeat shells plus
+    /// `nurture_arm` under `no_watches`.
     #[tokio::test]
     async fn narrowing_gate_refuses_messaging_agent_and_shell_background() {
         struct Named(&'static str);

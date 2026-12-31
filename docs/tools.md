@@ -518,6 +518,60 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   restarts that timer, so a watch that reports more often than the interval
   keeps the nudge from coming up for stuck work beside it.
 
+## Nurture tools
+
+- **`nurture_poll`, `nurture_status` and `nurture_ack`** watch GitHub through
+  the user's `gh` login (`gh api -i`), spawned through the sandboxed shell with
+  every argument quoted; hrdr stores and prints no token. Watch specs,
+  per-target cursors/ETags and the pending event journal live under the user
+  state directory (`$XDG_STATE_HOME/hrdr/nurture/watches/<watch-id>.json`,
+  owner-only on Unix), never in config or the project checkout. `[nurture]` in
+  config carries defaults only: `poll_interval_secs`, `max_targets_per_watch`,
+  `max_requests_per_poll` and `owned_repos`, each with an `HRDR_NURTURE_*` env
+  override. `max_requests_per_poll` accepts at least 8 requests, the worst-case
+  PR poll (object, commit author, timeline events, comments, review comments,
+  reviews, check-runs and status), so a tight budget cannot starve later stages.
+- **`nurture_poll` is a one-shot poll.** It emits one JSON object per pending
+  unacknowledged event (JSONL, stable ids) and returns nothing on a quiet tick.
+  State advances only after events enter the journal, so an unacknowledged or
+  dropped report is re-emitted by the next poll; `nurture_ack` drops acked ids.
+  Targets are `issue`, `pr`, `repo` (issue/PR filters), `mine_prs` and `org`;
+  `issue`, `pr` and `repo` are polled, while `mine_prs` and `org` are accepted
+  and stored but not polled yet (reported as status notes, and refused as a
+  watch's only targets). Event kinds are `issue.comment`, `issue.state`,
+  `pr.comment`, `pr.review`, `pr.review_comment`, `pr.ci`, `pr.mergeable`,
+  `pr.ready_for_review`, `pr.state`, `item.opened`, `mention` and
+  `review_requested`. Events authored by the user's own login are ignored by
+  default — including state, label and assignee transitions from timeline actors
+  and mergeability/CI changes driven by our own head-changing push;
+  mergeability/CI changes on an unchanged own-authored head (a base conflict, a
+  CI rerun) still emit. An unknown/null first `mergeable` read produces no
+  event, only a known-to-known change does.
+- **Polling resumes from stored cursors.** Timeline events start at the stored
+  last page, and a paginated read cut short by the request budget saves its page
+  cursor (timeline events, comments, review comments, reviews and a repo
+  baseline) so the next poll resumes where it stopped instead of restarting at
+  page 1. Repo listings use `since` widened by one second so a same-second later
+  update is not missed; comment streams likewise widen their `since` query and
+  an edited old comment still advances `comments_since` without emitting a new
+  comment. A baseline walked across several polls records GitHub's `Date`
+  response header from its first page (falling back to the poll clock) as its
+  start, so items, comments, events or reviews created during the walk are
+  emitted rather than swallowed. A 304 primary object skips timeline events only
+  when no earlier events read was cut short and the object-derived state agrees
+  with the event-derived state; disagreement forces an events fetch to reconcile
+  a lagging timeline. A poll that stops early on its request budget notes the
+  stopped target by name in `nurture_status`; that target gets first turn on the
+  next poll and the others rotate fairly after it. A budget that exactly fits
+  the polled targets completes cleanly with no early-stop note. GitHub's
+  `merged` + `closed` pair emits one `pr.state` event.
+- **One live watcher per watch.** A per-watch lock prevents two sessions from
+  polling the same spec and double-emitting: state-mutating calls refuse with
+  the live holder named, and `nurture_status` stays readable (showing only a
+  live lock holder, not a dead PID). Transient failures back off with jitter and
+  stay quiet; authentication or scope errors fail clearly. These three tools
+  remain available under `narrowing.no_watches`.
+
 ## Lessons
 
 - **`gate_rank` and `kind_rank` stay apart** (decided 2026-12-23). `gate_rank`

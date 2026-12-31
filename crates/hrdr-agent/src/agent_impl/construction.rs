@@ -260,6 +260,15 @@ impl Agent {
                 max_attachment_bytes: config.max_attachment_bytes,
             }));
         }
+        // Nurture: session-scoped GitHub watch tools. A jailed agent gets none
+        // (they reach the network through `gh` and persist state outside the
+        // project), and a delegated sub-agent has no session watches of its
+        // own.
+        if !config.delegated && sandbox_mode != hrdr_tools::SandboxMode::Jail {
+            tools.register(Arc::new(crate::nurture::NurturePollTool::new()));
+            tools.register(Arc::new(crate::nurture::NurtureStatusTool));
+            tools.register(Arc::new(crate::nurture::NurtureAckTool));
+        }
         // **A jailed agent loads no instruction from the working tree.** Built-ins
         // plus the operator's own global config, nothing else. The trade that keeps
         // `AGENTS.md` loadable everywhere else — a project legitimately carries
@@ -362,6 +371,8 @@ impl Agent {
         }
         let mut ctx = ToolContext::new(config.cwd.clone());
         ctx.narrowing = config.narrowing;
+        ctx.nurture = config.nurture.clone();
+        ctx.nurture_state_dir = crate::nurture::default_state_dir();
         if let Some(resolved) = &config.resolved_cwd {
             ctx.resolved_cwd = resolved.clone();
         }
