@@ -79,6 +79,7 @@ pub use chatgpt_models::{
 mod paths;
 pub use paths::{
     cwd_slug,
+    cwd_slug_with,
     display_dir,
     display_dir_with_style,
     display_discovery_source,

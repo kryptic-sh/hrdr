@@ -36,6 +36,7 @@ mod lock;
 mod naming;
 mod retention;
 mod state;
+mod store;
 
 use lock::acquire_existing_open_lock;
 pub use lock::{
@@ -72,6 +73,7 @@ pub use state::{
     SessionState,
     SessionUsage,
 };
+pub use store::SessionStore;
 
 use state::persisted_messages;
 
@@ -211,7 +213,7 @@ impl SessionMeta {
 
 /// The on-disk path of session `id` under `cwd` — `<cwd-slug>/<id>.json`.
 pub fn session_file_path(cwd: &str, id: &str) -> PathBuf {
-    session_dir(cwd).join(format!("{}.json", sanitize_name(id)))
+    SessionStore::at_default().session_json(cwd, id)
 }
 
 /// The session id (file stem) for a path, handling both `<id>.json` and the
@@ -255,23 +257,19 @@ impl std::error::Error for OpenError {}
 
 /// `$XDG_DATA_HOME/hrdr/sessions`, or `~/.local/share/hrdr/sessions`.
 pub fn sessions_dir() -> PathBuf {
-    // The fallback must be absolute: a relative path would scatter session
-    // JSON into whatever directory the agent happens to run in.
-    hjkl_xdg::data_dir("hrdr")
-        .unwrap_or_else(|_| std::env::temp_dir().join("hrdr"))
-        .join("sessions")
+    SessionStore::default_root()
 }
 
 /// The per-cwd directory a session lives in.
 fn session_dir(cwd: &str) -> PathBuf {
-    sessions_dir().join(cwd_slug(cwd))
+    SessionStore::at_default().cwd_dir(cwd)
 }
 
 /// The per-working-directory advisory lock file that serialises writer-startup
 /// conflict checks across processes so two starts cannot both pass before the
 /// other's open lock is on disk.
 pub(crate) fn writer_start_lock_path(cwd: &str) -> PathBuf {
-    session_dir(cwd).join(".writer-start.lock")
+    SessionStore::at_default().writer_start_lock(cwd)
 }
 
 /// Whether the saved session `id` under `cwd` records `read_only: true`.
@@ -333,7 +331,7 @@ fn refuse_stale_folder(session: Session, path: &Path, unix_style_paths: bool) ->
 /// `sessions/<cwd-slug>/subagents/<session-id>/` — where a session's sub-agent
 /// transcripts live (one `.jsonl` per delegated `task`).
 pub fn child_transcript_dir(cwd: &str, id: &str) -> PathBuf {
-    session_dir(cwd).join("subagents").join(sanitize_name(id))
+    SessionStore::at_default().subagent_dir(cwd, id)
 }
 
 /// `sessions/<cwd-slug>/<session-id>.jsonl` — the MAIN agent's durable transcript,
@@ -341,7 +339,7 @@ pub fn child_transcript_dir(cwd: &str, id: &str) -> PathBuf {
 /// `AgentEvent` stream, rebuilt on resume; the same shape as a sub-agent's, so
 /// both agents share one on-disk transcript format.
 pub fn session_transcript_path(cwd: &str, id: &str) -> PathBuf {
-    session_dir(cwd).join(format!("{}.jsonl", sanitize_name(id)))
+    SessionStore::at_default().session_jsonl(cwd, id)
 }
 
 /// In-process cache of each session file's `created` timestamp, keyed by its

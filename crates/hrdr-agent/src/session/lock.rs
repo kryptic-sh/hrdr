@@ -8,7 +8,7 @@ use anyhow::Result;
 
 use super::naming::sanitize_name;
 use super::{
-    session_dir,
+    SessionStore,
     session_id_from_path,
 };
 
@@ -218,7 +218,7 @@ pub struct LiveSessionLock {
 /// stale by the existing lease/PID rule and skipping holders whose process is
 /// gone even when the lock is younger than `STALE_LOCK_AGE_SECS`.
 pub fn list_live_session_locks(cwd: &str) -> Vec<LiveSessionLock> {
-    let dir = super::session_dir(cwd);
+    let dir = SessionStore::at_default().cwd_dir(cwd);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -387,7 +387,7 @@ pub fn acquire_open_lock(dir: &Path, id: &str) -> Result<SessionLock, SessionBus
 
 /// Acquire the open-lock for session `id` living under `cwd`'s directory.
 pub fn acquire_session_lock(cwd: &str, id: &str) -> Result<SessionLock, SessionBusy> {
-    acquire_open_lock(&session_dir(cwd), id)
+    acquire_open_lock(&SessionStore::at_default().cwd_dir(cwd), id)
 }
 
 /// A collision-free file id (within `cwd`'s directory) derived from `name`:
@@ -404,7 +404,7 @@ pub fn acquire_session_lock(cwd: &str, id: &str) -> Result<SessionLock, SessionB
 /// does not block future sessions forever.
 pub fn unique_session_id(cwd: &str, name: &str) -> (String, Reservation) {
     let slug = sanitize_name(name);
-    let dir = session_dir(cwd);
+    let dir = SessionStore::at_default().cwd_dir(cwd);
     let _ = std::fs::create_dir_all(&dir);
 
     // Fail fast: if the directory is unwritable, skip the 10k probe loop.

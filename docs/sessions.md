@@ -91,38 +91,46 @@ The durable contract every writer of session files has to match
 (`crates/hrdr-agent/src/session/`, `transcript_log.rs`, `attachment_store.rs`,
 `paths.rs`, `delegation/worker.rs`, `delegation/child_transcript.rs`):
 
-- **Root:** `sessions_dir()` — `hjkl_xdg::data_dir("hrdr")/sessions`, falling
-  back to the temp dir's `hrdr/sessions`. Hard-wired: nothing takes a root as a
-  parameter.
-- **Per-cwd directory:** `session_dir(cwd)` = `<root>/<cwd_slug(cwd)>`, where
-  `cwd_slug` is the flattened path plus `-` and the first
-  `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256 (`hrdr_llm::sha256_hex`)
-  of the normalized cwd (`normalize_cwd`). On Windows the whole path is
-  lowercased before hashing, not just the drive letter (owner's decision,
-  2026-12-21): NTFS and FAT compare names case-insensitively by default, and a
-  shell can start in any spelling of any component. The accepted cost: in a
-  case-sensitive directory on Windows (per-directory case sensitivity, off by
-  default), siblings whose names differ only in case collide on one slug.
-  Elsewhere the path is hashed as is. Per-project memory
-  (`<memory>/projects/<cwd_slug>`) uses the same slug. The cwd is the machine's
-  own path, so two machines with the same path share a slug. SHA-256 replaced
-  `DefaultHasher`, whose algorithm is unspecified and free to change between
-  Rust releases, so a toolchain bump could have re-keyed every folder; the
-  change left the folders made under the old slug where they are (no migration
-  before 1.0). A session outside the folder its recorded cwd keys to
-  (`in_its_session_dir`: an old slug, or the flat layout directly under the
-  root) is not listed by `list_sessions`, and neither the picker, `/resume`
-  (`resolve_session`) nor auto-resume reaches it: `/resume <id>` answers
-  `no session matching '<id>'`. As defence in depth, `Session::open_path` /
-  `open_path_tail_first` also refuse it with an error naming its folder
-  (`refuse_stale_folder`), since saving it would write to `session_dir(cwd)` and
-  split it across two folders. An unparseable file has no cwd to check and is
-  still listed as an error row. Not handled: macOS paths are hashed as is
-  although APFS is case-insensitive by default. The Windows lowercasing is
-  Rust's full Unicode `to_lowercase`, not NTFS's upcase table, so a few
-  characters fold differently (the Kelvin sign `K`, U+212A, lowercases to ASCII
-  `k`, which NTFS keeps distinct from it), and a verbatim `\\?\` path is hashed
-  as written rather than normalized to its plain form.
+- **Root:** `SessionStore` owns the layout under one root:
+  `SessionStore::new(root)` takes it, `SessionStore::default_root()` is
+  `sessions_dir()` (`hjkl_xdg::data_dir("hrdr")/sessions`, falling back to the
+  temp dir's `hrdr/sessions`), and `SessionStore::at_default()` is the store at
+  that root. The free helpers (`session_file_path`, `session_transcript_path`,
+  `child_transcript_dir`, `writer_start_lock_path`) are
+  `SessionStore::at_default()` delegations; `SessionStore::journal` is
+  `journal_file` in the per-cwd directory.
+- **Per-cwd directory:** `session_dir(cwd)` (`SessionStore::cwd_dir`) =
+  `<root>/<cwd_slug(cwd)>`, where `cwd_slug` is the flattened path plus `-` and
+  the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256
+  (`hrdr_llm::sha256_hex`) of the normalized cwd (`normalize_cwd`). A slug is
+  computed in the style of the node it belongs to: `cwd_slug_with(cwd, windows)`
+  takes that style as a parameter, and a store built with
+  `SessionStore::with_windows_slugs` slugs its cwds through it, so a hub can lay
+  out another node's tree from any host. On Windows the whole path is lowercased
+  before hashing, not just the drive letter (owner's decision, 2026-12-21): NTFS
+  and FAT compare names case-insensitively by default, and a shell can start in
+  any spelling of any component. The accepted cost: in a case-sensitive
+  directory on Windows (per-directory case sensitivity, off by default),
+  siblings whose names differ only in case collide on one slug. Elsewhere the
+  path is hashed as is. Per-project memory (`<memory>/projects/<cwd_slug>`) uses
+  the same slug. The cwd is the machine's own path, so two machines with the
+  same path share a slug. SHA-256 replaced `DefaultHasher`, whose algorithm is
+  unspecified and free to change between Rust releases, so a toolchain bump
+  could have re-keyed every folder; the change left the folders made under the
+  old slug where they are (no migration before 1.0). A session outside the
+  folder its recorded cwd keys to (`in_its_session_dir`: an old slug, or the
+  flat layout directly under the root) is not listed by `list_sessions`, and
+  neither the picker, `/resume` (`resolve_session`) nor auto-resume reaches it:
+  `/resume <id>` answers `no session matching '<id>'`. As defence in depth,
+  `Session::open_path` / `open_path_tail_first` also refuse it with an error
+  naming its folder (`refuse_stale_folder`), since saving it would write to
+  `session_dir(cwd)` and split it across two folders. An unparseable file has no
+  cwd to check and is still listed as an error row. Not handled: macOS paths are
+  hashed as is although APFS is case-insensitive by default. The Windows
+  lowercasing is Rust's full Unicode `to_lowercase`, not NTFS's upcase table, so
+  a few characters fold differently (the Kelvin sign `K`, U+212A, lowercases to
+  ASCII `k`, which NTFS keeps distinct from it), and a verbatim `\\?\` path is
+  hashed as written rather than normalized to its plain form.
 - **Session snapshot:** `<sanitize_name(id)>.json` (`session_file_path`),
   written whole by `Session::save` through `write_atomic` (owner-only sibling
   temp, fsync, rename, then a directory fsync on Unix only). Body is

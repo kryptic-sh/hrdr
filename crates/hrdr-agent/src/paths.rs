@@ -34,7 +34,15 @@ pub(crate) fn flatten_slug(s: &str) -> String {
 /// change between Rust releases: the slug names folders on disk, so it has to
 /// stay the same across toolchains.
 pub fn cwd_slug(cwd: &str) -> String {
-    slug_of_normalized(&normalize_cwd(cwd, cfg!(windows)))
+    cwd_slug_with(cwd, cfg!(windows))
+}
+
+/// [`cwd_slug`] for a cwd spelled in another platform's style: `windows`
+/// selects whether the path is lowercased before hashing, rather than taking
+/// this machine's style. A hub computing a slug for a cwd that belongs to
+/// another node passes that node's style.
+pub fn cwd_slug_with(cwd: &str, windows: bool) -> String {
+    slug_of_normalized(&normalize_cwd(cwd, windows))
 }
 
 /// Hex digits of the cwd's SHA-256 kept in [`cwd_slug`]'s suffix: as wide as
@@ -154,6 +162,44 @@ mod tests {
     #[test]
     fn a_non_windows_cwd_is_hashed_as_is() {
         assert_eq!(normalize_cwd("/Home/Me", false), "/Home/Me");
+    }
+
+    #[test]
+    fn cwd_slug_with_uses_the_platform_style_it_is_given() {
+        // Windows: a drive-letter path with backslashes folds to lower case
+        // before hashing, so either case spelling gives the pinned slug.
+        assert_eq!(
+            cwd_slug_with(r"C:\Users\Me\Proj", true),
+            "c-users-me-proj-c798652c0c5c2beb"
+        );
+        assert_eq!(
+            cwd_slug_with(r"c:\users\me\proj", true),
+            "c-users-me-proj-c798652c0c5c2beb"
+        );
+        // Unix: the same spelling is hashed as written, so it keeps its case
+        // in the hash and differs from the folded slug.
+        assert_eq!(
+            cwd_slug_with(r"C:\Users\Me\Proj", false),
+            "c-users-me-proj-2eaf83d438752acd"
+        );
+        assert_ne!(
+            cwd_slug_with(r"C:\Users\Me\Proj", false),
+            cwd_slug_with(r"C:\Users\Me\Proj", true)
+        );
+        // A Unix path keeps the pinned Unix slug under the Unix style, and
+        // folds under the Windows style like any other Windows spelling.
+        assert_eq!(
+            cwd_slug_with("/home/me/projects/foo", false),
+            "home-me-projects-foo-8fd8c9c49ce10370"
+        );
+        assert_eq!(
+            cwd_slug_with("/Home/Me/Proj", false),
+            "home-me-proj-da09823e2e9ded66"
+        );
+        assert_eq!(
+            cwd_slug_with("/Home/Me/Proj", true),
+            "home-me-proj-4c3b4937ddaa21c3"
+        );
     }
 
     #[test]
