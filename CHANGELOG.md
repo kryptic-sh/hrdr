@@ -165,6 +165,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Shell completions no longer offer hidden commands or flags, and `--help`
+  drops maintainer asides.** `--completions` filters hidden root subcommands and
+  hidden `--completions`/`--man` flags for all six shells, and the
+  `--sandbox-writable-root` developer notes moved from its doc comment to plain
+  code comments; tests cover the shell outputs and the help text
+  (`apps/hrdr/src/cli.rs`).
 - **Overflow notices and tool descriptions no longer name tools most sessions
   lack.** The truncated-output pointer now says to search the saved file without
   naming `grep` (which exists only in jail), and `fetch`'s `max_chars`

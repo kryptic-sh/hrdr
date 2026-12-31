@@ -34,7 +34,6 @@
 
 ## CLI and completions
 
-- [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
 - [Config include support and default `hrdr.local.toml` override](config-include-and-local-override.md)
 - [Headless `hrdr run --agent reviewer` ergonomics: progress, step cap, and jail git inspection](headless-review-ergonomics.md)
 - [`hrdr run` does not notice a run that makes no progress](headless-run-no-progress.md)
