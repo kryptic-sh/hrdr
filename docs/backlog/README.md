@@ -65,6 +65,7 @@
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
 - [Hub PWA reuses finished tool cards when a provider repeats tool-call ids](hub-tool-item-key-reused-id-overwrite.md)
 - [The hub PWA does not notice a new hub version](hub-update-banner.md)
+- [The hub PWA does not keep the active session in the URL](hub-active-session-url.md)
 
 ## Messaging and transcript
 
