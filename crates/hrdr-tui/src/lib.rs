@@ -491,15 +491,17 @@ pub async fn run(
     // steered stretch appends after it. The worker re-reads the registry every
     // pass, so a run that settles or ages out is picked up on the next one.
     let registry = app.registry.clone();
+    let sessions = app.sessions.clone();
     let mut retention_guard = AbortOnDrop(retention_schedule.map(|schedule| {
         let activity = retention_activity.clone();
         let policy = retention_policy;
         tokio::spawn(run_retention_worker(schedule, activity, move || {
             let registry = registry.clone();
+            let sessions = sessions.clone();
             async move {
                 let _ = tokio::task::spawn_blocking(move || {
                     sweep_pass(&registry, &policy, |policy, keep| {
-                        hrdr_app::sweep_sessions_with_policy_keeping(policy, keep)
+                        hrdr_app::sweep_sessions_with_policy_keeping_in(&sessions, policy, keep)
                     });
                 })
                 .await;

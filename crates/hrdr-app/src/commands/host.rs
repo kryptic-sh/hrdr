@@ -140,6 +140,11 @@ pub trait CommandHost {
     /// Path-label style currently used by the frontend's chrome.
     fn unix_style_paths(&self) -> bool;
 
+    /// The session store this frontend reads, lists and resumes sessions
+    /// through. Required, not defaulted: a host that forgot to answer would
+    /// fall back to the local default root for a hub- or temp-rooted session.
+    fn sessions(&self) -> hrdr_agent::SessionStore;
+
     /// Whether this session may read project-scoped instruction files out of
     /// [`Self::cwd`] — the session agent's own
     /// [`hrdr_agent::Agent::project_instructions`], and the only answer a
@@ -489,7 +494,10 @@ pub trait CommandHost {
     /// saved sessions, newest first. A frontend that supports it stashes the
     /// selector in a modal slot; the default falls back to the text listing.
     fn begin_session_selector(&mut self) {
-        self.info(crate::session_list_text(self.unix_style_paths()));
+        self.info(crate::session_list_text_in(
+            &self.sessions(),
+            self.unix_style_paths(),
+        ));
     }
 
     /// Open the interactive `/commands` picker — the discovered `:name` prompt

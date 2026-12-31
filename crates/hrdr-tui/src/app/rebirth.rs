@@ -215,7 +215,7 @@ impl App {
                     .to_string(),
             );
         }
-        let meta = hrdr_app::list_sessions(self.unix_style_paths())
+        let meta = hrdr_app::list_sessions_in(&self.sessions, self.unix_style_paths())
             .into_iter()
             .find(|meta| meta.id == id)
             .ok_or_else(|| {
@@ -226,16 +226,17 @@ impl App {
                 "rebirth: session '{id}' could not be read: {error}"
             ));
         }
-        let (session, lock) = hrdr_app::Session::open_path(&meta.path, self.unix_style_paths())
-            .map_err(|error| match error {
-                hrdr_app::OpenError::Busy { pid, .. } => format!(
-                    "rebirth: session '{id}' is open in another hrdr window (pid {pid}) — \
-                     refusing to continue"
-                ),
-                hrdr_app::OpenError::Load(error) => {
-                    format!("rebirth: session '{id}' could not be loaded: {error:#}")
-                }
-            })?;
+        let (session, lock) =
+            hrdr_app::Session::open_path_in(&self.sessions, &meta.path, self.unix_style_paths())
+                .map_err(|error| match error {
+                    hrdr_app::OpenError::Busy { pid, .. } => format!(
+                        "rebirth: session '{id}' is open in another hrdr window (pid {pid}) — \
+                         refusing to continue"
+                    ),
+                    hrdr_app::OpenError::Load(error) => {
+                        format!("rebirth: session '{id}' could not be loaded: {error:#}")
+                    }
+                })?;
         let continuation = session
             .state
             .continuation
@@ -255,7 +256,7 @@ impl App {
         if continuation.is_some() {
             // The marker is one-shot: persist its consumption before the
             // continuation turn can run, so a second restart can never replay it.
-            match hrdr_app::save_session(self.state(), self.unix_style_paths()) {
+            match hrdr_app::save_session_in(&self.sessions, self.state(), self.unix_style_paths()) {
                 Ok(Some(outcome)) => {
                     if let Some(lock) = outcome.open_lock {
                         self.active_lock = Some(lock);

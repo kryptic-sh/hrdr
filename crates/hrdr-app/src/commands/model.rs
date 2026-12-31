@@ -621,6 +621,9 @@ mod tests {
         fn unix_style_paths(&self) -> bool {
             self.cfg.unix_style_paths
         }
+        fn sessions(&self) -> hrdr_agent::SessionStore {
+            hrdr_agent::SessionStore::at_default()
+        }
         fn project_instructions(&self) -> hrdr_agent::ProjectInstructions {
             hrdr_agent::ProjectInstructions::Load
         }

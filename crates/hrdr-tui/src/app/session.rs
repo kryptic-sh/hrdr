@@ -157,11 +157,11 @@ impl super::App {
     pub(super) fn refresh_subagent_dir(&self) {
         if let Some(id) = &self.state().id {
             let cwd = self.current_cwd();
-            let dir = hrdr_app::child_transcript_dir(&cwd, id);
+            let dir = self.sessions.subagent_dir(&cwd, id);
             if let Ok(mut cell) = self.subagent_dir.lock() {
                 *cell = Some(dir);
             }
-            let jsonl = hrdr_app::session_transcript_path(&cwd, id);
+            let jsonl = self.sessions.session_jsonl(&cwd, id);
             self.registry
                 .attach_transcript(hrdr_agent::MAIN_KEY, &jsonl);
             // Hand the conversation's id to the main agent so its requests to
@@ -282,7 +282,7 @@ impl super::App {
         // hard-errors on a busy candidate: a jarring startup error is the wrong
         // UX; only an explicit `/resume` refuses.
         if let Ok(Some((id, session, lock))) =
-            hrdr_app::open_latest_session_for_cwd(&cwd, self.unix_style_paths())
+            hrdr_app::open_latest_session_for_cwd_in(&self.sessions, &cwd, self.unix_style_paths())
         {
             self.adopt_auto_resume(id, session, lock, None);
         }
@@ -305,11 +305,13 @@ impl super::App {
         let generation = self.auto_resume_generation;
         let cwd = self.current_cwd();
         let unix_style_paths = self.unix_style_paths();
+        let sessions = self.sessions.clone();
         let tx = self.tx.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let found = tokio::task::spawn_blocking(move || {
-                    hrdr_app::open_latest_session_for_cwd_tail_first(
+                    hrdr_app::open_latest_session_for_cwd_tail_first_in(
+                        &sessions,
                         &cwd,
                         unix_style_paths,
                         hrdr_app::DEFAULT_TAIL_RESUME_TURNS,
@@ -406,7 +408,7 @@ impl super::App {
             return Ok(());
         }
         self.cancel_pending_auto_resume();
-        match hrdr_app::Session::open_path(path, self.unix_style_paths()) {
+        match hrdr_app::Session::open_path_in(&self.sessions, path, self.unix_style_paths()) {
             Ok((session, lock)) => {
                 match self.gate_jailed_resume(&session.state, !from_hub) {
                     Ok(true) => {
@@ -534,7 +536,12 @@ impl super::App {
             return;
         }
         self.cancel_pending_auto_resume();
-        match hrdr_app::Session::fork(&self.current_cwd(), path, self.unix_style_paths()) {
+        match hrdr_app::Session::fork_in(
+            &self.sessions,
+            &self.current_cwd(),
+            path,
+            self.unix_style_paths(),
+        ) {
             Ok((new_id, session, lock)) => {
                 self.active_lock = Some(lock); // releases the previous session's lock
                 self.apply_session(new_id.clone(), session);
@@ -624,7 +631,8 @@ impl super::App {
         }
         // No id yet (near-unreachable — `reserve_session_id` runs at turn
         // start): mint + write synchronously, exactly as before.
-        let saved = hrdr_app::save_session(self.state(), self.unix_style_paths());
+        let saved =
+            hrdr_app::save_session_in(&self.sessions, self.state(), self.unix_style_paths());
         if let Some(mut o) = self.record_session_save(saved) {
             // On the first save this session's id is minted and its open-lock is
             // taken — hold it. `None` on every later save, so this never clobbers.
@@ -719,7 +727,7 @@ impl super::App {
         // transcript dir the turn is about to use.
         //
         // [`unique_session_id`]: hrdr_app::unique_session_id
-        match hrdr_app::mint_session(self.state()) {
+        match hrdr_app::mint_session_in(&self.sessions, self.state()) {
             Ok(Some(mut o)) => {
                 // Hold the freshly-minted session's open-lock (see `autosave`).
                 if let Some(lock) = o.open_lock.take() {
@@ -787,7 +795,8 @@ impl super::App {
         // No id yet: mint + write synchronously, unchanged.
         let jailed = self.session_jailed();
         self.state_mut().jailed |= jailed;
-        let saved = hrdr_app::save_session(self.state(), self.unix_style_paths());
+        let saved =
+            hrdr_app::save_session_in(&self.sessions, self.state(), self.unix_style_paths());
         let err = saved.as_ref().err().map(ToString::to_string);
         if let Some(mut o) = self.record_session_save(saved) {
             // Hold the freshly-minted session's open-lock, if this was the mint.
@@ -960,9 +969,11 @@ impl super::App {
         self.save_done_rx = Some(done_rx);
         let tx = self.tx.clone();
         let unix_style_paths = self.unix_style_paths();
+        let sessions = self.sessions.clone();
         let fresh = cursor.written == cursor.base;
         tokio::spawn(async move {
-            let res = hrdr_app::Session::append_journal(
+            let res = hrdr_app::Session::append_journal_in(
+                &sessions,
                 &cwd,
                 &id,
                 cursor.base,
@@ -1024,11 +1035,16 @@ impl super::App {
         self.save_done_rx = Some(done_rx);
         let tx = self.tx.clone();
         let unix_style_paths = self.unix_style_paths();
+        let sessions = self.sessions.clone();
         tokio::spawn(async move {
             // Drop the reservation after the write attempt and before signaling
             // completion, so on failure the `.id.lock` cleanup has already
             // happened by the time `await_saves` returns.
-            let res = hrdr_app::Session::new(snapshot.persisted()).save(&id, unix_style_paths);
+            let res = hrdr_app::Session::new(snapshot.persisted()).save_in(
+                &sessions,
+                &id,
+                unix_style_paths,
+            );
             drop(locks);
             let result = res
                 .map(|p| p.display().to_string())
@@ -1600,7 +1616,8 @@ impl super::App {
         // flag until the next save. Write it synchronously through the same
         // full-save path as a first save.
         if read_only_changed && self.state().id.is_some() {
-            let saved = hrdr_app::save_session(self.state(), self.unix_style_paths());
+            let saved =
+                hrdr_app::save_session_in(&self.sessions, self.state(), self.unix_style_paths());
             if let Some(outcome) = self.record_session_save(saved) {
                 if let Some(lock) = outcome.open_lock {
                     self.active_lock = Some(lock);

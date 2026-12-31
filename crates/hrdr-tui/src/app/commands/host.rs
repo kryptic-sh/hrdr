@@ -200,6 +200,9 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn unix_style_paths(&self) -> bool {
         self.app.unix_style_paths()
     }
+    fn sessions(&self) -> hrdr_agent::SessionStore {
+        self.app.sessions.clone()
+    }
     fn project_instructions(&self) -> hrdr_agent::ProjectInstructions {
         self.app.project_instructions
     }
@@ -270,7 +273,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // its open-lock now via the same locked path the picker uses. The loaded
         // copy is discarded — `resume_locked_path` re-loads under the lock so we
         // never adopt a session we couldn't own.
-        let path = hrdr_app::session_file_path(&session.state.cwd, &id);
+        let path = self.app.sessions.session_json(&session.state.cwd, &id);
         if self.from_hub {
             if let Err(error) = self.app.resume_locked_path_origin(id, &path, true) {
                 self.hub_error.get_or_insert(error);
@@ -534,11 +537,11 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn begin_session_selector(&mut self) {
         // Every directory's sessions, newest first — the cwd column tells them
         // apart, and the fuzzy filter narrows by it too.
-        let sessions = hrdr_app::list_sessions(self.app.unix_style_paths());
+        let sessions = hrdr_app::list_sessions_in(&self.app.sessions, self.app.unix_style_paths());
         if sessions.is_empty() {
             self.error(format!(
                 "no saved sessions yet in {}",
-                hrdr_tools::display_path(&hrdr_app::sessions_dir(), self.app.unix_style_paths())
+                hrdr_tools::display_path(self.app.sessions.root(), self.app.unix_style_paths())
             ));
             return;
         }

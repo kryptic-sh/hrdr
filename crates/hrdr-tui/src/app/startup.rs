@@ -218,6 +218,7 @@ impl App {
         let mut app = Self {
             agent: hrdr_agent::AgentHandle::new(agent),
             subagent_dir,
+            sessions: hrdr_app::SessionStore::at_default(),
             session_name,
             registry,
             active_subagent_identity: None,

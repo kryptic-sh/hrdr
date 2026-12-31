@@ -95,11 +95,17 @@ The durable contract every writer of session files has to match
   `SessionStore::new(root)` takes it, `SessionStore::default_root()` is
   `sessions_dir()` (`hjkl_xdg::data_dir("hrdr")/sessions`, falling back to the
   temp dir's `hrdr/sessions`), and `SessionStore::at_default()` is the store at
-  that root. The free helpers (`session_file_path`, `session_transcript_path`,
-  `child_transcript_dir`, `writer_start_lock_path`) are
-  `SessionStore::at_default()` delegations; `SessionStore::journal` is
-  `journal_file` in the per-cwd directory.
-- **Per-cwd directory:** `session_dir(cwd)` (`SessionStore::cwd_dir`) =
+  that root. Every session read, write, list, resolve, sweep and lock has a
+  root-taking form — a `SessionStore` method or an `*_in` entry point
+  (`save_session_in`, `list_sessions_in`, `acquire_session_lock_in`, …) — and
+  one store is threaded through `SessionService::with_store`, `SessionHost`,
+  `CommandHost::sessions`, the TUI's `App` and `headless`, which pick
+  `SessionStore::at_default()` once at startup. The unsuffixed free helpers keep
+  the `at_default()` delegation for tests and one-off callers;
+  `SessionStore::journal` is `journal_file` in the per-cwd directory. A
+  path-based load (`Session::load_path`, `Session::open_path`) reads the files
+  beside the path, and only the stale-folder check consults the store.
+- **Per-cwd directory:** `SessionStore::cwd_dir(cwd)` =
   `<root>/<cwd_slug(cwd)>`, where `cwd_slug` is the flattened path plus `-` and
   the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256
   (`hrdr_llm::sha256_hex`) of the normalized cwd (`normalize_cwd`). A slug is
@@ -124,13 +130,13 @@ The durable contract every writer of session files has to match
   `/resume <id>` answers `no session matching '<id>'`. As defence in depth,
   `Session::open_path` / `open_path_tail_first` also refuse it with an error
   naming its folder (`refuse_stale_folder`), since saving it would write to
-  `session_dir(cwd)` and split it across two folders. An unparseable file has no
-  cwd to check and is still listed as an error row. Not handled: macOS paths are
-  hashed as is although APFS is case-insensitive by default. The Windows
-  lowercasing is Rust's full Unicode `to_lowercase`, not NTFS's upcase table, so
-  a few characters fold differently (the Kelvin sign `K`, U+212A, lowercases to
-  ASCII `k`, which NTFS keeps distinct from it), and a verbatim `\\?\` path is
-  hashed as written rather than normalized to its plain form.
+  `SessionStore::cwd_dir(cwd)` and split it across two folders. An unparseable
+  file has no cwd to check and is still listed as an error row. Not handled:
+  macOS paths are hashed as is although APFS is case-insensitive by default. The
+  Windows lowercasing is Rust's full Unicode `to_lowercase`, not NTFS's upcase
+  table, so a few characters fold differently (the Kelvin sign `K`, U+212A,
+  lowercases to ASCII `k`, which NTFS keeps distinct from it), and a verbatim
+  `\\?\` path is hashed as written rather than normalized to its plain form.
 - **Session snapshot:** `<sanitize_name(id)>.json` (`session_file_path`),
   written whole by `Session::save` through `write_atomic` (owner-only sibling
   temp, fsync, rename, then a directory fsync on Unix only). Body is

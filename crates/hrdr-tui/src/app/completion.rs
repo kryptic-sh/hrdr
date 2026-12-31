@@ -3,7 +3,7 @@
 
 use hrdr_app::{
     active_file_token,
-    arg_completions,
+    arg_completions_in,
     command_arg_offset,
     command_match_key,
     prompt_completions,
@@ -88,9 +88,12 @@ impl super::App {
         }
         // Argument completion: "/cmd partial" / ":command partial" — enum
         // values, theme names, session ids, or a command's declared `args:`.
-        if let Some((start, items)) =
-            arg_completions(content, &self.commands, self.unix_style_paths())
-        {
+        if let Some((start, items)) = arg_completions_in(
+            &self.sessions,
+            content,
+            &self.commands,
+            self.unix_style_paths(),
+        ) {
             return Some(Completions {
                 kind: CompletionKind::Arg { token_start: start },
                 anchor_col: content[..start].chars().count(),
@@ -228,7 +231,8 @@ impl super::App {
                     let (one, other) = (meant.next(), meant.next());
                     one.is_some_and(|one| {
                         other.is_none()
-                            && hrdr_app::resolve_session(
+                            && hrdr_app::resolve_session_in(
+                                &self.sessions,
                                 &self.current_cwd(),
                                 typed,
                                 self.unix_style_paths(),

@@ -642,7 +642,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 host.error(RESUME_BUSY_MSG.to_string());
                 return true;
             }
-            match crate::resolve_session(
+            let sessions = host.sessions();
+            match crate::resolve_session_in(
+                &sessions,
                 &host.cwd().display().to_string(),
                 &arg,
                 host.unix_style_paths(),
@@ -686,6 +688,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 .map(|p| hrdr_tools::display_path(&p, unix_style_paths))
                 .unwrap_or_else(|| "—".to_string());
             let ctx_win_str = ctx_win.map_or_else(|| "—".to_string(), |w| w.to_string());
+            let sessions = host.sessions();
             // Only pure computations here: every filesystem probe (git
             // discovery, the auth-file check) runs in the spawned task below,
             // not on the UI thread.
@@ -724,7 +727,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 out.push('\n');
                 out.push_str(&lsp_status_text(&agent).await);
                 // Session health: report any corrupt/unreadable files.
-                let diags = crate::session_diagnostics(unix_style_paths);
+                let diags = crate::session_diagnostics_in(&sessions, unix_style_paths);
                 if !diags.is_empty() {
                     out.push_str(&format!("\nsessions: {} corrupt file(s)", diags.len()));
                     for (path, err) in &diags {
@@ -1063,6 +1066,9 @@ mod tests {
         }
         fn unix_style_paths(&self) -> bool {
             self.unix_style_paths
+        }
+        fn sessions(&self) -> hrdr_agent::SessionStore {
+            hrdr_agent::SessionStore::at_default()
         }
         fn cwd_changed(&mut self, new: &Path) {
             self.cwd = new.to_path_buf();

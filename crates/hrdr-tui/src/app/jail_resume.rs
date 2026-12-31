@@ -213,7 +213,12 @@ impl App {
     /// active session's agent, config and `jailed` state untouched.
     fn stay_jailed_fork(&mut self, source_id: String, path: &std::path::Path) {
         self.cancel_pending_auto_resume();
-        match hrdr_app::Session::fork(&self.current_cwd(), path, self.unix_style_paths()) {
+        match hrdr_app::Session::fork_in(
+            &self.sessions,
+            &self.current_cwd(),
+            path,
+            self.unix_style_paths(),
+        ) {
             Ok((new_id, session, lock)) => match self.force_jail_agent() {
                 Ok(()) => {
                     self.active_lock = Some(lock);
@@ -225,8 +230,8 @@ impl App {
                 }
                 Err(error) => {
                     let cwd = self.current_cwd();
-                    let _ = std::fs::remove_file(hrdr_app::session_file_path(&cwd, &new_id));
-                    let transcript = hrdr_app::session_transcript_path(&cwd, &new_id);
+                    let _ = std::fs::remove_file(self.sessions.session_json(&cwd, &new_id));
+                    let transcript = self.sessions.session_jsonl(&cwd, &new_id);
                     let _ = std::fs::remove_file(&transcript);
                     let _ = std::fs::remove_file(transcript.with_extension("jsonl.zst"));
                     drop(lock);

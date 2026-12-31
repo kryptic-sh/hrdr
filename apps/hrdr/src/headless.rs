@@ -130,18 +130,22 @@ pub(crate) async fn run_headless(
     let mut config = config;
     // Point sub-agent transcripts at this run's session directory (matching the
     // TUI layout) regardless of whether IPC session messaging is enabled.
-    let subagent_dir = hrdr_agent::child_transcript_dir(&cwd.display().to_string(), &session_id);
+    let sessions = hrdr_agent::SessionStore::at_default();
+    let subagent_dir = sessions.subagent_dir(&cwd.display().to_string(), &session_id);
     config.child_transcript_dir = Some(Arc::new(std::sync::Mutex::new(Some(subagent_dir))));
     let trust = if config.project_trusted {
         TrustMode::Trusted
     } else {
         TrustMode::Untrusted
     };
-    let service = SessionService::new(SessionServiceConfig {
-        config,
-        trust,
-        ask_policy: hrdr_agent::AskPolicy::FailClosed,
-    });
+    let service = SessionService::with_store(
+        SessionServiceConfig {
+            config,
+            trust,
+            ask_policy: hrdr_agent::AskPolicy::FailClosed,
+        },
+        sessions,
+    );
     let handle = match service
         .start(SessionSpec {
             cwd: cwd.clone(),

@@ -24,14 +24,29 @@ pub fn open_latest_session_for_cwd(
     cwd: &str,
     unix_style_paths: bool,
 ) -> Result<Option<(String, Session, crate::SessionLock)>, crate::SessionBusy> {
+    open_latest_session_for_cwd_in(&crate::SessionStore::at_default(), cwd, unix_style_paths)
+}
+
+/// [`open_latest_session_for_cwd`] in `store`'s layout: the candidate is listed
+/// and opened under `store`'s root.
+///
+/// # Errors
+///
+/// Returns [`crate::SessionBusy`] when the newest session is held open by
+/// another live instance.
+pub fn open_latest_session_for_cwd_in(
+    store: &crate::SessionStore,
+    cwd: &str,
+    unix_style_paths: bool,
+) -> Result<Option<(String, Session, crate::SessionLock)>, crate::SessionBusy> {
     let cur = hrdr_agent::cwd_slug(cwd);
-    let Some(meta) = crate::list_sessions(unix_style_paths)
+    let Some(meta) = crate::list_sessions_in(store, unix_style_paths)
         .into_iter()
         .find(|m| hrdr_agent::cwd_slug(&m.cwd) == cur)
     else {
         return Ok(None);
     };
-    match Session::open_path(&meta.path, unix_style_paths) {
+    match Session::open_path_in(store, &meta.path, unix_style_paths) {
         Ok((session, lock)) => {
             if session.state.messages.len() > 1 {
                 Ok(Some((meta.id, session, lock)))
@@ -66,14 +81,34 @@ pub fn open_latest_session_for_cwd_tail_first(
     unix_style_paths: bool,
     target_turns: usize,
 ) -> Result<Option<TailFirstSessionOpen>, crate::SessionBusy> {
+    open_latest_session_for_cwd_tail_first_in(
+        &crate::SessionStore::at_default(),
+        cwd,
+        unix_style_paths,
+        target_turns,
+    )
+}
+
+/// [`open_latest_session_for_cwd_tail_first`] in `store`'s layout.
+///
+/// # Errors
+///
+/// Returns [`crate::SessionBusy`] when the newest session is held open by
+/// another live instance.
+pub fn open_latest_session_for_cwd_tail_first_in(
+    store: &crate::SessionStore,
+    cwd: &str,
+    unix_style_paths: bool,
+    target_turns: usize,
+) -> Result<Option<TailFirstSessionOpen>, crate::SessionBusy> {
     let cur = hrdr_agent::cwd_slug(cwd);
-    let Some(meta) = crate::list_sessions(unix_style_paths)
+    let Some(meta) = crate::list_sessions_in(store, unix_style_paths)
         .into_iter()
         .find(|m| hrdr_agent::cwd_slug(&m.cwd) == cur)
     else {
         return Ok(None);
     };
-    match Session::open_path_tail_first(&meta.path, unix_style_paths, target_turns) {
+    match Session::open_path_tail_first_in(store, &meta.path, unix_style_paths, target_turns) {
         Ok((session, lock, backfill)) => {
             if session.state.messages.len() > 1 {
                 Ok(Some((meta.id, session, lock, backfill)))
@@ -95,11 +130,16 @@ pub fn open_latest_session_for_cwd_tail_first(
 /// Corrupt/unreadable sessions are shown with an `[error]` tag in place of
 /// the name and cwd, so they are visible rather than silently skipped.
 pub fn session_list_text(unix_style_paths: bool) -> String {
-    let sessions = crate::list_sessions(unix_style_paths);
+    session_list_text_in(&crate::SessionStore::at_default(), unix_style_paths)
+}
+
+/// [`session_list_text`] in `store`'s layout.
+pub fn session_list_text_in(store: &crate::SessionStore, unix_style_paths: bool) -> String {
+    let sessions = crate::list_sessions_in(store, unix_style_paths);
     if sessions.is_empty() {
         return format!(
             "no saved sessions in {}",
-            hrdr_tools::display_path(&crate::sessions_dir(), unix_style_paths)
+            hrdr_tools::display_path(store.root(), unix_style_paths)
         );
     }
     let mut s = String::from("saved sessions (newest first; resume by id or name):");
@@ -128,7 +168,15 @@ pub fn session_list_text(unix_style_paths: bool) -> String {
 /// Return diagnostic information about every corrupt/unreadable session file
 /// found in the sessions directory. Used by `/doctor` to report session health.
 pub fn session_diagnostics(unix_style_paths: bool) -> Vec<(String, String)> {
-    crate::list_sessions(unix_style_paths)
+    session_diagnostics_in(&crate::SessionStore::at_default(), unix_style_paths)
+}
+
+/// [`session_diagnostics`] in `store`'s layout.
+pub fn session_diagnostics_in(
+    store: &crate::SessionStore,
+    unix_style_paths: bool,
+) -> Vec<(String, String)> {
+    crate::list_sessions_in(store, unix_style_paths)
         .into_iter()
         .filter_map(|m| {
             m.error

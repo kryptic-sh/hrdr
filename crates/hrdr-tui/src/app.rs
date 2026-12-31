@@ -175,6 +175,9 @@ pub(crate) struct App {
     /// and refreshed whenever the session id is assigned (see
     /// [`Self::refresh_subagent_dir`]).
     subagent_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+    /// The session store every session file this app reads, writes, lists or
+    /// resumes is rooted at (the local default sessions directory in production).
+    pub(crate) sessions: hrdr_app::SessionStore,
     /// The name policy the `rename_session` tool reads, and the rename it asked
     /// for that the next turn save applies. Updated by `/rename`, a resume and
     /// `/clear` (see `session_name`).

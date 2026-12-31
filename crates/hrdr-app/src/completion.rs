@@ -30,13 +30,13 @@ struct ResumeSessionCache {
     sessions: Vec<crate::SessionMeta>,
 }
 
-fn resume_session_signature() -> Vec<(String, SystemTime)> {
-    let base = crate::sessions_dir();
-    let base_mtime = std::fs::metadata(&base)
+fn resume_session_signature(store: &crate::SessionStore) -> Vec<(String, SystemTime)> {
+    let base = store.root();
+    let base_mtime = std::fs::metadata(base)
         .and_then(|m| m.modified())
         .unwrap_or(UNIX_EPOCH);
     let mut sig = vec![(base.display().to_string(), base_mtime)];
-    if let Ok(entries) = std::fs::read_dir(&base) {
+    if let Ok(entries) = std::fs::read_dir(base) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir()
@@ -60,8 +60,12 @@ static RESUME_SESSION_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ResumeS
 /// The `/resume` session rows for `prefix`, served from the memo when the
 /// prefix, path style and the sessions tree are unchanged. Completion currently
 /// displays only id/name, but the cached metadata also carries read diagnostics.
-fn resume_sessions(prefix: &str, unix_style_paths: bool) -> Vec<crate::SessionMeta> {
-    let signature = resume_session_signature();
+fn resume_sessions(
+    store: &crate::SessionStore,
+    prefix: &str,
+    unix_style_paths: bool,
+) -> Vec<crate::SessionMeta> {
+    let signature = resume_session_signature(store);
     let mut guard = RESUME_SESSION_CACHE
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
@@ -73,7 +77,7 @@ fn resume_sessions(prefix: &str, unix_style_paths: bool) -> Vec<crate::SessionMe
     {
         return cached.sessions.clone();
     }
-    let sessions = crate::list_sessions(unix_style_paths);
+    let sessions = crate::list_sessions_in(store, unix_style_paths);
     *guard = Some(ResumeSessionCache {
         prefix: prefix.to_string(),
         unix_style_paths,
@@ -246,6 +250,22 @@ pub fn arg_completions(
     commands: &[crate::Command],
     unix_style_paths: bool,
 ) -> Option<(usize, Vec<(String, String)>)> {
+    arg_completions_in(
+        &crate::SessionStore::at_default(),
+        input,
+        commands,
+        unix_style_paths,
+    )
+}
+
+/// [`arg_completions`] in `store`'s layout: `/resume` rows are listed from
+/// `store`'s root.
+pub fn arg_completions_in(
+    store: &crate::SessionStore,
+    input: &str,
+    commands: &[crate::Command],
+    unix_style_paths: bool,
+) -> Option<(usize, Vec<(String, String)>)> {
     let (sigil, rest) = match input.chars().next()? {
         c @ ('/' | ':') => (c, &input[1..]),
         _ => return None,
@@ -299,7 +319,7 @@ pub fn arg_completions(
                 rows.push(("reset".to_string(), "back to the default".to_string()));
                 rows
             }
-            "resume" => resume_sessions(&input[..arg_start], unix_style_paths)
+            "resume" => resume_sessions(store, &input[..arg_start], unix_style_paths)
                 .into_iter()
                 .map(|m| (m.id, m.name))
                 .collect(),
@@ -658,7 +678,7 @@ mod tests {
             let rows = arg_completions("/resume ", &[], true).unwrap();
             for style in [true, false, true] {
                 assert_eq!(arg_completions("/resume ", &[], style).unwrap(), rows);
-                let metas = resume_sessions("/resume ", style);
+                let metas = resume_sessions(&crate::SessionStore::at_default(), "/resume ", style);
                 let bad = metas.iter().find(|m| m.id == "broken").unwrap();
                 assert_eq!(
                     bad.error.as_deref(),
