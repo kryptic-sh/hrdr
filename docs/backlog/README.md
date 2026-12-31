@@ -2,7 +2,6 @@
 
 ## Waiting on the owner
 
-- [Rebirth: restart the running session in place](rebirth-tool.md)
 - [A status request to a running sub-agent gets no answer until it finishes](running-subagent-status-reply.md)
 - [The hub page asks for the token in every new tab](hub-keep-signed-in.md)
 - [The TUI is unreadable on a light terminal](tui-light-terminal-theme.md)
@@ -14,6 +13,7 @@
 - [Nurture: babysitting tool and layered skills](../plan/nurture.md)
 - [Nurture slice 4 built-in skill parked for review](nurture-slice4-parked.md)
 - [Prompt on demand: move procedural guidance into built-in skills](../plan/prompt-on-demand.md)
+- [Rebirth: restart the running session in place](../plan/rebirth.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)

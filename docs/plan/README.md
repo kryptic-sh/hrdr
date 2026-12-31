@@ -199,6 +199,11 @@ features. The backlog's Next list is the work queue.
   verification/shell detail from the always-on templates into built-in skills
   loaded on demand, keeping safety invariants resident and measuring local
   prefill/TTFT before and after
+- [Rebirth: restart the running session in place](rebirth.md) — planned — a
+  main-agent-only `rebirth` tool that gracefully ends the interactive TUI,
+  saves, relaunches hrdr and resumes the exact session on the new binary,
+  refusing while live sub-agents, background work, queued input or compaction
+  would be lost
 
 ## Build order
 
@@ -247,3 +252,7 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
 7. [Prompt on demand](prompt-on-demand.md): starts after the built-in skill
    extraction mechanism lands; slices 1–4 can land independently, slice 5
    records the final measurement and guard.
+8. [Rebirth](rebirth.md): the tool/hook slice can start alongside current work;
+   the TUI graceful-exit and continuation slice builds on it, and the `main.rs`
+   relaunch slice closes the plan (Unix exec only; Windows refused until
+   spawn-and-wait is verified).
