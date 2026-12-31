@@ -134,14 +134,14 @@ re-discovering a change dedupes in the journal instead of emitting twice.
 | Event kind            | Fires on                                                           |
 | --------------------- | ------------------------------------------------------------------ |
 | `issue.comment`       | a new comment on the watched issue                                 |
-| `issue.state`         | opened, closed, reopened, labelled or assigned on the issue        |
+| `issue.state`         | closed, reopened, labelled, unlabelled, assigned or unassigned     |
 | `pr.comment`          | a conversation comment on the pull request                         |
 | `pr.review`           | approved, changes-requested, commented or dismissed review         |
 | `pr.review_comment`   | an inline review comment                                           |
 | `pr.ci`               | aggregate conclusion change on the PR head (checks and statuses)   |
 | `pr.mergeable`        | a known-to-known mergeability change; an unknown first read is not |
 | `pr.ready_for_review` | the PR becomes ready for review                                    |
-| `pr.state`            | opened, closed, merged or reopened; a merged+closed pair is one    |
+| `pr.state`            | closed, merged or reopened; a merged+closed pair is one            |
 | `item.opened`         | a new issue or PR matching a `repo`/`org` listing's filters        |
 | `mention`             | an `@login` mention of the viewer, boundary-matched                |
 | `review_requested`    | the viewer requested as a reviewer                                 |
