@@ -912,11 +912,12 @@ async fn tool_groups_collapse_behind_a_summary_and_expand_on_click() {
     );
 }
 
-/// A described shell call shows its description on the header row and folds the
-/// raw command behind the call until `/verbose`; a click on the call inside an
-/// expanded activity section collapses the whole section, like every other
-/// grouped call. A call without a description still renders its command inline,
-/// and the collapsed group summary is unchanged.
+/// A described shell call shows its description on the header row and its raw
+/// command beneath it once its activity section is expanded; a click on the call
+/// inside a section the reader expanded collapses the whole section, like every
+/// other grouped call (under `/verbose` the section stays open). A call without
+/// a description still renders its command inline, and the collapsed group
+/// summary is unchanged.
 #[tokio::test]
 async fn clicking_a_described_shell_call_collapses_its_section_and_verbose_shows_the_command() {
     let mut h = Harness::new(vec![]).await;
@@ -951,8 +952,8 @@ async fn clicking_a_described_shell_call_collapses_its_section_and_verbose_shows
         "no call rows while collapsed:\n{screen}"
     );
 
-    // Expanded: the described call shows its description and not its command;
-    // the plain call still shows its command.
+    // Expanded: the described call shows its description and its raw command
+    // below it; the plain call still shows its command.
     let head = h.app.active_tool_entry("a");
     h.app.active_tool_groups_mut().insert(head);
     let screen = h.render();
@@ -961,8 +962,8 @@ async fn clicking_a_described_shell_call_collapses_its_section_and_verbose_shows
         "the description labels the call:\n{screen}"
     );
     assert!(
-        !screen.contains("ls -la"),
-        "the raw command is folded until /verbose:\n{screen}"
+        screen.contains("ls -la"),
+        "the raw command shows beneath the description header:\n{screen}"
     );
     assert!(
         screen.contains("RESULT-A"),
@@ -993,6 +994,54 @@ async fn clicking_a_described_shell_call_collapses_its_section_and_verbose_shows
     assert!(
         screen.contains("List files") && screen.contains("ls -la"),
         "/verbose shows the described call's command:\n{screen}"
+    );
+}
+
+/// Regression: expanding an activity section reveals a described shell call's
+/// raw command — continuation lines included — while the collapsed section
+/// summary stays compact and the call header keeps its description.
+#[tokio::test]
+async fn expanded_activity_section_shows_a_described_shell_calls_raw_command() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls -la\necho continued","description":"List files"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+
+    // Collapsed: the summary stands alone — no description, command or output.
+    let screen = h.render();
+    assert!(
+        screen.contains("ran 1 command"),
+        "the collapsed summary is compact:\n{screen}"
+    );
+    for hidden in ["List files", "ls -la", "echo continued", "RESULT-A"] {
+        assert!(
+            !screen.contains(hidden),
+            "{hidden} hidden while collapsed:\n{screen}"
+        );
+    }
+
+    // Expanded: the description header, its raw command with continuation lines,
+    // and its output all show in order.
+    let head = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(head);
+    let screen = h.render();
+    let row_of = |needle: &str| {
+        line_index_of(&screen, needle)
+            .unwrap_or_else(|| panic!("no row containing {needle:?}:\n{screen}"))
+    };
+    assert!(
+        row_of("✓ shell List files") < row_of("ls -la")
+            && row_of("ls -la") < row_of("echo continued")
+            && row_of("echo continued") < row_of("RESULT-A"),
+        "description, command, continuation and output in order:\n{screen}"
     );
 }
 

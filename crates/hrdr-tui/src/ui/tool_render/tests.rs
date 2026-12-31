@@ -21,7 +21,6 @@ mod block_tests {
                     ok,
                     done,
                     frame: "⠋",
-                    detail_open: false,
                 },
                 80,
             );
@@ -51,7 +50,6 @@ mod block_tests {
                     ok: true,
                     done: true,
                     frame: "",
-                    detail_open: false,
                 },
                 80,
             );
@@ -85,7 +83,6 @@ mod block_tests {
                     ok: false,
                     done: true,
                     frame: "",
-                    detail_open: false,
                 },
                 80,
             );
@@ -122,7 +119,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "⠋",
-                detail_open: false,
             },
             80,
         );
@@ -141,7 +137,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "⠋",
-                detail_open: false,
             },
             80,
         );
@@ -159,7 +154,6 @@ mod block_tests {
                 ok: false,
                 done: false,
                 frame: "⠋",
-                detail_open: false,
             },
             80,
         );
@@ -189,7 +183,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         );
@@ -201,40 +194,32 @@ mod block_tests {
         assert_eq!(rows[4], "b.rs");
     }
 
-    /// A shell description replaces the command on the header and folds the
-    /// command behind the call until the call's detail is opened; the existing
-    /// no-description test pins the always-visible command as before.
+    /// A shell description labels the header while the raw command still renders
+    /// below it — a collapsed activity section hides the whole call behind its
+    /// summary instead.
     #[test]
-    fn shell_tool_shows_its_description_on_the_header_and_folds_the_command() {
+    fn shell_tool_shows_its_description_on_the_header_and_its_command() {
         let t = Theme::default();
-        let render = |detail_open: bool| -> Vec<String> {
-            tool_lines(
-                &t,
-                true,
-                "shell",
-                r#"{"command":"ls\nwc -l","description":"Count files"}"#,
-                "a.rs",
-                ToolState {
-                    ok: true,
-                    done: true,
-                    frame: "",
-                    detail_open,
-                },
-                80,
-            )
-            .iter()
-            .map(text)
-            .collect()
-        };
-        let folded = render(false);
-        assert_eq!(folded[0].trim(), "✓ shell Count files");
-        assert_eq!(folded[1], "a.rs", "command hidden until opened: {folded:?}");
-        assert_eq!(folded.len(), 2, "no command rows while folded: {folded:?}");
-        let opened = render(true);
-        assert_eq!(opened[0].trim(), "✓ shell Count files");
-        assert_eq!(opened[1], "ls");
-        assert_eq!(opened[2], "wc -l");
-        assert_eq!(opened[3], "a.rs");
+        let rows: Vec<String> = tool_lines(
+            &t,
+            true,
+            "shell",
+            r#"{"command":"ls\nwc -l","description":"Count files"}"#,
+            "a.rs",
+            ToolState {
+                ok: true,
+                done: true,
+                frame: "",
+            },
+            80,
+        )
+        .iter()
+        .map(text)
+        .collect();
+        assert_eq!(rows[0].trim(), "✓ shell Count files");
+        assert_eq!(rows[1], "ls");
+        assert_eq!(rows[2], "wc -l");
+        assert_eq!(rows[3], "a.rs");
     }
 
     /// A `write` shows the file name and the contents it wrote — not the unified
@@ -254,7 +239,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         )
@@ -291,7 +275,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         )
@@ -321,7 +304,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         )
@@ -355,7 +337,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         )
@@ -383,7 +364,6 @@ mod block_tests {
                 ok: false,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         )
@@ -414,7 +394,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         );
@@ -443,7 +422,6 @@ mod block_tests {
                 ok: true,
                 done: true,
                 frame: "",
-                detail_open: false,
             },
             80,
         );
@@ -563,7 +541,6 @@ mod block_tests {
                 ok: false,
                 done: false,
                 frame: "⠋",
-                detail_open: false,
             },
             80,
         )
@@ -590,7 +567,6 @@ mod block_tests {
                 ok: false,
                 done: false,
                 frame: "⠋",
-                detail_open: false,
             },
             inner_width(width) as usize,
         );

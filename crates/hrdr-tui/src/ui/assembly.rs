@@ -871,9 +871,6 @@ fn assemble_transcript(
                             ok,
                             done,
                             frame: SPINNER[0],
-                            // `/verbose` shows everything, a described shell
-                            // call's raw command included.
-                            detail_open: app.verbose,
                         },
                         inner as usize,
                     )

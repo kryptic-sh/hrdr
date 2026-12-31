@@ -89,6 +89,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Expanded activity sections reveal a described `shell` call's raw command.**
+  A described shell call shows its description on the header and the raw command
+  (continuation lines included) below it when its activity section is expanded
+  or `/verbose` is on; the collapsed summary still hides it. Removed the
+  obsolete `detail_open` flag and its folding gate (`crates/hrdr-tui`).
 - **Config hot reload no longer drops its ping on a full TUI event queue.** The
   `ConfigChanged` callback given to `hrdr_app::watch_config` now blocks the
   debounce thread until the queue has room, so the pending config change is

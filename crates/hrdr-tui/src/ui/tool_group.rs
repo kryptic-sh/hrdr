@@ -72,8 +72,11 @@ pub(super) fn activity_summary_block(
 
 /// One tool call's block — the same path every tool block uses (cached body →
 /// [`tool_lines`] → the shared block chrome). A settled call renders in full;
-/// a running one shows its live tail. Clicking the block folds its activity
-/// section back to the summary.
+/// a running one shows its live tail. It renders only while its activity
+/// section is expanded (or `/verbose` shows everything), so an expanded section
+/// reveals a described shell call's raw command too. Clicking the block folds an
+/// activity section you expanded back to the summary (under `/verbose` the
+/// section stays open).
 pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBlock {
     let theme = &app.theme;
     let DisplayEntry::Tool {
@@ -87,10 +90,10 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
     else {
         unreachable!("only tool members render as tool blocks");
     };
-    // `/verbose` shows everything, so a described shell call's raw command
-    // renders there too.
-    let open = app.verbose;
-    let body_key = (member.content_hash, w as u16, app.verbose, open, false);
+    // `tool_lines` does not branch on `/verbose` for a tool call: the raw shell
+    // command shows whenever the call renders, so the verbose, full-reasoning
+    // and entry-open key fields stay false.
+    let body_key = (member.content_hash, w as u16, false, false, false);
     let body = cached_body(app.render_cache_id, idx, body_key, || {
         tool_lines(
             theme,
@@ -102,7 +105,6 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
                 ok,
                 done,
                 frame: SPINNER[0],
-                detail_open: open,
             },
             inner_width(w) as usize,
         )

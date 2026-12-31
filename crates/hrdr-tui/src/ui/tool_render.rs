@@ -70,9 +70,6 @@ pub(super) struct ToolState {
     pub(super) ok: bool,
     pub(super) done: bool,
     pub(super) frame: &'static str,
-    /// Draw a shell call's raw command even when a description labels the call
-    /// (the reader opened it, or `/verbose` shows everything).
-    pub(super) detail_open: bool,
 }
 
 /// Block body for one tool call: a status header (SPINNER / ✓ / ✗ + tool name +
@@ -85,9 +82,11 @@ pub(super) struct ToolState {
 /// [`activity_summary_block`](super::tool_group::activity_summary_block)
 /// renders, which is all a collapsed section shows (a running call's live output
 /// only appears once the section is expanded or `/verbose` is on) — or rendered
-/// in full once the section is expanded. `edit`/`replace` never group and always
-/// render in full. A finished call shows all of its result; a running one shows
-/// its live tail ([`live_tail_rows`], wrapped at `width`, the block's content
+/// in full once the section is expanded, a described shell call's raw command
+/// included. A collapsed section therefore keeps a described command hidden, and
+/// `/verbose` shows everything; `edit`/`replace` never group and always render
+/// in full. A finished call shows all of its result; a running one shows its
+/// live tail ([`live_tail_rows`], wrapped at `width`, the block's content
 /// width) so the newest output stays visible.
 pub(super) fn tool_lines(
     theme: &Theme,
@@ -145,11 +144,9 @@ pub(super) fn tool_lines(
 
     // Shell calls: the command on its own lines, verbatim. The block's `bash`
     // header already says what it is, so no `$ ` prompt is drawn. A description
-    // replaces the command on the header and folds the command behind the call
-    // until the reader opens it; without one the command renders as before.
-    if let hrdr_app::ToolBody::Shell { command } = &disp.body
-        && (disp.headline.is_empty() || st.detail_open)
-    {
+    // labels the header and the command still renders below it; a collapsed
+    // activity section hides the whole call behind its summary instead.
+    if let hrdr_app::ToolBody::Shell { command } = &disp.body {
         for line in command.lines() {
             out.push(Line::from(Span::styled(
                 expand_tabs(line),

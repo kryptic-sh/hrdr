@@ -153,16 +153,18 @@ The note is appended after the command's output and caps, to both the foreground
 result and the `background: true` start ack, so it is never truncated and never
 counts as the command's output. The shared display model puts the sanitized
 description in `ToolDisplay::headline`, which the TUI renders as the call's row
-label. For a described call the raw command is hidden behind its per-call fold
-until `/verbose` (`detail_open`); clicking the call inside an expanded activity
-section folds the section like every other grouped call, and a call without a
-usable description (or with an empty or whitespace-only one) renders exactly as
-before. The description is sanitized with `sanitize_display_label` (in
-`hrdr-tools`, re-exported by `hrdr-agent`), the display-label helper session
-names also use: one line, control and invisible/bidi characters removed, bounded
-by `DISPLAY_LABEL_MAX_CHARS`. The hub PWA reads the same field from `tool_start`
-args itself because it does not consume the shared transcript model yet, and
-shows the description as the card label with the raw args folded behind it.
+label. For a described call the raw command stays hidden behind the collapsed
+activity section summary and renders below the call's description header once
+the section is expanded (or under `/verbose`). Clicking a call in a section you
+expanded folds it back to the summary, while under `/verbose` the section stays
+open. A call without a usable description (or with an empty or whitespace-only
+one) renders exactly as before. The description is sanitized with
+`sanitize_display_label` (in `hrdr-tools`, re-exported by `hrdr-agent`), the
+display-label helper session names also use: one line, control and
+invisible/bidi characters removed, bounded by `DISPLAY_LABEL_MAX_CHARS`. The hub
+PWA reads the same field from `tool_start` args itself because it does not
+consume the shared transcript model yet, and shows the description as the card
+label with the raw args folded behind it.
 
 ## How a command reaches Git Bash
 
