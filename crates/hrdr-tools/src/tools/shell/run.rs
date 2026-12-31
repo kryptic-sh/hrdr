@@ -658,7 +658,8 @@ pub(crate) async fn run_streamed_command(
     }
 
     // Over the display cap: emit head + overflow pointer + tail, via the shared
-    // `overflow_preview` so `shell`, `grep`, and `git` produce one marker format.
+    // `overflow_preview` so every tool that spills output produces one marker
+    // format.
     //
     // `head`/`tail` above are only bounded by the roomy 5x in-memory ring
     // (`mem_budget`) — that headroom exists so nothing is dropped before we know

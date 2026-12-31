@@ -93,7 +93,7 @@ pub enum TruncateSide {
 ///
 /// Still under a well-known temp root on purpose: it is inside the confinement
 /// every mode grants for scratch space, so the model can retrieve its own
-/// overflow with `read` or `grep`.
+/// overflow with `read` or its search tool.
 ///
 /// Resolved once per process and cached: a session dir that changed mid-run would
 /// strand the overflow pointers already in the model's context.
@@ -158,7 +158,7 @@ pub(crate) fn ensure_private_dir(dir: &std::path::Path) {
 /// Truncate `text` to `max_bytes` **and** `max_lines` (whichever is hit first,
 /// matching opencode's `tool_output` limits), but instead of *discarding* the
 /// overflow, write the **full** output to [`tool_output_dir`] and point the
-/// model at it (so it can `read` a range or `grep` it rather than re-run
+/// model at it (so it can `read` a range or search it rather than re-run
 /// the tool). Falls back to a plain byte truncation if the file can't be
 /// written. `label` tags the temp file (e.g. `"bash"`, `"grep"`).
 pub fn truncate_saved(
@@ -182,13 +182,21 @@ pub fn truncate_saved(
 
 /// What the overflow pointer tells the model to do with the saved file. A
 /// frontend showing that pointer to a person takes this part off.
-pub const OVERFLOW_READ_HINT: &str = " — `read` it (with offset/limit) or `grep` it \
-     (pattern + path) for the rest, don't re-run";
+///
+/// Names only `read`, which both default tool sets hold (the normal set and
+/// the jail set). How a session searches the saved file differs — `grep` is
+/// jail-only, and outside jail searching is the shell's job where a shell is
+/// registered — so the hint leaves the search tool unnamed. Two cases it
+/// cannot know, because no tool set reaches this module: an explicit `tools:`
+/// allow-list that omits `read`, and a non-jail profile with no shell
+/// registered (both recorded in the backlog).
+pub const OVERFLOW_READ_HINT: &str = " — `read` it (with offset/limit) or search it \
+     for the rest, don't re-run";
 
 /// The standard overflow pointer shared by every tool that spills its full output
-/// to a file: "full output (N lines, M bytes) saved to <path> — read/grep it,
+/// to a file: "full output (N lines, M bytes) saved to <path> — read or search it,
 /// don't re-run", or a plain truncation marker when no file was saved. One string
-/// for `shell`, `grep`, and `git` so the model always sees the same shape.
+/// for every tool that spills output, so the model always sees the same shape.
 pub(crate) fn overflow_hint(
     saved: Option<&std::path::Path>,
     total_lines: usize,
@@ -671,7 +679,7 @@ TAIL-ERROR-LINE",
                     raw
                 };
                 let hint = format!(
-                    "… [full output (5 lines, {} bytes) saved to {label} — `read` it (with offset/limit) or `grep` it (pattern + path) for the rest, don't re-run] …",
+                    "… [full output (5 lines, {} bytes) saved to {label} — `read` it (with offset/limit) or search it for the rest, don't re-run] …",
                     text.len()
                 );
                 let expected = match side {
@@ -681,6 +689,96 @@ TAIL-ERROR-LINE",
                 assert_eq!(out, expected);
             }
         }
+    }
+
+    /// The overflow notice names only tools the agent actually holds.
+    ///
+    /// The built-in `grep` is jail-only (`JAIL_ONLY_TOOLS`) — outside jail a
+    /// shell session searches through its shell — so a notice telling a shell
+    /// session to `grep` the saved file points at a tool it never had. Checked
+    /// against the two mode profiles the agent's registry starts from, and
+    /// against the rendered notice rather than the constant.
+    #[test]
+    fn the_overflow_notice_names_only_tools_the_agent_holds() {
+        let mut shell_profile = ToolRegistry::with_defaults_for(SandboxMode::Write);
+        shell_profile.drop_jail_only_tools();
+        let mut jail_profile = ToolRegistry::with_defaults_for(SandboxMode::Jail);
+        jail_profile.cap_to_jail_set();
+
+        // The profiles really differ in the search tools they hold, so the check
+        // below is not pinning the same set twice.
+        assert!(
+            shell_profile.get("grep").is_none(),
+            "a shell profile holds no `grep` tool"
+        );
+        assert!(
+            jail_profile.get("grep").is_some(),
+            "a jailed profile holds `grep`"
+        );
+
+        let overflow = overflow_hint(Some(Path::new("/tmp/x")), 1, 1, true);
+        for (profile, registry) in [
+            ("shell profile", &shell_profile),
+            ("jailed profile", &jail_profile),
+        ] {
+            assert_notice_names_only_held_tools(
+                profile,
+                registry,
+                "the overflow notice",
+                &overflow,
+            );
+        }
+
+        // `fetch` is dropped from jail, so its description is checked against
+        // the profile that offers it.
+        let fetch_cap = crate::WebFetchTool.parameters()["properties"]["max_chars"]["description"]
+            .as_str()
+            .expect("fetch's `max_chars` description")
+            .to_string();
+        assert_notice_names_only_held_tools(
+            "shell profile",
+            &shell_profile,
+            "fetch's `max_chars` description",
+            &fetch_cap,
+        );
+    }
+
+    /// Assert every tool `notice` names in backticks is one the agent holding
+    /// `registry` has, and that there is such a name to check at all.
+    fn assert_notice_names_only_held_tools(
+        profile: &str,
+        registry: &ToolRegistry,
+        what: &str,
+        notice: &str,
+    ) {
+        let held: Vec<&str> = registry.all_tools().iter().map(|t| t.name()).collect();
+        let named = backticked_tool_names(notice);
+        assert!(
+            named.contains(&"read"),
+            "{profile}: {what} still points at `read`: {notice}"
+        );
+        for name in named {
+            assert!(
+                held.contains(&name),
+                "{profile}: {what} names `{name}`, which the agent does not hold \
+                 (holds: {held:?}): {notice}"
+            );
+        }
+    }
+
+    /// Backticked bare identifiers in a notice — how a notice names a tool.
+    fn backticked_tool_names(text: &str) -> Vec<&str> {
+        text.split('`')
+            .enumerate()
+            .filter(|(i, part)| {
+                i % 2 == 1
+                    && !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
+            })
+            .map(|(_, part)| part)
+            .collect()
     }
 
     #[test]

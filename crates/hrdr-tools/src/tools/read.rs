@@ -354,9 +354,9 @@ impl Tool for ReadTool {
         // The read budget is a generous multiple of the shared tool-output cap
         // (`ctx.max_output`, which is sized for taming *unbounded* output —
         // build walls, huge greps). A file read is different: the model asked for
-        // this content, and often needs the whole file (or is reading an output a
-        // `shell`/`grep`/`git` overflow just spilled to disk), so reads get far
-        // more room — see `READ_BUDGET_FACTOR`.
+        // this content, and often needs the whole file (or is reading an output
+        // a tool call just spilled to disk), so reads get far more room — see
+        // `READ_BUDGET_FACTOR`.
         let read_budget = ctx.max_output.saturating_mul(super::READ_BUDGET_FACTOR);
         let mut out = String::new();
         // The last line number actually emitted (0 = none) and whether the read

@@ -182,7 +182,7 @@
 - [Profile tool checks at load: alias other harnesses' names, refuse no-search-tool profiles](profile-tool-checks.md)
 - [Main-agent tool to switch the model on a sub-agent](subagent-model-switch-tool.md)
 - [Tool renames and splitting messaging tools by destination](tool-renames-and-messaging-split.md)
-- [The truncated-output notice names a tool most sessions lack](truncation-notice-names-grep-tool.md)
+- [The truncated-output notice still assumes `read` and a search path](truncation-notice-names-grep-tool.md)
 - [Project cargo aliases (`cargo fmtv`) are invisible to the check classifier](verify-cargo-alias-format.md)
 - [The verification ledger keeps only the strongest check in a chained command](verify-ledger-chained-checks.md)
 

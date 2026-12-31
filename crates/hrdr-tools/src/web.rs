@@ -258,7 +258,7 @@ impl Tool for WebFetchTool {
                     "type": "integer",
                     "description": "Cap on returned bytes. Defaults to this tool's output \
                                     cap; a page longer than the cap is truncated, with the \
-                                    whole page saved to a file you can `read` or `grep`."
+                                    whole page saved to a file you can `read` or search."
                 }
             },
             "required": ["url"]
@@ -323,8 +323,8 @@ impl Tool for WebFetchTool {
 /// What `fetch` returns for page `text` from `url`: the page, cut to `cap`
 /// bytes at a line boundary, inside the untrusted-content envelope, followed by
 /// harness notes outside it. Past the cap the whole text is saved to a file in
-/// `dir` and the note points at it, so the rest of the page is a `read` or
-/// `grep` away instead of lost. Only a byte cap applies (`usize::MAX` lines):
+/// `dir` and the note points at it, so the rest of the page is a `read` or a
+/// search away instead of lost. Only a byte cap applies (`usize::MAX` lines):
 /// `max_chars` is the whole budget the caller chose.
 ///
 /// The notes stay outside the envelope because they are the harness speaking:

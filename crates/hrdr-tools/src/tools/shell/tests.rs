@@ -1446,7 +1446,7 @@ async fn overflow_pointer_styles_preserve_shell_spool_and_reminder() {
             raw
         };
         let hint = format!(
-            "… [full output (5 lines, {} bytes) saved to {label} — `read` it (with offset/limit) or `grep` it (pattern + path) for the rest, don't re-run] …",
+            "… [full output (5 lines, {} bytes) saved to {label} — `read` it (with offset/limit) or search it for the rest, don't re-run] …",
             bytes.len()
         );
         assert_eq!(out, format!("C:\\head/mixed\n\n{hint}"));

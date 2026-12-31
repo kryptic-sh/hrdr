@@ -22,9 +22,8 @@ pub(crate) const DEFAULT_READ_LIMIT: usize = 2_000;
 /// shared cap is sized to tame *unbounded* tool output (a `cargo build` wall, a
 /// huge grep) which spills to a file; a file `read` is different — the model
 /// asked for the content, usually needs the whole file, and often is reading an
-/// overflow a `shell`/`grep`/`git` call just spilled — so reads get far more
-/// room. `full: true` ignores the budget entirely (bounded only by the 50 MB
-/// load cap).
+/// overflow a tool call just spilled — so reads get far more room. `full: true`
+/// ignores the budget entirely (bounded only by the 50 MB load cap).
 pub(crate) const READ_BUDGET_FACTOR: usize = 20;
 /// Hard cap on the file size `read` will load into memory. Past this, even
 /// `offset`/`limit` paging isn't worth it — `read_to_string` would buffer the

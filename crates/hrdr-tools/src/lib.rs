@@ -338,13 +338,13 @@ pub mod fuzz {
 }
 
 /// Default cap on a single tool's textual output, in bytes. Larger results are
-/// truncated (and, for `bash`/`grep`/`git`, saved to disk with a pointer) so
-/// the model's context is never blown by one call.
+/// truncated (and, for a tool that spills output, saved to disk with a pointer)
+/// so the model's context is never blown by one call.
 ///
 /// 5 KiB keeps only compact results inline — a short `git status`, a small
 /// directory listing, a handful of grep hits — and routes anything larger (a
 /// `cargo build` wall, a whole-file diff, a long listing) to a file the model
-/// can `grep`/`read`. Inline output is cheap *input* tokens while a file
+/// can `read` or search. Inline output is cheap *input* tokens while a file
 /// re-fetch costs pricier *output* tokens (the follow-up tool call), so the cap
 /// trades a bit more re-fetching for a much smaller context footprint per call.
 pub const DEFAULT_MAX_OUTPUT: usize = 5_120;

@@ -1,14 +1,27 @@
-# The truncated-output notice names a tool most sessions lack
+# The truncated-output notice still assumes `read` and a search path
 
-2026-12-26.
+2026-12-26; rewritten 2026-12-31.
 
-**Open:** when a tool's output is cut, the notice in
-`crates/hrdr-tools/src/output.rs` tells the model to `read` the saved file "or
-`grep` it (pattern + path)". The built-in `grep` tool exists only in `jail` mode
-(`JAIL_ONLY_TOOLS` in `crates/hrdr-tools/src/registry.rs`); everywhere else the
-model searches through `shell`. A model that follows the notice calls a tool it
-does not have.
+**Open:** the overflow notice in `crates/hrdr-tools/src/output.rs`
+(`OVERFLOW_READ_HINT`, `overflow_hint`) now names only `read` and says "search
+it" without naming a tool — the built-in `grep` is jail-only (`JAIL_ONLY_TOOLS`
+in `crates/hrdr-tools/src/registry.rs`), so the old wording sent a shell session
+at a tool it never held. Two cases the neutral wording cannot know, because no
+tool set reaches the truncation helpers:
 
-**What it takes:** word it so that it holds in every mode, or pick the wording
-by the tools the agent has. Check the other notices and tool descriptions for
-the same, and add a test that a notice names only tools the agent holds.
+- an explicit `tools:` allow-list that omits `read`: the notice still tells the
+  model to `read` the saved file.
+- a non-jail profile with no shell registered (no shell on `PATH`, or `shell`
+  pruned from the allow-list): the agent has neither the `grep` tool nor a
+  shell, so "search it" names no way to search.
+
+**What it takes:** pick the wording by the tools the agent actually holds. The
+registry is not reachable from the truncation helpers, so the held set (or a
+search hint) would have to travel through `ToolContext` or the `truncate_saved`
+/ `overflow_hint` calls, which every tool that spills output — `shell`, `grep`,
+`fetch`, `memory_view`, `command`, `skill` — would pass down.
+
+**Covered:** `the_overflow_notice_names_only_tools_the_agent_holds` in
+`crates/hrdr-tools/src/output.rs` checks the rendered notice and `fetch`'s
+`max_chars` description against the two mode profiles the agent's registry
+starts from; allow-listed profiles are not covered.

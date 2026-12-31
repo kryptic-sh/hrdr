@@ -105,21 +105,20 @@ impl Tool for ReplaceTool {
         "replace"
     }
     fn description(&self) -> &'static str {
-        "Replace text across many files at once — a project-wide textual substitution. To \
-         rename a *code symbol*, prefer the `rename` tool instead: it's scope-aware via the \
-         language server, where a textual replace also hits comments, strings, and \
-         substrings of unrelated names. Same matching shape as `grep`: `pattern` is a regex \
-         unless `literal: true` — set literal for exact text containing `.` `(` `*` etc. \
-         `replace` may use `$1` capture groups unless `literal`. Narrow the sweep with `glob` \
-         (e.g. \"src/**/*.rs\") and/or `path`. Files over 2 MiB are skipped. Returns a unified \
-         diff of every file changed. Use `dry_run: true` to preview first. Prefer this over \
-         `bash sed -i`: it shows you exactly what it changed."
+        "Replace text across many files at once — a project-wide textual substitution. A \
+         textual replace also hits comments, strings, and substrings of unrelated names, so \
+         when renaming a *code symbol* check the hits rather than trusting the pattern's \
+         scope. `pattern` is a regex unless `literal: true` — set literal for exact text \
+         containing `.` `(` `*` etc. `replace` may use `$1` capture groups unless `literal`. \
+         Narrow the sweep with `glob` (e.g. \"src/**/*.rs\") and/or `path`. Files over 2 MiB \
+         are skipped. Returns a unified diff of every file changed. Use `dry_run: true` to \
+         preview first. Prefer this over `bash sed -i`: it shows you exactly what it changed."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "description": "Text to match — same matching shape as `grep`: a regex unless `literal` is true. Set `literal` for exact text containing `.` `(` `*` etc."},
+                "pattern": {"type": "string", "description": "Text to match — a regex unless `literal` is true. Set `literal` for exact text containing `.` `(` `*` etc."},
                 "replace": {"type": "string", "description": "Replacement text. May use $1/$2 capture groups unless `literal` is true; brace them (${1}) when a letter, digit or underscore follows, or the group name swallows it. With `literal`, it is inserted verbatim ($1 stays $1)."},
                 "glob": {"type": "string", "default": null, "description": "Only files matching this glob, e.g. \"src/**/*.rs\"."},
                 "path": {"type": "string", "default": ".", "description": "Directory to search under. Defaults to the working directory."},
