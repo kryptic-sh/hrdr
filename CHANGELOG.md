@@ -142,6 +142,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Overflow notices and tool descriptions no longer name tools most sessions
+  lack.** The truncated-output pointer now says to search the saved file without
+  naming `grep` (which exists only in jail), and `fetch`'s `max_chars`
+  description matches it. The `replace` and `grep` descriptions no longer
+  compare their matching shape to each other across the jail boundary, and stale
+  `rename`/`git` tool references are gone; a test checks the rendered notice and
+  `fetch` description against the real mode profiles (`crates/hrdr-tools`).
 - **Vim cursor stays visible at full text width.** `VimEngine::render` now
   clamps an Insert-mode cursor sitting past the last text cell to the final text
   cell when a line exactly fills the box, matching `PlainEngine`, with a
