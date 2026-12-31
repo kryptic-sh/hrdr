@@ -18,7 +18,8 @@ Slices 3–5 (projection echoes, live state, stamps), 6a-2 TUI forwarding, most 
 Slice 9 TUI backfill and Slice 12 TUI command forwarding are replaced by the
 seam, host commands and the node client. Slice 16 is resolved: `hrdr run` is
 ephemeral and unregistered; hub visibility comes from host processes running a
-hub node client. Keep 6a-3, 9b, 10, 11, 13 (auth), 14, 15, 17.
+hub node client. Keep 6a-3, 9b, 10, 11, 13 (auth), 14, 15 (split into 15a–15c
+below), 17.
 
 The shipped hub work (recorded in [hub.md](../hub.md)) made `hrdr hub`
 deployable: collision-free `hub_session_id` identities, fail-closed node
@@ -404,25 +405,363 @@ via the existing PWA steps of the `linux` CI job.
 (owner, 2026-12-26; decision 5). [images](images.md) defines TUI attachment
 input; this slice designs the remote side.
 
-- Bounded uploads from the PWA through the attachment store: authenticated,
-  limited by media type and size, stored through the existing content-addressed
-  store (never raw bytes in transcript JSON or SSE), with metadata on the entry
-  and delivery to the model under the same modality and size checks as the TUI.
-- The PWA renders thumbnails, links or attachment labels, read-only in history.
-- Tests: upload auth, size and type limits, storage cleanup, resume/restore,
-  transcript rendering, and no hub-machine path accepted.
+Sub-slices, each landing on its own with its own tests: **15a** hub upload API,
+staging store and host delivery; **15b** PWA composer (pick, capture, paste,
+progress, retry, chips); **15c** transcript rendering, history reads and
+lifecycle. The rules below are shared by all three.
+
+#### What the tree has today (verified 2027-01-01)
+
+- **The store.** `crates/hrdr-agent/src/attachment_store.rs` keeps a session
+  directory's attachment bytes content-addressed in
+  `<session-dir>/blobs/<sha256>` (64 lowercase hex, the `is_blob_name` gate),
+  with `AttachmentRef { filename, media_type, len, sha256 }`, `write_blobs`,
+  `resolve_attachments` (a `Missing` / `Corrupt` / `Unreadable` / `Invalid`
+  `AttachmentLoss`), `sweep_blobs` and the cross-process `lock_blob_store`. It
+  belongs to a session directory, and the host is its writer.
+- **The media rules.** `hrdr_llm::media` is the one gate: `MediaType` (`Jpeg`,
+  `Png`, `Gif`, `Webp`, `Pdf`), `MediaType::sniff` by magic bytes,
+  `Attachment::new(bytes, media_type, filename)` (re-sniffs),
+  `check_attachments(model, accepts, messages, max_attachment_bytes)` (user role
+  only, per-attachment ceiling from `per_attachment_limit`,
+  `DEFAULT_MAX_IMAGE_BASE64_BYTES`, `MAX_REQUEST_BASE64_BYTES`,
+  `MAX_ATTACHMENT_RAW_BYTES`), the per-request image count cap
+  (`MAX_IMAGES_PER_REQUEST`) and total encoded-size cap
+  (`MAX_REQUEST_BASE64_BYTES`), and the per-model modality gate
+  `catalog::input_modalities_cached`. Those caps apply to an assembled request,
+  and the hub has no attachment path at all yet.
+- **The seam.** `SessionCommand::Submit { to: AgentRef, steer: Steer }`
+  (`crates/hrdr-agent/src/session_host/types.rs`) carries
+  `Steer { sent, display, attachments: Vec<hrdr_llm::media::Attachment> }`
+  (`crates/hrdr-agent/src/events.rs`, with `with_labelled_attachments`). The
+  host's submit function reaches `MessageRouter::send` once
+  [messaging-router](messaging-router.md) slice 1 has landed. The session-owner
+  IPC refuses `Steer.attachments` outright
+  (`crates/hrdr-agent/src/session_host/ipc.rs`), so a hub node client that
+  reached the host over that IPC could not deliver them.
+- **The hub wire and HTTP surface.** `HUB_PROTOCOL_VERSION = 5`,
+  `deny_unknown_fields` on every frame, event and command,
+  `HubCommand::Prompt { text }` with no attachment field, `HubFrame` with no
+  bulk or binary frame, caps `HUB_FRAME_MAX_BYTES` (2 MiB) and
+  `HUB_EVENT_MAX_BYTES` (256 KiB). HTTP routes are the static shell, `/api/auth`
+  (`{ "mode": … }`), `/api/health`, `/api/sessions` and
+  `POST /api/sessions/<id>/{prompt,cancel,ask/<req>}`; bearer/Tailscale auth is
+  checked before method and body; POST bodies are capped at
+  `HUB_HTTP_BODY_MAX_BYTES` (1 MiB, `hub/server/http_util.rs`);
+  `dispatch_http_command` answers 404 unknown session, 403 child session
+  (view-only), 409 offline and enforces `HubCapabilities`.
+- **The PWA.** `crates/hrdr-agent/web/hub/src/App.svelte` posts `{ text }` to
+  `/api/sessions/<id>/prompt` (`sendPrompt`), adds an optimistic
+  `{ type: "user", text, commandNote }` item, keeps one text draft per session
+  (`src/lib/drafts.js`) and sends every request through `apiFetch` (bearer
+  header; 401 surfaces the sign-in prompt). The composer is one `textarea` and a
+  Send button: no file input, no paste handling, no chips. `HUB_PWA_CSP`
+  (`crates/hrdr-agent/src/hub/server/pwa.rs`) is `img-src 'self'`, so a `blob:`
+  preview or thumbnail URL is refused as the policy stands.
+- **The transcript.** `hrdr_transcript::Record::Steered { text }` (and
+  `Start { prompt, .. }`) carry no attachment metadata, so a durable record of a
+  message does not say which attachments it had. The hub still has no
+  `--state-dir`, no durable store, no history route and no attachment bytes.
+
+#### Design (shared by 15a–15c)
+
+- **Reference, never bytes.** An attachment on the hub wire, in a prompt body
+  and in a transcript record is exactly `{ filename, media_type, len, sha256 }`
+  — the four fields `AttachmentRef` already stores. No base64, no raw bytes, and
+  never a path inside transcript JSON or an SSE frame.
+- **Content-addressed staging on the hub.** Uploaded bytes go into hub-only
+  state (`<state-dir>/hub/attachments/<sha256>`, owner-only, the same 64-hex
+  naming and `write_atomic` as the session store) — never into a node's session
+  directory, never by reading a path. The hub computes the digest from the bytes
+  it received; a client-supplied digest is checked, not trusted.
+- **One media gate.** The upload route, the host and the model all call the same
+  `hrdr_llm::media` functions: sniff the bytes with `MediaType::sniff`, require
+  the declared media type to match, rebuild with `Attachment::new`, and let
+  `check_attachments` refuse per model modality and per-attachment ceiling at
+  the model boundary — a refusal is surfaced to the PWA, never swallowed.
+- **Delivery is the hub→node link, not the hub's filesystem.** The hub sends the
+  bytes to the node over the authenticated Noise IK link in bounded chunks (the
+  framing shape `crates/hrdr-agent/src/messaging/attachments.rs`'s
+  `SignedAttachmentChunk` already uses, sized under `HUB_FRAME_MAX_BYTES`); the
+  node reassembles, verifies `len` and `sha256`, and hands the host
+  `Steer.attachments`. The host writes the permanent blob into the session's own
+  `blobs/` through `attachment_store` (it is the sole session writer). The hub's
+  copy is a staging cache with a TTL, not the record.
+- **Protocol version.** The upload and download HTTP routes add no Noise wire
+  change. Carrying references on a prompt does: `HubCommand::Prompt` gains them
+  in the seam's next breaking bump (**v6**, [agent-seam](agent-seam.md) slice
+  5.1), never as a field on v5 — `deny_unknown_fields` makes that a wire break
+  by definition. If 5.1 lands without prompt attachments, 15a adds the field
+  inside that same v6 bump; a separate v7 is not planned. Bulk delivery is a
+  second new v6 frame family (`HubFrame` attachment begin / chunk / end and the
+  node's per-attachment ack), never a field stretched past
+  `HUB_EVENT_MAX_BYTES`.
+- **Limits, named once.** `HUB_UPLOAD_MAX_BYTES` (per file, raw bytes),
+  `HUB_UPLOAD_MAX_FILES` (per prompt), `HUB_UPLOAD_MAX_TOTAL_BYTES` (per session
+  staging) and `HUB_UPLOAD_TTL_SECS` (staging sweep). The hub publishes them in
+  `/api/auth` so the PWA can refuse early; the server enforces each on its own,
+  and the host's `max_attachment_bytes` and modality check still apply after it.
+  A large body gets a per-route cap: the upload route does not raise
+  `HUB_HTTP_BODY_MAX_BYTES` for any other POST.
+- **Security.** Every route is bearer/Tailscale authenticated exactly like the
+  existing `/api/*` routes. Filenames are display labels only — directory
+  components and control characters stripped, length-bounded, never joined to a
+  path. Only a 64-hex digest names a file on disk. Thumbnails and previews are
+  fetched from the hub with the bearer header and shown as `blob:` URLs, so
+  `HUB_PWA_CSP` gains `blob:` for `img-src` and nothing else (no `data:`, no
+  inline HTML, no external origin). Access logs and audit lines record counts,
+  byte sizes and digests, never content or bytes.
+
+#### Slice 15a — Hub upload API, staging store and host delivery
+
+- `POST /api/sessions/<hub_session_id>/attachments`: authenticated; the body is
+  the raw bytes, `Content-Type` is the declared media type and the filename
+  rides in an `X-Hrdr-Filename` header (percent-encoded UTF-8, sanitized on the
+  server as a display label). The body is read incrementally and aborted at the
+  route's cap rather than trusting `Content-Length`; answers 200
+  `{ "attachment": { filename, media_type, len, sha256 } }`, 400, 401, 404
+  unknown session, 409 offline (consistent with the prompt route — the PWA keeps
+  the local file and retries), 413 over `HUB_UPLOAD_MAX_BYTES`, 415 unsupported
+  media type, 422 declared type disagreeing with the sniffed bytes.
+- `GET /api/sessions/<hub_session_id>/attachments/<sha256>`: authenticated,
+  serves a staging blob with its sniffed content type,
+  `X-Content-Type-Options: nosniff`, `Content-Disposition` (inline for images,
+  attachment for PDFs, sanitized filename) and a bounded private cache lifetime;
+  only a 64-hex digest reaches the filesystem (400 otherwise, before any stat).
+- Hub staging store (new module under `crates/hrdr-agent/src/hub/server/`):
+  content-addressed writes through `write_atomic`, `HUB_UPLOAD_TTL_SECS`
+  sweeping on the `sweep_blobs` pattern, orphan cleanup for an upload no prompt
+  ever referenced, the per-session budget, and the same 64-hex digest gate as
+  `attachment_store`.
+- Prompt submission carries the references: `PromptRequest` gains
+  `attachments: Vec<AttachmentRef>` (default empty, `deny_unknown_fields` kept);
+  the route checks every digest is staged and within the caps;
+  `HubCommand::Prompt` gains the same list in v6.
+- Hub→node bulk delivery in v6: bounded `HubFrame` variants for attachment begin
+  / chunk / end and the node's per-attachment ack, chunked well under
+  `HUB_FRAME_MAX_BYTES`; node-side reassembly verifying `len` and `sha256` with
+  a bounded, TTL-evicting reassembler (the `messaging::attachments` pattern). A
+  failed verification acks an error and the hub refuses the prompt instead of
+  delivering it. The node client must be in-process in the host (agent-seam
+  5.1/5.3), not on `session_host/ipc.rs`, which refuses attachments today.
+- The host builds `Steer::with_labelled_attachments` and submits
+  `SessionCommand::Submit { to: AgentRef::Main, steer }`; the router's
+  `check_attachments`/modality refusal ([messaging-router](messaging-router.md)
+  slice 3) is returned to the PWA as a refusal with its reason, not a silent
+  drop. The host saves the blobs into the session's `blobs/` on its normal save.
+
+**Tests (15a).**
+
+- Route tests: 401 without auth (bearer and Tailscale denial); 405 on the wrong
+  method; 413 at `HUB_UPLOAD_MAX_BYTES + 1` and 200 at the cap; 415 for
+  `image/svg+xml`, `text/plain`, `application/octet-stream`; 422 when
+  `Content-Type` says `image/png` over JPEG bytes; 404 unknown session and 409
+  offline; filename sanitization (`../../x.png`, `C:\x`, control characters, an
+  over-long name); server-computed digest and `len`; two identical uploads store
+  one blob; the TTL sweep removes an unreferenced expired blob and spares a
+  referenced one and one inside the grace window; the per-session budget refuses
+  the next upload; a non-hex digest on the download route is 400 with no
+  filesystem access.
+- Wire/store tests: a prompt JSON carrying a reference holds the four fields and
+  no bytes and no path; the bulk frames round-trip at chunk boundaries; a
+  corrupt chunk, wrong `len`, wrong `sha256` and an over-cap attachment are each
+  refused; a prompt with an upload that went offline mid-upload is not
+  delivered; the prompt reaches `SessionCommand::Submit` with the bytes in
+  `Steer.attachments` and the labelled text; a text-only model's refusal comes
+  back as a route error; the serialized record/SSE frame for an attachment
+  prompt contains no base64 and no hub filesystem path.
+
+**Depends:** [agent-seam](agent-seam.md) slice 5.1 (v6 wire and the node client
+as `SessionClient`) and slice 5.3 (remote commands reach the host as
+`SessionCommand::Submit`); [transcript-core](transcript-core.md) Slice 5 through
+agent-seam 5.2 (`--state-dir` for the hub-only staging root);
+[messaging-router](messaging-router.md) slice 3 (attachments on in-session
+messages with the recipient model's check at the router — the sender
+read-sandbox check has nothing to check for an upload, since the bytes arrive
+over HTTP and no sender path exists, which that slice says in its code and
+tests); and Slice 13's authorization policy for the upload route.
+
+**Done when** an authenticated upload within the limits is submitted with a
+prompt, reaches the host's `Steer.attachments` with its bytes verified, is
+refused with a clear error at every cap and per-model check, and the staging
+store and its cleanup are tested.
+
+#### Slice 15b — PWA composer: pick, capture, paste, progress, retry, chips
+
+- Composer attachment row in `App.svelte`:
+  - a file picker
+    (`<input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf">`);
+  - a camera button
+    (`<input type="file" accept="image/*" capture="environment">`) shown only
+    where the platform supports capture, falling back to the picker;
+  - clipboard image paste on the `textarea` (`paste` → `clipboardData.files`, a
+    screenshot arriving as `image/png`);
+  - drag-and-drop on desktop.
+- Client-side eligibility before any request: media type, count
+  (`HUB_UPLOAD_MAX_FILES`), size (`HUB_UPLOAD_MAX_BYTES`) and the accepted type
+  list, read from `/api/auth`'s new `upload` block, with a clear local refusal.
+- Per-file upload on pick through `XMLHttpRequest` (`upload.onprogress` for the
+  bar; `apiFetch` has no upload progress), one in-flight request per file,
+  Cancel (abort), whole-file Retry (no resume protocol), Remove before send. A
+  chip shows a local object-URL thumbnail (revoked on remove or send), filename,
+  size and state (uploading with percent / uploaded / failed with its reason /
+  cancelled).
+- Send: the prompt POST body gains `{ text, attachments: [ref, …] }`; text may
+  be empty when at least one attachment is uploaded (matching the TUI, which
+  sends with pending attachments and no text); Send is disabled while an upload
+  is in flight or after a failed one; a successful send clears the chips under
+  the same edit-revision rule the text draft uses, and a failed send keeps them;
+  the optimistic user bubble shows the chips until the stream's own entry
+  replaces it.
+- States: offline session (chips kept, upload refused with the existing offline
+  toast); 401 (sign-in prompt, chips kept); 413/415/422/409 (chip marked failed
+  with the server's message, Retry offered); upload in flight across a session
+  switch stays with the session it was started for; a reload drops the chips
+  (in-memory only, no IndexedDB persistence).
+- Mobile: at least 44 px touch targets for the new buttons and chip remove,
+  safe-area padding in `composer-wrap`, chips scrolling horizontally without
+  widening the page, the picker and camera buttons in `composer-left`, focus
+  returning to the `textarea` after a pick where the platform allows.
+- CSP: `HUB_PWA_CSP` `img-src` gains `blob:` for local previews (and 15c's
+  authenticated thumbnails); `object-src 'none'` and the `data:` refusal stay.
+
+**Files:** `crates/hrdr-agent/web/hub/src/App.svelte`, a new
+`crates/hrdr-agent/web/hub/src/lib/attachments.js` (eligibility, upload with
+progress, chip state), `crates/hrdr-agent/web/hub/src/app.css`,
+`crates/hrdr-agent/src/hub/server/{http.rs,pwa.rs}` (`/api/auth` limits, CSP),
+`crates/hrdr-agent/web/hub/tests/*` (Vitest) and
+`crates/hrdr-agent/web/hub/tests/e2e/hub-pwa.spec.js` (Playwright).
+
+**Tests (15b).**
+
+- Vitest component and lib tests: picker `accept`/`multiple`, camera input
+  `capture`, paste of a `clipboardData.files` image, drop; over-count and
+  over-size refusal before any request; XHR progress updates the chip and 200
+  completes it; abort cancels and marks cancelled; 413/415/422/409/401 each mark
+  the chip failed with the server's message and keep it removable; Retry
+  re-uploads the same file; Send disabled while uploading or failed and enabled
+  with an attachment and empty text; the prompt POST carries the refs; success
+  clears the chips and failure keeps them; the optimistic bubble shows the
+  chips; each session keeps its own chips; object URLs are revoked.
+- Playwright headless-Chromium E2E against a running hub: pick a PNG with
+  `setInputFiles`, watch the progress reach uploaded, send, and see the
+  attachment in the transcript; a PDF upload shows a label rather than a
+  thumbnail; an unauthorized upload shows the sign-in prompt; the computed
+  touch-target size is at least 44 px.
+
+**Depends:** 15a (the routes and the `/api/auth` limits).
+
+**Done when** an image from the file picker, the camera (where supported), the
+clipboard and drag-and-drop uploads from the composer with progress, cancel,
+retry, preview chips and remove, and an image and a PDF reach the model with an
+empty-text send working, with the tests above green.
+
+#### Slice 15c — Transcript rendering, history reads and lifecycle
+
+- **Canonical metadata on the record.** `hrdr_transcript::Record::Steered` (and
+  the prompt's `Start`) gains an optional attachment list of the same four
+  reference fields — `{ filename, media_type, len, sha256 }`, no bytes, no path
+  — folded into the entry model so the TUI, the hub history route and the PWA
+  read one shape. This is a durable-format change owned by
+  [transcript-core](transcript-core.md) (Slice 2d/5); this slice consumes it and
+  adds no hub-only record.
+- **Live transcript.** The hub's live stream carries the same canonical `Record`
+  frames (agent-seam 5.1), so the reference reaches the PWA live as well as in
+  history, and the PWA renders an attachment block under the user entry: an
+  image thumbnail, a labelled chip for a PDF, size and a download link.
+  Read-only: no remove or retry on a rendered entry; the composer's chips are
+  the only place attachments are added or removed.
+- **History.** The history API (Slice 8) includes the references on the record
+  and the PWA renders historical entries the same way, read-only. Thumbnails
+  come from `GET /api/sessions/<id>/attachments/<sha256>` fetched with the
+  bearer header and shown as a `blob:` URL; a missing or corrupt blob (the
+  `AttachmentLoss` cases) renders an explicit "attachment not available" chip
+  rather than an empty frame, and a record from before attachments existed
+  renders nothing extra.
+- **Bytes for history.** The durable copy lives in the session tree's `blobs/`
+  (`attachment_store`), read through the hub store's session directory; while
+  the host's session is authoritative and reachable the hub may fetch it on
+  demand (agent-seam 5.2) — the request names a digest, never a path.
+- **Lifecycle and cleanup.** A staging entry is kept while a prompt references
+  it, then until its TTL (so a retry still finds it); a sweep removes
+  unreferenced, expired and over-budget blobs, sparing anything referenced by a
+  stored record or inside the grace window. The host's session blob store keeps
+  its own sweep (`collect_blob_garbage` / `sweep_blobs`), so a purged session's
+  attachments are collected while a digest shared by two sessions survives.
+  Counts, bytes and sweep results go to the hub's log and metrics lines, never
+  content.
+- **Security recheck.** The Design's security rules are asserted on both the
+  live and the history path: a `sha256` that is not 64 lowercase hex never
+  reaches the filesystem, no Markdown path can render an attachment as HTML, and
+  no attachment byte or hub path appears in a record or SSE frame.
+
+**Files:** `crates/hrdr-transcript/src/{record.rs,transcript.rs}` and the
+WASM-facing types (`crates/hrdr-transcript-wasm/`), the hub history route and
+store (`crates/hrdr-agent/src/hub/server/`), the PWA entry renderer
+(`crates/hrdr-agent/web/hub/src/lib/*`, `App.svelte`), `docs/hub.md`.
+
+**Tests (15c).**
+
+- `hrdr-transcript`: a `Steered` record with attachment references round-trips
+  through JSON, folds into the entry model and is covered by the golden
+  fixtures; a record without the field folds exactly as before
+  (`golden_records.jsonl` unchanged for old files).
+- Hub: history returns the references and never a path or bytes; the download
+  route serves bytes only for a 64-hex digest with `nosniff`; a missing blob is
+  404 and surfaces as the "not available" state; the staging sweep and the
+  session blob sweep each keep shared digests.
+- PWA: a user entry with an image reference renders a thumbnail from the `blob:`
+  URL and a download link; a PDF renders a labelled chip and no `<img>`; a
+  missing blob renders the unavailable chip; historical entries are read-only
+  (no remove button); a malformed or oversized reference in a record renders
+  safely.
+- Playwright: upload through 15b, reload, and the history entry still shows the
+  attachment, with the thumbnail served by the hub rather than a `data:` URL.
+
+**Depends:** 15a, 15b, Slice 8's history API,
+[transcript-core](transcript-core.md) Slice 5 and Slice 2d for the durable
+record field, and agent-seam 5.2 for reading the durable blobs.
+
+**Done when** attachments show in live and historical transcripts with
+thumbnails, labels and download links, read-only in history; missing blobs
+report themselves; the staging and session blob sweeps and the limits are
+tested.
+
+#### Open owner decisions for Slice 15
+
+- **Hub upload ceiling vs. a default host.** The hub's raw cap and the host's
+  encoded-size ceiling are different numbers: `DEFAULT_MAX_IMAGE_BASE64_BYTES`
+  is an _encoded_ size, so a raw upload at a 10 MB hub cap can be refused by a
+  default-configured host. Options: (a) set the hub's default raw cap to the
+  largest raw size that fits the default encoded ceiling so hub and a default
+  host agree; (b) keep them independent and let the host's refusal surface in
+  the PWA. Suggested: (a), with the hub cap still its own CLI/config knob for a
+  host configured with a larger `max_attachment_bytes`.
+- **Retry only, no resumable upload.** Whole-file retry (bounded by
+  `HUB_UPLOAD_MAX_BYTES`) rather than a chunked/resumable upload protocol.
+  Suggested: retry only; resumable uploads are not in this plan.
+- **Camera capture button.** A separate `capture="environment"` input where the
+  platform supports it (Android Chrome, iOS Safari), falling back to the file
+  picker elsewhere. Suggested: yes, feature-detected.
+- **Attachment chips across a reload.** In-memory only (a reload drops unsent
+  chips) rather than persisting upload references in IndexedDB like the offline
+  transcript cache (decision 6). Suggested: in-memory only.
 
 **Done when** an image and a document uploaded from the PWA reach the model and
-show in history, within the bounds, and are tested.
+show in history, within the bounds, and are tested; an image and a PDF both work
+end to end through 15a, 15b and 15c.
 
 **Depends:** [agent-seam](agent-seam.md) slice 1's `SessionCommand::Submit` with
-`Steer` attachments (done), slices 5.1 and 5.3 for the hub protocol bump and
-remote commands on the seam, [messaging-router](messaging-router.md) slice 3
-(attachments on in-session messages, with the recipient model's media check and
-the sender's read-sandbox check at the router), slice 5.2 with
-[transcript-core](transcript-core.md) Slice 5 (the hub store and history API
-that render attachments read-only in history), and Slice 13's authorization
-policy for the upload route.
+`Steer` attachments (done), slices 5.1 and 5.3 for the hub protocol bump (v6,
+carrying prompt attachment references and the bulk frame family) and remote
+commands on the seam, slice 5.2 with [transcript-core](transcript-core.md) Slice
+5 for the hub store, `--state-dir` staging root and the history API that renders
+attachments read-only, [messaging-router](messaging-router.md) slice 3
+(attachments on in-session messages, with the recipient model's media check at
+the router; the sender's read-sandbox check has no path to check for an upload),
+and Slice 13's authorization policy for the upload route. 15b depends on 15a;
+15c depends on 15a, 15b, Slice 8 and [transcript-core](transcript-core.md) Slice
+2d/5.
 
 ### Slice 16 — Resolved: `hrdr run` is ephemeral and unregistered
 

@@ -251,6 +251,14 @@ state, retention numbers and permissions.
   sub-agent transcript placement, stable ids, timing metadata and compression.
   No hub-only durable JSON/JSONL schema or file layout; the hub wire stays
   synchronization and network transport only.
+- **Attachments on a user-message record.** The message record
+  (`Record::Steered`, and a prompt's `Start`) carries an optional list of
+  attachment references — filename, media type, length and SHA-256, the same
+  four fields `hrdr_agent::attachment_store::AttachmentRef` stores — and never
+  bytes or a path; the blobs live beside the session in `blobs/`. This slice
+  owns that field (with Slice 2d's durable record fields);
+  [hub-tui-parity](hub-tui-parity.md) Slices 15a–15c carry the references over
+  the hub wire and render them read-only in history.
 - Tests, through the storage seam from Slice 2: TUI/hub interchange (the same
   session opened by either side), identity collisions, torn-tail recovery and
   compression.
