@@ -24,6 +24,13 @@
     settleAskCards,
     streamHttpAction,
   } from "./lib/stream-core.js";
+  import {
+    AUTH_COOKIE_NAME,
+    buildAuthCookie,
+    buildClearAuthCookie,
+    cookieSecureForProtocol,
+    readAuthCookie,
+  } from "./lib/auth-cookie.js";
   import { createDraftStore } from "./lib/drafts.js";
   import {
     clearCommandNoteForTurn,
@@ -60,15 +67,56 @@
     trimmedItemCount,
   } from "./lib/window.js";
 
-  const TOKEN_KEY = "hrdr_hub_token";
   const POLL_MS = 4000;
 
-  function readStoredToken() {
+  function authCookieSecure() {
+    return cookieSecureForProtocol(window.location.protocol);
+  }
+
+  function writeStoredToken(tok) {
     try {
-      return sessionStorage.getItem(TOKEN_KEY) || "";
+      document.cookie = buildAuthCookie(tok, { secure: authCookieSecure() });
     } catch {
-      return "";
+      // Cookies can be unavailable in restricted browser contexts.
     }
+  }
+
+  // Removes the token from both stores. sessionStorage held the token before it
+  // moved to a cookie, under the same key.
+  function clearStoredToken() {
+    try {
+      sessionStorage.removeItem(AUTH_COOKIE_NAME);
+    } catch {
+      // Storage can be unavailable in restricted browser contexts.
+    }
+    try {
+      document.cookie = buildClearAuthCookie({ secure: authCookieSecure() });
+    } catch {
+      // Cookies can be unavailable in restricted browser contexts.
+    }
+  }
+
+  function readStoredToken() {
+    let stored = "";
+    try {
+      stored = readAuthCookie(document.cookie);
+    } catch {
+      // Cookies can be unavailable in restricted browser contexts.
+    }
+    let legacy = "";
+    try {
+      legacy = sessionStorage.getItem(AUTH_COOKIE_NAME) || "";
+      if (legacy) {
+        sessionStorage.removeItem(AUTH_COOKIE_NAME);
+      }
+    } catch {
+      // Storage can be unavailable in restricted browser contexts.
+    }
+    if (legacy && !stored) {
+      writeStoredToken(legacy);
+      return legacy;
+    }
+    return stored;
   }
 
   let authMode = $state("unknown");
@@ -834,11 +882,7 @@
     const ui = authUiState(authMode, Boolean(token));
     if (ui.clearStoredToken) {
       token = "";
-      try {
-        sessionStorage.removeItem(TOKEN_KEY);
-      } catch {
-        // Storage can be unavailable in restricted browser contexts.
-      }
+      clearStoredToken();
     }
   }
 
@@ -909,7 +953,14 @@
   async function handleUnauthorized(sentBearer) {
     stopStream();
     const mode = await fetchAuthMode(true);
-    void showAuthModal(authFailureMessage(mode, token, Boolean(sentBearer)));
+    const message = authFailureMessage(mode, token, Boolean(sentBearer));
+    if (mode === "bearer" && sentBearer) {
+      // The hub rejected this token: drop it so the next tab or reload asks
+      // for a new one instead of replaying a stale cookie.
+      token = "";
+      clearStoredToken();
+    }
+    void showAuthModal(message);
   }
 
   function discardResponseBody(resp) {
@@ -1635,11 +1686,7 @@
     const ui = authUiState(authMode, Boolean(token));
     if (ui.kind !== "bearer") return;
     token = "";
-    try {
-      sessionStorage.removeItem(TOKEN_KEY);
-    } catch {
-      // Storage can be unavailable in restricted browser contexts.
-    }
+    clearStoredToken();
     clearStreamHalt();
     stopStream();
     selectedHubSessionId = null;
@@ -1669,11 +1716,7 @@
     const tok = authTokenInput.trim();
     if (!tok) return;
     token = tok;
-    try {
-      sessionStorage.setItem(TOKEN_KEY, tok);
-    } catch {
-      // Storage can be unavailable in restricted browser contexts.
-    }
+    writeStoredToken(tok);
     clearStreamHalt();
     authTokenInput = "";
     await refreshSessions();

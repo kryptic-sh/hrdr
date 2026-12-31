@@ -6,6 +6,18 @@ import { expect, test } from "@playwright/test";
 const HUB_DIR = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 const DIST_DIR = path.join(HUB_DIR, "dist");
 const E1 = "0123456789abcdef0123456789abcdef";
+const BASE_URL = "http://127.0.0.1:4173/";
+const AUTH_COOKIE_NAME = "hrdr_hub_token";
+
+async function setAuthTokenCookie(context, token) {
+  await context.addCookies([
+    { name: AUTH_COOKIE_NAME, value: token, url: BASE_URL, sameSite: "Strict" },
+  ]);
+}
+
+async function authTokenCookies(context) {
+  return (await context.cookies()).filter((cookie) => cookie.name === AUTH_COOKIE_NAME);
+}
 
 function makeSession(overrides = {}) {
   return {
@@ -256,10 +268,14 @@ test("preserves the transcript across offline and resumes the stream with Last-E
   await expect(page.locator('[data-kind="offline"]')).toHaveCount(0);
 });
 
-test("shows Tailscale retry UX and clears a stored bearer token", async ({ page }) => {
+test("shows Tailscale retry UX and clears a stored bearer token", async ({
+  page,
+  context,
+}) => {
   await page.addInitScript(() => {
     sessionStorage.setItem("hrdr_hub_token", "stale-token");
   });
+  await setAuthTokenCookie(context, "stale-token");
   let authCalls = 0;
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
@@ -291,6 +307,8 @@ test("shows Tailscale retry UX and clears a stored bearer token", async ({ page 
     "Tailscale authentication failed. Sign in with the allowed account and retry.",
   );
   expect(await page.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBeNull();
+  expect(await page.evaluate(() => document.cookie)).not.toContain("hrdr_hub_token");
+  expect(await authTokenCookies(context)).toEqual([]);
 
   const before = authCalls;
   await page.locator("#auth-retry-btn").click();
@@ -298,10 +316,13 @@ test("shows Tailscale retry UX and clears a stored bearer token", async ({ page 
   await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
 });
 
-test("bearer token sign-in unlocks sessions and sign-out clears local state", async ({ page }) => {
+test("bearer token sign-in unlocks sessions, persists the cookie and sign-out clears local state", async ({
+  page,
+  context,
+}) => {
   const sessionRequests = [];
   let streamAuthHeader = null;
-  await page.route("**/api/**", async (route) => {
+  await context.route("**/api/**", async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
@@ -337,8 +358,32 @@ test("bearer token sign-in unlocks sessions and sign-out clears local state", as
   await expect(page.locator(".session-name", { hasText: "alpha" })).toBeVisible();
   await expect(page.locator("#auth-overlay")).not.toHaveClass(/visible/);
   await expect(page.locator("#signout-btn")).toBeVisible();
-  expect(await page.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBe("good-token");
+  expect(await page.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBeNull();
+  expect(await page.evaluate(() => document.cookie)).toContain("hrdr_hub_token=good-token");
+  const cookies = await authTokenCookies(context);
+  expect(cookies).toHaveLength(1);
+  expect(cookies[0].value).toBe("good-token");
+  expect(cookies[0].path).toBe("/");
+  expect(cookies[0].httpOnly).toBe(false);
+  expect(cookies[0].sameSite).toBe("Strict");
+  expect(cookies[0].secure).toBe(false);
+  const maxAgeSecs = cookies[0].expires - Date.now() / 1000;
+  expect(maxAgeSecs).toBeGreaterThan(29 * 24 * 60 * 60);
+  expect(maxAgeSecs).toBeLessThan(31 * 24 * 60 * 60);
   await expect.poll(() => streamAuthHeader).toBe("Bearer good-token");
+
+  // A new tab in the same browser context (an installed-app start, too) boots
+  // signed in from the cookie alone.
+  const secondPage = await context.newPage();
+  await secondPage.goto("/");
+  await expect(secondPage.locator(".session-name", { hasText: "alpha" })).toBeVisible();
+  await expect(secondPage.locator("#auth-overlay")).not.toHaveClass(/visible/);
+  await expect(secondPage.locator("#signout-btn")).toBeVisible();
+  expect(await secondPage.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBeNull();
+  expect(sessionRequests[sessionRequests.length - 1].authorization).toBe(
+    "Bearer good-token",
+  );
+  await secondPage.close();
 
   await page.locator("#signout-btn").click();
   await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
@@ -347,6 +392,45 @@ test("bearer token sign-in unlocks sessions and sign-out clears local state", as
   await expect(page.locator("#signout-btn")).toBeHidden();
   await expect(page.getByText("No sessions connected yet. Run /remote-control on in any hrdr session.")).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem("hrdr_hub_token"))).toBeNull();
+  expect(await page.evaluate(() => document.cookie)).not.toContain("hrdr_hub_token");
+  expect(await authTokenCookies(context)).toEqual([]);
+});
+
+test("a stale bearer cookie shows the login prompt and is cleared", async ({
+  page,
+  context,
+}) => {
+  const sessionAuthorizations = [];
+  await context.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      sessionAuthorizations.push(request.headers().authorization);
+      if (request.headers().authorization !== "Bearer good-token") {
+        return respondJson(route, { error: "unauthorized" }, 401);
+      }
+      return respondJson(route, [makeSession()]);
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+  await setAuthTokenCookie(context, "stale-token");
+
+  await page.goto("/");
+  await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
+  await expect(page.locator("#auth-title")).toHaveText("Sign in to hrdr hub");
+  await expect(page.locator("#auth-error")).toHaveText(
+    "Invalid or expired bearer token.",
+  );
+  await expect(page.locator("#auth-token-fields")).toBeVisible();
+  await expect(page.locator("#signout-btn")).toBeHidden();
+  expect(sessionAuthorizations[0]).toBe("Bearer stale-token");
+  expect(await authTokenCookies(context)).toEqual([]);
+
+  await page.reload();
+  await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
+  await expect(page.locator("#auth-error")).toHaveText("");
+  expect(sessionAuthorizations[sessionAuthorizations.length - 1]).toBeUndefined();
 });
 
 test("registers the versioned service worker, precaches the built shell and serves offline", async ({
@@ -435,6 +519,7 @@ test("registers the versioned service worker, precaches the built shell and serv
 
 test("keeps the entry under the reader still while rows above are measured", async ({
   page,
+  context,
 }) => {
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(String(err)));
@@ -442,9 +527,7 @@ test("keeps the entry under the reader still while rows above are measured", asy
     if (msg.type() === "error") pageErrors.push(msg.text());
   });
   // Bearer mode needs a stored token before the session stream runs.
-  await page.addInitScript(() => {
-    sessionStorage.setItem("hrdr_hub_token", "good-token");
-  });
+  await setAuthTokenCookie(context, "good-token");
 
   let streamCalls = 0;
   await page.route("**/api/**", async (route) => {
@@ -580,13 +663,12 @@ test("keeps the entry under the reader still while rows above are measured", asy
 
 test('"↓ New" appears while scrolled up, jumps to the bottom and goes away', async ({
   page,
+  context,
 }) => {
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(String(err)));
   // Bearer mode needs a stored token before the session stream runs.
-  await page.addInitScript(() => {
-    sessionStorage.setItem("hrdr_hub_token", "good-token");
-  });
+  await setAuthTokenCookie(context, "good-token");
 
   let streamCalls = 0;
   await page.route("**/api/**", async (route) => {
@@ -686,10 +768,9 @@ test('"↓ New" appears while scrolled up, jumps to the bottom and goes away', a
 
 test("collapses tool calls, colours diffs and keeps question actions usable", async ({
   page,
+  context,
 }) => {
-  await page.addInitScript(() => {
-    sessionStorage.setItem("hrdr_hub_token", "good-token");
-  });
+  await setAuthTokenCookie(context, "good-token");
   const replyBodies = [];
   const frames = [
     sseFrame(1, "tool_start", {

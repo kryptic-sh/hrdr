@@ -11,6 +11,8 @@ import {
   makeSession,
   sseFrame,
   sseResponse,
+  storeAuthToken,
+  storedAuthToken,
 } from "./helpers.js";
 
 function installSessions(sessions) {
@@ -171,7 +173,7 @@ describe("sessions waiting for an answer", () => {
   });
 
   it("drops a list that was on its way when the reader signed out", async () => {
-    window.sessionStorage.setItem("hrdr_hub_token", "token");
+    storeAuthToken("token");
     const list = () => jsonResponse([makeSession({ run_state: "waiting_ask" })]);
     let fetches = 0;
     let answerHeld;
@@ -197,6 +199,7 @@ describe("sessions waiting for an answer", () => {
     answerHeld();
     await waitFor(() => expect(fetches).toBe(3));
 
+    expect(storedAuthToken()).toBe("");
     expect(document.querySelector(".session-item")).toBeNull();
     expect(document.title).toBe("hrdr hub");
   });

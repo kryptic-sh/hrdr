@@ -196,6 +196,21 @@ sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
   `--token-file` or `HRDR_HUB_TOKEN` to keep it across restarts. `--token` warns
   that it exposes the token in process listings and shell history, and
   permissive token-file modes warn.
+- **The PWA remembers a bearer login in a cookie.** The token is stored in the
+  `hrdr_hub_token` cookie (URL-encoded, `Path=/`, `Max-Age`
+  `AUTH_COOKIE_MAX_AGE_SECS` of 30 days, `SameSite=Strict`, and `Secure` only on
+  an HTTPS page so a loopback HTTP hub keeps working; see
+  `src/lib/auth-cookie.js`), so a new tab or an installed-app start stays signed
+  in. The cookie is readable by the page's own JavaScript and never
+  authenticates a request: API and SSE calls still send `Authorization: Bearer`
+  from the token the page read at startup, and the hub ignores cookies. The
+  browser does still send the cookie in `Cookie` headers on every same-origin
+  request (API and SSE included), so a front proxy can log it like any cookie
+  even though the bearer token stays out of URLs. Sign out, a 401 rejecting the
+  token, and switching to Tailscale mode clear the cookie (along with the legacy
+  `sessionStorage` key, whose token is migrated once); a rejected token surfaces
+  the login prompt instead of lingering. On a shared device the persisted cookie
+  keeps the hub signed in until Sign out or expiry.
 - **Commands and capabilities.** `HubCommand` is `Prompt`, `Cancel` and
   `AskReply`; per-session `HubCapabilities` are enforced server-side before
   dispatch. Remote `Cancel` stops the active model turn, discards queued user

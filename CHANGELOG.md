@@ -112,6 +112,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The hub PWA remembers a bearer-token login in a cookie.** The token moved
+  from `sessionStorage` to the `hrdr_hub_token` cookie (URL-encoded, `Path=/`,
+  `Max-Age` `AUTH_COOKIE_MAX_AGE_SECS`, `SameSite=Strict`, `Secure` on HTTPS
+  only), so a new tab or an installed-app start stays signed in; the cookie is
+  cleared on Sign out, on a 401 rejecting the token and when the hub uses
+  Tailscale auth, and an existing `sessionStorage` token is migrated once
+  (`crates/hrdr-agent/web/hub`).
 - **Hover highlights use a background tint, and the scrollbar is clickable.**
   Hovered cells shift their background slightly (light surfaces darker, dark
   surfaces lighter) at every colour depth where a shift is measurable, keep AA

@@ -9,6 +9,8 @@ import {
   installFetch,
   jsonResponse,
   makeSession,
+  storeAuthToken,
+  storedAuthToken,
 } from "./helpers.js";
 
 function sessionButtons() {
@@ -17,7 +19,7 @@ function sessionButtons() {
 
 describe("Svelte hub PWA auth and selection", () => {
   it("loads grouped sessions, streams with bearer auth, and preserves offline selection", async () => {
-    window.sessionStorage.setItem("hrdr_hub_token", "stored-token");
+    storeAuthToken("stored-token");
     const requests = [];
     const sessions = [
       makeSession({
@@ -74,6 +76,7 @@ describe("Svelte hub PWA auth and selection", () => {
       Authorization: "Bearer stored-token",
     });
     expect(streamRequest.init.cache).toBe("no-store");
+    expect(storedAuthToken()).toBe("stored-token");
     await waitFor(() => expect(screen.getByText("Live")).toBeInTheDocument());
 
     expect(screen.getByText("alpha · box (aaaaaaaaaaaaaaaa)")).toBeInTheDocument();
@@ -103,7 +106,7 @@ describe("Svelte hub PWA auth and selection", () => {
   });
 
   it("recovers auth metadata before loading sessions with a stored bearer token", async () => {
-    window.sessionStorage.setItem("hrdr_hub_token", "valid-stored-token");
+    storeAuthToken("valid-stored-token");
     let authFetches = 0;
     const sessionHeaders = [];
     let streamFetches = 0;
@@ -134,7 +137,7 @@ describe("Svelte hub PWA auth and selection", () => {
   });
 
   it("shows the bearer form without a false invalid-token error when the 401 sent no bearer", async () => {
-    window.sessionStorage.setItem("hrdr_hub_token", "valid-stored-token");
+    storeAuthToken("valid-stored-token");
     let authFetches = 0;
     const sessionHeaders = [];
     installFetch((path, init) => {
@@ -163,6 +166,7 @@ describe("Svelte hub PWA auth and selection", () => {
   });
 
   it("shows only Tailscale retry UX and clears a stored bearer token", async () => {
+    storeAuthToken("old-token");
     window.sessionStorage.setItem("hrdr_hub_token", "old-token");
     let authFetches = 0;
     installFetch((path) => {
@@ -179,6 +183,8 @@ describe("Svelte hub PWA auth and selection", () => {
       expect(document.querySelector("#auth-overlay")).toHaveClass("visible"),
     );
     expect(window.sessionStorage.getItem("hrdr_hub_token")).toBeNull();
+    expect(storedAuthToken()).toBe("");
+    expect(document.cookie).not.toContain("hrdr_hub_token");
     expect(document.querySelector("#auth-title")).toHaveTextContent(
       "Tailscale authentication required",
     );
@@ -206,7 +212,7 @@ describe("Svelte hub PWA auth and selection", () => {
   });
 
   it("shows an expired-token error when a bearer request got 401 with auth attached", async () => {
-    window.sessionStorage.setItem("hrdr_hub_token", "expired-token");
+    storeAuthToken("expired-token");
     installFetch((path) => {
       if (path === "/api/auth") return authResponse("bearer");
       if (path === "/api/sessions") return errorResponse(401);
@@ -224,7 +230,72 @@ describe("Svelte hub PWA auth and selection", () => {
     expect(document.querySelector("#auth-token-fields")).not.toHaveAttribute("hidden");
     expect(document.querySelector("#auth-connect-btn")).not.toHaveAttribute("hidden");
     expect(document.querySelector("#auth-retry-btn")).toHaveAttribute("hidden");
-    expect(document.querySelector("#signout-btn")).not.toHaveAttribute("hidden");
+    expect(document.querySelector("#signout-btn")).toHaveAttribute("hidden");
+    // The rejected token is dropped so the next tab asks for a new one.
+    expect(storedAuthToken()).toBe("");
+    expect(document.cookie).not.toContain("expired-token");
+  });
+
+  it("migrates a legacy sessionStorage token into the cookie", async () => {
+    window.sessionStorage.setItem("hrdr_hub_token", "legacy-token");
+    const sessionHeaders = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        sessionHeaders.push(Object.assign({}, init.headers || {}));
+        return jsonResponse([]);
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() => expect(storedAuthToken()).toBe("legacy-token"));
+    expect(window.sessionStorage.getItem("hrdr_hub_token")).toBeNull();
+    await waitFor(() => expect(sessionHeaders.length).toBeGreaterThan(0));
+    expect(sessionHeaders[0].Authorization).toBe("Bearer legacy-token");
+  });
+
+  it("stores a bearer login in the cookie and clears it on sign-out", async () => {
+    const sessionHeaders = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        sessionHeaders.push(Object.assign({}, init.headers || {}));
+        if ((init.headers || {}).Authorization !== "Bearer good-token") {
+          return errorResponse(401);
+        }
+        return jsonResponse([makeSession()]);
+      }
+      if (path.endsWith("/stream")) return hangingStreamResponse();
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector("#auth-overlay")).toHaveClass("visible"),
+    );
+    expect(document.querySelector("#auth-error").textContent).toBe("");
+    expect(storedAuthToken()).toBe("");
+
+    await fireEvent.input(document.querySelector("#auth-token-input"), {
+      target: { value: "good-token" },
+    });
+    await fireEvent.click(document.querySelector("#auth-connect-btn"));
+    await waitFor(() =>
+      expect(screen.getByText("session a")).toBeInTheDocument(),
+    );
+    expect(storedAuthToken()).toBe("good-token");
+    expect(sessionHeaders.some((headers) => headers.Authorization === "Bearer good-token")).toBe(
+      true,
+    );
+    expect(window.sessionStorage.getItem("hrdr_hub_token")).toBeNull();
+
+    await fireEvent.click(document.querySelector("#signout-btn"));
+    await waitFor(() =>
+      expect(document.querySelector("#auth-overlay")).toHaveClass("visible"),
+    );
+    expect(storedAuthToken()).toBe("");
+    expect(window.sessionStorage.getItem("hrdr_hub_token")).toBeNull();
   });
 
   it.each([404, 400, 403])(

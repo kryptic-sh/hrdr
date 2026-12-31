@@ -90,12 +90,13 @@ token stays out of URLs.
 `{"mode":"bearer"}` or `{"mode":"tailscale"}` with `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`, and never exposes the bearer token or allowed
 Tailscale user. The PWA fetches it before loading sessions: bearer mode shows
-the token form and a local Sign out button (which only clears the token stored
-in `sessionStorage` — it cannot revoke hub-side or Tailscale identity), while
-Tailscale mode on a 401 shows no bearer form or fake sign-out and offers Retry
-with instructions to use `tailscale serve` or a trusted local proxy and sign out
-through Tailscale. Session headers are built by a pure helper that only sends
-`Authorization: Bearer` in bearer mode with a non-empty token.
+the token form and a local Sign out button (which clears the `hrdr_hub_token`
+cookie and the legacy `sessionStorage` key — it cannot revoke hub-side or
+Tailscale identity), while Tailscale mode on a 401 shows no bearer form or fake
+sign-out and offers Retry with instructions to use `tailscale serve` or a
+trusted local proxy and sign out through Tailscale. Session headers are built by
+a pure helper that only sends `Authorization: Bearer` in bearer mode with a
+non-empty token.
 
 The web manifest advertises `/icon-192.png` and `/icon-512.png` (`any maskable`
 PNG icons served unauthenticated with `Cache-Control: no-cache` and `nosniff`),

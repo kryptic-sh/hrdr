@@ -1,7 +1,18 @@
 import { vi } from "vitest";
+import { buildAuthCookie, readAuthCookie } from "../src/lib/auth-cookie.js";
 
 export const E1 = "0123456789abcdef0123456789abcdef";
 export const E2 = "fedcba9876543210fedcba9876543210";
+
+// Stores a bearer token in the page's auth cookie, the way the app does on
+// sign-in, so a component test boots already signed in.
+export function storeAuthToken(token) {
+  document.cookie = buildAuthCookie(token, { secure: false });
+}
+
+export function storedAuthToken() {
+  return readAuthCookie(document.cookie);
+}
 
 export function makeSession(overrides = {}) {
   return {
