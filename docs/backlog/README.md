@@ -65,6 +65,7 @@
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
 - [Hub PWA reuses finished tool cards when a provider repeats tool-call ids](hub-tool-item-key-reused-id-overwrite.md)
+- [The hub PWA does not notice a new hub version](hub-update-banner.md)
 
 ## Messaging and transcript
 
