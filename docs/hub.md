@@ -99,6 +99,21 @@ harness.
   `src/lib/stream-core.js`), and their count stands on the Sessions button with
   a screen-reader sentence and at the front of the tab title as `(2) hrdr hub`,
   zero showing neither.
+- **The active session is in the page URL.** The selected session's
+  `hub_session_id` is the URL's `?session=` query parameter
+  (`src/lib/session-url.js`), so a reload, a reopened installed app or a deep
+  link opens the session that was in view. On load the parameter is preferred
+  over the default selection when that session exists; `history.replaceState`
+  writes it on every selection change — a pick, an auto-select, a reconnect
+  refresh, sign-out — so switching never adds a history entry, and other query
+  params and the hash are left as they are. Only a bounded id (up to 128 ASCII
+  letters, digits, `-`, `_`, `.` or `:`) is accepted, so a pasted or malformed
+  value is treated as no session; when the named session is gone, or none is
+  left to select, the usual `planSelection` fallback runs and the URL is
+  rewritten to the session actually shown, or the parameter removed. A
+  `popstate` listener sends browser back/forward through the same selection
+  path. The URL carries only the session id: the bearer token stays in the
+  cookie.
 - **A "↓ New" button while scrolled up.** Only while the reader is scrolled up,
   a new item, or more text or output in one, raises a round button above the
   composer — output of a tool card higher up raises it too. It jumps to the

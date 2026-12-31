@@ -68,7 +68,6 @@
 - [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
 - [The hub PWA does not notice a new hub version](hub-update-banner.md)
-- [The hub PWA does not keep the active session in the URL](hub-active-session-url.md)
 
 ## Messaging and transcript
 

@@ -98,6 +98,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AcpClient::session_set_config_option`, with fallbacks from
   `session/set_model` and `session/set_mode` (`-32601`) to
   `session/set_config_option` (`crates/hrdr-agent`).
+- **The hub PWA keeps the active session in the page URL.** The selected
+  session's id is the URL's `?session=<hub_session_id>` query parameter, written
+  with `history.replaceState` so switching sessions adds no history entry and
+  other query params and the hash stay as they are; a reload or a deep link
+  reopens that session. A malformed id is ignored and one the hub no longer
+  lists falls back through the usual selection, with the URL rewritten to the
+  session actually shown (or the parameter removed when none is), and browser
+  back/forward follow the session in the URL. The bearer token never goes in the
+  URL (`crates/hrdr-agent/web/hub`).
 - **ACP client bridge:** when an ACP agent does not advertise
   `mcpCapabilities.http`, bridged hrdr tools now fall back to a stdio MCP entry
   running the hidden `hrdr __acp-mcp-proxy` subcommand, which forwards
