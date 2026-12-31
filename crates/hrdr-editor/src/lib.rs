@@ -673,7 +673,13 @@ impl TuiRender for VimEngine {
             let start = segments[hjkl_buffer::wrap::segment_for_col(&segments, cur_col)].0;
             let tab_width = viewport.effective_tab_width();
             let visual = |col| hjkl_buffer::char_col_to_visual_col(&line, col, tab_width);
-            (visual(cur_col) - visual(start), dy)
+            // In Insert mode the cursor stands one cell past the last character.
+            // When the cursor's wrapped segment exactly fills the text width,
+            // that cell lies outside the pane; keep the cursor on the pane's
+            // last cell instead of dropping it, as the plain editor does.
+            let dx = (visual(cur_col) - visual(start))
+                .min(usize::from(viewport.text_width.saturating_sub(1)));
+            (dx, dy)
         });
 
         // No syntax integration: spans are empty, so the resolver is never
@@ -1153,6 +1159,43 @@ mod vim_tests {
         // A wide glyph's second cell holds a blank symbol, hence the strip.
         assert!(row(2).replace(' ', "").starts_with("国x"), "{:?}", row(2));
         assert_eq!(terminal.get_cursor_position().unwrap(), (2 + 2, 2).into());
+    }
+
+    /// In Insert mode the cursor stands behind the last character. A line that
+    /// exactly fills the text width puts that cell outside the pane, so the
+    /// cursor stays visible on the pane's last cell instead of vanishing until
+    /// the next character wraps the line.
+    #[test]
+    fn a_line_exactly_filling_the_text_width_keeps_the_cursor_visible() {
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+            layout::Position,
+        };
+
+        // Gutter "1 " leaves 8 text cells at width 10.
+        for (typed, rows, cursor) in [
+            ("1234567", 1, Position::new(9, 0)),
+            ("12345678", 1, Position::new(9, 0)),
+            ("123456789", 2, Position::new(3, 1)),
+            ("1234567890123456", 2, Position::new(9, 1)),
+        ] {
+            let mut e = test_engine();
+            type_keys(&mut e, &format!("i{typed}"));
+            assert!(e.is_insert());
+            assert_eq!(e.desired_rows(10, 9), rows, "{typed}");
+            let mut terminal = Terminal::new(TestBackend::new(10, rows)).unwrap();
+            terminal.draw(|f| e.render(f, f.area())).unwrap();
+            assert!(
+                terminal.backend().cursor_visible(),
+                "{typed}: the cursor must be shown"
+            );
+            assert_eq!(
+                terminal.get_cursor_position().unwrap(),
+                cursor,
+                "{typed} must keep its cursor inside the pane"
+            );
+        }
     }
 
     /// A draft that wraps to more rows than the box shows scrolls so the
