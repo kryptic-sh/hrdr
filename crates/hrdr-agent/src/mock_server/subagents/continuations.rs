@@ -36,7 +36,7 @@ async fn a_steered_turn_persists_to_the_durable_transcript() {
     // a handle on the live registry — it needs it to drive the steered turn.
     let live = AgentRegistry::new();
     let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
-        ts_dir.path().to_path_buf(),
+        super::test_child_dir(ts_dir.path()),
     ))));
     let mut cfg = test_cfg(server.base_url(), cwd.path());
     cfg.read_only = true;
@@ -574,7 +574,7 @@ async fn a_message_queued_after_a_turn_drives_a_second_delegated_turn() {
     let cwd = tempfile::tempdir().unwrap();
     let ts_dir = tempfile::tempdir().unwrap();
     let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
-        ts_dir.path().to_path_buf(),
+        super::test_child_dir(ts_dir.path()),
     ))));
     let mut cfg = test_cfg(server.base_url(), cwd.path());
     cfg.read_only = true;

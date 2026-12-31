@@ -1248,7 +1248,10 @@ fn ephemeral_session_keeps_a_configured_child_transcript_dir_and_writes_no_sessi
             let dir = tempfile::tempdir().unwrap();
             let child_dir = dir.path().join("child-transcripts");
             let mut cfg = config_for(server.base_url(), dir.path());
-            cfg.child_transcript_dir = Some(Arc::new(Mutex::new(Some(child_dir.clone()))));
+            cfg.child_transcript_dir = Some(Arc::new(Mutex::new(Some(
+                crate::ChildTranscriptDir::new(dir.path(), child_dir.clone())
+                    .expect("under the temp dir"),
+            ))));
 
             let store = crate::SessionStore::at_default();
             let mut ephemeral = cfg.clone();

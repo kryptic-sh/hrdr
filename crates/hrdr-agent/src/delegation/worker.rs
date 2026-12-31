@@ -117,6 +117,7 @@ pub(super) const SPAWN_REFUSED: &str =
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn spawn_background(
     cfg: AgentConfig,
+    relative_cwd: SessionRelativePath,
     prompt: String,
     attachments: Vec<hrdr_llm::media::Attachment>,
     label: String,
@@ -225,8 +226,11 @@ pub(super) async fn spawn_background(
     // be opened (no session dir yet, or an unwritable one) — best-effort, like
     // every transcript write.
     let child_dir = resolve_child_dir(&transcript_dir);
-    let (id, transcript_stem, transcript) =
-        mint_subagent_run(&live.ids(), child_dir.as_deref(), &label);
+    let (id, transcript_stem, transcript) = mint_subagent_run(
+        &live.ids(),
+        child_dir.as_ref().map(ChildTranscriptDir::dir),
+        &label,
+    );
     let transcript: Option<Arc<Mutex<transcript_log::TranscriptLog>>> =
         transcript.map(|t| Arc::new(Mutex::new(t)));
     let header = format!("↳ task#{id} ({model_for_live}): {label}");
@@ -316,12 +320,11 @@ pub(super) async fn spawn_background(
         live.record_subagent_run(crate::PersistedSubagentRun {
             spawn_bg_id: id,
             label: label.clone(),
-            transcript_dir: dir.clone(),
+            transcript_dir: dir.relative().clone(),
             transcript_stem: transcript_stem.to_string(),
-            snapshot: snapshot.path.clone(),
             model: snapshot.model.clone(),
             base_url: snapshot.base_url.clone(),
-            cwd: cfg_cwd,
+            cwd: relative_cwd,
             read_only: cfg_read_only,
             allowed_tools: cfg_allowed_tools,
             sandbox: cfg_sandbox,
@@ -349,8 +352,8 @@ pub(super) async fn spawn_background(
         });
     }
     let identity = child_dir
-        .clone()
-        .map(|dir| (dir, transcript_stem.to_string()));
+        .as_ref()
+        .map(|dir| (dir.relative().clone(), transcript_stem.to_string()));
     let take_back = || {
         // The stop may have read the sub-agents' lists before this one's was
         // among them.

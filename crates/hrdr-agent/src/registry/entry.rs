@@ -157,15 +157,16 @@ pub struct AgentEntry {
     /// steered turn — is appended here, so the on-disk transcript is complete
     /// regardless of which path drove the turn.
     pub transcript: Option<std::sync::Arc<std::sync::Mutex<crate::transcript_log::TranscriptLog>>>,
-    /// The directory this run's transcript is written to, when it has one — half
-    /// of the run's durable identity ([`AgentEntry::transcript_stem`] is the
-    /// other). `None` for the session's own agent and for a run that never got a
-    /// transcript.
+    /// The directory this run's transcript is written to, when it has one —
+    /// half of the run's durable identity ([`AgentEntry::transcript_stem`] is the
+    /// other), carrying both the machine directory and the session-relative form
+    /// a [`crate::PersistedSubagentRun`] stores. `None` for the session's own
+    /// agent and for a run that never got a transcript.
     ///
     /// Here so [`AgentRegistry::register_restored_run`] can tell "a run this
     /// process still has live" from "a pointer from the saved session" without
     /// asking the transcript file, which may not have opened.
-    pub transcript_dir: Option<std::path::PathBuf>,
+    pub transcript_dir: Option<crate::ChildTranscriptDir>,
     /// The file stem of this run's transcript in
     /// [`AgentEntry::transcript_dir`] (`NNN-<slug>`): its durable
     /// [`crate::SubagentId`], minted at spawn even when there is no transcript

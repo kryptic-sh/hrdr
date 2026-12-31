@@ -238,15 +238,23 @@ The durable contract every writer of session files has to match
   then `.zst` (`resolve_transcript_path`), and `TranscriptLog::append`
   decompresses a `.jsonl.zst` back into place before appending.
 - **Sub-agents:** `<cwd-slug>/subagents/<sanitize_name(session-id)>/`
-  (`child_transcript_dir`), one `<NNN-label>.jsonl` per run
+  (`SessionStore::subagent_dir`), one `<NNN-label>.jsonl` per run
   (`child_transcript_id`: a zero-padded id from the session counter plus a slug
   of the label, capped at 32 chars) and an optional settled snapshot
-  `<NNN-label>.json`. The parent points at each run with a
-  `PersistedSubagentRun` whose `transcript_dir` and `cwd` are absolute paths on
-  the writing machine. Decided to change (owner, 2026-12-21; not built): both
-  are stored relative to the session directory, and `sessions_dir()` takes a
-  root, so the hub can keep the same tree per node under its `--state-dir`
-  ([transcript-core.md](transcript-core.md#hub-state-directory)); no migration
+  `<NNN-label>.json` beside it. The parent points at each run with a
+  `PersistedSubagentRun` whose locations are **session-relative**
+  (`SessionRelativePath`, `/`-separated components, validated on read as well as
+  on write): `transcript_dir` is relative to the owning session's directory
+  (`subagents/<sanitize_name(session-id)>`) and `cwd` is relative to the
+  session's stored `SessionState.cwd` (empty for the session's own tree, which
+  stays a machine path itself). A run's transcript and snapshot resolve from
+  `transcript_dir`/`transcript_stem` through the session directory the file is
+  read in, so another store root — the hub's per-node `--state-dir`
+  ([transcript-core.md](transcript-core.md#hub-state-directory)) — reads the
+  same tree; `PersistedSubagentRun::{resolve_transcript,load}` take that session
+  directory. A record with an absolute path, `..`, a drive prefix or a `\` in a
+  component is refused. A run recorded against a folder the session later left
+  with `/cwd` no longer resolves and its restore fails closed. No migration
   before 1.0.
 - **Beside them**, in the same per-cwd directory: `.{id}.open.lock` open-locks
   (`acquire_open_lock`), `.{id}.lock` id reservations, and the content-addressed

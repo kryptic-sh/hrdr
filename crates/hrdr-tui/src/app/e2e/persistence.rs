@@ -681,7 +681,10 @@ async fn autosave_populates_the_child_transcript_dir() {
         .id
         .clone()
         .expect("autosave assigned a session id");
-    let want = hrdr_app::child_transcript_dir(&h.app.current_cwd(), &id);
+    let want = h
+        .app
+        .sessions
+        .child_transcript_dir(&h.app.current_cwd(), &id);
     assert_eq!(
         *h.app.subagent_dir.lock().unwrap(),
         Some(want),
@@ -727,7 +730,11 @@ async fn the_first_turn_reserves_the_session_id_before_any_tool_can_run() {
         .expect("the id is reserved at turn start, before the agent runs");
     assert_eq!(
         *h.app.subagent_dir.lock().unwrap(),
-        Some(hrdr_app::child_transcript_dir(&h.app.current_cwd(), &id)),
+        Some(
+            h.app
+                .sessions
+                .child_transcript_dir(&h.app.current_cwd(), &id)
+        ),
         "a sub-agent spawned in the first round already has somewhere to write"
     );
 

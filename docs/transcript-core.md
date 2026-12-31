@@ -561,8 +561,11 @@ local data dir, partitioned by node, plus hub-only state kept apart:
 
 The node partition is needed because the same cwd on two machines produces the
 same `cwd_slug`, and session ids are unique only per machine. Two parts of the
-current schema do not survive the move between machines, and both change with
-the decision: `PersistedSubagentRun.transcript_dir` and `cwd` are absolute paths
-on the writer today and become relative to the session directory, and
-`sessions_dir()` takes no root today and gets one. The hub is the only writer
-under its state directory, so the TUI and the hub never append to the same file.
+schema did not survive the move between machines, and both have changed under
+[transcript-core](plan/transcript-core.md) Slice 2: `SessionStore` takes a root,
+and `PersistedSubagentRun`'s `transcript_dir` and `cwd` are relative
+(`SessionRelativePath`) — to the owning session's directory and its stored
+`SessionState.cwd` — rather than absolute paths on the writing machine; the
+run's settled snapshot is the `<transcript_stem>.json` sibling in
+`transcript_dir`. The hub is the only writer under its state directory, so the
+TUI and the hub never append to the same file.

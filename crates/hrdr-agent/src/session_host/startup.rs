@@ -127,7 +127,8 @@ pub(super) fn apply_persistence(
     match persistence {
         Persistence::Ephemeral => {}
         Persistence::Save => {
-            let child_dir = store.subagent_dir(&config.cwd.display().to_string(), id.as_str());
+            let child_dir =
+                store.child_transcript_dir(&config.cwd.display().to_string(), id.as_str());
             config.child_transcript_dir = Some(Arc::new(Mutex::new(Some(child_dir))));
         }
     }
@@ -498,22 +499,28 @@ fn restore_subagent_rows(
     if runs.is_empty() {
         return;
     }
-    let subagent_dir = sessions.subagent_dir(&cwd.display().to_string(), id.as_str());
+    let subagent_dir = sessions.child_transcript_dir(&cwd.display().to_string(), id.as_str());
+    let session_dir = sessions.cwd_dir(&cwd.display().to_string());
     let unix_style_paths = parent_cfg.unix_style_paths;
     for run in runs {
-        match run.load(unix_style_paths) {
+        match run.load(&session_dir, unix_style_paths) {
             Ok(Some(saved)) => {
-                let rebuild_error =
-                    match agent.restore_subagent_run(parent_cfg, &run, &saved, Some(&subagent_dir))
-                    {
-                        Ok(_) => continue,
-                        Err(reason) => Some(reason),
-                    };
+                let rebuild_error = match agent.restore_subagent_run(
+                    parent_cfg,
+                    &run,
+                    &saved,
+                    Some(subagent_dir.dir()),
+                    &session_dir,
+                ) {
+                    Ok(_) => continue,
+                    Err(reason) => Some(reason),
+                };
                 registry.register_restored_run_with_reason(
                     run,
                     saved.state.transcript,
                     saved.state.usage,
                     rebuild_error,
+                    &session_dir,
                 );
             }
             Ok(None) => {
@@ -525,6 +532,7 @@ fn restore_subagent_rows(
                     )],
                     crate::AgentUsage::default(),
                     Some("saved state is no longer on disk".to_string()),
+                    &session_dir,
                 );
             }
             Err(error) => {
@@ -536,6 +544,7 @@ fn restore_subagent_rows(
                     ))],
                     crate::AgentUsage::default(),
                     Some(reason),
+                    &session_dir,
                 );
             }
         }

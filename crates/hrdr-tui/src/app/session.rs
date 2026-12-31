@@ -144,6 +144,19 @@ impl super::App {
         }
     }
 
+    /// The cwd this session's files are filed under: its stored
+    /// `SessionState.cwd` when set (an adopted or resumed session's own
+    /// folder), else the live agent's — which a pending handover may not have
+    /// moved yet.
+    pub(super) fn session_file_cwd(&self) -> String {
+        let stored = &self.state().cwd;
+        if stored.trim().is_empty() {
+            self.current_cwd()
+        } else {
+            stored.clone()
+        }
+    }
+
     /// Point the shared sub-agent transcript cell at the current session's dir,
     /// and attach the MAIN agent's own durable transcript writer at its sibling
     /// `<id>.jsonl`. Called after the session id is assigned; anything spawned or
@@ -156,8 +169,8 @@ impl super::App {
     /// re-opens against the new session's file.
     pub(super) fn refresh_subagent_dir(&self) {
         if let Some(id) = &self.state().id {
-            let cwd = self.current_cwd();
-            let dir = self.sessions.subagent_dir(&cwd, id);
+            let cwd = self.session_file_cwd();
+            let dir = self.sessions.child_transcript_dir(&cwd, id);
             if let Ok(mut cell) = self.subagent_dir.lock() {
                 *cell = Some(dir);
             }
@@ -207,16 +220,22 @@ impl super::App {
             return;
         }
         let unix_style_paths = self.unix_style_paths();
+        // The adopted session's stored cwd, which its file is filed under — not
+        // the live agent's, which a pending handover may not have moved yet.
+        let session_dir = self.sessions.cwd_dir(&self.session_file_cwd());
         let current_subagent_dir = self.subagent_dir.lock().ok().and_then(|g| g.clone());
         for run in runs {
-            match run.load(unix_style_paths) {
+            match run.load(&session_dir, unix_style_paths) {
                 Ok(Some(saved)) => {
                     let rebuild_error = match self.agent.try_lock() {
                         Some(parent) => match parent.restore_subagent_run(
                             &self.cfg,
                             &run,
                             &saved,
-                            current_subagent_dir.as_deref(),
+                            current_subagent_dir
+                                .as_ref()
+                                .map(hrdr_agent::ChildTranscriptDir::dir),
+                            &session_dir,
                         ) {
                             Ok(_) => continue,
                             Err(reason) => Some(reason),
@@ -228,6 +247,7 @@ impl super::App {
                         saved.state.transcript,
                         saved.state.usage,
                         rebuild_error,
+                        &session_dir,
                     );
                 }
                 // Gone and unreadable open the same way; the reason is kept because
@@ -241,6 +261,7 @@ impl super::App {
                         )],
                         hrdr_agent::AgentUsage::default(),
                         Some("saved state is no longer on disk".to_string()),
+                        &session_dir,
                     );
                 }
                 Err(e) => {
@@ -252,6 +273,7 @@ impl super::App {
                         ))],
                         hrdr_agent::AgentUsage::default(),
                         Some(reason),
+                        &session_dir,
                     );
                 }
             }

@@ -1553,7 +1553,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
     let loaded = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 3,
         label: "loaded run".to_string(),
-        transcript_dir: _tmp.path().join("subagents/loaded"),
+        transcript_dir: hrdr_agent::SessionRelativePath::parse("subagents/loaded").unwrap(),
         transcript_stem: "002-loaded".to_string(),
         ..Default::default()
     };
@@ -1562,7 +1562,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
     let loaded_twin = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 4,
         label: "reviewer".to_string(),
-        transcript_dir: _tmp.path().join("subagents/loaded"),
+        transcript_dir: hrdr_agent::SessionRelativePath::parse("subagents/loaded").unwrap(),
         transcript_stem: "000-reviewer".to_string(),
         ..Default::default()
     };
@@ -1580,7 +1580,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
     let spawned = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 1,
         label: "reviewer".to_string(),
-        transcript_dir: _tmp.path().join("subagents/spawned"),
+        transcript_dir: hrdr_agent::SessionRelativePath::parse("subagents/spawned").unwrap(),
         transcript_stem: "000-reviewer".to_string(),
         ..Default::default()
     };
@@ -1653,7 +1653,7 @@ async fn graceful_exit_writes_the_clean_shutdown_marker_to_disk() {
     app.registry
         .record_subagent_run(hrdr_agent::PersistedSubagentRun {
             label: "review the diff".to_string(),
-            transcript_dir: std::path::PathBuf::from("/tmp/sessions/subagents/x"),
+            transcript_dir: hrdr_agent::SessionRelativePath::parse("subagents/x").unwrap(),
             transcript_stem: "003-review".to_string(),
             ..Default::default()
         });
@@ -1946,11 +1946,11 @@ async fn graceful_exit_reports_a_failed_clean_shutdown_marker_write() {
 /// the session's may survive into it.
 #[tokio::test]
 async fn clear_drops_the_subagent_runs_from_the_registry_and_the_session() {
-    let (mut app, _key, tmp) = app_viewing_a_sub_agent();
+    let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 1,
         label: "sub-task".to_string(),
-        transcript_dir: tmp.path().join("subagents/old"),
+        transcript_dir: hrdr_agent::SessionRelativePath::parse("subagents/old").unwrap(),
         transcript_stem: "000-sub-task".to_string(),
         ..Default::default()
     };
@@ -1975,11 +1975,11 @@ async fn clear_drops_the_subagent_runs_from_the_registry_and_the_session() {
 /// runs that session never had.
 #[tokio::test]
 async fn adopting_a_session_replaces_the_registrys_subagent_runs() {
-    let (mut app, _key, tmp) = app_viewing_a_sub_agent();
+    let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
     let run = |dir: &str, stem: &str, spawn_bg_id: u64| hrdr_agent::PersistedSubagentRun {
         spawn_bg_id,
         label: stem.to_string(),
-        transcript_dir: tmp.path().join(dir),
+        transcript_dir: hrdr_agent::SessionRelativePath::parse(dir).unwrap(),
         transcript_stem: stem.to_string(),
         ..Default::default()
     };

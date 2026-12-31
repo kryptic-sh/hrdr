@@ -1361,6 +1361,10 @@ mod retention_tests {
     #[test]
     fn a_retention_pass_keeps_the_transcripts_a_live_run_still_appends_to() {
         let dir = std::path::Path::new("/sessions/p/subagents/s");
+        let transcript_dir = hrdr_agent::ChildTranscriptDir::resolve(
+            std::path::Path::new("/sessions/p"),
+            hrdr_agent::SessionRelativePath::parse("subagents/s").unwrap(),
+        );
         let live = AgentRegistry::new();
         live.register(AgentEntry {
             key: 1,
@@ -1392,7 +1396,7 @@ mod retention_tests {
             delivered: false,
             pinned: false,
             transcript: None,
-            transcript_dir: Some(dir.to_path_buf()),
+            transcript_dir: Some(transcript_dir),
             transcript_stem: Some(hrdr_agent::SubagentId::new("000-held")),
             restored: None,
             retention: Default::default(),

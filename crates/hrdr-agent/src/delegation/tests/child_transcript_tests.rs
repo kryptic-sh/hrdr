@@ -22,8 +22,10 @@ fn resolve_subagent_dir_reads_the_cell() {
     assert_eq!(resolve_child_dir(&None), None);
     let empty: ChildDirCell = Some(Arc::new(Mutex::new(None)));
     assert_eq!(resolve_child_dir(&empty), None);
-    let full: ChildDirCell = Some(Arc::new(Mutex::new(Some(PathBuf::from("/x/y")))));
-    assert_eq!(resolve_child_dir(&full), Some(PathBuf::from("/x/y")));
+    let dir = crate::ChildTranscriptDir::new(std::path::Path::new("/x"), PathBuf::from("/x/y"))
+        .expect("under the parent");
+    let full: ChildDirCell = Some(Arc::new(Mutex::new(Some(dir.clone()))));
+    assert_eq!(resolve_child_dir(&full), Some(dir));
 }
 
 #[test]

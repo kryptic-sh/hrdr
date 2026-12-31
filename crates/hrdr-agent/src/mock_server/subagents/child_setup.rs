@@ -179,7 +179,7 @@ async fn a_jailed_subagents_prompt_maps_only_its_own_cwd() {
     std::fs::create_dir_all(root.path().join("vendor/sketchy/docs")).unwrap();
 
     let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
-        ts_dir.path().to_path_buf(),
+        super::test_child_dir(ts_dir.path()),
     ))));
     let mut cfg = test_cfg(server.base_url(), root.path());
     cfg.read_only = true;

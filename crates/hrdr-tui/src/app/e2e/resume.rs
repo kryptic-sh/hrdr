@@ -1102,9 +1102,8 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
     let mut b = Harness::new(vec![]).await;
     let base_url = b.app.state().base_url.clone();
     let model = b.app.state().model.clone();
-    let b_cwd = b.app.current_cwd();
 
-    let sub_dir = hrdr_app::child_transcript_dir(&b_cwd, &id_a);
+    let sub_dir = hrdr_app::child_transcript_dir(&cwd_a, &id_a);
     std::fs::create_dir_all(&sub_dir).unwrap();
     std::fs::write(
         sub_dir.join("000-explore.jsonl"),
@@ -1119,7 +1118,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
         read_only: true,
         model: model.clone(),
         base_url: base_url.clone(),
-        cwd: b_cwd.clone(),
+        cwd: cwd_a.clone(),
         messages: vec![
             hrdr_agent::Message::system("sys"),
             hrdr_agent::Message::user("audit"),
@@ -1134,12 +1133,11 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 11,
         label: "explorer".to_string(),
-        transcript_dir: sub_dir,
+        transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id_a),
         transcript_stem: "000-explore".to_string(),
-        snapshot: Some(snap_path),
         model,
         base_url,
-        cwd: std::path::PathBuf::from(&b_cwd),
+        cwd: hrdr_agent::SessionRelativePath::default(),
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
@@ -1265,14 +1263,14 @@ async fn released_subagent_runs_are_not_restored_on_resume() {
     let kept = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 3,
         label: "kept".to_string(),
-        transcript_dir: dir.clone(),
+        transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: "000-kept".to_string(),
         ..Default::default()
     };
     let released = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 4,
         label: "released".to_string(),
-        transcript_dir: dir.clone(),
+        transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: "001-released".to_string(),
         released: true,
         ..kept.clone()

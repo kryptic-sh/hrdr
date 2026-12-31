@@ -157,7 +157,7 @@ fn subagent_tool_from(cfg: AgentConfig) -> SubagentTool {
 fn subagent_tool_with_live(
     cfg: AgentConfig,
     live: super::AgentRegistry,
-    transcript_dir: Option<std::path::PathBuf>,
+    transcript_dir: Option<crate::ChildTranscriptDir>,
 ) -> SubagentTool {
     let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
     let cell: ChildDirCell = transcript_dir.map(|dir| Arc::new(std::sync::Mutex::new(Some(dir))));
@@ -398,7 +398,17 @@ async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry
     cfg.read_only = true;
     cfg.max_cost = Some(0.0);
     let live = super::AgentRegistry::new();
-    let tool = subagent_tool_with_live(cfg, live.clone(), Some(ts_dir.path().to_path_buf()));
+    let tool = subagent_tool_with_live(
+        cfg,
+        live.clone(),
+        Some(
+            crate::ChildTranscriptDir::new(
+                ts_dir.path().parent().expect("a temp dir has a parent"),
+                ts_dir.path().to_path_buf(),
+            )
+            .expect("a temp dir is under its parent"),
+        ),
+    );
     let ctx = hrdr_tools::ToolContext::new(cwd.path());
     tool.execute(json!({"prompt": "p", "description": "d"}), &ctx)
         .await
@@ -532,8 +542,9 @@ async fn delegated_prisoner_and_custom_profiles_follow_flags_via_the_agent_tool(
             });
         }
         let sub_dir = cwd.path().join("subagents");
-        let cell: crate::ChildDirCell =
-            Some(std::sync::Arc::new(std::sync::Mutex::new(Some(sub_dir))));
+        let cell: crate::ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
+            super::test_child_dir(&sub_dir),
+        ))));
         let tool = SubagentTool::new(
             base,
             runtime,

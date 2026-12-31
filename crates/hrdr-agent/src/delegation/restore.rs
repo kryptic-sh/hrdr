@@ -6,26 +6,32 @@ use super::*;
 /// Reconstruct a live [`Agent`] from a persisted sub-agent run record and its
 /// settled snapshot, failing closed (`Err(reason)`) whenever the scope the
 /// active `parent_cfg` requires cannot be verified. `parent_resolved` is the
-/// session's stored folder, compared as given.
+/// session's stored folder, compared as given; `session_cwd` is the owning
+/// session's working directory (what the record's relative `cwd` resolves
+/// against) and `session_dir` its on-disk directory (what `transcript_dir`
+/// resolves against).
 pub fn rebuild_restored_agent(
     parent_cfg: &AgentConfig,
     parent_resolved: &std::path::Path,
+    session_cwd: &std::path::Path,
+    session_dir: &std::path::Path,
     record: &crate::PersistedSubagentRun,
     saved: &crate::Session,
 ) -> std::result::Result<Agent, String> {
     if record.transcript_stem.trim().is_empty() {
         return Err("missing transcript stem".to_string());
     }
-    if record.resolve_transcript().is_none() {
+    if record.resolve_transcript(session_dir).is_none() {
         return Err("no settled state snapshot (.json) on disk".to_string());
     }
     if saved.state.messages.is_empty() {
         return Err("saved state snapshot has no message history".to_string());
     }
-    if !record.cwd.is_dir() {
+    let record_cwd = record.resolve_cwd(session_cwd);
+    if !record_cwd.is_dir() {
         return Err(format!(
             "working directory '{}' does not exist or is not a directory",
-            record.cwd.display()
+            record_cwd.display()
         ));
     }
     // A recorded folder is stored canonical. When it no longer resolves to
@@ -33,16 +39,16 @@ pub fn rebuild_restored_agent(
     // uncanonical spell — it is accepted only when that canonical form lies
     // inside the session's stored folder. The canonical form is the one the
     // policy roots at, passed through without resolving the path again.
-    let record_canonical = hrdr_tools::canonicalize_nearest(&record.cwd);
+    let record_canonical = hrdr_tools::canonicalize_nearest(&record_cwd);
     let record_plain = hrdr_tools::plain_spelling(&record_canonical);
-    let resolved_cwd = if record_plain == record.cwd {
-        record.cwd.clone()
+    let resolved_cwd = if record_plain == record_cwd {
+        record_cwd
     } else if record_canonical.starts_with(parent_resolved) {
         record_plain
     } else {
         return Err(format!(
             "recorded working directory '{}' resolves to {} outside parent {}",
-            record.cwd.display(),
+            record_cwd.display(),
             record_plain.display(),
             hrdr_tools::plain_spelling(parent_resolved).display()
         ));
@@ -232,6 +238,10 @@ impl Agent {
     /// compressed (`.jsonl.zst`), the retention window has already expired, or
     /// no async runtime is available to host the lingering worker task.
     ///
+    /// `session_dir` is the owning session's on-disk directory: the record's
+    /// relative `transcript_dir` and `cwd` resolve against it and the session's
+    /// own working directory respectively.
+    ///
     /// Returns `Ok(None)` when a live entry for `(record.transcript_dir,
     /// record.transcript_stem)` already exists in this agent's registry
     /// (idempotent adopt), or when the record was explicitly released
@@ -243,6 +253,7 @@ impl Agent {
         record: &crate::PersistedSubagentRun,
         saved: &crate::Session,
         target_transcript_dir: Option<&std::path::Path>,
+        session_dir: &std::path::Path,
     ) -> std::result::Result<Option<(u64, u64)>, String> {
         if record.released {
             return Ok(None);
@@ -260,7 +271,8 @@ impl Agent {
         let already_live = self.registry.with(|v| {
             v.iter().any(|e| {
                 e.agent.is_some()
-                    && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
+                    && e.transcript_dir.as_ref().map(ChildTranscriptDir::relative)
+                        == Some(&record.transcript_dir)
                     && e.transcript_stem
                         .as_ref()
                         .is_some_and(|s| s.as_str() == record.transcript_stem)
@@ -304,8 +316,14 @@ impl Agent {
         // The fallback containment rule judges an uncanonical record against
         // the session's stored folder, which `/cwd` and resume move on the live
         // agent, not the config hrdr was launched with.
-        let mut sub =
-            rebuild_restored_agent(&effective_parent, &self.ctx.resolved_cwd, record, saved)?;
+        let mut sub = rebuild_restored_agent(
+            &effective_parent,
+            &self.ctx.resolved_cwd,
+            &self.ctx.cwd,
+            session_dir,
+            record,
+            saved,
+        )?;
         let restored_cwd = sub.ctx.cwd.clone();
         // The rebuilt agent's own capability, re-derived by `Agent::new` from
         // the active parent config, recorded sandbox and scope — never the bare
@@ -322,17 +340,13 @@ impl Agent {
             sub.ctx.lsp = self.ctx.lsp.clone();
         }
 
+        let record_dir = record.transcript_dir_in(session_dir);
         let write_dir = target_transcript_dir
             .map(PathBuf::from)
-            .or_else(|| {
-                (!record.transcript_dir.as_os_str().is_empty())
-                    .then(|| record.transcript_dir.clone())
-            })
+            .or_else(|| (!record.transcript_dir.is_empty()).then(|| record_dir.clone()))
             .ok_or_else(|| "no sub-agent transcript directory available".to_string())?;
         let jsonl_path = write_dir.join(format!("{}.jsonl", record.transcript_stem));
-        let record_jsonl_path = record
-            .transcript_dir
-            .join(format!("{}.jsonl", record.transcript_stem));
+        let record_jsonl_path = record_dir.join(format!("{}.jsonl", record.transcript_stem));
         if transcript_log::compressed_transcript_path(&jsonl_path).exists()
             || transcript_log::compressed_transcript_path(&record_jsonl_path).exists()
         {
@@ -390,7 +404,10 @@ impl Agent {
             delivered: true,
             pinned: false,
             transcript: Some(Arc::clone(&transcript)),
-            transcript_dir: Some(record.transcript_dir.clone()),
+            transcript_dir: Some(ChildTranscriptDir::resolve(
+                session_dir,
+                record.transcript_dir.clone(),
+            )),
             transcript_stem: Some(crate::SubagentId::new(record.transcript_stem.clone())),
             restored: Some(Arc::new(RestoredRun {
                 record: record.clone(),

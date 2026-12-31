@@ -69,14 +69,15 @@ impl SpawnCall {
             .acquire(false, Some(1), &tree)
             .expect("a free read-only slot");
         // The run has a transcript, so it has a pointer to take back.
-        let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
-            self.dir.path().join("subagents"),
-        ))));
+        let child_dir = ChildTranscriptDir::new(self.dir.path(), self.dir.path().join("subagents"))
+            .expect("the temp dir is the session dir");
+        let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(child_dir))));
         let (slots, rows) = (Arc::clone(&self.slots), Arc::clone(&self.rows));
         let (handles, live) = (Arc::clone(&self.handles), self.live.clone());
         async move {
             spawn_background(
                 cfg,
+                SessionRelativePath::default(),
                 "look".to_string(),
                 Vec::new(),
                 "sub-task".to_string(),
@@ -205,10 +206,13 @@ async fn a_spawn_records_the_transcript_it_opened() {
             &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
         )
         .expect("a free read-only slot");
-    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
+        ChildTranscriptDir::new(dir.path(), subagents.clone()).expect("under the temp dir"),
+    ))));
 
     spawn_background(
         cfg,
+        SessionRelativePath::default(),
         "look".to_string(),
         Vec::new(),
         "sub-task".to_string(),
@@ -235,8 +239,14 @@ async fn a_spawn_records_the_transcript_it_opened() {
     let run = &runs[0];
     assert_eq!(run.label, "sub-task");
     assert_eq!(
-        run.transcript_dir, subagents,
-        "the recorded dir is the session sub-agent dir the file is in: {run:?}"
+        run.transcript_dir.to_string(),
+        "subagents",
+        "the recorded dir is the session sub-agent dir, relative to the session dir: {run:?}"
+    );
+    assert_eq!(
+        run.transcript_dir_in(dir.path()),
+        subagents,
+        "and it resolves to the dir the transcript is in"
     );
     assert!(
         subagents
@@ -245,15 +255,11 @@ async fn a_spawn_records_the_transcript_it_opened() {
         "the recorded stem names the transcript the spawn opened: {run:?}"
     );
     assert_eq!(
-        run.snapshot,
-        Some(subagents.join(format!("{}.json", run.transcript_stem))),
-        "and the snapshot beside it"
-    );
-    assert_eq!(
         run.cwd,
-        hrdr_tools::plain_spelling(&hrdr_tools::canonicalize_nearest(dir.path())),
-        "scoped to the cwd it was spawned with"
+        SessionRelativePath::default(),
+        "scoped to the session's own tree, stored relative to its cwd"
     );
+    assert_eq!(run.resolve_cwd(dir.path()), dir.path());
     assert!(run.read_only, "a read-only run is recorded as one");
     assert_eq!(
         run.sandbox,
@@ -324,10 +330,13 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
             &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
         )
         .expect("a free read-only slot");
-    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
+        ChildTranscriptDir::new(dir.path(), subagents.clone()).expect("under the temp dir"),
+    ))));
 
     let ack = spawn_background(
         cfg,
+        SessionRelativePath::default(),
         "look".to_string(),
         Vec::new(),
         "sub-task".to_string(),
@@ -374,10 +383,12 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
     .expect("the run cancels");
 }
 
-/// A sub-agent spawned through a symlinked folder records the folder it
-/// resolves to, so a later restore can tell the record from a link swapped in.
+/// A sub-agent spawned through a symlinked folder records its folder relative
+/// to the session's cwd — never the machine's absolute spelling — and a
+/// restore resolves it to the canonical folder (see
+/// `a_symlinked_project_folder_restores_as_the_resolved_folder`).
 #[tokio::test]
-async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
+async fn a_spawn_through_a_symlinked_folder_stores_a_session_relative_cwd() {
     let dir = tempfile::tempdir().unwrap();
     let subagents = dir.path().join("subagents");
     let real = dir.path().join("real");
@@ -405,10 +416,13 @@ async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
             &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
         )
         .expect("a free read-only slot");
-    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
+        ChildTranscriptDir::new(dir.path(), subagents.clone()).expect("under the temp dir"),
+    ))));
 
     spawn_background(
         cfg,
+        SessionRelativePath::default(),
         "look".to_string(),
         Vec::new(),
         "sub-task".to_string(),
@@ -434,8 +448,13 @@ async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
     assert_eq!(runs.len(), 1, "the spawn recorded exactly one run");
     assert_eq!(
         runs[0].cwd,
-        hrdr_tools::plain_spelling(&hrdr_tools::canonicalize_nearest(&real)),
-        "the recorded folder is canonical, not the symlink that named it"
+        SessionRelativePath::default(),
+        "the folder is stored relative to the session cwd, so neither spelling is in the record"
+    );
+    assert_eq!(
+        runs[0].transcript_dir.to_string(),
+        "subagents",
+        "and the transcript dir is session-relative too"
     );
 
     let ctx = hrdr_tools::ToolContext {
@@ -460,7 +479,7 @@ async fn a_cancelled_background_shell_never_stamps_a_subagent_record() {
     live.record_subagent_run(crate::PersistedSubagentRun {
         spawn_bg_id: 35,
         label: "sub-task".to_string(),
-        transcript_dir: dir.path().join("subagents"),
+        transcript_dir: SessionRelativePath::parse("subagents").unwrap(),
         transcript_stem: "035-sub-task".to_string(),
         ..Default::default()
     });
@@ -584,7 +603,7 @@ async fn a_released_run_gets_finished_at_from_when_it_settled() {
     live.record_subagent_run(crate::PersistedSubagentRun {
         spawn_bg_id: 12,
         label: "sub-task".to_string(),
-        transcript_dir: dir.path().join("subagents"),
+        transcript_dir: SessionRelativePath::parse("subagents").unwrap(),
         transcript_stem: "012-sub-task".to_string(),
         ..Default::default()
     });
@@ -633,7 +652,7 @@ async fn agent_release_marks_the_persisted_run_released_and_keeps_its_transcript
     live.record_subagent_run(crate::PersistedSubagentRun {
         spawn_bg_id: 12,
         label: "sub-task".to_string(),
-        transcript_dir: sub_dir.clone(),
+        transcript_dir: SessionRelativePath::parse("subagents").unwrap(),
         transcript_stem: "012-sub-task".to_string(),
         ..Default::default()
     });
@@ -686,7 +705,7 @@ async fn agent_release_marks_a_restored_run_by_its_transcript_identity() {
     live.set_subagent_runs(vec![crate::PersistedSubagentRun {
         spawn_bg_id: 7,
         label: "restored".to_string(),
-        transcript_dir: sub_dir.clone(),
+        transcript_dir: SessionRelativePath::parse("subagents").unwrap(),
         transcript_stem: "099-restored".to_string(),
         ..Default::default()
     }]);
@@ -697,7 +716,8 @@ async fn agent_release_marks_a_restored_run_by_its_transcript_identity() {
         &live, &ctx, &handles, 42, "restored", false, true,
     );
     live.update(key, |e| {
-        e.transcript_dir = Some(sub_dir.clone());
+        e.transcript_dir =
+            Some(ChildTranscriptDir::new(dir.path(), sub_dir.clone()).expect("under the temp dir"));
         e.transcript_stem = Some(crate::SubagentId::new("099-restored"));
     });
 

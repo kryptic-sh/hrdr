@@ -750,7 +750,12 @@ fn subagent_base_config_clears_the_transcript_cell() {
         Mutex,
     };
     let cfg = AgentConfig {
-        child_transcript_dir: Some(Arc::new(Mutex::new(Some("/x".into())))),
+        child_transcript_dir: Some(Arc::new(Mutex::new(Some(
+            crate::ChildTranscriptDir::resolve(
+                std::path::Path::new("/x"),
+                crate::SessionRelativePath::default(),
+            ),
+        )))),
         ..AgentConfig::default()
     };
     let base = subagent_base_config(&cfg);

@@ -1579,6 +1579,7 @@ async fn resuming_with_a_view_only_pane_focused_switches_the_main_agent() {
             },
             vec![hrdr_agent::Entry::assistant("restored history")],
             hrdr_agent::AgentUsage::default(),
+            std::path::Path::new("/"),
         )
         .expect("a run this process never spawned restores");
     h.app.sync_panes();

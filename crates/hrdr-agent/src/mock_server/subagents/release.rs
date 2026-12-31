@@ -418,7 +418,7 @@ async fn a_run_released_mid_turn_still_closes_its_transcript() {
     let cwd = tempfile::tempdir().unwrap();
     let ts_dir = tempfile::tempdir().unwrap();
     let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
-        ts_dir.path().to_path_buf(),
+        super::test_child_dir(ts_dir.path()),
     ))));
     let mut cfg = test_cfg(server.base_url(), cwd.path());
     cfg.read_only = true;

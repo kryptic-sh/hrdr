@@ -815,12 +815,14 @@ pub struct AgentConfig {
     /// who prefers to spend fewer tokens on framing can turn it off.
     pub wrap_tool_results: bool,
     /// Shared cell holding the parent session's sub-agent transcript directory
-    /// (`sessions/<slug>/subagents/<id>/`), resolved lazily because the session
-    /// id is assigned on first autosave, not at construction. The `task` tool
-    /// reads it at spawn: `None` (outer) = feature off; `Some` with an inner
-    /// `None` = id not yet assigned (pre-first-save) so that spawn is not
-    /// persisted. Cleared for sub-agent base configs (subs don't spawn subs).
-    pub child_transcript_dir: Option<std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>>,
+    /// (`sessions/<slug>/subagents/<id>/` beside its session-relative form
+    /// `subagents/<id>`), resolved lazily because the session id is assigned on
+    /// first autosave, not at construction. The `task` tool reads it at spawn:
+    /// `None` (outer) = feature off; `Some` with an inner `None` = id not yet
+    /// assigned (pre-first-save) so that spawn is not persisted. Cleared for
+    /// sub-agent base configs (subs don't spawn subs).
+    pub child_transcript_dir:
+        Option<std::sync::Arc<std::sync::Mutex<Option<crate::ChildTranscriptDir>>>>,
     /// The `/usage` page's provider cards as the frontend last collected them,
     /// shared with the `agent_usage` tool. Empty until a frontend stores a
     /// refresh (a headless run never does); sub-agents share the parent's,

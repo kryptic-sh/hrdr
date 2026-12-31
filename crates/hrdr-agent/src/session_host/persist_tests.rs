@@ -968,21 +968,19 @@ fn resume_skips_released_subagent_runs_but_restores_unreleased_ones() {
             let dir = tempfile::tempdir().unwrap();
             let cfg = config_for(server.base_url(), dir.path());
             let cwd = dir.path().display().to_string();
-            let sub_dir = crate::child_transcript_dir(&cwd, "released-runs");
             let kept = crate::PersistedSubagentRun {
                 spawn_bg_id: 11,
                 label: "kept run".to_string(),
-                transcript_dir: sub_dir.clone(),
+                transcript_dir: crate::SessionRelativePath::subagent_dir("released-runs"),
                 transcript_stem: "000-kept".to_string(),
                 model: cfg.model.clone(),
                 base_url: cfg.base_url.clone(),
-                cwd: dir.path().to_path_buf(),
                 ..Default::default()
             };
             let released = crate::PersistedSubagentRun {
                 spawn_bg_id: 12,
                 label: "released run".to_string(),
-                transcript_dir: sub_dir,
+                transcript_dir: crate::SessionRelativePath::subagent_dir("released-runs"),
                 transcript_stem: "001-released".to_string(),
                 released: true,
                 ..kept.clone()

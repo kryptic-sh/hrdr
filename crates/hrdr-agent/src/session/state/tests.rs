@@ -17,9 +17,9 @@ fn a_recorded_subagent_run_survives_a_save_and_load() {
         st.subagent_runs = vec![PersistedSubagentRun {
             spawn_bg_id: 2,
             label: "sub-task".into(),
-            transcript_dir: PathBuf::from("/home/me/proj/subagents/abc"),
+            transcript_dir: SessionRelativePath::parse("subagents/abc").unwrap(),
             transcript_stem: "003-sub-task".into(),
-            cwd: PathBuf::from("/home/me/proj"),
+            cwd: SessionRelativePath::default(),
             ..Default::default()
         }];
         Session::new(st.clone()).save("runs", true).unwrap();
@@ -38,36 +38,39 @@ fn a_recorded_subagent_run_survives_a_save_and_load() {
 #[test]
 fn a_runs_transcript_resolves_plain_compressed_or_not_at_all() {
     with_test_env(|tmp| {
-        let dir = tmp.path().join("subagents/session-id");
+        let session_dir = tmp.path();
+        let dir = session_dir.join("subagents/session-id");
         std::fs::create_dir_all(&dir).unwrap();
         let run = PersistedSubagentRun {
-            transcript_dir: dir.clone(),
+            transcript_dir: SessionRelativePath::parse("subagents/session-id").unwrap(),
             transcript_stem: "000-explore".into(),
-            // A hint that names nothing on disk: resolution must not use it.
-            snapshot: Some(dir.join("somewhere-else.json")),
             ..Default::default()
         };
-        assert_eq!(run.resolve_transcript(), None, "nothing written yet");
+        assert_eq!(
+            run.resolve_transcript(session_dir),
+            None,
+            "nothing written yet"
+        );
 
         let json = dir.join("000-explore.json");
         std::fs::write(&json, b"{}").unwrap();
-        assert_eq!(run.resolve_transcript(), Some(json.clone()));
+        assert_eq!(run.resolve_transcript(session_dir), Some(json.clone()));
 
         // Retention compressed it: the plain file is gone, the `.zst` is it.
         let zst = dir.join("000-explore.json.zst");
         std::fs::write(&zst, b"not really zstd").unwrap();
         std::fs::remove_file(&json).unwrap();
         assert_eq!(
-            run.resolve_transcript(),
+            run.resolve_transcript(session_dir),
             Some(zst),
             "a compressed transcript is still the run's transcript"
         );
 
         // Both gone: purged, and the row must say so rather than point at air.
         std::fs::remove_file(dir.join("000-explore.json.zst")).unwrap();
-        assert_eq!(run.resolve_transcript(), None);
+        assert_eq!(run.resolve_transcript(session_dir), None);
         assert!(
-            matches!(run.load(true), Ok(None)),
+            matches!(run.load(session_dir, true), Ok(None)),
             "a purged run loads as gone, not as an error"
         );
     });
@@ -81,15 +84,16 @@ fn a_runs_transcript_resolves_plain_compressed_or_not_at_all() {
 #[test]
 fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
     with_test_env(|tmp| {
-        let dir = tmp.path().join("subagents/session-id");
+        let session_dir = tmp.path();
+        let dir = session_dir.join("subagents/session-id");
         std::fs::create_dir_all(&dir).unwrap();
         let run = PersistedSubagentRun {
-            transcript_dir: dir.clone(),
+            transcript_dir: SessionRelativePath::parse("subagents/session-id").unwrap(),
             transcript_stem: "000-explore".into(),
             ..Default::default()
         };
         assert!(
-            matches!(run.load(true), Ok(None)),
+            matches!(run.load(session_dir, true), Ok(None)),
             "no file at all is gone, not an error"
         );
 
@@ -113,7 +117,7 @@ fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
         std::fs::write(&jsonl, body).unwrap();
 
         let restored = run
-            .load(true)
+            .load(session_dir, true)
             .expect("the jsonl reads")
             .expect("a crashed run keeps the history it emitted");
         assert!(
@@ -135,7 +139,7 @@ fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
         .save_to_path(&dir.join("000-explore.json"), true)
         .unwrap();
         assert!(
-            matches!(run.load(true), Ok(None)),
+            matches!(run.load(session_dir, true), Ok(None)),
             "a history-less snapshot is gone"
         );
     });
@@ -462,12 +466,11 @@ mod roundtrip_audit {
             subagent_runs: vec![PersistedSubagentRun {
                 spawn_bg_id: 4,
                 label: "review the diff".into(),
-                transcript_dir: PathBuf::from("/tmp/p/sessions/subagents/abc"),
+                transcript_dir: SessionRelativePath::parse("subagents/abc").unwrap(),
                 transcript_stem: "007-review-the-diff".into(),
-                snapshot: Some(PathBuf::from("/tmp/p/sessions/subagents/007.json")),
                 model: "go://m".parse().unwrap(),
                 base_url: "http://x/v1".into(),
-                cwd: PathBuf::from("/tmp/p"),
+                cwd: SessionRelativePath::default(),
                 read_only: true,
                 allowed_tools: Some(vec!["read".into(), "grep".into()]),
                 sandbox: hrdr_tools::SandboxMode::Read,
@@ -510,7 +513,7 @@ mod roundtrip_audit {
         assert_eq!(back.active_background_tasks, state.active_background_tasks);
         assert_eq!(
             back.subagent_runs, state.subagent_runs,
-            "a finished run's pointer round-trips whole: stem, snapshot, scope and end time"
+            "a finished run's pointer round-trips whole: stem, scope and end time"
         );
         assert_eq!(back.last_id, state.last_id);
         assert_eq!(back.acp_session, state.acp_session);
@@ -540,7 +543,7 @@ mod roundtrip_audit {
             subagent_runs: vec![PersistedSubagentRun {
                 spawn_bg_id: 5,
                 label: "sub-task".into(),
-                transcript_dir: PathBuf::from("/tmp/p/subagents/ab"),
+                transcript_dir: SessionRelativePath::parse("subagents/ab").unwrap(),
                 transcript_stem: "005-sub-task".into(),
                 ..Default::default()
             }],
@@ -2106,6 +2109,144 @@ mod migration_tests {
                     let _ = Session::load_path(&zst_path, true);
                 }
             }
+        }
+    }
+}
+
+/// A session written under one store root reads the same through a store
+/// rooted elsewhere: the run's locations are session-relative, so they resolve
+/// under whichever session directory the file is read in — the tree carries
+/// the run, not the writing machine's absolute paths.
+#[test]
+fn a_run_written_under_one_root_resolves_through_another_store_root() {
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let cwd = "/home/me/proj";
+    let store_a = crate::SessionStore::new(root_a.path());
+    let store_b = crate::SessionStore::new(root_b.path());
+    let run_dir_a = store_a.subagent_dir(cwd, "sess-1");
+    std::fs::create_dir_all(&run_dir_a).unwrap();
+    let jsonl = format!(
+        "{}\n{}\n",
+        serde_json::to_string(&crate::transcript_log::Record::Start {
+            model: "local://m".into(),
+            label: "explore".into(),
+            prompt: "look".into(),
+            ts: 0,
+        })
+        .unwrap(),
+        serde_json::to_string(&crate::transcript_log::Record::Text {
+            chunk: "found it in auth.rs".into(),
+        })
+        .unwrap(),
+    );
+    std::fs::write(run_dir_a.join("003-explore.jsonl"), &jsonl).unwrap();
+    Session::new(SessionState {
+        name: "explore".into(),
+        model: "local://m".parse().unwrap(),
+        base_url: "http://x/v1".into(),
+        cwd: cwd.to_string(),
+        read_only: true,
+        ..Default::default()
+    })
+    .save_to_path(&run_dir_a.join("003-explore.json"), true)
+    .unwrap();
+    let path_a = Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: cwd.to_string(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "explore".into(),
+            transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+            transcript_stem: "003-explore".into(),
+            cwd: SessionRelativePath::parse("src").unwrap(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .save_in(&store_a, "sess-1", true)
+    .unwrap();
+    assert!(path_a.starts_with(root_a.path()));
+
+    // Copy the session's tree to the other root, as a hub reading a node's
+    // files would: nothing in it names root A.
+    let session_dir_b = store_b.cwd_dir(cwd);
+    let run_dir_b = store_b.subagent_dir(cwd, "sess-1");
+    std::fs::create_dir_all(&run_dir_b).unwrap();
+    std::fs::copy(&path_a, session_dir_b.join("sess-1.json")).unwrap();
+    std::fs::copy(
+        run_dir_a.join("003-explore.json"),
+        run_dir_b.join("003-explore.json"),
+    )
+    .unwrap();
+    std::fs::copy(
+        run_dir_a.join("003-explore.jsonl"),
+        run_dir_b.join("003-explore.jsonl"),
+    )
+    .unwrap();
+
+    let loaded = Session::load_in(&store_b, cwd, "sess-1", true).expect("the session reads at B");
+    let run = &loaded.state.subagent_runs[0];
+    assert_eq!(
+        run.resolve_transcript(&session_dir_b),
+        Some(run_dir_b.join("003-explore.json")),
+        "the transcript resolves under root B, not the writer's root"
+    );
+    let saved = run
+        .load(&session_dir_b, true)
+        .expect("the run loads at B")
+        .expect("the run's history is there");
+    assert!(
+        saved.state.transcript.iter().any(
+            |e| matches!(&e.kind, EntryKind::Assistant(t) if t.contains("found it in auth.rs"))
+        ),
+        "the run's own output came across: {:?}",
+        saved.state.transcript
+    );
+    assert_eq!(
+        run.resolve_cwd(std::path::Path::new(cwd)),
+        std::path::Path::new(cwd).join("src"),
+        "the run's cwd resolves under the session's working directory"
+    );
+}
+
+/// A stored run path that tries to leave its session — an absolute path,
+/// `..`, a drive prefix or a backslash separator — is refused when a session
+/// file is read, not only when one is written.
+#[test]
+fn a_run_with_a_traversing_or_absolute_path_is_refused_on_read() {
+    let state = SessionState {
+        model: "local://m".parse().unwrap(),
+        cwd: "/home/me/proj".into(),
+        subagent_runs: vec![PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "explore".into(),
+            transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+            transcript_stem: "003-explore".into(),
+            cwd: SessionRelativePath::parse("src").unwrap(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let good = serde_json::to_value(Session::new(state)).unwrap();
+    assert!(serde_json::from_value::<Session>(good.clone()).is_ok());
+
+    for bad in [
+        "../escape",
+        "subagents/../../escape",
+        "/etc/passwd",
+        "C:/Windows",
+        "subagents\\x",
+    ] {
+        for field in ["transcript_dir", "cwd"] {
+            let mut value = good.clone();
+            value["subagent_runs"][0][field] = serde_json::json!(bad);
+            assert!(
+                serde_json::from_value::<Session>(value).is_err(),
+                "{field} = {bad:?} must be refused when the session is read"
+            );
         }
     }
 }

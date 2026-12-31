@@ -15,6 +15,16 @@ mod release;
 mod results;
 mod transcripts;
 
+/// A child transcript directory for a test: `dir` paired with its form
+/// relative to its parent, the test's stand-in session directory.
+fn test_child_dir(dir: &std::path::Path) -> crate::ChildTranscriptDir {
+    crate::ChildTranscriptDir::new(
+        dir.parent().expect("a temp dir has a parent"),
+        dir.to_path_buf(),
+    )
+    .expect("a temp dir is under its parent")
+}
+
 /// Build a `task` tool whose spawned sub-agents talk to `base_url` and
 /// whose transcripts land in `ts_dir`.
 fn transcript_tool(
@@ -23,7 +33,7 @@ fn transcript_tool(
     ts_dir: &std::path::Path,
 ) -> SubagentTool {
     let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
-        ts_dir.to_path_buf(),
+        test_child_dir(ts_dir),
     ))));
     let mut cfg = test_cfg(base_url, cwd);
     // Read-only: the mock sub-agent only streams text, and a read-only

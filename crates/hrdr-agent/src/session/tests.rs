@@ -709,7 +709,7 @@ fn forking_a_busy_session_clears_restart_markers() {
         busy.subagent_runs = vec![PersistedSubagentRun {
             spawn_bg_id: 1,
             label: "sub-task".to_string(),
-            transcript_dir: PathBuf::from("/tmp/subagents/busy"),
+            transcript_dir: SessionRelativePath::parse("subagents/busy").unwrap(),
             transcript_stem: "000-sub-task".to_string(),
             ..Default::default()
         }];

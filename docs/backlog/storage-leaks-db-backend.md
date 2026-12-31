@@ -14,9 +14,9 @@ path themselves; `TranscriptLog::create`, `PersistedSubagentRun::load`,
 `delegation/restore.rs`, `session/retention.rs` and `session_host/persist.rs`
 join `<id>.jsonl` by hand; and `resolve_transcript_path` /
 `inspect_transcript_retention` resolve a path they are handed;
-`PersistedSubagentRun` keys runs by `transcript_dir: PathBuf` plus stem; four
-parallel event stores remain (`AgentEntry.events`, the `.jsonl`, the hub client
-replay, the hub server ring).
+`PersistedSubagentRun` keys runs by `transcript_dir: SessionRelativePath` plus
+stem; four parallel event stores remain (`AgentEntry.events`, the `.jsonl`, the
+hub client replay, the hub server ring).
 
 **What it takes:** one transcript store boundary (reader/writer/history/backfill
 by size), canonical ids, merge the four event stores;

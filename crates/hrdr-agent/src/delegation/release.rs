@@ -66,11 +66,12 @@ impl TaskReleaseTool {
 
         let entry_info = self.live.with(|entries| {
             entries.iter().find(|e| e.bg_id == Some(id)).map(|e| {
-                let identity = e.transcript_dir.clone().zip(
+                let identity = e.transcript_dir.as_ref().zip(
                     e.transcript_stem
                         .as_ref()
                         .map(|stem| stem.as_str().to_string()),
                 );
+                let identity = identity.map(|(dir, stem)| (dir.relative().clone(), stem));
                 (e.key, e.label.clone(), e.agent.clone(), identity)
             })
         });

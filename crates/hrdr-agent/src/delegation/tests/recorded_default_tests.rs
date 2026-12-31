@@ -390,8 +390,13 @@ async fn task_release_requires_id_or_all_and_rejects_both() {
     );
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a fixture writing every field it persists"
+)]
 pub(super) fn write_settled_subagent_fixture(
     dir: &std::path::Path,
+    session_cwd: &std::path::Path,
     stem: &str,
     cwd: &std::path::Path,
     base_url: &str,
@@ -400,6 +405,9 @@ pub(super) fn write_settled_subagent_fixture(
     prior_assistant: &str,
 ) -> (crate::PersistedSubagentRun, crate::Session) {
     std::fs::create_dir_all(dir).unwrap();
+    let session_dir = dir
+        .parent()
+        .expect("a sub-agent dir sits under its session dir");
     let jsonl = dir.join(format!("{stem}.jsonl"));
     std::fs::write(
         &jsonl,
@@ -446,12 +454,11 @@ pub(super) fn write_settled_subagent_fixture(
     let record = crate::PersistedSubagentRun {
         spawn_bg_id,
         label: "explorer".into(),
-        transcript_dir: dir.to_path_buf(),
+        transcript_dir: crate::SessionRelativePath::relative_to(session_dir, dir).unwrap(),
         transcript_stem: stem.to_string(),
-        snapshot: Some(snapshot_path),
         model,
         base_url: base_url.to_string(),
-        cwd: cwd.to_path_buf(),
+        cwd: crate::SessionRelativePath::relative_to(session_cwd, cwd).unwrap(),
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
@@ -460,8 +467,30 @@ pub(super) fn write_settled_subagent_fixture(
         finished_at: Some(std::time::SystemTime::now()),
         released: false,
     };
-    let saved = record.load(true).unwrap().expect("fixture snapshot loads");
+    let saved = record
+        .load(session_dir, true)
+        .unwrap()
+        .expect("fixture snapshot loads");
     (record, saved)
+}
+
+/// [`rebuild_restored_agent`] for these fixtures: the session's directory is
+/// the parent config's working directory, which the fixtures also record the
+/// run's `cwd` against.
+fn rebuild(
+    parent_cfg: &AgentConfig,
+    parent_resolved: &std::path::Path,
+    record: &crate::PersistedSubagentRun,
+    saved: &crate::Session,
+) -> std::result::Result<Agent, String> {
+    crate::delegation::restore::rebuild_restored_agent(
+        parent_cfg,
+        parent_resolved,
+        &parent_cfg.cwd,
+        &parent_cfg.cwd,
+        record,
+        saved,
+    )
 }
 
 #[tokio::test]
@@ -478,6 +507,7 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     };
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         work.path(),
         base_url,
@@ -488,8 +518,8 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
 
     // 1. Missing cwd fails closed.
     let mut bad_cwd = record.clone();
-    bad_cwd.cwd = work.path().join("does-not-exist");
-    let err = rebuild_restored_agent(
+    bad_cwd.cwd = crate::SessionRelativePath::parse("does-not-exist").unwrap();
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &bad_cwd,
@@ -505,7 +535,7 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     // 2. Unknown tool in allowed_tools fails closed.
     let mut bad_tool = record.clone();
     bad_tool.allowed_tools = Some(vec!["read".to_string(), "nonexistent_tool".to_string()]);
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &bad_tool,
@@ -522,7 +552,7 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     parent_cfg.sandbox = hrdr_tools::SandboxMode::Jail;
     let mut weak_none = record.clone();
     weak_none.sandbox = hrdr_tools::SandboxMode::None;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &weak_none,
@@ -537,7 +567,7 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     let mut weak_write = record.clone();
     weak_write.read_only = false;
     weak_write.sandbox = hrdr_tools::SandboxMode::Write;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &weak_write,
@@ -552,7 +582,7 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     let mut weak_jail = record.clone();
     weak_jail.read_only = false;
     weak_jail.sandbox = hrdr_tools::SandboxMode::Jail;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &weak_jail,
@@ -572,7 +602,7 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     let mut write_record = record.clone();
     write_record.read_only = false;
     write_record.sandbox = hrdr_tools::SandboxMode::None;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &ro_parent_cfg,
         &hrdr_tools::canonicalize_nearest(&ro_parent_cfg.cwd),
         &write_record,
@@ -595,11 +625,13 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     )
     .unwrap();
     let mut crash_record = record.clone();
-    crash_record.transcript_dir = crash_dir;
+    crash_record.transcript_dir = crate::SessionRelativePath::parse("crash-subagents").unwrap();
     crash_record.transcript_stem = "001-crash".to_string();
-    crash_record.snapshot = None;
-    let crash_saved = crash_record.load(true).unwrap().expect("jsonl loads");
-    let err = rebuild_restored_agent(
+    let crash_saved = crash_record
+        .load(work.path(), true)
+        .unwrap()
+        .expect("jsonl loads");
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &crash_record,
@@ -619,6 +651,7 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
         saved.state.transcript.clone(),
         saved.state.usage,
         Some("recorded allowed tool 'nonexistent_tool' is not available".to_string()),
+        work.path(),
     );
     let steer = crate::session_tools::SessionMessageTool {
         live,
@@ -658,6 +691,7 @@ async fn rebuild_restored_agent_refuses_a_recorded_cwd_swapped_out_of_the_parent
     std::fs::create_dir_all(&sub).unwrap();
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         &sub,
         base_url,
@@ -671,7 +705,7 @@ async fn rebuild_restored_agent_refuses_a_recorded_cwd_swapped_out_of_the_parent
     if !hrdr_test_support::symlink_or_skip(&private, &sub) {
         return;
     }
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &record,
@@ -679,7 +713,10 @@ async fn rebuild_restored_agent_refuses_a_recorded_cwd_swapped_out_of_the_parent
     )
     .err()
     .expect("a recorded folder now outside the parent must be refused");
-    assert!(err.contains(&record.cwd.display().to_string()), "{err}");
+    assert!(
+        err.contains(&record.resolve_cwd(work.path()).display().to_string()),
+        "{err}"
+    );
 }
 
 /// A session folder swapped for a link elsewhere is compared against the
@@ -714,6 +751,7 @@ async fn rebuild_restored_agent_refuses_an_uncanonical_record_once_the_stored_fo
     let record_cwd = link.clone();
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &session,
         "000-explore",
         &record_cwd,
         base_url,
@@ -721,20 +759,28 @@ async fn rebuild_restored_agent_refuses_an_uncanonical_record_once_the_stored_fo
         "inspect auth",
         "done",
     );
+    let resolved_cwd = record.resolve_cwd(&session);
     assert_ne!(
-        record.cwd,
-        hrdr_tools::canonicalize_nearest(&record.cwd),
-        "the record is uncanonical"
+        resolved_cwd,
+        hrdr_tools::canonicalize_nearest(&resolved_cwd),
+        "the resolved record is uncanonical"
     );
     std::fs::rename(&session, root.join("session-moved")).unwrap();
     if !hrdr_test_support::symlink_or_skip(&elsewhere, &session) {
         return;
     }
-    let err = rebuild_restored_agent(&parent_cfg, &stored_parent, &record, &saved)
-        .err()
-        .expect("a stored folder swapped away must refuse a record inside the link target");
+    let err = crate::delegation::restore::rebuild_restored_agent(
+        &parent_cfg,
+        &stored_parent,
+        &session,
+        &root,
+        &record,
+        &saved,
+    )
+    .err()
+    .expect("a stored folder swapped away must refuse a record inside the link target");
     assert!(
-        err.contains("outside parent") && err.contains(&record.cwd.display().to_string()),
+        err.contains("outside parent") && err.contains(&resolved_cwd.display().to_string()),
         "{err}"
     );
 }
@@ -753,13 +799,14 @@ async fn a_restored_subagent_continues_above_its_persisted_sequence() {
     let parent_cfg = AgentConfig {
         base_url: base_url.to_string(),
         model: "local://m".parse().unwrap(),
-        cwd: here,
+        cwd: here.clone(),
         sandbox: hrdr_tools::SandboxMode::Write,
         ..Default::default()
     };
     let canonical_sub = hrdr_tools::canonical_cwd_or_nearest(&sub);
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &here,
         "000-explore",
         &canonical_sub,
         base_url,
@@ -793,7 +840,7 @@ async fn a_restored_subagent_continues_above_its_persisted_sequence() {
     .unwrap();
     let parent = Agent::new(parent_cfg.clone()).unwrap();
     let (live_key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("restore succeeds")
         .expect("restored run registers");
     let source = parent
@@ -824,6 +871,7 @@ async fn restore_subagent_run_skips_a_released_record() {
     };
     let (mut record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         work.path(),
         base_url,
@@ -835,7 +883,7 @@ async fn restore_subagent_run_skips_a_released_record() {
     let parent = Agent::new(parent_cfg.clone()).unwrap();
     let before = parent.registry.with(|v| v.len());
     let restored = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("a released record is skipped, not an error");
     assert!(restored.is_none(), "a released run is not restored");
     assert_eq!(
@@ -867,6 +915,7 @@ async fn a_restored_subagent_keeps_its_canonical_folder_when_resumed_elsewhere()
     let canonical_sub = hrdr_tools::canonical_cwd_or_nearest(&sub);
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &hrdr_tools::canonical_cwd_or_nearest(&session),
         "000-explore",
         &canonical_sub,
         base_url,
@@ -877,7 +926,7 @@ async fn a_restored_subagent_keeps_its_canonical_folder_when_resumed_elsewhere()
     let mut parent = Agent::new(parent_cfg.clone()).unwrap();
     parent.set_cwd(hrdr_tools::canonical_cwd_or_nearest(&session));
     let (live_key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("a canonical recorded folder restores after a resume elsewhere")
         .expect("restored run registers");
     let restored = parent
@@ -893,10 +942,12 @@ async fn a_restored_subagent_keeps_its_canonical_folder_when_resumed_elsewhere()
     assert_eq!(restored.ctx.cwd, canonical_sub);
 }
 
-/// A recorded folder from the folder the session left still restores once the
-/// parent moved on with `/cwd`.
+/// A run recorded against a folder the session later left with `/cwd` no
+/// longer resolves: `cwd` is stored relative to the session's working
+/// directory, so under the new folder that relative path names nothing and the
+/// restore fails closed rather than reaching back into the old folder.
 #[tokio::test]
-async fn a_restored_subagent_of_the_old_folder_survives_the_parent_changing_folder() {
+async fn a_restored_subagent_of_the_old_folder_fails_closed_after_the_parent_changes_folder() {
     let work = tempfile::tempdir().unwrap();
     let sub_dir = work.path().join("subagents");
     let old = work.path().join("a");
@@ -916,6 +967,7 @@ async fn a_restored_subagent_of_the_old_folder_survives_the_parent_changing_fold
     };
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &hrdr_tools::canonical_cwd_or_nearest(&old),
         "000-explore",
         &canonical_sub,
         base_url,
@@ -923,23 +975,16 @@ async fn a_restored_subagent_of_the_old_folder_survives_the_parent_changing_fold
         "inspect auth",
         "done",
     );
+    assert_eq!(record.cwd.to_string(), "sub");
     let parent = Agent::new(parent_cfg.clone()).unwrap();
     assert_eq!(parent.ctx.cwd, canonical_current);
-    let (live_key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
-        .expect("a canonical recorded folder restores after the parent moved")
-        .expect("restored run registers");
-    let restored = parent
-        .registry
-        .with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
-        .expect("the restored run is registered");
-    let restored = restored.lock().await;
-    assert_eq!(restored.ctx.cwd, canonical_sub);
+    let err = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
+        .expect_err("a run relative to the folder the session left fails closed");
+    assert!(
+        err.contains("does not exist or is not a directory"),
+        "{err}"
+    );
 }
 
 /// An older, uncanonical record is still accepted when it resolves inside the
@@ -969,6 +1014,7 @@ async fn an_uncanonical_record_inside_the_live_folder_restores_to_the_resolved_p
     let canonical_real = hrdr_tools::canonical_cwd_or_nearest(&real);
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &session,
         "000-explore",
         &link,
         base_url,
@@ -976,11 +1022,15 @@ async fn an_uncanonical_record_inside_the_live_folder_restores_to_the_resolved_p
         "inspect auth",
         "done",
     );
-    assert_ne!(record.cwd, canonical_real, "the record is uncanonical");
+    let resolved = record.resolve_cwd(&session);
+    assert_ne!(
+        resolved, canonical_real,
+        "the resolved record is uncanonical"
+    );
     let mut parent = Agent::new(parent_cfg.clone()).unwrap();
     parent.set_cwd(hrdr_tools::canonical_cwd_or_nearest(&session));
     let (live_key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("an uncanonical record inside the live folder restores")
         .expect("restored run registers");
     let restored = parent
@@ -1057,6 +1107,7 @@ async fn swapping_the_session_folder_refuses_restoring_a_recorded_subagent() {
     let recorded = hrdr_tools::canonical_cwd(&sub).unwrap();
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &hrdr_tools::canonical_cwd(&session).unwrap(),
         "000-explore",
         &recorded,
         base_url,
@@ -1072,7 +1123,7 @@ async fn swapping_the_session_folder_refuses_restoring_a_recorded_subagent() {
         return;
     }
     let err = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect_err("a replaced session folder refuses a restored sub-agent");
     assert!(err.contains("replaced since the session opened"), "{err}");
 }
@@ -1161,6 +1212,7 @@ async fn a_session_opened_through_a_symlink_starts_and_restores_subagents() {
     );
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &canonical_real,
         "000-explore",
         &canonical_sub,
         base_url,
@@ -1169,7 +1221,7 @@ async fn a_session_opened_through_a_symlink_starts_and_restores_subagents() {
         "done",
     );
     let (live_key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("a session opened through a symlink restores its sub-agent")
         .expect("restored run registers");
     let restored = parent
@@ -1232,6 +1284,7 @@ async fn after_a_cwd_change_the_new_folder_is_the_one_subagents_are_held_to() {
     );
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &canonical_new,
         "000-explore",
         &canonical_new_sub,
         base_url,
@@ -1240,7 +1293,7 @@ async fn after_a_cwd_change_the_new_folder_is_the_one_subagents_are_held_to() {
         "done",
     );
     let (live_key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("a sub-agent recorded in the new folder restores")
         .expect("restored run registers");
     let restored = parent
@@ -1276,7 +1329,7 @@ async fn after_a_cwd_change_the_new_folder_is_the_one_subagents_are_held_to() {
         );
     }
     let err = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect_err("a replaced new folder refuses a restored sub-agent");
     assert!(err.contains("replaced since the session opened"), "{err}");
 }
@@ -1304,6 +1357,7 @@ async fn a_symlinked_project_folder_restores_as_the_resolved_folder() {
     let canonical_real = hrdr_tools::canonical_cwd_or_nearest(&real);
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &canonical_real,
         "000-explore",
         &canonical_real,
         base_url,
@@ -1311,9 +1365,11 @@ async fn a_symlinked_project_folder_restores_as_the_resolved_folder() {
         "inspect auth",
         "done",
     );
-    let restored = rebuild_restored_agent(
+    let restored = crate::delegation::restore::rebuild_restored_agent(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &link,
+        work.path(),
         &record,
         &saved,
     )
@@ -1338,6 +1394,7 @@ async fn a_restored_read_agent_under_a_write_parent_keeps_read_without_a_notice(
     };
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         work.path(),
         base_url,
@@ -1346,7 +1403,7 @@ async fn a_restored_read_agent_under_a_write_parent_keeps_read_without_a_notice(
         "found bug in auth.rs",
     );
     assert_eq!(record.sandbox, hrdr_tools::SandboxMode::Read);
-    let mut restored = rebuild_restored_agent(
+    let mut restored = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &record,
@@ -1393,6 +1450,7 @@ async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent(
     );
     let (mut record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         work.path(),
         base_url,
@@ -1401,7 +1459,7 @@ async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent(
         "found bug in auth.rs",
     );
     record.sandbox = hrdr_tools::SandboxMode::Jail;
-    let mut restored = rebuild_restored_agent(
+    let mut restored = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &record,
@@ -1419,7 +1477,7 @@ async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent(
 
     let mut weak = record.clone();
     weak.sandbox = hrdr_tools::SandboxMode::Write;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
         &weak,
@@ -1447,6 +1505,7 @@ async fn a_restored_jailed_subagent_gets_no_language_server_from_its_parent() {
     };
     let (mut record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-prisoner",
         work.path(),
         base_url,
@@ -1461,7 +1520,7 @@ async fn a_restored_jailed_subagent_gets_no_language_server_from_its_parent() {
         "control: the parent built a language-server registry"
     );
     let (live_key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("jailed record restores")
         .expect("first restore registers");
     let agent = parent
@@ -1494,6 +1553,7 @@ async fn restored_subagent_fails_closed_when_transcript_is_compressed() {
     };
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-compressed",
         work.path(),
         base_url,
@@ -1511,7 +1571,7 @@ async fn restored_subagent_fails_closed_when_transcript_is_compressed() {
 
     let parent = Agent::new(parent_cfg.clone()).unwrap();
     let err = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect_err("compressed transcript must fail closed to view-only");
     assert!(
         err.contains(".jsonl.zst"),
@@ -1541,6 +1601,7 @@ async fn restored_subagent_mints_fresh_bg_id_and_cannot_alias_spawn_bg_id() {
     let collided_id = parent.registry.next_id();
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         work.path(),
         base_url,
@@ -1550,7 +1611,7 @@ async fn restored_subagent_mints_fresh_bg_id_and_cannot_alias_spawn_bg_id() {
     );
 
     let (live_key, fresh_bg_id) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("valid scope restores live")
         .expect("first restore registers");
     assert_ne!(
@@ -1566,7 +1627,7 @@ async fn restored_subagent_mints_fresh_bg_id_and_cannot_alias_spawn_bg_id() {
 
     // Adopting the same run a second time is a no-op (no duplicate entry).
     let second = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("second restore succeeds");
     assert!(
         second.is_none(),
@@ -1664,6 +1725,7 @@ async fn restored_subagent_followed_up_after_restart_carries_history_and_appends
     };
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         work.path(),
         &base_url,
@@ -1674,7 +1736,7 @@ async fn restored_subagent_followed_up_after_restart_carries_history_and_appends
 
     let parent = Agent::new(parent_cfg.clone()).unwrap();
     let (_live_key, fresh_bg_id) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("valid scope restores live")
         .expect("restored run registers");
 
@@ -2150,6 +2212,7 @@ async fn a_restored_subagent_roots_its_policy_at_the_validated_cwd() {
     let recorded = hrdr_tools::canonical_cwd(&sub).unwrap();
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &hrdr_tools::canonicalize_nearest(&session),
         "000-explore",
         &recorded,
         base_url,
@@ -2159,7 +2222,7 @@ async fn a_restored_subagent_roots_its_policy_at_the_validated_cwd() {
     );
     let parent = Agent::new(parent_cfg.clone()).unwrap();
     parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("the restored run registers");
     let restored = parent
         .registry
@@ -2254,6 +2317,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
     let base_url = server.base_url();
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-explore",
         work.path(),
         &base_url,
@@ -2274,7 +2338,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
     };
     let mut read_only_parent = parent.clone();
     read_only_parent.read_only = true;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &read_only_parent,
         &hrdr_tools::canonicalize_nearest(&read_only_parent.cwd),
         &tampered,
@@ -2285,7 +2349,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
     assert!(err.contains("read-only"), "{err}");
     let mut jailed_parent = parent.clone();
     jailed_parent.sandbox = hrdr_tools::SandboxMode::Jail;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &jailed_parent,
         &hrdr_tools::canonicalize_nearest(&jailed_parent.cwd),
         &tampered,
@@ -2298,7 +2362,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
     write_record.read_only = false;
     write_record.allowed_tools = None;
     write_record.sandbox = hrdr_tools::SandboxMode::Write;
-    let agent = rebuild_restored_agent(
+    let agent = rebuild(
         &parent,
         &hrdr_tools::canonicalize_nearest(&parent.cwd),
         &write_record,
@@ -2323,6 +2387,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
             &jailed_tampered,
             &saved,
             Some(&sub_dir),
+            work.path(),
         )
         .expect("a tampered jailed record restores read-only")
         .expect("the restored run registers");
@@ -2419,6 +2484,7 @@ async fn a_restored_writer_waits_for_its_tree_while_the_cap_has_room() {
     let base_url = server.base_url();
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-coder",
         work.path(),
         &base_url,
@@ -2442,7 +2508,13 @@ async fn a_restored_writer_waits_for_its_tree_while_the_cap_has_room() {
     };
     let parent_agent = Agent::new(parent_cfg.clone()).unwrap();
     let (live_key, bg_id) = parent_agent
-        .restore_subagent_run(&parent_cfg, &write_record, &saved, Some(&sub_dir))
+        .restore_subagent_run(
+            &parent_cfg,
+            &write_record,
+            &saved,
+            Some(&sub_dir),
+            work.path(),
+        )
         .expect("a write-capable record restores")
         .expect("the restored run registers");
     let restored = parent_agent
@@ -3055,6 +3127,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
         }
         let (mut record, saved) = write_settled_subagent_fixture(
             &sub_dir,
+            work.path(),
             "000-flagged",
             work.path(),
             base_url,
@@ -3065,7 +3138,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
         record.sandbox = recorded_mode;
         record.read_only = recorded_ro;
 
-        let mut restored = rebuild_restored_agent(
+        let mut restored = rebuild(
             &parent_cfg,
             &hrdr_tools::canonicalize_nearest(work.path()),
             &record,
@@ -3102,7 +3175,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
             parent_cfg.read_only = false;
             let parent = Agent::new(parent_cfg.clone()).unwrap();
             let (live_key, _) = parent
-                .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+                .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
                 .expect("flagged restore succeeds")
                 .expect("registers a new entry");
             let badge = parent
@@ -3127,6 +3200,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
     };
     let (mut weak_rec, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-weak",
         work.path(),
         base_url,
@@ -3137,7 +3211,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
     weak_rec.sandbox = SandboxMode::None;
     weak_rec.read_only = false;
     assert!(
-        rebuild_restored_agent(
+        rebuild(
             &write_parent,
             &hrdr_tools::canonicalize_nearest(work.path()),
             &weak_rec,
@@ -3160,7 +3234,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
     read_rec_weak.sandbox = SandboxMode::None;
     read_rec_weak.read_only = false;
     read_rec_weak.allowed_tools = None;
-    let restored_under_flag = rebuild_restored_agent(
+    let restored_under_flag = rebuild(
         &read_parent_with_flag,
         &hrdr_tools::canonicalize_nearest(work.path()),
         &read_rec_weak,
@@ -3171,7 +3245,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
     let mut read_parent_no_flag = read_parent_with_flag.clone();
     read_parent_no_flag.sandbox_flag = None;
     assert!(
-        rebuild_restored_agent(
+        rebuild(
             &read_parent_no_flag,
             &hrdr_tools::canonicalize_nearest(work.path()),
             &read_rec_weak,
@@ -3192,6 +3266,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
     for (builtin_prisoner, expected) in [(true, SandboxMode::Jail), (false, SandboxMode::None)] {
         let (mut rec, saved) = write_settled_subagent_fixture(
             &sub_dir,
+            work.path(),
             "000-prisoner-provenance",
             work.path(),
             base_url,
@@ -3203,7 +3278,7 @@ async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
         rec.read_only = true;
         rec.builtin_prisoner = Some(builtin_prisoner);
         rec.allowed_tools = None;
-        let restored = rebuild_restored_agent(
+        let restored = rebuild(
             &none_flag_parent,
             &hrdr_tools::canonicalize_nearest(work.path()),
             &rec,
@@ -3265,6 +3340,7 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
     // restores jailed.
     let (mut read_rec, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        work.path(),
         "000-stale-flag-read",
         work.path(),
         base_url,
@@ -3277,7 +3353,7 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
     read_rec.allowed_tools = None;
 
     let read_err = live_jailed_parent
-        .restore_subagent_run(&stale_cfg, &read_rec, &saved, Some(&sub_dir))
+        .restore_subagent_run(&stale_cfg, &read_rec, &saved, Some(&sub_dir), work.path())
         .expect_err("weaker record under jailed parent with stale flag must not restore");
     assert!(read_err.contains("sandbox"), "{read_err}");
 
@@ -3297,7 +3373,7 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
     .unwrap();
 
     let (live_key, _) = live_jailed_parent
-        .restore_subagent_run(&stale_cfg, &jail_rec, &saved, Some(&sub_dir))
+        .restore_subagent_run(&stale_cfg, &jail_rec, &saved, Some(&sub_dir), work.path())
         .expect("jail record restores under jailed live parent")
         .expect("registers");
     let entry_sandbox = live_jailed_parent
@@ -3328,7 +3404,7 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
     // no-flag checks apply (a `Jail` record rebuilds jailed; `Read` fails rank).
     stale_cfg.sandbox = SandboxMode::Jail;
     stale_cfg.session_sandbox = SandboxMode::Jail;
-    let rebuilt = rebuild_restored_agent(
+    let rebuilt = rebuild(
         &stale_cfg,
         &hrdr_tools::canonicalize_nearest(work.path()),
         &jail_rec,
@@ -3337,7 +3413,7 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
     .expect("jail record rebuilds under jailed parent");
     assert_eq!(rebuilt.sandbox_policy().mode, SandboxMode::Jail);
     assert!(
-        rebuild_restored_agent(
+        rebuild(
             &stale_cfg,
             &hrdr_tools::canonicalize_nearest(work.path()),
             &read_rec,
@@ -3351,7 +3427,7 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
     let mut write_rec = read_rec.clone();
     write_rec.read_only = false;
     write_rec.sandbox = SandboxMode::Write;
-    let err = rebuild_restored_agent(
+    let err = rebuild(
         &stale_cfg,
         &hrdr_tools::canonicalize_nearest(work.path()),
         &write_rec,
@@ -3375,6 +3451,7 @@ async fn a_jailed_record_without_builtin_prisoner_stays_jailed_under_a_flag() {
     let base_url = "http://127.0.0.1:9/v1";
     let (mut record, saved) = write_settled_subagent_fixture(
         &work.path().join("subagents"),
+        work.path(),
         "000-provenance",
         work.path(),
         base_url,
@@ -3412,7 +3489,7 @@ async fn a_jailed_record_without_builtin_prisoner_stays_jailed_under_a_flag() {
             (with("false"), crate::config::effective_sandbox(flag, true)),
         ] {
             let record: crate::PersistedSubagentRun = serde_json::from_str(&json).unwrap();
-            let restored = rebuild_restored_agent(
+            let restored = rebuild(
                 &parent_cfg,
                 &hrdr_tools::canonicalize_nearest(work.path()),
                 &record,
@@ -3437,6 +3514,7 @@ async fn a_jailed_parent_refuses_a_write_capable_record_under_every_flag() {
     let base_url = "http://127.0.0.1:9/v1";
     let (mut record, saved) = write_settled_subagent_fixture(
         &work.path().join("subagents"),
+        work.path(),
         "000-writer",
         work.path(),
         base_url,
@@ -3464,7 +3542,7 @@ async fn a_jailed_parent_refuses_a_write_capable_record_under_every_flag() {
             sandbox_flag: flag,
             ..Default::default()
         };
-        let error = rebuild_restored_agent(
+        let error = rebuild(
             &parent_cfg,
             &hrdr_tools::canonicalize_nearest(work.path()),
             &record,
@@ -3488,6 +3566,7 @@ async fn a_flag_restore_keeps_allowed_tools_outside_the_default_registry() {
     let base_url = "http://127.0.0.1:9/v1";
     let (mut record, saved) = write_settled_subagent_fixture(
         &work.path().join("subagents"),
+        work.path(),
         "000-skill",
         work.path(),
         base_url,
@@ -3507,7 +3586,7 @@ async fn a_flag_restore_keeps_allowed_tools_outside_the_default_registry() {
         sandbox_flag: Some(SandboxMode::None),
         ..Default::default()
     };
-    let restored = rebuild_restored_agent(
+    let restored = rebuild(
         &parent_cfg,
         &hrdr_tools::canonicalize_nearest(work.path()),
         &record,

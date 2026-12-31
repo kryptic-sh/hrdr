@@ -1236,6 +1236,7 @@ mod tests {
                     Entry::assistant("the token leak is in auth.rs:42"),
                 ],
                 crate::AgentUsage::default(),
+                std::path::Path::new("/tmp"),
             )
             .expect("a run this process never spawned registers");
 

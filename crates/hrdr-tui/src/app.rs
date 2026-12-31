@@ -170,11 +170,11 @@ pub(crate) struct App {
     /// Durable `(transcript_dir, transcript_stem)` of the active sub-agent pane
     /// last seen live in the registry. Used by [`Self::sync_panes`] to fall back
     /// to the restored-row path when the viewed sub-agent is released while open.
-    active_subagent_identity: Option<(u64, std::path::PathBuf, hrdr_agent::SubagentId)>,
+    active_subagent_identity: Option<(u64, hrdr_agent::ChildTranscriptDir, hrdr_agent::SubagentId)>,
     /// Shared cell for the sub-agent transcript dir, handed to the agent config
     /// and refreshed whenever the session id is assigned (see
     /// [`Self::refresh_subagent_dir`]).
-    subagent_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+    subagent_dir: Arc<std::sync::Mutex<Option<hrdr_agent::ChildTranscriptDir>>>,
     /// The session store every session file this app reads, writes, lists or
     /// resumes is rooted at (the local default sessions directory in production).
     pub(crate) sessions: hrdr_app::SessionStore,

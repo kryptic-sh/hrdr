@@ -51,8 +51,9 @@ impl AgentRegistry {
         record: crate::PersistedSubagentRun,
         history: Vec<crate::Entry>,
         usage: crate::AgentUsage,
+        session_dir: &std::path::Path,
     ) -> Option<u64> {
-        self.register_restored_run_with_reason(record, history, usage, None)
+        self.register_restored_run_with_reason(record, history, usage, None, session_dir)
     }
 
     /// Like [`Self::register_restored_run`], recording `rebuild_error` when a
@@ -64,11 +65,15 @@ impl AgentRegistry {
         history: Vec<crate::Entry>,
         usage: crate::AgentUsage,
         rebuild_error: Option<String>,
+        session_dir: &std::path::Path,
     ) -> Option<u64> {
         let already_live = self.with(|v| {
             v.iter().any(|e| {
                 e.agent.is_some()
-                    && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
+                    && e.transcript_dir
+                        .as_ref()
+                        .map(crate::ChildTranscriptDir::relative)
+                        == Some(&record.transcript_dir)
                     && e.transcript_stem
                         .as_ref()
                         .is_some_and(|s| s.as_str() == record.transcript_stem)
@@ -77,6 +82,8 @@ impl AgentRegistry {
         if already_live {
             return None;
         }
+        let transcript_dir =
+            crate::ChildTranscriptDir::resolve(session_dir, record.transcript_dir.clone());
         let key = self.next_id();
         self.register(AgentEntry {
             key,
@@ -116,7 +123,7 @@ impl AgentRegistry {
             // the row is a view of what was already written.
             transcript: None,
             // The durable identity, kept for the same dedup on a later adopt.
-            transcript_dir: Some(record.transcript_dir.clone()),
+            transcript_dir: Some(transcript_dir),
             transcript_stem: Some(crate::SubagentId::new(record.transcript_stem.clone())),
             restored: Some(Arc::new(RestoredRun {
                 record,
@@ -181,7 +188,10 @@ impl AgentRegistry {
                 let stale = v[i].restored.is_some()
                     && v[i].agent.is_some()
                     && !keep.iter().any(|r| {
-                        v[i].transcript_dir.as_deref() == Some(r.transcript_dir.as_path())
+                        v[i].transcript_dir
+                            .as_ref()
+                            .map(crate::ChildTranscriptDir::relative)
+                            == Some(&r.transcript_dir)
                             && v[i]
                                 .transcript_stem
                                 .as_ref()
@@ -220,7 +230,7 @@ impl AgentRegistry {
     pub(crate) fn discard_spawned_run(
         &self,
         bg_id: u64,
-        identity: Option<&(std::path::PathBuf, String)>,
+        identity: Option<&(crate::SessionRelativePath, String)>,
     ) {
         self.with(|v| v.retain(|e| e.bg_id != Some(bg_id)));
         // A spawned run's registry key is its id.
@@ -329,7 +339,7 @@ impl AgentRegistry {
     pub fn mark_subagent_released(
         &self,
         spawn_bg_id: u64,
-        identity: Option<&(std::path::PathBuf, String)>,
+        identity: Option<&(crate::SessionRelativePath, String)>,
         at: std::time::SystemTime,
     ) {
         let spawned = self.spawned_runs.lock().unwrap_or_else(|p| p.into_inner());

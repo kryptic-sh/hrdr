@@ -108,6 +108,7 @@ async fn pruning_a_restored_sub_agent_stops_its_commands() {
     };
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
+        &cwd,
         "000-explore",
         &cwd,
         base_url,
@@ -117,7 +118,7 @@ async fn pruning_a_restored_sub_agent_stops_its_commands() {
     );
     let parent = Agent::new(parent_cfg.clone()).unwrap();
     let (key, _) = parent
-        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("the run restores")
         .expect("the restored run registers");
     let (restored, _) = parent.registry.handle(key).expect("a live restored run");

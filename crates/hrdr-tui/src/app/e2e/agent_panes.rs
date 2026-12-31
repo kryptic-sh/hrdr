@@ -900,12 +900,11 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 3,
         label: "explorer".to_string(),
-        transcript_dir: dir.clone(),
+        transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: stem.to_string(),
-        snapshot: Some(dir.join(format!("{stem}.json"))),
         model: "local://model".parse().expect("a valid identity"),
         base_url: "http://local/v1".to_string(),
-        cwd: std::path::PathBuf::from(&cwd),
+        cwd: hrdr_agent::SessionRelativePath::default(),
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
@@ -920,7 +919,6 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
         spawn_bg_id: 4,
         label: "gone".to_string(),
         transcript_stem: "001-gone".to_string(),
-        snapshot: Some(dir.join("001-gone.json")),
         ..run.clone()
     };
 
@@ -1066,6 +1064,7 @@ async fn conversation_commands_are_refused_on_a_restored_row() {
                 "the token leak is in auth.rs:42",
             )],
             hrdr_agent::AgentUsage::default(),
+            std::path::Path::new("/"),
         )
         .expect("a run this process never spawned restores");
     h.app.sync_panes();
@@ -1133,7 +1132,7 @@ async fn restoring_the_same_run_list_twice_does_not_duplicate_rows() {
     .unwrap();
     let run = hrdr_agent::PersistedSubagentRun {
         label: "explorer".to_string(),
-        transcript_dir: dir,
+        transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: "000-explore".to_string(),
         ..Default::default()
     };
@@ -1206,7 +1205,9 @@ fn frontend_tool_registration_excludes_restricted_agents() {
 async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_removes_its_background_row()
  {
     let mut h = Harness::new(vec![]).await;
-    let dir = tempfile::tempdir().unwrap();
+    let session_id = "held-pane";
+    let session_dir = h.app.sessions.cwd_dir(&h.app.current_cwd());
+    let dir = hrdr_app::child_transcript_dir(&h.app.current_cwd(), session_id);
     let stem = "000-explore";
     let sub_key = h.app.registry.next_id();
 
@@ -1219,7 +1220,8 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
         },
     );
     entry.bg_id = Some(7);
-    entry.transcript_dir = Some(dir.path().to_path_buf());
+    entry.transcript_dir =
+        Some(hrdr_agent::ChildTranscriptDir::new(&session_dir, dir.clone()).unwrap());
     entry.transcript_stem = Some(hrdr_agent::SubagentId::new(stem));
     h.app.registry.register(entry);
     h.app
@@ -1227,13 +1229,12 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
         .record_subagent_run(hrdr_agent::PersistedSubagentRun {
             spawn_bg_id: 7,
             label: "explorer".to_string(),
-            transcript_dir: dir.path().to_path_buf(),
+            transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(session_id),
             transcript_stem: stem.to_string(),
-            snapshot: Some(dir.path().join(format!("{stem}.json"))),
             model: hrdr_agent::ModelRef::new(hrdr_agent::ProviderName::new("local"), "haiku")
                 .unwrap(),
             base_url: String::new(),
-            cwd: h.app.current_cwd().into(),
+            cwd: hrdr_agent::SessionRelativePath::default(),
             read_only: true,
             allowed_tools: None,
             sandbox: hrdr_tools::SandboxMode::None,
@@ -1309,12 +1310,15 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
 #[tokio::test]
 async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view_only_transcript() {
     let mut h = Harness::new(vec![]).await;
-    let dir = tempfile::tempdir().unwrap();
+    let session_id = "viewed-pane";
+    let session_dir = h.app.sessions.cwd_dir(&h.app.current_cwd());
+    let dir = hrdr_app::child_transcript_dir(&h.app.current_cwd(), session_id);
     let stem = "001-audit";
     let finding = "audit finding: token leak in auth.rs";
+    std::fs::create_dir_all(&dir).unwrap();
 
     std::fs::write(
-        dir.path().join(format!("{stem}.jsonl")),
+        dir.join(format!("{stem}.jsonl")),
         format!(
             "{}\n{}\n",
             r#"{"t":"start","model":"haiku","label":"audit","prompt":"audit auth"}"#,
@@ -1326,7 +1330,7 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
         name: "audit".to_string(),
         ..Default::default()
     })
-    .save_to_path(&dir.path().join(format!("{stem}.json")), true)
+    .save_to_path(&dir.join(format!("{stem}.json")), true)
     .unwrap();
 
     let sub_key = h.app.registry.next_id();
@@ -1340,7 +1344,8 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
     );
     entry.bg_id = Some(9);
     entry.label = "audit".to_string();
-    entry.transcript_dir = Some(dir.path().to_path_buf());
+    entry.transcript_dir =
+        Some(hrdr_agent::ChildTranscriptDir::new(&session_dir, dir.clone()).unwrap());
     entry.transcript_stem = Some(hrdr_agent::SubagentId::new(stem));
     h.app.registry.register(entry);
     h.app
@@ -1354,13 +1359,12 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
         .record_subagent_run(hrdr_agent::PersistedSubagentRun {
             spawn_bg_id: 9,
             label: "audit".to_string(),
-            transcript_dir: dir.path().to_path_buf(),
+            transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(session_id),
             transcript_stem: stem.to_string(),
-            snapshot: Some(dir.path().join(format!("{stem}.json"))),
             model: hrdr_agent::ModelRef::new(hrdr_agent::ProviderName::new("local"), "haiku")
                 .unwrap(),
             base_url: String::new(),
-            cwd: h.app.current_cwd().into(),
+            cwd: hrdr_agent::SessionRelativePath::default(),
             read_only: true,
             allowed_tools: None,
             sandbox: hrdr_tools::SandboxMode::None,
@@ -1459,9 +1463,8 @@ async fn restored_subagent_with_mismatched_scope_stays_view_only_and_reports_rea
     let mut b = Harness::new(vec![]).await;
     let b_base_url = b.app.state().base_url.clone();
     let b_model = b.app.state().model.clone();
-    let b_cwd = b.app.current_cwd();
 
-    let sub_dir = hrdr_app::child_transcript_dir(&b_cwd, &id);
+    let sub_dir = hrdr_app::child_transcript_dir(&cwd, &id);
     std::fs::create_dir_all(&sub_dir).unwrap();
     std::fs::write(
         sub_dir.join("000-badtool.jsonl"),
@@ -1475,7 +1478,7 @@ async fn restored_subagent_with_mismatched_scope_stays_view_only_and_reports_rea
         read_only: true,
         model: b_model.clone(),
         base_url: b_base_url.clone(),
-        cwd: b_cwd.clone(),
+        cwd: cwd.clone(),
         messages: vec![
             hrdr_agent::Message::system("sys"),
             hrdr_agent::Message::user("audit"),
@@ -1490,12 +1493,11 @@ async fn restored_subagent_with_mismatched_scope_stays_view_only_and_reports_rea
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 5,
         label: "badtool".to_string(),
-        transcript_dir: sub_dir,
+        transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: "000-badtool".to_string(),
-        snapshot: Some(snap_path),
         model: b_model,
         base_url: b_base_url,
-        cwd: std::path::PathBuf::from(&b_cwd),
+        cwd: hrdr_agent::SessionRelativePath::default(),
         read_only: true,
         allowed_tools: Some(vec!["read".to_string(), "ghost_tool_xyz".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
@@ -1555,9 +1557,8 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
     .await;
     let base_url = b.app.state().base_url.clone();
     let model = b.app.state().model.clone();
-    let b_cwd = b.app.current_cwd();
 
-    let sub_dir = hrdr_app::child_transcript_dir(&b_cwd, &id);
+    let sub_dir = hrdr_app::child_transcript_dir(&cwd, &id);
     std::fs::create_dir_all(&sub_dir).unwrap();
     let jsonl_path = sub_dir.join("000-explore.jsonl");
     std::fs::write(
@@ -1573,7 +1574,7 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
         read_only: true,
         model: model.clone(),
         base_url: base_url.clone(),
-        cwd: b_cwd.clone(),
+        cwd: cwd.clone(),
         messages: vec![
             hrdr_agent::Message::system("sys"),
             hrdr_agent::Message::user("PRIOR_PANE_PROMPT"),
@@ -1588,12 +1589,11 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 42,
         label: "explorer".to_string(),
-        transcript_dir: sub_dir,
+        transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: "000-explore".to_string(),
-        snapshot: Some(snap_path),
         model,
         base_url,
-        cwd: std::path::PathBuf::from(&b_cwd),
+        cwd: hrdr_agent::SessionRelativePath::default(),
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,

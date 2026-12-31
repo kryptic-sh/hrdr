@@ -251,13 +251,16 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
             &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
         )
         .expect("a free read-only slot");
-    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
+        ChildTranscriptDir::new(dir.path(), subagents.clone()).expect("under the temp dir"),
+    ))));
     // `Envelope::len_bytes` counts `sent` + `display` and not attachments, so the
     // brief's own text past the byte bound is what gets the opening refused.
     let brief = "x".repeat(crate::seam::MAX_INBOX_BYTES);
 
     spawn_background(
         cfg,
+        SessionRelativePath::default(),
         brief,
         Vec::new(),
         "sub-task".to_string(),

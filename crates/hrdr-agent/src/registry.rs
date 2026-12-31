@@ -179,10 +179,10 @@ pub struct AgentRegistry {
     /// spawned ([`Self::record_subagent_run`]). Unlike `runs`, never replaced
     /// by an adopt: it is what tells a record this process may stamp
     /// ([`Self::finish_subagent_run`]) from one adopted from an earlier process.
-    spawned_runs: Arc<Mutex<std::collections::HashSet<(std::path::PathBuf, String)>>>,
+    spawned_runs: Arc<Mutex<std::collections::HashSet<(crate::SessionRelativePath, String)>>>,
     /// The ones of `spawned_runs` recorded since [`Self::set_subagent_runs`]
     /// last replaced the list.
-    recorded_runs: Arc<Mutex<std::collections::HashSet<(std::path::PathBuf, String)>>>,
+    recorded_runs: Arc<Mutex<std::collections::HashSet<(crate::SessionRelativePath, String)>>>,
     /// The session's spend: the estimated USD of every model call made by any
     /// agent in it, and whether any call was left out of that total as
     /// unpriced. The session's agent takes both from here at construction

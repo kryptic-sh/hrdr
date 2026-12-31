@@ -23,14 +23,14 @@ impl App {
     /// session's saved list.
     fn find_persisted_subagent_run(
         &self,
-        dir: &std::path::Path,
+        relative: &hrdr_agent::SessionRelativePath,
         stem: &str,
     ) -> Option<hrdr_agent::PersistedSubagentRun> {
         self.registry
             .subagent_runs()
             .into_iter()
             .chain(self.state().subagent_runs.iter().cloned())
-            .find(|r| r.transcript_dir == dir && r.transcript_stem == stem)
+            .find(|r| &r.transcript_dir == relative && r.transcript_stem == stem)
     }
 
     /// Reconcile the pane list against the agent's live sub-agents, and refresh
@@ -64,20 +64,22 @@ impl App {
                         .iter()
                         .find(|e| {
                             e.is_view_only_restored()
-                                && e.transcript_dir.as_deref() == Some(dir.as_path())
+                                && e.transcript_dir.as_ref() == Some(dir)
                                 && e.transcript_stem.as_ref() == Some(stem)
                         })
                         .map(|e| e.key)
                 });
                 let restored_key = existing_restored.or_else(|| {
-                    let run = self.find_persisted_subagent_run(dir, stem.as_str())?;
+                    let run = self.find_persisted_subagent_run(dir.relative(), stem.as_str())?;
                     let fallback_transcript = self.panes.active_pane().transcript().clone();
                     let fallback_usage = self.panes.active_pane().state().usage.clone();
-                    let (history, usage) = match run.load(self.unix_style_paths()) {
+                    let session_dir = self.sessions.cwd_dir(&self.session_file_cwd());
+                    let (history, usage) = match run.load(&session_dir, self.unix_style_paths()) {
                         Ok(Some(saved)) => (saved.state.transcript, saved.state.usage),
                         _ => (fallback_transcript, fallback_usage),
                     };
-                    self.registry.register_restored_run(run, history, usage)
+                    self.registry
+                        .register_restored_run(run, history, usage, &session_dir)
                 });
                 if let Some(restored_key) = restored_key {
                     let view = hrdr_app::PaneView {

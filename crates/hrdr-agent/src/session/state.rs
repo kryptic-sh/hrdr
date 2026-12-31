@@ -1,5 +1,8 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::SystemTime;
 
 use crate::{
@@ -23,6 +26,7 @@ use serde::{
 use super::{
     Session,
     SessionNaming,
+    SessionRelativePath,
 };
 
 /// Tool result text recorded for a tool call that was in flight when the
@@ -138,14 +142,23 @@ impl PersistedBackgroundTask {
 /// is not unique: every session's runs live in a dir of their own, so two
 /// sessions' first runs can share a stem and only the dir tells them apart.
 ///
-/// The snapshot is the run's settled [`Session`] (written once, when it
-/// finishes); the `.jsonl` beside it is the event trail either way, so a run
-/// that crashed before settling still shows everything it had emitted — see
-/// [`Self::load`], which folds the jsonl when there is no snapshot.
-/// `snapshot` is best-effort, not authoritative: retention may compress or purge
-/// it, so a restore resolves the transcript at `transcript_dir`/`transcript_stem`
-/// (`<stem>.json`, or `<stem>.json.zst` when compressed) and reports it gone
-/// rather than trusting the recorded path.
+/// Both stored locations are **session-relative**
+/// ([`SessionRelativePath`]), never paths of the writing machine, so the same
+/// session tree reads the same under another root (a hub's per-node state
+/// directory): `transcript_dir` is relative to the owning session's directory
+/// (the folder holding the session's file — `subagents/<session-id>`), and
+/// `cwd` is relative to the owning session's [`SessionState::cwd`] (empty for
+/// the session's own tree). Reading validates them again and resolves them
+/// through the owning session, so a record cannot name a place outside it.
+///
+/// The run's settled [`Session`] snapshot is the sibling `<transcript_stem>.json`
+/// in [`Self::transcript_dir`]; the `.jsonl` beside it is the event trail
+/// either way, so a run that crashed before settling still shows everything it
+/// had emitted — see [`Self::load`], which folds the jsonl when there is no
+/// snapshot. The snapshot is best-effort, not authoritative: retention may
+/// compress or purge it, so a restore resolves the transcript from
+/// `transcript_dir`/`transcript_stem` (`<stem>.json`, or `<stem>.json.zst` when
+/// compressed) and reports it gone when nothing survives.
 ///
 /// `effort`, `max_steps` and `context_window` are deliberately absent: they are
 /// limits and display, not scope. A restored run re-derives them (or runs without
@@ -160,21 +173,20 @@ pub struct PersistedSubagentRun {
     /// the fresh id its restore mints, never by this one.
     pub spawn_bg_id: u64,
     pub label: String,
-    /// The session's sub-agent dir the transcript lives in — half of the run's
-    /// durable identity, beside the stem.
-    pub transcript_dir: PathBuf,
+    /// The session's sub-agent dir the transcript lives in, relative to the
+    /// owning session's directory — half of the run's durable identity, beside
+    /// the stem.
+    pub transcript_dir: SessionRelativePath,
     /// File stem of the run's transcript in [`Self::transcript_dir`]
     /// (`NNN-<slug>`).
     pub transcript_stem: String,
-    /// Path to the settled state snapshot, when one was written. A hint: see the
-    /// type doc for why a restore must resolve the transcript instead.
-    pub snapshot: Option<PathBuf>,
     /// The model the run was spawned on.
     pub model: ModelRef,
     /// The endpoint that model was resolved against.
     pub base_url: String,
-    /// The working directory the run was scoped to.
-    pub cwd: PathBuf,
+    /// The working directory the run was scoped to, relative to the owning
+    /// session's working directory (empty when it is the session's own tree).
+    pub cwd: SessionRelativePath,
     /// Whether the run was spawned with the read-only tool set. Persisted as
     /// part of what the run was; a restore re-derives the rebuilt agent's
     /// capability from the active parent config and recorded sandbox as well,
@@ -212,12 +224,11 @@ impl Default for PersistedSubagentRun {
         Self {
             spawn_bg_id: 0,
             label: String::new(),
-            transcript_dir: PathBuf::new(),
+            transcript_dir: SessionRelativePath::default(),
             transcript_stem: String::new(),
-            snapshot: None,
             model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
             base_url: String::new(),
-            cwd: PathBuf::new(),
+            cwd: SessionRelativePath::default(),
             read_only: false,
             allowed_tools: None,
             sandbox: hrdr_tools::SandboxMode::None,
@@ -230,21 +241,35 @@ impl Default for PersistedSubagentRun {
 }
 
 impl PersistedSubagentRun {
+    /// The directory this run's transcript lives in on this machine, under the
+    /// owning session's directory `session_dir`.
+    pub fn transcript_dir_in(&self, session_dir: &Path) -> PathBuf {
+        self.transcript_dir.resolve(session_dir)
+    }
+
+    /// The working directory this run was scoped to, under the owning
+    /// session's working directory `session_cwd`.
+    pub fn resolve_cwd(&self, session_cwd: &Path) -> PathBuf {
+        self.cwd.resolve(session_cwd)
+    }
+
     /// Resolve this run's saved state file: `<transcript_dir>/<transcript_stem>.json`,
-    /// or the `<…>.json.zst` retention compresses an idle one to.
+    /// or the `<…>.json.zst` retention compresses an idle one to, under the
+    /// owning session's directory `session_dir`.
     ///
-    /// Resolved from the dir + stem, **never** from [`Self::snapshot`]: that path is
-    /// a hint, and a run whose snapshot was purged or recompressed still resolves
-    /// here as long as anything of it survives.
-    pub fn resolve_transcript(&self) -> Option<PathBuf> {
+    /// Resolved from the dir + stem, never from anywhere else: a run whose
+    /// snapshot was compressed (or whose jsonl outlived it) still resolves here
+    /// as long as anything of it survives.
+    pub fn resolve_transcript(&self, session_dir: &Path) -> Option<PathBuf> {
         let json = self
-            .transcript_dir
+            .transcript_dir_in(session_dir)
             .join(format!("{}.json", self.transcript_stem));
         crate::transcript_log::resolve_transcript_path(&json)
     }
 
     /// Load the run's saved state — its messages and the jsonl-folded display
-    /// transcript — through the same reader a resumed session uses.
+    /// transcript — through the same reader a resumed session uses, resolving
+    /// `transcript_dir` under the owning session's directory `session_dir`.
     ///
     /// A run that crashed mid-run never wrote its `.json` (`RunSnapshot::save` in
     /// this crate saves only when the run settles), but its `.jsonl` is appended
@@ -256,11 +281,11 @@ impl PersistedSubagentRun {
     /// transcript is empty with no `.jsonl` beside it. An `Err` means a file is
     /// there and cannot be read. A restore treats gone and unreadable the same
     /// way: the row survives, its history does not.
-    pub fn load(&self, unix_style_paths: bool) -> Result<Option<Session>> {
+    pub fn load(&self, session_dir: &Path, unix_style_paths: bool) -> Result<Option<Session>> {
         let jsonl = self
-            .transcript_dir
+            .transcript_dir_in(session_dir)
             .join(format!("{}.jsonl", self.transcript_stem));
-        if let Some(path) = self.resolve_transcript() {
+        if let Some(path) = self.resolve_transcript(session_dir) {
             let session = Session::load_path(&path, unix_style_paths)?;
             // The snapshot carries the counters; the history is the sibling jsonl
             // `load_path` folds. A snapshot with neither is a row that would open

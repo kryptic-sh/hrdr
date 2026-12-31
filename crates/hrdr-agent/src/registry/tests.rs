@@ -12,6 +12,11 @@ use crate::{
     Origin,
 };
 
+/// A session-relative path for these records' placeholder locations.
+fn rel(path: &str) -> crate::SessionRelativePath {
+    crate::SessionRelativePath::parse(path).unwrap()
+}
+
 /// An open call fed `chunks` of streamed output, as `Events` feeds it.
 fn open_tool_after(chunks: &[&str]) -> OpenTool {
     let mut events = Events::default();
@@ -247,11 +252,11 @@ fn a_restored_run_is_a_view_only_row() {
         // A `task#N` from the process that spawned it — not this one's.
         spawn_bg_id: 4,
         label: "explorer".to_string(),
-        transcript_dir: "/data/sessions/x/subagents/s".into(),
+        transcript_dir: rel("subagents/s"),
         transcript_stem: "000-explore".to_string(),
         model: "claude://haiku".parse().unwrap(),
         base_url: "https://api.anthropic.com/v1".to_string(),
-        cwd: "/repo".into(),
+        cwd: rel("."),
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
@@ -262,6 +267,7 @@ fn a_restored_run_is_a_view_only_row() {
             record,
             vec![crate::Entry::assistant("the token leak is in auth.rs:42")],
             usage.clone(),
+            std::path::Path::new("/data/sessions/x"),
         )
         .expect("a run this process never spawned registers");
 
@@ -331,13 +337,16 @@ fn a_restored_run_is_a_view_only_row() {
 #[test]
 fn a_live_runs_saved_pointer_is_not_restored_beside_it() {
     let live = AgentRegistry::new();
-    let dir = std::path::PathBuf::from("/data/sessions/x/subagents/s");
+    let dir = rel("subagents/s");
     let stem = "000-explore".to_string();
     // The live entry, as a spawn registers it: same dir + stem as the pointer
     // the adopted session carries.
     live.register(entry(1));
     live.update(1, |e| {
-        e.transcript_dir = Some(dir.clone());
+        e.transcript_dir = Some(crate::ChildTranscriptDir::resolve(
+            std::path::Path::new("/data/sessions/x"),
+            dir.clone(),
+        ));
         e.transcript_stem = Some(crate::SubagentId::new(stem.clone()));
     });
 
@@ -347,7 +356,12 @@ fn a_live_runs_saved_pointer_is_not_restored_beside_it() {
         ..Default::default()
     };
     assert_eq!(
-        live.register_restored_run(record.clone(), Vec::new(), crate::AgentUsage::default()),
+        live.register_restored_run(
+            record.clone(),
+            Vec::new(),
+            crate::AgentUsage::default(),
+            std::path::Path::new("/data/sessions/x")
+        ),
         None,
         "a pointer for a run this process still has live is not a second row"
     );
@@ -359,8 +373,13 @@ fn a_live_runs_saved_pointer_is_not_restored_beside_it() {
         ..record
     };
     assert!(
-        live.register_restored_run(other, Vec::new(), crate::AgentUsage::default())
-            .is_some(),
+        live.register_restored_run(
+            other,
+            Vec::new(),
+            crate::AgentUsage::default(),
+            std::path::Path::new("/data/sessions/x"),
+        )
+        .is_some(),
         "a run this process never spawned is restored"
     );
     assert_eq!(live.len(), 2);
@@ -376,29 +395,20 @@ fn runs_with_the_same_stem_in_different_dirs_are_both_kept() {
     let run = |dir: &str, bg_id: u64| crate::PersistedSubagentRun {
         spawn_bg_id: bg_id,
         label: "sub-task".to_string(),
-        transcript_dir: std::path::PathBuf::from(dir),
+        transcript_dir: rel(dir),
         transcript_stem: "000-sub-task".to_string(),
         ..Default::default()
     };
-    live.record_subagent_run(run("/data/sessions/a/subagents/one", 1));
-    live.record_subagent_run(run("/data/sessions/a/subagents/two", 2));
+    live.record_subagent_run(run("one", 1));
+    live.record_subagent_run(run("two", 2));
 
     let runs = live.subagent_runs();
     assert_eq!(runs.len(), 2, "same stem, different dir: two runs");
-    let dirs: Vec<_> = runs
-        .iter()
-        .map(|r| r.transcript_dir.to_str().unwrap())
-        .collect();
-    assert_eq!(
-        dirs,
-        vec![
-            "/data/sessions/a/subagents/one",
-            "/data/sessions/a/subagents/two"
-        ]
-    );
+    let dirs: Vec<_> = runs.iter().map(|r| r.transcript_dir.to_string()).collect();
+    assert_eq!(dirs, vec!["one", "two"]);
 
     // The pair is the key: re-recording the SAME run replaces it in place.
-    live.record_subagent_run(run("/data/sessions/a/subagents/one", 1));
+    live.record_subagent_run(run("one", 1));
     assert_eq!(
         live.subagent_runs().len(),
         2,
@@ -416,14 +426,14 @@ fn finishing_a_run_does_not_stamp_an_adopted_record_with_the_same_id() {
     let run = |dir: &str| crate::PersistedSubagentRun {
         spawn_bg_id: 1,
         label: "sub-task".to_string(),
-        transcript_dir: std::path::PathBuf::from(dir),
+        transcript_dir: rel(dir),
         transcript_stem: "000-sub-task".to_string(),
         ..Default::default()
     };
     // Adopted from the previous session: same id, still open (it crashed).
-    live.set_subagent_runs(vec![run("/data/sessions/old/subagents/abc")]);
+    live.set_subagent_runs(vec![run("old/abc")]);
     // Spawned now, and appended after the adopted list.
-    live.record_subagent_run(run("/data/sessions/new/subagents/abc"));
+    live.record_subagent_run(run("new/abc"));
 
     live.finish_subagent_run(1, std::time::SystemTime::UNIX_EPOCH);
 
@@ -449,7 +459,7 @@ fn an_adopted_record_is_never_stamped_by_this_process() {
     live.set_subagent_runs(vec![crate::PersistedSubagentRun {
         spawn_bg_id: 35,
         label: "sub-task".to_string(),
-        transcript_dir: std::path::PathBuf::from("/data/sessions/old/subagents"),
+        transcript_dir: rel("subagents"),
         transcript_stem: "035-sub-task".to_string(),
         ..Default::default()
     }]);
@@ -911,7 +921,10 @@ fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
         live.register(entry(key));
         live.update(key, |e| {
             e.bg_id = Some(key);
-            e.transcript_dir = Some(dir.to_path_buf());
+            e.transcript_dir = Some(crate::ChildTranscriptDir::resolve(
+                std::path::Path::new("/sessions/p"),
+                rel("subagents/s"),
+            ));
             e.transcript_stem = Some(crate::SubagentId::new(stem.to_string()));
         });
     };
@@ -1481,7 +1494,7 @@ fn a_sub_agents_spend_reaches_the_session_total_without_a_main_agent_call() {
     // A restored run carries the spend its saved session already counted.
     live.register_restored_run(
         crate::PersistedSubagentRun {
-            transcript_dir: "/data/sessions/x/subagents/s".into(),
+            transcript_dir: rel("subagents/s"),
             transcript_stem: "000-explore".to_string(),
             ..Default::default()
         },
@@ -1490,6 +1503,7 @@ fn a_sub_agents_spend_reaches_the_session_total_without_a_main_agent_call() {
             cost_usd: 4.0,
             ..Default::default()
         },
+        std::path::Path::new("/data/sessions/x"),
     )
     .expect("the restored row registers");
     spend(&live, 2, Some(0.125));
@@ -2231,7 +2245,7 @@ fn a_run_lingering_after_its_settle_is_stamped_finished_on_its_record() {
     });
     live.record_subagent_run(crate::PersistedSubagentRun {
         spawn_bg_id: 7,
-        transcript_dir: "/data/sessions/x/subagents/s".into(),
+        transcript_dir: rel("subagents/s"),
         transcript_stem: "007-explore".to_string(),
         ..Default::default()
     });
@@ -2640,7 +2654,7 @@ async fn releasing_a_settled_run_drops_its_entry_and_wakes_its_linger() {
     live.record_subagent_run(crate::PersistedSubagentRun {
         spawn_bg_id: 7,
         label: "explorer".to_string(),
-        transcript_dir: "/tmp/sub".into(),
+        transcript_dir: rel("sub"),
         transcript_stem: "000-explore".to_string(),
         ..Default::default()
     });
@@ -3065,12 +3079,13 @@ fn sibling_peers_excludes_main_caller_and_view_only_restored_rows() {
         crate::PersistedSubagentRun {
             spawn_bg_id: 9,
             label: "restored".into(),
-            transcript_dir: "/tmp/sub".into(),
+            transcript_dir: rel("sub"),
             transcript_stem: "000-restored".into(),
             ..Default::default()
         },
         Vec::new(),
         crate::AgentUsage::default(),
+        std::path::Path::new("/data/sessions/x"),
     );
 
     let peers = live.sibling_peers(1);
@@ -3089,12 +3104,11 @@ fn run_pointer(stem: &str, spawn_bg_id: u64) -> crate::PersistedSubagentRun {
     crate::PersistedSubagentRun {
         spawn_bg_id,
         label: stem.to_string(),
-        transcript_dir: "runs".into(),
+        transcript_dir: rel("runs"),
         transcript_stem: stem.to_string(),
-        snapshot: None,
         model: "local://model".parse().unwrap(),
         base_url: String::new(),
-        cwd: "work".into(),
+        cwd: rel("work"),
         read_only: true,
         allowed_tools: None,
         sandbox: hrdr_tools::SandboxMode::Read,
@@ -3110,7 +3124,7 @@ fn run_pointer(stem: &str, spawn_bg_id: u64) -> crate::PersistedSubagentRun {
 #[test]
 fn a_discarded_run_leaves_nothing_behind() {
     let registry = AgentRegistry::new();
-    let identity = (std::path::PathBuf::from("runs"), "gone".to_string());
+    let identity = (rel("runs"), "gone".to_string());
     registry.record_subagent_run(run_pointer("gone", 7));
     registry.record_subagent_run(run_pointer("kept", 7));
     registry.begin_turn(7);
@@ -3208,12 +3222,17 @@ fn restore_keeps_the_persisted_stem_as_subagent_id_under_a_new_key() {
     let record = crate::PersistedSubagentRun {
         spawn_bg_id: 9,
         label: "explorer".into(),
-        transcript_dir: "runs".into(),
+        transcript_dir: rel("runs"),
         transcript_stem: "007-explore".into(),
         ..Default::default()
     };
     let key = live
-        .register_restored_run(record, Vec::new(), crate::AgentUsage::default())
+        .register_restored_run(
+            record,
+            Vec::new(),
+            crate::AgentUsage::default(),
+            std::path::Path::new("/data/sessions/x"),
+        )
         .expect("a new restored row registers");
     assert_ne!(key, 9, "the restore mints a new key, not the old task id");
     assert_eq!(

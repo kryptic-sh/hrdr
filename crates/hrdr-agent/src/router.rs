@@ -671,12 +671,13 @@ mod tests {
                 crate::PersistedSubagentRun {
                     spawn_bg_id: 30,
                     label: "restored".into(),
-                    transcript_dir: "/tmp/sub".into(),
+                    transcript_dir: crate::SessionRelativePath::parse("sub").unwrap(),
                     transcript_stem: "000-restored".into(),
                     ..Default::default()
                 },
                 Vec::new(),
                 crate::AgentUsage::default(),
+                std::path::Path::new("/tmp"),
             )
             .expect("registered");
         // Give it the task id it ran under, so the id does reach it.
@@ -829,12 +830,13 @@ mod tests {
                 crate::PersistedSubagentRun {
                     spawn_bg_id: 40,
                     label: "restored".into(),
-                    transcript_dir: "/tmp/sub".into(),
+                    transcript_dir: crate::SessionRelativePath::parse("sub").unwrap(),
                     transcript_stem: "000-restored".into(),
                     ..Default::default()
                 },
                 Vec::new(),
                 crate::AgentUsage::default(),
+                std::path::Path::new("/tmp"),
             )
             .expect("registered");
         live.update(restored, |e| {

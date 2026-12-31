@@ -4,7 +4,7 @@ use super::*;
 
 /// The shared, lazily-resolved sub-agent transcript directory cell (see
 /// [`AgentConfig::child_transcript_dir`]).
-pub(crate) type ChildDirCell = Option<std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>>;
+pub(crate) type ChildDirCell = Option<std::sync::Arc<std::sync::Mutex<Option<ChildTranscriptDir>>>>;
 
 /// A transcript file id: `NNN-<slug>`, where `slug` is the sanitized label.
 /// `seq` is the run's id from the session's counter.
@@ -20,7 +20,7 @@ pub(crate) fn child_transcript_id(seq: u64, label: &str) -> String {
 
 /// Read the resolved transcript dir from the shared cell, if the feature is on
 /// and a session id has been assigned.
-pub(crate) fn resolve_child_dir(cell: &ChildDirCell) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_child_dir(cell: &ChildDirCell) -> Option<ChildTranscriptDir> {
     cell.as_ref()?.lock().ok()?.clone()
 }
 
