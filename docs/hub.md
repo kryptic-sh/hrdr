@@ -105,8 +105,9 @@ harness.
   link opens the session that was in view. On load the parameter is preferred
   over the default selection when that session exists; `history.replaceState`
   writes it on every selection change — a pick, an auto-select, a reconnect
-  refresh, sign-out — so switching never adds a history entry, and other query
-  params and the hash are left as they are. Only a bounded id (up to 128 ASCII
+  refresh, sign-out — so switching never adds a history entry; every other query
+  param keeps its value and the hash stays (the query string is re-serialised,
+  so those params' spelling can change). Only a bounded id (up to 128 ASCII
   letters, digits, `-`, `_`, `.` or `:`) is accepted, so a pasted or malformed
   value is treated as no session; when the named session is gone, or none is
   left to select, the usual `planSelection` fallback runs and the URL is

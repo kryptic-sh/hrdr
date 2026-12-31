@@ -263,8 +263,9 @@
   }
 
   // Keep the URL's `?session=<hub_session_id>` in step with the selection,
-  // leaving other query params and the hash alone, and replace rather than push
-  // so switching sessions never grows the history. The token never goes here.
+  // leaving every other query param with its value and the hash as it is, and
+  // replace rather than push so switching sessions never grows the history. The
+  // token never goes here.
   function syncSessionUrl(sessionId) {
     try {
       const next = sessionUrl(window.location.href, sessionId);
@@ -1755,8 +1756,11 @@
     clearStreamHalt();
     authTokenInput = "";
     await refreshSessions();
-    if (selectedHubSessionId && !streamAbort) {
-      startStream(selectedHubSessionId);
+    // A deep link can name an offline session, which `refreshSessions` already
+    // left without a stream; only an online one is started here.
+    const selected = getSelectedSession();
+    if (selected && isSessionOnline(selected) && !streamAbort) {
+      startStream(selected.hub_session_id);
     }
   }
 

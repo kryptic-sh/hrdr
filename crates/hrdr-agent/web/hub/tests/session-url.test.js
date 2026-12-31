@@ -87,4 +87,15 @@ describe("hub session URL helpers", () => {
     expect(sessionUrl(href, "hs_a")).toBe(href);
     expect(sessionUrl(HUB + "?foo=1", null)).toBe(HUB + "?foo=1");
   });
+
+  it("keeps other query params' values when re-serialising the query string", () => {
+    // URLSearchParams re-serialises the whole query: a bare `flag` gains its
+    // `=` and `%7e` becomes `~`. The values are what must survive.
+    const href = sessionUrl(HUB + "?flag&q=a%7eb&session=hs_a", "hs_a");
+    const url = new URL(href);
+    expect(url.searchParams.has("flag")).toBe(true);
+    expect(url.searchParams.get("flag")).toBe("");
+    expect(url.searchParams.get("q")).toBe("a~b");
+    expect(url.searchParams.get("session")).toBe("hs_a");
+  });
 });

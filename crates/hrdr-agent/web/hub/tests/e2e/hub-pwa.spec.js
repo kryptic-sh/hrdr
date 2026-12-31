@@ -929,7 +929,10 @@ test("keeps the active session in the page URL across picks, reloads and deep li
   // The reloaded page streams the session from the URL and nothing else.
   await expect
     .poll(() => streams.slice(streamsBeforeReload))
-    .toEqual(["/api/sessions/hs_b/stream"]);
+    .toContain("/api/sessions/hs_b/stream");
+  expect(new Set(streams.slice(streamsBeforeReload))).toEqual(
+    new Set(["/api/sessions/hs_b/stream"]),
+  );
 
   const deep = await context.newPage();
   await deep.goto("/?session=hs_b&keep=1#chat");

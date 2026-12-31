@@ -184,6 +184,55 @@ describe("hub PWA session in the page URL", () => {
     expect(storedAuthToken()).toBe("");
   });
 
+  it("does not stream an offline session a deep link names after sign-in", async () => {
+    capturePollTimer();
+    visit("/?session=hs_off");
+    const streams = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        if ((init.headers || {}).Authorization !== "Bearer good-token") {
+          return errorResponse(401);
+        }
+        return jsonResponse([
+          makeSession({
+            hub_session_id: "hs_off",
+            session_id: "sess-off",
+            session_name: "offline one",
+            connected: false,
+          }),
+        ]);
+      }
+      if (path.endsWith("/stream")) {
+        streams.push(path);
+        return hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector("#auth-overlay").classList.contains("visible")).toBe(
+        true,
+      ),
+    );
+    await fireEvent.input(document.querySelector("#auth-token-input"), {
+      target: { value: "good-token" },
+    });
+    await fireEvent.click(document.querySelector("#auth-connect-btn"));
+    await waitFor(() =>
+      expect(screen.getByText("offline one")).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("#stream-badge")).toHaveTextContent("Offline"),
+    );
+    // A stream started for the offline session would have issued its request by
+    // now; let its loop run before asserting none exists.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(streams).toEqual([]);
+    expect(window.location.search).toBe("?session=hs_off");
+  });
+
   it("follows a back or forward move to a URL naming another session", async () => {
     capturePollTimer();
     visit("/");
