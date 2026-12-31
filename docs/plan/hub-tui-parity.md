@@ -428,7 +428,7 @@ lifecycle. The rules below are shared by all three.
   a PDF, or the configured `max_attachment_bytes`), the per-request image cap
   `MAX_IMAGES_PER_REQUEST` and total encoded cap `MAX_REQUEST_BASE64_BYTES`,
   plus the per-model modality gate `catalog::input_modalities_cached`. The raw
-  ceiling `MAX_ATTACHMENT_RAW_BYTES` is the read-tool / attach gate's
+  ceiling `MAX_ATTACHMENT_RAW_BYTES` is the attach reader `read_attach_media`'s
   (`crates/hrdr-tools/src/attach.rs`), not `check_attachments`'. Those caps
   apply to an assembled request, and the hub has no attachment path at all yet.
 - **The seam.** `SessionCommand::Submit { to: AgentRef, steer: Steer }`
@@ -524,17 +524,25 @@ lifecycle. The rules below are shared by all three.
   server as a display label). The body is read incrementally and aborted at the
   route's cap rather than trusting `Content-Length`; answers 200
   `{ "attachment": { filename, media_type, len, sha256 } }`, 400, 401, 403
-  view-only child session (same `dispatch` guard as the command routes), 404
-  unknown session, 409 offline (consistent with the prompt route — the PWA keeps
-  the local file and retries), 413 over `HUB_UPLOAD_MAX_BYTES`, 415 unsupported
-  media type, 422 declared type disagreeing with the sniffed bytes. The filename
-  header is a display label only: it is reduced to its final path component and
-  never opened, joined or stat'ed.
+  view-only child session, 404 unknown session, 409 offline (consistent with the
+  prompt route — the PWA keeps the local file and retries), 413 over
+  `HUB_UPLOAD_MAX_BYTES`, 415 unsupported media type, 422 declared type
+  disagreeing with the sniffed bytes. Its 404/403/409 session lookup is the one
+  `dispatch_http_command` does inline (`hub/server/http.rs`), factored out for
+  the upload route; a child session is refused here because uploading is a
+  mutation, as prompt/cancel/ask are. The filename header is a display label
+  only: it is reduced to its final path component and never opened, joined or
+  stat'ed.
 - `GET /api/sessions/<hub_session_id>/attachments/<sha256>`: authenticated,
   serves a staging blob with its sniffed content type,
   `X-Content-Type-Options: nosniff`, `Content-Disposition` (inline for images,
   attachment for PDFs, sanitized filename) and a bounded private cache lifetime;
   only a 64-hex digest reaches the filesystem (400 otherwise, before any stat).
+  A child session is **readable** here just as it is on
+  `GET /api/sessions/<id>/stream`: a child session is a view-only transcript
+  stream (`protocol.rs`), and Slice 6's child history plus 15c's read-only child
+  rendering need the thumbnails — so the upload route is the only attachment
+  route that answers 403 for a child.
 - Hub staging store (new module under `crates/hrdr-agent/src/hub/server/`):
   content-addressed writes through `write_atomic`, `HUB_UPLOAD_TTL_SECS`
   sweeping on the `sweep_blobs` pattern, orphan cleanup for an upload no prompt
@@ -566,7 +574,9 @@ lifecycle. The rules below are shared by all three.
 the per-route body cap, the `/api/auth` limits), a new hub attachment staging
 module under `crates/hrdr-agent/src/hub/server/`,
 `crates/hrdr-agent/src/hub/{protocol.rs,client.rs,client/*}` (the v6 prompt
-references, the bulk frames, the node-side reassembler), the host-side node
+references, the bulk frames, the node-side reassembler),
+`crates/hrdr-agent/src/hub/server/config.rs` (`HubServerConfig` gains the upload
+knobs) with the hub flags in `apps/hrdr/src/hub_cli.rs`, the host-side node
 client's command handler and its `SessionCommand::Submit` hand-off
 (`crates/hrdr-agent/src/hub/client.rs`, `crates/hrdr-agent/src/session_host/`),
 `crates/hrdr-agent/src/hub/server/tests/` (route and wire tests), `docs/hub.md`.
@@ -577,15 +587,16 @@ client's command handler and its `SessionCommand::Submit` hand-off
   method; 413 at `HUB_UPLOAD_MAX_BYTES + 1` and 200 at the cap; 415 for
   `image/svg+xml`, `text/plain`, `application/octet-stream`; 422 when
   `Content-Type` says `image/png` over JPEG bytes; 403 for a view-only child
-  session on both the upload and the download route (the `children.rs` guard);
-  404 unknown session and 409 offline; filename sanitization (`../../x.png`,
-  `C:\x`, control characters, an over-long name) with a path-like
-  `X-Hrdr-Filename` creating nothing on disk (the staging directory holds only
-  the 64-hex blob); server-computed digest and `len`; two identical uploads
-  store one blob; the TTL sweep removes an unreferenced expired blob and spares
-  a referenced one and one inside the grace window; the per-session budget
-  refuses the next upload; a non-hex digest on the download route is 400 with no
-  filesystem access.
+  session on the upload route (the session lookup `dispatch_http_command` does
+  inline), and **200** for the same child session on the download route
+  (readable like its stream, so child history can render its thumbnails); 404
+  unknown session and 409 offline; filename sanitization (`../../x.png`, `C:\x`,
+  control characters, an over-long name) with a path-like `X-Hrdr-Filename`
+  creating nothing on disk (the staging directory holds only the 64-hex blob);
+  server-computed digest and `len`; two identical uploads store one blob; the
+  TTL sweep removes an unreferenced expired blob and spares a referenced one and
+  one inside the grace window; the per-session budget refuses the next upload; a
+  non-hex digest on the download route is 400 with no filesystem access.
 - Prompt route tests: an attachment-only prompt (empty `text`) is accepted and
   dispatched; empty `text` with no attachments still answers 400
   `text must not be empty`; a prompt body carrying an unknown field — including
@@ -758,10 +769,11 @@ store (`crates/hrdr-agent/src/hub/server/` and
   references and never a path or bytes; the download route serves bytes only for
   a 64-hex digest with `nosniff` and the sniffed `Content-Type` (the hub serves
   the thumbnail bytes, the PWA never builds a `data:` URL); a missing blob is
-  404 and surfaces as the "not available" state; the staging sweep and the
-  session blob sweep each keep shared digests; a session restored from its
-  durable transcript after a hub restart still reports its attachment references
-  and serves their blobs.
+  404 and surfaces as the "not available" state; a child session's attachment
+  download is readable, as its stream is, so Slice 6's child history renders its
+  thumbnails; the staging sweep and the session blob sweep each keep shared
+  digests; a session restored from its durable transcript after a hub restart
+  still reports its attachment references and serves their blobs.
 - PWA: a user entry with an image reference renders a thumbnail from the `blob:`
   URL and a download link; a PDF renders a labelled chip and no `<img>`; a
   missing blob renders the unavailable chip; historical entries are read-only
