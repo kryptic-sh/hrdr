@@ -460,6 +460,12 @@ needs two independent ones. With any other reviewer, one is enough.
   `target` directory only when that path is granted to the sub-agent's sandbox
   (`sandbox_writable_roots` in the config or `--sandbox-writable-root <PATH>`);
   otherwise build in the worktree's own `target`, inside its writable root.
+  Sharing one `target` across worktrees whose branches differ is unsafe: Cargo
+  can reuse a stale crate artifact or mix another worktree's build metadata into
+  a test (seen 2026-12-31/2027-01-01 as phantom missing `hrdr_tools::Rebirth*`
+  errors and a `CARGO_MANIFEST_DIR` from another worktree). Prefer a worktree's
+  own `target` when its dependency graph or crate sources differ from `main`;
+  when sharing, stop other worktree builds and rebuild the touched crate first.
   Worktree coders never run `cargo clean` or delete shared build output; if disk
   runs short, stop and report.
 - **Cleanup:** after review, rebase or cherry-pick the branch onto main, remove
