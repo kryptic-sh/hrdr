@@ -132,6 +132,7 @@
 - [Session search is missing](session-search-missing.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
 - [The turn retry has no place in the session seam](turn-retry-in-agent-seam.md)
+- [Nudge the main agent when a newer hrdr version is installed](update-nudge.md)
 
 ## TUI and editor
 
