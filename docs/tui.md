@@ -122,9 +122,13 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   the TUI preflight and the relaunch module both consult, so a rebirth that
   somehow gets past the TUI still refuses there rather than appearing to
   restart. Windows support waits on a spawn-and-wait path verified on a real
-  console and is not claimed: the `#[cfg(windows)]` refusal is checked from
-  Linux by the windows-gnu clippy cross-check, and Windows runtime behaviour is
-  unverified.
+  console and is not claimed: Windows CI runs the refusal test
+  (`a_rebirth_request_on_windows_refuses_without_side_effects` in
+  `crates/hrdr-tui/src/app/e2e/rebirth.rs`, which also proves no save,
+  continuation marker or turn cancel happens before the refusal), while the nine
+  e2e tests of the accepted path, save failure, messaging shutdown/restore and
+  precondition refusals are `#[cfg(unix)]`; Windows runtime behaviour is locally
+  unverified and covered only by CI.
 - **Explicit resume by id and continuation.** `apps/hrdr/src/main.rs` reads and
   strips `HRDR_REBIRTH_SESSION` before the Tokio runtime is built
   (single-threaded startup) and passes the target into `hrdr_tui::run`; the

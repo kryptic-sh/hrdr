@@ -202,8 +202,9 @@ features. The backlog's Next list is the work queue.
 - Rebirth: restart the running session in place — shipped 2027-01-01 — the
   main-agent-only `rebirth` tool, the TUI graceful exit with the one-shot
   continuation marker and explicit resume by id, and the Unix in-place relaunch
-  in `apps/hrdr/src/relaunch.rs` (called from `main.rs`; Windows refused,
-  unverified); decisions in [tui.md](../tui.md#rebirth)
+  in `apps/hrdr/src/relaunch.rs` (called from `main.rs`; Windows refused, its
+  refusal test runs on Windows CI while the Unix-only e2e paths cover Unix
+  only); decisions in [tui.md](../tui.md#rebirth)
 
 ## Build order
 

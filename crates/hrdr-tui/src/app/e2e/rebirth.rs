@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 
 /// A minimal app sharing one cwd and mock endpoint, for restart tests that
 /// build a second process's `App` after the first drops its session lock.
+#[cfg(unix)]
 struct Fixture {
     app: App,
     rx: mpsc::Receiver<TurnMsg>,
@@ -28,6 +29,7 @@ struct Fixture {
     _env: super::SharedDataHomeGuard,
 }
 
+#[cfg(unix)]
 async fn fixture(replies: Vec<MockReply>) -> Fixture {
     let mock = MockServer::start(replies).await;
     let tmp = tempfile::tempdir().unwrap();
@@ -93,6 +95,7 @@ async fn await_ready_turn(h: &mut Harness, prompt: &str) {
 }
 
 /// Drain the turn channel until the app's turn settles.
+#[cfg(unix)]
 async fn pump_app(app: &mut App, rx: &mut mpsc::Receiver<TurnMsg>) {
     loop {
         while app.running() {
@@ -112,6 +115,7 @@ async fn pump_app(app: &mut App, rx: &mut mpsc::Receiver<TurnMsg>) {
 
 /// Submit a startup line to `app` and wait for the turn to settle, handling the
 /// asynchronous host submit acknowledgement.
+#[cfg(unix)]
 async fn submit_and_settle(app: &mut App, rx: &mut mpsc::Receiver<TurnMsg>, input: String) {
     let action = app.submit_input(input);
     assert!(matches!(action, Action::None));
@@ -190,6 +194,7 @@ async fn tui_attaches_the_rebirth_hook_and_capability_and_keeps_them_through_for
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_rebirth_request_cancels_saves_and_returns_a_plan_then_releases_the_lock_on_drop() {
     let mut h = Harness::new(vec![MockReply::Silence]).await;
@@ -241,6 +246,50 @@ async fn a_rebirth_request_cancels_saves_and_returns_a_plan_then_releases_the_lo
     drop(lock);
 }
 
+/// Windows has no exec relaunch, so any rebirth request must be refused with
+/// the platform message before a save, continuation marker or turn cancel.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_rebirth_request_on_windows_refuses_without_side_effects() {
+    let mut h = Harness::new(vec![MockReply::Silence]).await;
+    h.type_str("work");
+    h.press(KeyCode::Enter);
+    await_ready_turn(&mut h, "work").await;
+    h.save_drain().await;
+    assert!(
+        !h.app.save_in_flight && h.app.pending_save.is_none(),
+        "the turn's own save landed before the request, so a later save would be the refusal's"
+    );
+    let id = h.app.state().id.clone().expect("the turn reserved an id");
+    assert!(h.app.running(), "the turn is in flight");
+
+    let (request, reply_rx) = request("carry on after restart");
+    assert!(
+        h.app.handle_rebirth_request(request).await.is_none(),
+        "Windows refuses rebirth and returns no plan"
+    );
+    let RebirthReply::Refused { reason } = reply_rx.await.expect("refusal reply") else {
+        panic!("expected a refusal, not acceptance");
+    };
+    assert!(
+        reason.contains("rebirth is not supported on Windows yet"),
+        "the refusal names the platform limit: {reason}"
+    );
+    assert!(h.app.running(), "the in-flight turn was not cancelled");
+    assert!(
+        !h.app.save_in_flight && h.app.pending_save.is_none(),
+        "no save was started by the refused request"
+    );
+    assert_eq!(
+        h.app.state().continuation,
+        None,
+        "no continuation marker was recorded"
+    );
+    assert_eq!(h.app.state().id.as_deref(), Some(id.as_str()));
+    assert!(!h.app.should_quit, "the refusal does not quit the session");
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_queued_user_prompt_refuses_rebirth_without_losing_it_to_the_composer() {
     let mut h = Harness::new(vec![MockReply::Silence]).await;
@@ -287,6 +336,7 @@ async fn a_queued_user_prompt_refuses_rebirth_without_losing_it_to_the_composer(
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_hub_attached_session_refuses_rebirth() {
     let mut h = Harness::new(vec![]).await;
@@ -374,6 +424,7 @@ async fn rebirth_preconditions_snapshot_reads_the_live_frontend_state() {
     assert_eq!(after.parked_waitouts, 0);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_rebirth_save_failure_keeps_the_session_alive_and_reports_no_plan() {
     let mut h = Harness::new(vec![MockReply::Text("ready".into())]).await;
@@ -640,6 +691,7 @@ async fn the_continuation_note_runs_as_the_turn_and_the_original_startup_command
 /// `settle_interrupted_turn`, the saved history's dangling tool call is repaired
 /// by the turn-start backfill with `[interrupted]`, and the continuation turn
 /// sends a valid request.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_in_flight_rebirth_tool_call_is_settled_and_the_next_turn_repairs_history() {
     let fixture = fixture(vec![
@@ -755,6 +807,7 @@ async fn an_in_flight_rebirth_tool_call_is_settled_and_the_next_turn_repairs_his
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn unsent_composer_drafts_attachments_and_stash_refuse_rebirth_without_side_effects() {
     let mut h = Harness::new(vec![MockReply::Text("ready".into())]).await;
@@ -808,6 +861,7 @@ async fn unsent_composer_drafts_attachments_and_stash_refuse_rebirth_without_sid
     assert_eq!(h.app.state().continuation, None);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_draft_on_another_pane_refuses_rebirth_and_stays_saved_on_its_pane() {
     let mut h = Harness::new(vec![MockReply::Text("ready".into())]).await;
@@ -928,6 +982,7 @@ async fn find_peer(peer: &Messaging, session_id: &str) -> Option<SessionDescript
         .find(|descriptor| descriptor.session_id == session_id)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_successful_rebirth_closes_peer_messaging_like_exit() {
     let _data_home = isolated_data_home();
@@ -959,6 +1014,7 @@ async fn a_successful_rebirth_closes_peer_messaging_like_exit() {
     sender.runtime.close().await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_save_failure_restarts_messaging_for_the_live_session() {
     let _data_home = isolated_data_home();

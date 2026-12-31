@@ -275,8 +275,12 @@ Unix by nature: the mode-bit tests (`*_owner_only`, `*_0600*`,
 `owner_only_options_no_follow_refuses_a_symlink`; Windows'
 `FILE_FLAG_OPEN_REPARSE_POINT` half is covered on every platform by
 `owner_only_options_no_follow_never_reaches_a_link_target`) and the Landlock
-backend. **Not unix by nature, still gated:** none — so nothing here is
-actionable; each remaining unix-only test checks a unix mechanism (mode bits,
+backend. **Not unix by nature, still gated:** the rebirth e2e tests in
+`crates/hrdr-tui/src/app/e2e/rebirth.rs` — Windows refuses every rebirth with
+the platform message before any save or cancel, so the nine tests of the
+accepted path, save failure, messaging shutdown/restore and precondition
+refusals are `#[cfg(unix)]`; Windows CI runs the `#[cfg(windows)]` refusal test
+instead. Each other unix-only test checks a unix mechanism (mode bits,
 `O_NOFOLLOW`, Landlock) that has no Windows counterpart to test.
 
 The last, `a_jailed_delegation_requires_a_contained_cwd`'s symlink escape, now
