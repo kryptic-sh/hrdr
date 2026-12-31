@@ -51,6 +51,7 @@ mod test_nudge;
 mod tools;
 mod tree_walk;
 mod verification;
+mod watch;
 mod web;
 
 pub use attach::{
@@ -285,6 +286,11 @@ pub use verification::{
     CheckKind,
     Scope,
     VerificationLedger,
+};
+pub use watch::{
+    WATCH_KEPT_OUTPUTS,
+    WATCH_REPEAT_MIN_INTERVAL,
+    deliver_watch_run,
 };
 pub use web::{
     WebFetchTool,

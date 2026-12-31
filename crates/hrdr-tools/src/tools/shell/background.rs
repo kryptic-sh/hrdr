@@ -1,5 +1,11 @@
 use super::*;
 
+use crate::watch::{
+    WATCH_KEPT_OUTPUTS,
+    command_preview,
+    deliver_watch_run,
+};
+
 /// Ring-buffer cap on a background command's live `log` in the registry so a
 /// noisy detached command cannot grow memory without bound while still showing
 /// live progress.
@@ -44,23 +50,6 @@ fn append_background_log(
     entry.log.push_str(chunk);
 }
 
-/// The shortest time between two starts of a repeating watch.
-///
-/// Every run that exits 0 wakes the model, and a wake costs a request that
-/// carries the whole context, so a command that exits 0 at once must not run as
-/// fast as it can. Ten seconds caps that at six wakes a minute, about as fast as
-/// a model takes its turns, and is a delay a mailbox can bear: a run that
-/// waited longer than this for its event starts again at once.
-pub(super) const WATCH_REPEAT_MIN_INTERVAL: Duration = Duration::from_secs(10);
-
-/// How many saved outputs of its runs a repeating watch keeps.
-///
-/// Each run over the display cap saves its whole output, in a directory that is
-/// often memory, and a watch can run for days. Five leaves the model time to read
-/// a file after it was told of it, since each run waits until the report of the
-/// one before was delivered.
-pub(super) const WATCH_KEPT_OUTPUTS: usize = 5;
-
 /// How a watch is run again after each run that exits 0.
 pub struct RepeatingWatch {
     /// Builds the command of the next run, configured like the first: a
@@ -100,12 +89,6 @@ pub struct StartedBackgroundCommand {
     pub id: u64,
     /// The one-line command preview carried in the entry's label.
     pub preview: String,
-}
-
-/// The one-line preview of `command` a background command's label and its
-/// start acknowledgement both carry.
-pub(super) fn command_preview(command: &str) -> String {
-    crate::truncate(command.trim(), 60).replace(['\n', '\r'], " ")
 }
 
 /// The label a background command entry carries: `<command type>: <preview>`.
@@ -425,52 +408,6 @@ fn settle(
         entry.result = Some(report);
         entry.finished_at = Some(std::time::SystemTime::now());
     }
-}
-
-/// Deliver one successful run of repeating watch `watch` as a finished row of
-/// its own, which wakes the model while the watch's row stays running.
-///
-/// Returns what resolves once that row is gone, or `None` when the watch was
-/// cancelled or cleared: nothing is pushed and the caller stops. The check and
-/// the push share one lock with [`crate::cancel_background_task`], so a cancel
-/// either comes first and is seen here, or comes after and discards this report.
-pub(super) fn deliver_watch_run(
-    bg_ctx: &ToolContext,
-    watch: u64,
-    run_number: u64,
-    command: &str,
-    mut report: String,
-) -> Option<tokio::sync::oneshot::Receiver<()>> {
-    report.push_str(&format!(
-        "\n[watch #{watch} is still listening and wakes you again on its own: do not start it \
-         again. `agent_cancel {watch}` ends it.]"
-    ));
-    let mut v = bg_ctx
-        .background_tasks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !v.iter().any(|t| t.id == watch && !t.cancelled) {
-        return None;
-    }
-    let (on_removed, removed) = tokio::sync::oneshot::channel();
-    let id = bg_ctx.ids.next();
-    if bg_ctx.shell_failure() {
-        bg_ctx.record_background_shell_failure(id);
-    }
-    v.push(crate::BackgroundTask {
-        id,
-        kind: crate::BackgroundKind::WatchRun { watch },
-        label: format!(
-            "watch #{watch} run {run_number}: {}",
-            command_preview(command)
-        ),
-        done: true,
-        result: Some(report),
-        finished_at: Some(std::time::SystemTime::now()),
-        on_removed: Some(std::sync::Arc::new(on_removed)),
-        ..Default::default()
-    });
-    Some(removed)
 }
 
 /// Start a user-typed shell command detached, with no sandbox and no guardrails

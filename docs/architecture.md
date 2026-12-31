@@ -267,10 +267,10 @@ loops in client/stream.rs, anthropic.rs and codex.rs) share a skeleton but
 diverge per dialect (`[DONE]`/mid-stream error objects are OpenAI-only;
 `map_event` shapes differ); the drain is already the shared
 `sse::next_sse_events`. `BackgroundTask` construction
-(`start_background_command` and `deliver_watch_run` in
-`tools/shell/background.rs`) differs in every field; a 10-arg factory is not a
-win. The todo/goal turn-end nudge blocks (in turn_loop.rs's `Agent::run`, the
-ones rendering `render_unfinished_todos` vs `render_pending_goal`) are
+(`start_background_command` in `tools/shell/background.rs` and
+`deliver_watch_run` in `watch.rs`) differs in every field; a 10-arg factory is
+not a win. The todo/goal turn-end nudge blocks (in turn_loop.rs's `Agent::run`,
+the ones rendering `render_unfinished_todos` vs `render_pending_goal`) are
 documented sister backstops with divergent messages and the todo watch. The
 session-id threading that mirrors `prompt_cache_key` (`agent_impl/`:
 `Agent::new_inner`, `clear`, `set_session_id`, `adopt_resolved`) is explicitly

@@ -7,18 +7,16 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use super::super::background::{
-    WATCH_KEPT_OUTPUTS,
-    WATCH_REPEAT_MIN_INTERVAL,
-    deliver_watch_run,
-};
 use super::*;
 use crate::{
     BackgroundKind,
     BackgroundTask,
     CancelOutcome,
     ShellCommandType,
+    WATCH_KEPT_OUTPUTS,
+    WATCH_REPEAT_MIN_INTERVAL,
     cancel_background_task,
+    deliver_watch_run,
     report_is_owed,
 };
 

@@ -25,19 +25,19 @@ use tokio::io::BufReader;
 
 #[cfg(test)]
 use super::BASH_LINE_CAP;
+use crate::watch::{
+    WATCH_REPEAT_MIN_INTERVAL,
+    command_preview,
+};
 #[cfg(test)]
 use background::COMMAND_REPORT_MAX_BYTES;
+use background::command_label;
 pub use background::{
     BackgroundCommand,
     RepeatingWatch,
     StartedBackgroundCommand,
     start_background_command,
     start_user_command,
-};
-use background::{
-    WATCH_REPEAT_MIN_INTERVAL,
-    command_label,
-    command_preview,
 };
 #[cfg(test)]
 pub(crate) use interpreter::SHELL_COMMAND_VAR;
