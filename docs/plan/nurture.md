@@ -3,13 +3,13 @@
 Status: **slice 5 only** — slices 0–4 shipped 2026-12-31 – 2027-01-01 (slices
 0–3 committed 2026-12-31: shared watch seam `e936ff6`, `0b02ab7`, `40dbc73`;
 one-shot poll `2c6336c`, armed watcher `7794c64`, repo/org targets `57fc0f2`;
-slice 4's built-in skill extraction and `nurture` playbook `cdfaae8`, changelog
-`4f5385a` 2027-01-01). Slice 5 remains: the `docs/nurture.md` topic doc plus its
-`docs/README.md` and `AGENTS.md` links, and the end-to-end fake-runner test
-(explicit fake program path, not a `PATH` shim) covering arm → event →
-ack/re-arm; the `docs/commands.md` and `docs/tools.md` updates already landed
-with slices 1–4. Once the topic doc holds the established facts, this plan
-retires and slice 5 moves to the backlog.
+slice 4's built-in skill extraction and `nurture` playbook `cdfaae8`, committed
+2027-01-01, changelog `4f5385a` 2027-01-01). Slice 5 remains: the
+`docs/nurture.md` topic doc plus its `docs/README.md` and `AGENTS.md` links, and
+the end-to-end fake-runner test (explicit fake program path, not a `PATH` shim)
+covering arm → event → ack/re-arm; the `docs/commands.md` and `docs/tools.md`
+updates already landed with slices 1–4. Once the topic doc holds the established
+facts, this plan retires and slice 5 moves to the backlog.
 
 A native `nurture` GitHub watch tool suite watches issues, PRs, repositories and
 organisations for events that need attention and wakes the session through
@@ -201,10 +201,10 @@ again once acknowledged.
 ## Layered skill
 
 One built-in skill bundle, `nurture`, shipped through the built-in skill
-extraction mechanism (built 2026-12-31 in `cdfaae8`; the same mechanism the
-planned command-to-skill moves need: embed the bundle, extract under the user
-config skills dir with the repo's owner-only handling, guard with a
-fingerprint/marker file, then ordinary discovery loads it). Required-tool
+extraction mechanism (built in `cdfaae8`, committed 2027-01-01; the same
+mechanism the planned command-to-skill moves need: embed the bundle, extract
+under the user config skills dir with the repo's owner-only handling, guard with
+a fingerprint/marker file, then ordinary discovery loads it). Required-tool
 metadata is embedded and keyed by bundle name (not read from the user-editable
 extracted `SKILL.md`): the built-in's
 `nurture_arm`/`nurture_poll`/`nurture_status`/`nurture_ack` requirement is
@@ -278,8 +278,8 @@ lack.
    whole-repo filters, org discovery and cached repo lists; per-watch budget,
    jitter, rate-limit pause and backoff; tests for filter expansion, pagination
    and budget exhaustion. Independent of slices 0/2 after slice 1.
-4. **Built-in skill packaging and playbooks.** — **done** (2026-12-31,
-   `cdfaae8`; changelog `4f5385a` 2027-01-01). Implement built-in skill
+4. **Built-in skill packaging and playbooks.** — **done** (2027-01-01,
+   `cdfaae8`; changelog `4f5385a`). Implement built-in skill
    embedding/extraction (or land the prerequisite from
    `docs/backlog/commands-cli-deps-ci-tickets-to-skills.md`), embed the
    required-tool metadata by bundle name and filter listing/loading/prompt/jail

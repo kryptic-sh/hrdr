@@ -2,7 +2,7 @@
 
 Status: **planned, ready to start** — the built-in skill extraction mechanism
 (`crates/hrdr-agent/src/builtin_skills.rs`, with `REQUIRED_TOOLS` gating and the
-fingerprint guard) landed 2026-12-31 (`cdfaae8`), which is the prerequisite the
+fingerprint guard) landed 2027-01-01 (`cdfaae8`), which is the prerequisite the
 plan waited for. No slice is started.
 
 _Plan — 2026-12-31_

@@ -68,7 +68,7 @@ features. The backlog's Next list is the work queue.
   to the backlog
 - [Prompt on demand: move procedural guidance into built-in skills](prompt-on-demand.md)
   — **planned, ready to start** — the built-in skill extraction mechanism it
-  waits for landed 2026-12-31 (`cdfaae8`); slices 1–5 are not started. Move long
+  waits for landed 2027-01-01 (`cdfaae8`); slices 1–5 are not started. Move long
   delegation, git/commit, style/testing/debugging and verification/shell detail
   from the always-on templates into built-in skills loaded on demand, keeping
   safety invariants resident and measuring local prefill/TTFT before and after
@@ -261,7 +261,7 @@ can run in parallel.
    6–7; [hub-tui-parity](hub-tui-parity.md)'s remaining slices 6a-3, 7–11, 9b,
    13–15 and 17 ride agent-seam 5.x, step 3 and step 5.
 8. [Prompt on demand](prompt-on-demand.md): its prerequisite (built-in skill
-   extraction, `cdfaae8`) landed 2026-12-31; slices 1–4 can land independently
+   extraction, `cdfaae8`) landed 2027-01-01; slices 1–4 can land independently
    and slice 5 records the final measurement and guard. Independent of the seam.
 9. [Nurture](nurture.md) slice 5 (docs and finishing), then the plan retires.
 10. [Terminal migration from crossterm to ttyr](ttyr-migration.md): starts after
