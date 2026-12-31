@@ -22,6 +22,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Built-in skill bundles and the `nurture` skill:** `hrdr` embeds skill
+  bundles and extracts them owner-only at startup, lists them in `skill`/`:name`
+  expansion, listings, commands pickers and completion only when the agent holds
+  every tool the bundle requires, and refuses project bundles that shadow a
+  built-in name. The first bundle is the layered `nurture` playbook with six
+  reference guides for issues, PRs, repos, orgs, events and responses
+  (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
 - **In-place `rebirth` for the interactive TUI (Unix only):** a main-agent-only
   `rebirth` tool gracefully ends the running TUI, saves the session — the
   one-shot `SessionState.continuation` marker carries the continuation note —

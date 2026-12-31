@@ -11,7 +11,6 @@
 
 - [One session seam](../plan/agent-seam.md)
 - [Nurture: babysitting tool and layered skills](../plan/nurture.md)
-- [Nurture slice 4 built-in skill parked for review](nurture-slice4-parked.md)
 - [Prompt on demand: move procedural guidance into built-in skills](../plan/prompt-on-demand.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [One unified message router](unified-message-router.md)
