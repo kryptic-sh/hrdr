@@ -1,14 +1,14 @@
 // Detecting a newer hub build from the `X-Hrdr-Version` response header, and
 // reloading the page onto it. The hub stamps its build identity (semver plus
-// build commit) on every HTTP response, so a tab that was loaded from one hub
-// build sees the identity of the next one on its next API, stream or poll
-// response.
+// build commit) on every HTTP response, so the PWA can compare the identity
+// the hub reports against the first one it saw and offer a reload when they
+// differ.
 
 // Response header the hub stamps with its build identity.
 export const HUB_VERSION_HEADER = "X-Hrdr-Version";
 
-// Longest time the reload waits for a newer service worker to activate before
-// navigating anyway.
+// Longest time the reload waits for the worker refresh — the update check plus
+// a new worker's activation — before navigating anyway.
 export const HUB_RELOAD_SW_TIMEOUT_MS = 3000;
 
 // A header value trimmed, or null when the hub sent none (an older hub, a
@@ -21,7 +21,8 @@ export function normalizeHubVersion(raw) {
   return trimmed === "" ? null : trimmed;
 }
 
-// The build identity a fetch `Response` reports, or null when it carries none.
+// The build identity a response's `Headers` reports, or null when it carries
+// none.
 export function readHubVersion(headers) {
   if (!headers || typeof headers.get !== "function") {
     return null;
@@ -35,11 +36,15 @@ export function initialHubVersionState() {
 }
 
 // Fold one response's header value into the tracker state. The first value is
-// the baseline: the build this tab loaded. A later value that differs from it
-// raises `updateAvailable`, which stays raised — the tab still runs the
-// baseline build until it reloads, and any hub answer other than that build
-// means the hub changed underneath it. Responses without the header leave the
-// state as it was.
+// the baseline: the first build the hub reported to this tab, which is the
+// build it loaded unless the tab booted from the service worker's offline
+// shell cache. A later value that differs from the baseline raises
+// `updateAvailable`, which stays raised: the tab keeps running the shell it
+// loaded until it reloads, and `latest` stays on the last build that differed
+// from the baseline so the banner keeps naming it even if a later response
+// reports the baseline build again (another hub instance, a reverted deploy).
+// Responses without the header, and responses reporting the baseline build,
+// leave the state untouched.
 export function observeHubVersion(state, raw) {
   const version = normalizeHubVersion(raw);
   if (version === null) {
@@ -48,15 +53,18 @@ export function observeHubVersion(state, raw) {
   if (state.baseline === null) {
     return { baseline: version, latest: version, updateAvailable: false };
   }
+  if (version === state.baseline) {
+    return state;
+  }
   return {
     baseline: state.baseline,
     latest: version,
-    updateAvailable: state.updateAvailable || version !== state.baseline,
+    updateAvailable: true,
   };
 }
 
-// Banner sentence naming the build this tab loaded and the one the hub now
-// reports, or "" when no update is available.
+// Banner sentence naming the baseline the hub first reported to this tab and
+// the newer build it now reports, or "" when no update is available.
 export function hubUpdateMessage(state) {
   if (!state.updateAvailable) {
     return "";
@@ -70,10 +78,10 @@ export function hubUpdateMessage(state) {
   );
 }
 
-// Wait until `worker` reaches `activated`, or until `timeoutMs` passes or the
-// worker turns redundant. Resolves either way: a worker that never activates
-// must not keep the tab on the old build.
-function waitForActivation(worker, timeoutMs) {
+// Wait until `worker` reaches `activated`, until it turns redundant, or until
+// `deadline` passes. Resolves either way: a worker that never activates must
+// not keep the tab on the old build.
+function waitForActivation(worker, deadline) {
   if (!worker || worker.state === "activated") {
     return Promise.resolve();
   }
@@ -96,34 +104,46 @@ function waitForActivation(worker, timeoutMs) {
         finish();
       }
     };
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
     worker.addEventListener("statechange", onChange);
   });
 }
 
-// Ask the service worker to check for a new script and let it activate. The
-// static-shell worker fetches the shell network-first and skips waiting, so a
-// reload under the new worker loads the new build's shell and its
+// Resolve with `promise`, or when `deadline` passes if it has not settled by
+// then.
+function bounded(promise, deadline) {
+  return Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now()))),
+  ]);
+}
+
+// Ask the service worker to check for a new script and let it activate, both
+// bounded by `deadline` so a stalled update check cannot keep the tab waiting.
+// The static-shell worker fetches the shell network-first and skips waiting, so
+// a reload under the new worker loads the new build's shell and its
 // content-hashed assets instead of the ones it precached.
-async function refreshServiceWorker(registration, timeoutMs) {
+async function refreshServiceWorker(registration, deadline) {
   if (!registration || typeof registration.update !== "function") {
     return;
   }
-  await registration.update();
-  await waitForActivation(registration.installing, timeoutMs);
+  await bounded(registration.update(), deadline);
+  await waitForActivation(registration.installing, deadline);
 }
 
 // Load the hub's new build: refresh the service worker, then navigate to the
-// page again. A failed or slow worker update still reloads, because the shell
-// fetch revalidates against the hub.
+// page again. The whole refresh is bounded by `timeoutMs`, and a failed or
+// stalled worker refresh still reloads, because the shell fetch revalidates
+// against the hub.
 export async function reloadForHubUpdate(options = {}) {
   const {
     location = globalThis.location,
     registration = null,
     timeoutMs = HUB_RELOAD_SW_TIMEOUT_MS,
   } = options;
+  const deadline = Date.now() + timeoutMs;
   try {
-    await refreshServiceWorker(registration, timeoutMs);
+    await refreshServiceWorker(registration, deadline);
   } catch {
     // A worker that cannot update must not block the reload.
   }

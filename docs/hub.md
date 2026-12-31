@@ -147,17 +147,18 @@ harness.
   new identity too. `hrdr hub` sets `HubServerConfig.build_version` from
   `CARGO_PKG_VERSION` and `HRDR_BUILD_COMMIT`; a hub that sets none reports
   `DEFAULT_HUB_BUILD_VERSION` (this crate's version and `+unknown`).
-  `src/lib/hub-version.js` takes the first identity the page sees as its
-  baseline and compares every later `/api/auth`, `/api/sessions`, command and
-  stream response against it; a different one raises a banner above the topbar
-  (`#hub-update-banner`) naming the baseline and the new identity, with a Reload
-  button (`#hub-update-reload`). The banner stays raised, because the tab keeps
-  running the baseline build until it reloads; responses without the header (an
-  older hub, or a proxy stripping it) raise nothing. Reload asks the service
-  worker to update, waits (up to `HUB_RELOAD_SW_TIMEOUT_MS`) for a new worker to
-  activate, and then reloads the page, so the shell comes from the hub (the
-  worker fetches it network-first) and the content-hashed assets are the new
-  build's; a worker that cannot update still reloads.
+  `src/lib/hub-version.js` takes the first identity the hub reports to the page
+  as its baseline and compares every later `/api/auth`, `/api/sessions`, command
+  and stream response against it; a different one raises a banner above the
+  topbar (`#hub-update-banner`) naming the baseline and the newest build, with a
+  Reload button (`#hub-update-reload`). The banner stays raised and keeps naming
+  the last build that differed from the baseline, because the tab keeps running
+  the shell it loaded until it reloads; responses without the header (an older
+  hub, or a proxy stripping it) raise nothing. Reload asks the service worker to
+  update, bounded together with a new worker's activation by
+  `HUB_RELOAD_SW_TIMEOUT_MS`, and then reloads the page, so the shell comes from
+  the hub (the worker fetches it network-first) and the content-hashed assets
+  are the new build's; a worker update that fails or stalls still reloads.
 
 ## Stream replay
 
@@ -306,3 +307,9 @@ their own retry/cursor handling.
 - **Hub server CLI has no config-file loading** for its own listen/token options
   (flags/env only; paired peers still load from the agent config); see
   [hub-cli-config-loading.md](backlog/hub-cli-config-loading.md).
+- **An update made while the PWA boots offline shows no banner.** The PWA's
+  baseline is the first `X-Hrdr-Version` the hub reports to the tab, not the
+  build its shell came from ([PWA stack](#pwa-stack)). A tab that boots from the
+  service worker's cached shell while the hub is unreachable stays on the old
+  shell; once the hub answers again, its (new) identity becomes the baseline, so
+  the banner never appears and the page has to be reloaded by hand.

@@ -14,7 +14,7 @@ const SHELL_PATHS = [
   "/manifest.webmanifest",
   "/icon-192.png",
   "/icon-512.png",
-  "/assets/index-BFIFr15r.js",
+  "/assets/index-t_XNaTYQ.js",
   "/assets/style-lvsUsHoY.css"
 ];
 const ORIGIN = self.location.origin;

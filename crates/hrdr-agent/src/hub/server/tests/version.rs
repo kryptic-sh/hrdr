@@ -113,6 +113,24 @@ async fn every_hub_http_response_carries_the_configured_build_version() {
     assert_eq!(wrong_method.status().as_u16(), 405);
     assert_eq!(response_build_version(&wrong_method), Some(expected));
 
+    // 400 Bad Request: the query-string token refusal runs before routing.
+    let query_token_head = raw_response_head(
+        server.http_addr(),
+        &format!(
+            "GET /api/sessions?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        query_token_head.starts_with("HTTP/1.1 400 Bad Request"),
+        "{query_token_head}"
+    );
+    assert_eq!(
+        header_value(&query_token_head, HUB_BUILD_VERSION_HEADER),
+        Some(expected),
+        "{query_token_head}"
+    );
+
     // SSE stream head, for a session that exists and for one that does not.
     let (hub_id, _command_rx) = register_test_session(&server.state, "sess-version");
     let stream_head = raw_response_head(

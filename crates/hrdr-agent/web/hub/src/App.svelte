@@ -159,8 +159,9 @@
   let streamBadgeText = $state("Disconnected");
   let streamBadgeLive = $state(false);
   let sessionsLoaded = $state(false);
-  // Build identity the hub stamped on its responses: the first one seen is
-  // this tab's baseline, and any other raises the update banner.
+  // Build identity the hub stamps on its responses: the first one the hub
+  // reports to this tab is the baseline, and a later different one raises the
+  // update banner.
   let hubVersion = $state(initialHubVersionState());
   let serviceWorkerRegistration = null;
 
@@ -301,9 +302,9 @@
 
   let hubUpdateText = $derived(hubUpdateMessage(hubVersion));
 
-  // Every hub response carries the hub's build identity: the first one seen is
-  // the build this tab loaded, and a later different one means the hub was
-  // updated underneath it.
+  // Every hub response carries the hub's build identity: the first one the hub
+  // reports to this tab is the baseline, and a later different one means the
+  // hub is now serving another build than the one first reported here.
   function noteHubVersion(resp) {
     const next = observeHubVersion(hubVersion, readHubVersion(resp && resp.headers));
     if (next !== hubVersion) {

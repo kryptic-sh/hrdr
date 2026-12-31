@@ -61,11 +61,15 @@ describe("hub update banner", () => {
     );
     expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
 
-    // A later response from the baseline build does not take the banner away:
-    // this tab still runs the baseline build until it reloads.
+    // A later response from the baseline build does not take the banner away
+    // or change the build it names: this tab still runs the baseline build
+    // until it reloads.
     version = "0.39.0+aaaaaaa";
     await pollTimer.pollFn();
     expect(banner()).not.toBeNull();
+    expect(banner()).toHaveTextContent(
+      "A new hrdr hub is available (0.39.0+aaaaaaa \u2192 0.40.0+bbbbbbb). Reload to load the new app.",
+    );
   });
 
   it("shows no banner while the hub keeps reporting the same build", async () => {

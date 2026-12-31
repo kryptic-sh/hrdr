@@ -100,8 +100,9 @@ impl HubBuildVersion {
 impl FromStr for HubBuildVersion {
     type Err = String;
 
-    /// Parse a build identity for [`HUB_BUILD_VERSION_HEADER`]: a non-empty
-    /// value without whitespace or control characters.
+    /// Parse a build identity for [`HUB_BUILD_VERSION_HEADER`]: surrounding
+    /// whitespace is trimmed; the remainder must be non-empty and free of
+    /// internal whitespace and control characters.
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {

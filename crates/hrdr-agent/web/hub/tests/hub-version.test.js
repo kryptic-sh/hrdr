@@ -95,16 +95,32 @@ describe("hub build version tracking", () => {
       "0.39.0+ccccccc",
     );
     expect(rebuilt.updateAvailable).toBe(true);
+    expect(rebuilt.latest).toBe("0.39.0+ccccccc");
 
-    // Responses without the header leave the state alone; a later answer from
-    // the baseline build does not lower a raised banner, since this tab still
-    // runs the baseline build until it reloads.
+    // Responses without the header leave the state alone.
     expect(observeHubVersion(state, null)).toEqual(state);
     expect(observeHubVersion(state, "")).toEqual(state);
+
+    // A later answer from the baseline build does not lower a raised banner or
+    // replace the newer build it names: this tab still runs what it loaded.
     const backToBaseline = observeHubVersion(state, "0.39.0+aaaaaaa");
+    expect(backToBaseline).toBe(state);
     expect(backToBaseline.updateAvailable).toBe(true);
-    expect(backToBaseline.latest).toBe("0.39.0+aaaaaaa");
-    expect(hubUpdateMessage(backToBaseline)).toContain("0.39.0+aaaaaaa");
+    expect(backToBaseline.latest).toBe("0.40.0+bbbbbbb");
+    expect(hubUpdateMessage(backToBaseline)).toBe(
+      "A new hrdr hub is available (0.39.0+aaaaaaa \u2192 0.40.0+bbbbbbb). Reload to load the new app.",
+    );
+
+    // A still newer build moves `latest` along.
+    const moved = observeHubVersion(backToBaseline, "0.41.0+ddddddd");
+    expect(moved).toEqual({
+      baseline: "0.39.0+aaaaaaa",
+      latest: "0.41.0+ddddddd",
+      updateAvailable: true,
+    });
+    expect(hubUpdateMessage(moved)).toBe(
+      "A new hrdr hub is available (0.39.0+aaaaaaa \u2192 0.41.0+ddddddd). Reload to load the new app.",
+    );
   });
 
   it("reports no update while every response lacks the header", () => {
@@ -161,6 +177,51 @@ describe("hub build version tracking", () => {
     await reloadForHubUpdate({ location, registration, timeoutMs: 10 });
     expect(calls).toEqual(["update", "reload"]);
     expect(worker.listenerCount()).toBe(0);
+  });
+
+  it("reloads when the worker update check never settles", async () => {
+    const calls = [];
+    let updateCalls = 0;
+    const registration = {
+      installing: null,
+      waiting: null,
+      update() {
+        updateCalls += 1;
+        return new Promise(() => {});
+      },
+    };
+    const location = {
+      reload() {
+        calls.push("reload");
+      },
+    };
+
+    await reloadForHubUpdate({ location, registration, timeoutMs: 10 });
+    expect(updateCalls).toBe(1);
+    expect(calls).toEqual(["reload"]);
+  });
+
+  it("bounds a stalled update check and the activation wait together", async () => {
+    const calls = [];
+    const worker = makeWorker("installing");
+    const registration = {
+      installing: worker,
+      waiting: null,
+      update() {
+        return new Promise(() => {});
+      },
+    };
+    const location = {
+      reload() {
+        calls.push("reload");
+      },
+    };
+
+    const startedAt = Date.now();
+    await reloadForHubUpdate({ location, registration, timeoutMs: 20 });
+    expect(calls).toEqual(["reload"]);
+    expect(worker.listenerCount()).toBe(0);
+    expect(Date.now() - startedAt).toBeLessThan(1000);
   });
 
   it("reloads even when the worker cannot update, or there is none", async () => {

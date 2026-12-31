@@ -86,6 +86,12 @@ is refused with `400 Bad Request` on `/api/...` routes and must not be used; the
 embedded PWA streams SSE with a header-authenticated `fetch` request so the
 token stays out of URLs.
 
+Every hub HTTP response — API JSON, static and PWA assets, errors and the SSE
+stream head — carries `X-Hrdr-Version` with the hub's build identity (crate
+version plus build commit, e.g. `0.39.0+4f2a1c9`); the PWA compares it against
+the first build the hub reported to the tab and shows a reload banner when it
+changes (`Noticing a new hub build` in [docs/hub.md](hub.md#pwa-stack)).
+
 `GET /api/auth` is public, unauthenticated mode metadata: it returns only
 `{"mode":"bearer"}` or `{"mode":"tailscale"}` with `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`, and never exposes the bearer token or allowed
