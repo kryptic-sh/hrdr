@@ -2,6 +2,7 @@
 
 ## Waiting on the owner
 
+- [Rebirth: restart the running session in place](rebirth-tool.md)
 - [A status request to a running sub-agent gets no answer until it finishes](running-subagent-status-reply.md)
 - [The hub page asks for the token in every new tab](hub-keep-signed-in.md)
 - [The TUI is unreadable on a light terminal](tui-light-terminal-theme.md)
