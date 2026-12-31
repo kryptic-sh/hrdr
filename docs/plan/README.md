@@ -93,6 +93,12 @@ features. The backlog's Next list is the work queue.
 - [Image and document input](images.md) — **planned** — pasted file paths become
   `@path` mentions and attach on send; `read` returns PNG/JPEG/GIF/WebP/PDF
   results as provider-parseable attachments with modality/size/session handling
+- [Session metadata and lifetime stats](session-stats.md) — **planned** — track
+  the session's `rebirth_count` in its metadata file, audit and add lifetime
+  counters (turns, prompts/steers, compactions, tool/model calls, subagents,
+  resumes, model switches) with reset rules, and surface them in `/usage` and
+  the status-line payload; starts after [transcript-core](transcript-core.md)
+  Slice 2's session-file work
 
 ## Parked for owner discussion
 
@@ -283,3 +289,7 @@ can run in parallel.
 12. [Image and document input](images.md) — planned;
     [`/buddy` companion](buddy.md) — parked on the owner's decision.
 13. Rebirth — shipped 2027-01-01; details in [tui.md](../tui.md#rebirth).
+14. [Session metadata and lifetime stats](session-stats.md): starts after
+    [transcript-core](transcript-core.md) Slice 2's session-file work; slice 1
+    is the requested `rebirth_count` plus `/usage` display, then lifetime
+    counters and surfaces.

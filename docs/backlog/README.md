@@ -9,6 +9,7 @@
 ## Next
 
 - [One session seam](../plan/agent-seam.md)
+- [Session metadata and lifetime stats](../plan/session-stats.md)
 - [Nurture: babysitting tool and layered skills](../plan/nurture.md)
 - [Prompt on demand: move procedural guidance into built-in skills](../plan/prompt-on-demand.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
