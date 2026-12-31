@@ -11,6 +11,9 @@ afterEach(() => {
     cleanup();
     window.sessionStorage.clear();
     window.localStorage.clear();
+    // The app keeps the selected session in the URL, so a test's selection
+    // must not leak into the next one.
+    window.history.replaceState(null, "", "/");
     document.cookie = buildClearAuthCookie({
       secure: cookieSecureForProtocol(window.location.protocol),
     });

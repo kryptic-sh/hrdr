@@ -862,3 +862,121 @@ test("collapses tool calls, colours diffs and keeps question actions usable", as
   await expect(ask.locator(".interactive-status")).toHaveText("Dismissed");
   expect(replyBodies).toEqual([{ option: null, chat_about_it: false }]);
 });
+
+function twoSessions() {
+  return [
+    makeSession(),
+    makeSession({
+      hub_session_id: "hs_b",
+      session_id: "sess-b",
+      session_name: "beta",
+      node_fingerprint: "sha256:" + "b".repeat(64),
+      run_state: "running",
+    }),
+  ];
+}
+
+// Serves two sessions and an empty stream for each; `pageOrContext` is either,
+// so a second tab gets the same routes when a context is passed.
+async function routeTwoSessions(pageOrContext, streams, { token = null } = {}) {
+  await pageOrContext.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      if (token && request.headers().authorization !== "Bearer " + token) {
+        return respondJson(route, { error: "unauthorized" }, 401);
+      }
+      return respondJson(route, twoSessions());
+    }
+    if (pathname.endsWith("/stream")) {
+      streams.push(pathname);
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: "",
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+}
+
+test("keeps the active session in the page URL across picks, reloads and deep links", async ({
+  page,
+  context,
+}) => {
+  const streams = [];
+  await routeTwoSessions(context, streams);
+
+  await page.goto("/");
+  await expect(page.locator("#active-title")).toContainText("alpha · box");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_a");
+  const historyBeforePick = await page.evaluate(() => history.length);
+
+  await page.locator('.session-item[data-session-id="hs_b"]').click();
+  await expect(page.locator("#active-title")).toContainText("beta · box");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_b");
+  // replaceState wrote the URL: picking a session adds no history entry.
+  expect(await page.evaluate(() => history.length)).toBe(historyBeforePick);
+
+  const streamsBeforeReload = streams.length;
+  await page.reload();
+  await expect(page.locator("#active-title")).toContainText("beta · box");
+  await expect(page.locator('.session-item[data-session-id="hs_b"]')).toHaveClass(
+    /active/,
+  );
+  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_b");
+  // The reloaded page streams the session from the URL and nothing else.
+  await expect
+    .poll(() => streams.slice(streamsBeforeReload))
+    .toEqual(["/api/sessions/hs_b/stream"]);
+
+  const deep = await context.newPage();
+  await deep.goto("/?session=hs_b&keep=1#chat");
+  await expect(deep.locator("#active-title")).toContainText("beta · box");
+  await expect(deep.locator('.session-item[data-session-id="hs_b"]')).toHaveClass(
+    /active/,
+  );
+  await expect
+    .poll(() => deep.url())
+    .toBe(BASE_URL + "?session=hs_b&keep=1#chat");
+  await deep.close();
+});
+
+test("falls back from an unknown session deep link and sign-out clears the URL session", async ({
+  page,
+  context,
+}) => {
+  const streams = [];
+  await setAuthTokenCookie(context, "good-token");
+  await routeTwoSessions(context, streams, { token: "good-token" });
+
+  await page.goto("/?session=hs_gone");
+  await expect(page.locator("#active-title")).toContainText("alpha · box");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_a");
+  await expect.poll(() => streams).toContain("/api/sessions/hs_a/stream");
+
+  await page.locator("#signout-btn").click();
+  await expect(page.locator("#auth-overlay")).toHaveClass(/visible/);
+  await expect.poll(() => page.url()).toBe(BASE_URL);
+});
+
+test("follows the browser back and forward buttons between session URLs", async ({
+  page,
+}) => {
+  const streams = [];
+  await routeTwoSessions(page, streams);
+
+  await page.goto("/?session=hs_a");
+  await expect(page.locator("#active-title")).toContainText("alpha · box");
+
+  await page.evaluate(() => history.pushState(null, "", "/?session=hs_b"));
+  await page.evaluate(() => dispatchEvent(new PopStateEvent("popstate")));
+  await expect(page.locator("#active-title")).toContainText("beta · box");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_b");
+
+  await page.goBack();
+  await expect(page.locator("#active-title")).toContainText("alpha · box");
+  await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_a");
+  await expect.poll(() => streams).toContain("/api/sessions/hs_a/stream");
+});

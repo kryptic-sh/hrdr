@@ -31,6 +31,7 @@
     cookieSecureForProtocol,
     readAuthCookie,
   } from "./lib/auth-cookie.js";
+  import { sessionIdFromSearch, sessionUrl } from "./lib/session-url.js";
   import { createDraftStore } from "./lib/drafts.js";
   import {
     clearCommandNoteForTurn,
@@ -122,7 +123,11 @@
   let authMode = $state("unknown");
   let token = $state(readStoredToken());
   let sessions = $state([]);
-  let selectedHubSessionId = $state(null);
+  // A deep link's `?session=<hub_session_id>` is the first choice on boot;
+  // `planSelection` keeps it when the session exists and falls back when not.
+  let selectedHubSessionId = $state(
+    sessionIdFromSearch(window.location.search) || null,
+  );
   let drawerOpen = $state(false);
   let prompt = $state("");
   // Draft composer text per session id, kept in memory only; `prompt` is the
@@ -226,6 +231,11 @@
   $effect(() => {
     applyWaitingTitle(waitingCount);
   });
+  // The selection lives in the URL so a reload or a deep link shows the same
+  // session.
+  $effect(() => {
+    syncSessionUrl(selectedHubSessionId);
+  });
   let itemHeights = $derived(
     transcriptItems.map(
       (item) => measuredHeights[item.id] ?? WINDOW_ESTIMATE_HEIGHT,
@@ -250,6 +260,31 @@
 
   function showToast(msg) {
     toastMessage = msg || "";
+  }
+
+  // Keep the URL's `?session=<hub_session_id>` in step with the selection,
+  // leaving other query params and the hash alone, and replace rather than push
+  // so switching sessions never grows the history. The token never goes here.
+  function syncSessionUrl(sessionId) {
+    try {
+      const next = sessionUrl(window.location.href, sessionId);
+      if (next !== window.location.href) {
+        window.history.replaceState(window.history.state, "", next);
+      }
+    } catch {
+      // History and Location can be unavailable in restricted browser contexts.
+    }
+  }
+
+  // Back and forward walk the session IDs in the URL. Whatever the URL names is
+  // selected through the same plan a fresh load uses, so an id that has gone
+  // falls back and the URL reconciles to what was picked.
+  function handlePopState() {
+    const urlSessionId = sessionIdFromSearch(window.location.search) || null;
+    if (urlSessionId === selectedHubSessionId) {
+      return;
+    }
+    selectSession(urlSessionId);
   }
 
   // Swap the composer draft with the target session's: the current text is
@@ -1759,6 +1794,7 @@
     void boot();
     updateTranscriptMetrics();
     detachTranscriptGestures = attachTranscriptGestures();
+    window.addEventListener("popstate", handlePopState);
     if (typeof ResizeObserver === "function" && transcriptEl) {
       transcriptResizeObserver = new ResizeObserver(() => {
         handleViewportResize();
@@ -1775,6 +1811,7 @@
         detachTranscriptGestures();
         detachTranscriptGestures = null;
       }
+      window.removeEventListener("popstate", handlePopState);
       if (transcriptResizeObserver) {
         transcriptResizeObserver.disconnect();
         transcriptResizeObserver = null;
