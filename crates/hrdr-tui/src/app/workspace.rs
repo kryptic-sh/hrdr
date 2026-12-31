@@ -19,7 +19,7 @@ impl App {
     /// `apply_cwd_view` and `reload_cmd`.
     pub(super) fn rediscover(&mut self, cwd: &std::path::Path) {
         self.extensions_generation = self.extensions_generation.wrapping_add(1);
-        self.commands = hrdr_app::discover_commands(cwd, self.project_instructions);
+        self.commands = hrdr_app::discover_commands(cwd, self.project_instructions).commands;
         self.skills = hrdr_app::discover_skills(cwd, self.project_instructions);
         self.bump_completion_generation();
     }
@@ -36,7 +36,7 @@ impl App {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let discovered = tokio::task::spawn_blocking(move || {
-                    let commands = hrdr_app::discover_commands(&cwd, project_instructions);
+                    let commands = hrdr_app::discover_commands(&cwd, project_instructions).commands;
                     let skills = hrdr_app::discover_skills(&cwd, project_instructions);
                     (commands, skills)
                 })
@@ -52,7 +52,7 @@ impl App {
                 }
             });
         } else {
-            self.commands = hrdr_app::discover_commands(&cwd, project_instructions);
+            self.commands = hrdr_app::discover_commands(&cwd, project_instructions).commands;
             self.skills = hrdr_app::discover_skills(&cwd, project_instructions);
             self.bump_completion_generation();
         }

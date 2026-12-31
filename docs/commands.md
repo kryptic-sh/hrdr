@@ -27,6 +27,19 @@ already made, and review records.
   there is no shim and no bespoke error; the CHANGELOG's Breaking entry is the
   only notice.
 
+- **A project command or skill may not take a built-in's name** (owner,
+  2026-12-21; built; rationale in [security](security.md#instruction-surfaces)).
+  `discover_commands` and `discover_skills` drop a project-root entry whose name
+  (a command's path or frontmatter `name:`; a skill's directory name, which its
+  frontmatter must match) is a built-in command's, record it on `refused`, and
+  keep the built-in; the agent queues a notice naming the file on the notice
+  channel, with the same forget-and-re-announce lifecycle as a skipped
+  `AGENTS.md`. A skill cannot shadow a built-in command (`:name` tries commands
+  first and hrdr ships no built-in skills); the skill check only stops a project
+  bundle from using that name. User-scope commands still override a built-in and
+  user-scope skills still load, and a root that is both project and user (cwd is
+  `$HOME`, in any spelling) counts as user scope.
+
 ## Agent Skills
 
 - **A symlink _inside_ a skill root is not walked**, same as `discover_commands`

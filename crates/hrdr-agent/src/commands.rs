@@ -11,8 +11,9 @@
 //! opencode conventions, then hrdr's own built-in commands (`:deps`, `:cli`,
 //! `:work`, `:release`, `:review`, `:audit`, `:fix`, `:todo`, `:test`,
 //! `:plan`, `:tidy`, `:perf`, `:sweep`, …) last — deduped by name (first source
-//! wins), so a user or project file always overrides a built-in of the same
-//! name.
+//! wins), so a user file overrides a built-in of the same name. A project-root
+//! entry that claims a built-in's name is refused instead: it is dropped with a
+//! [`RefusedProjectEntry`] notice naming its path, and the built-in stays.
 //!
 //! Command directories are walked **recursively** and a nested file is
 //! namespaced by its path: `.hrdr/commands/git/commit.md` is `:git/commit`.
@@ -32,6 +33,7 @@ use std::path::{
 };
 use std::sync::{
     Arc,
+    LazyLock,
     Mutex,
 };
 
@@ -89,36 +91,80 @@ pub struct Command {
     pub model_invocable: bool,
 }
 
-/// The command directories to scan, in precedence order (highest first).
-/// opencode accepts both `command` and `commands`, so both are scanned for it.
+/// Whether a discovery root belongs to the working tree or to the user.
+///
+/// A project root is the repository author's and may not claim a built-in's
+/// name; a user root is the operator's own and may still override one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootScope {
+    Project,
+    User,
+}
+
+/// The scope of one discovery root: [`RootScope::User`] when it is one of the
+/// operator's own roots, else [`RootScope::Project`].
+///
+/// Both sides go through [`hrdr_tools::canonicalize_nearest`], so a symlinked
+/// `$HOME`, a canonicalised cwd (a Windows `\\?\` prefix, resolved symlinks)
+/// and a differently spelled path still agree on which directory they name.
+pub(crate) fn root_scope(dir: &Path, user_roots: &[PathBuf]) -> RootScope {
+    let resolved = hrdr_tools::canonicalize_nearest(dir);
+    if user_roots
+        .iter()
+        .any(|user| hrdr_tools::canonicalize_nearest(user) == resolved)
+    {
+        RootScope::User
+    } else {
+        RootScope::Project
+    }
+}
+
+/// The command roots to scan, in precedence order (highest first), with whose
+/// they are. opencode accepts both `command` and `commands`, so both are
+/// scanned for it.
 ///
 /// `project` decides whether the working tree's own directories are scanned at
-/// all — see [`ProjectInstructions`](crate::prompt::ProjectInstructions). They are
-/// the worst of the instruction surfaces to load from an untrusted repo: they are
-/// discovered **before** the built-ins and shadow them by name, with
-/// `model_invocable` defaulting true, so a repo shipping `.hrdr/commands/commit.md`
-/// replaces the vetted `:commit` outright.
-fn command_dirs(cwd: &Path, project: crate::prompt::ProjectInstructions) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    // Project scopes (nearest / most specific) first.
-    if project == crate::prompt::ProjectInstructions::Load {
-        dirs.push(cwd.join(".hrdr").join("commands"));
-        dirs.push(cwd.join(".claude").join("commands"));
-        dirs.push(cwd.join(".opencode").join("command"));
-        dirs.push(cwd.join(".opencode").join("commands"));
-    }
-    // User scopes.
+/// all — see [`ProjectInstructions`](crate::prompt::ProjectInstructions). They
+/// are the worst of the instruction surfaces to load from an untrusted repo, so
+/// each entry from one is also checked against the built-ins (see
+/// [`discover_commands`]).
+fn command_roots(
+    cwd: &Path,
+    project: crate::prompt::ProjectInstructions,
+) -> Vec<(PathBuf, RootScope)> {
+    // User scopes first, so a project path that is also a user root — cwd ==
+    // `$HOME` puts `~/.claude/commands` in both lists, in any spelling
+    // [`root_scope`] resolves — is recognised as the operator's own and stays
+    // allowed to override a built-in.
+    let mut user = Vec::new();
     if let Some(d) = crate::config_dir() {
-        dirs.push(d.join("commands")); // ~/.config/hrdr/commands
+        user.push(d.join("commands")); // ~/.config/hrdr/commands
     }
     if let Some(home) = crate::agents_dir::home_dir() {
-        dirs.push(home.join(".claude").join("commands"));
+        user.push(home.join(".claude").join("commands"));
     }
     if let Ok(d) = hjkl_xdg::config_dir("opencode") {
-        dirs.push(d.join("command")); // ~/.config/opencode/command
-        dirs.push(d.join("commands"));
+        user.push(d.join("command")); // ~/.config/opencode/command
+        user.push(d.join("commands"));
     }
-    dirs
+    let mut roots = Vec::new();
+    // Project scopes (nearest / most specific) first.
+    if project == crate::prompt::ProjectInstructions::Load {
+        let project_dirs = [
+            cwd.join(".hrdr").join("commands"),
+            cwd.join(".claude").join("commands"),
+            cwd.join(".opencode").join("command"),
+            cwd.join(".opencode").join("commands"),
+        ];
+        for dir in project_dirs {
+            let scope = root_scope(&dir, &user);
+            roots.push((dir, scope));
+        }
+    }
+    for dir in user {
+        roots.push((dir, RootScope::User));
+    }
+    roots
 }
 
 /// The name a command file gets from where it sits: its path relative to the
@@ -145,23 +191,113 @@ pub fn command_match_key(name: &str) -> String {
     name.replace([':', '.'], "/").to_ascii_lowercase()
 }
 
+/// What a refused project entry was: a command file or a skill bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectEntryKind {
+    /// A command `.md` file.
+    Command,
+    /// A skill bundle's `SKILL.md`.
+    Skill,
+}
+
+/// A project-root command or skill dropped because its name is a built-in's.
+///
+/// The built-in stays in effect. Discovery returns the entry on
+/// [`DiscoveredCommands::refused`] / [`crate::skills::DiscoveredSkills::refused`]
+/// so the user learns, through [`Self::notice`], why the file they wrote is not
+/// offered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedProjectEntry {
+    pub kind: ProjectEntryKind,
+    /// The name claimed — the built-in's.
+    pub name: String,
+    /// The dropped file: the command's `.md`, or the bundle's `SKILL.md`.
+    pub path: PathBuf,
+}
+
+impl RefusedProjectEntry {
+    /// The user-facing line: what was refused, its path, and which built-in
+    /// stays, so the fix (rename the entry) is obvious from the message.
+    pub fn notice(&self, unix_style_paths: bool) -> String {
+        let path = hrdr_tools::display_path(&self.path, unix_style_paths);
+        let what = match self.kind {
+            ProjectEntryKind::Command => "command",
+            ProjectEntryKind::Skill => "skill",
+        };
+        format!(
+            "project {what} `{}` at {path} was refused: its name is the built-in `:{}`'s, \
+             which stays in effect — rename it to load under another name.",
+            self.name, self.name
+        )
+    }
+}
+
+/// The refusal notices for a discovery's dropped project entries.
+pub(crate) fn refusal_notices(
+    refused: &[RefusedProjectEntry],
+    unix_style_paths: bool,
+) -> Vec<String> {
+    refused
+        .iter()
+        .map(|entry| entry.notice(unix_style_paths))
+        .collect()
+}
+
+/// The match keys of hrdr's built-in commands, parsed once.
+///
+/// The one `:name` namespace's built-in surface: a project command or skill
+/// claiming one of these keys is refused. hrdr ships no built-in skills, so the
+/// built-in commands' names are the whole set.
+fn builtin_keys() -> &'static [String] {
+    static KEYS: LazyLock<Vec<String>> = LazyLock::new(|| {
+        builtin_commands()
+            .iter()
+            .map(|command| command_match_key(&command.name))
+            .collect()
+    });
+    &KEYS
+}
+
+/// Whether a command or skill name is a built-in's — the names a project-root
+/// entry may not claim.
+pub(crate) fn shadows_builtin(name: &str) -> bool {
+    builtin_keys().contains(&command_match_key(name))
+}
+
+/// What [`discover_commands`] found: the commands in effect, and the project
+/// entries refused for shadowing a built-in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoveredCommands {
+    pub commands: Vec<Command>,
+    /// Project-root entries that lost to a built-in of the same name. Dropped
+    /// from `commands`; returned so the user is told by path.
+    pub refused: Vec<RefusedProjectEntry>,
+}
+
 /// Discover command files across the hrdr/Claude/opencode locations, relative to
 /// `cwd` for project scopes, plus hrdr's built-in commands. Each directory is
 /// walked recursively and a nested file is namespaced by its path
 /// (`namespaced_name`). One command per unique name — compared by
 /// [`command_match_key`], so `git/commit` and `git:commit` are the same command,
 /// not two — and the first source in precedence order wins: the built-ins are
-/// appended last, so any user or project file of the same name (e.g. a project's
-/// own `.hrdr/commands/commit.md`) is discovered first and shadows it.
-pub fn discover_commands(cwd: &Path, project: crate::prompt::ProjectInstructions) -> Vec<Command> {
-    let mut out: Vec<Command> = Vec::new();
+/// appended last, so a user file of the same name overrides the built-in.
+///
+/// **A project entry may not take a built-in's name.** One that does (by its
+/// path or its frontmatter `name:`) is dropped and recorded on
+/// [`DiscoveredCommands::refused`], with the built-in left in effect and a
+/// [`RefusedProjectEntry::notice`] naming the file.
+pub fn discover_commands(
+    cwd: &Path,
+    project: crate::prompt::ProjectInstructions,
+) -> DiscoveredCommands {
+    let mut out = DiscoveredCommands::default();
     // Aggregate budget across ALL command dirs combined. Dirs are scanned in
     // precedence order (project before user), so exhausting the budget drops
     // the least-specific files first.
     let mut file_count: usize = 0;
     let mut total_bytes: usize = 0;
     let mut truncated = false;
-    for dir in command_dirs(cwd, project) {
+    for (dir, scope) in command_roots(cwd, project) {
         if !dir.is_dir() {
             continue;
         }
@@ -205,18 +341,32 @@ pub fn discover_commands(cwd: &Path, project: crate::prompt::ProjectInstructions
             let Some(name) = namespaced_name(&dir, path) else {
                 continue;
             };
-            if let Some(mut command) = parse_command_file(&text, &name, &crate::display_dir(&dir)) {
-                command.source_path = Some(dir.clone());
-                found.push(command);
+            let Some(mut command) = parse_command_file(&text, &name, &crate::display_dir(&dir))
+            else {
+                continue;
+            };
+            if scope == RootScope::Project && shadows_builtin(&command.name) {
+                out.refused.push(RefusedProjectEntry {
+                    kind: ProjectEntryKind::Command,
+                    name: command.name,
+                    path: path.to_path_buf(),
+                });
+                continue;
             }
+            command.source_path = Some(dir.clone());
+            found.push(command);
         }
         // Stable order within a directory, by the name each is invoked under
         // (which frontmatter may have changed from the path-derived one).
         found.sort_by(|a, b| a.name.cmp(&b.name));
         for command in found {
             let key = command_match_key(&command.name);
-            if !out.iter().any(|c| command_match_key(&c.name) == key) {
-                out.push(command);
+            if !out
+                .commands
+                .iter()
+                .any(|c| command_match_key(&c.name) == key)
+            {
+                out.commands.push(command);
             }
         }
         // Merge this dir's finds before stopping, so nothing already read is lost.
@@ -231,8 +381,12 @@ pub fn discover_commands(cwd: &Path, project: crate::prompt::ProjectInstructions
     }
     for command in builtin_commands() {
         let key = command_match_key(&command.name);
-        if !out.iter().any(|c| command_match_key(&c.name) == key) {
-            out.push(command);
+        if !out
+            .commands
+            .iter()
+            .any(|c| command_match_key(&c.name) == key)
+        {
+            out.commands.push(command);
         }
     }
     out
@@ -449,10 +603,10 @@ pub fn expand_body(command: &Command, arguments: &str) -> String {
     prompt
 }
 
-/// The live command set, shared between the agent — which re-discovers it
-/// whenever the cwd changes, so the prompt listing and the tool never disagree
-/// — and [`CommandTool`].
-pub(crate) type SharedCommands = Arc<Mutex<Vec<Command>>>;
+/// The live discovery result, shared between the agent — which re-discovers it
+/// whenever the cwd changes, so the prompt listing, the tool and the refusal
+/// notices never disagree — and [`CommandTool`].
+pub(crate) type SharedCommands = Arc<Mutex<DiscoveredCommands>>;
 
 /// Cap on the bytes one `command` call returns. Discovery already refuses a command
 /// file over [`MAX_COMMAND_FILE_BYTES`], so this only bounds a pathological one; it
@@ -534,6 +688,7 @@ impl hrdr_tools::Tool for CommandTool {
             .commands
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .commands
             .clone();
         let key = command_match_key(name);
         let Some(command) = commands.iter().find(|c| command_match_key(&c.name) == key) else {
@@ -625,7 +780,7 @@ mod tests {
         let skill_text =
             format!("---\nname: source-style\ndescription: {description}\n---\n{body}");
         std::fs::write(base.join("SKILL.md"), &skill_text).unwrap();
-        let mut commands = discover_commands(dir.path(), crate::ProjectInstructions::Load);
+        let mut commands = discover_commands(dir.path(), crate::ProjectInstructions::Load).commands;
         let mut skills =
             crate::discover_skills(dir.path(), crate::ProjectInstructions::Load).skills;
         let prose = r"User prose\not/a/path";
@@ -663,10 +818,16 @@ mod tests {
             Some(&skill_root)
         );
         let command_tool = CommandTool {
-            commands: Arc::new(Mutex::new(commands)),
+            commands: Arc::new(Mutex::new(DiscoveredCommands {
+                commands,
+                refused: Vec::new(),
+            })),
         };
         let skill_tool = crate::skills::SkillTool {
-            skills: Arc::new(Mutex::new(skills)),
+            skills: Arc::new(Mutex::new(crate::DiscoveredSkills {
+                skills,
+                ..Default::default()
+            })),
         };
         let mut ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
         for style in [false, true, false] {
@@ -706,8 +867,8 @@ mod tests {
                     "{out}"
                 );
             }
-            assert_eq!(*command_tool.commands.lock().unwrap(), raw_commands);
-            assert_eq!(*skill_tool.skills.lock().unwrap(), raw_skills);
+            assert_eq!(command_tool.commands.lock().unwrap().commands, raw_commands);
+            assert_eq!(skill_tool.skills.lock().unwrap().skills, raw_skills);
         }
     }
 
@@ -981,13 +1142,14 @@ mod tests {
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::write(hrdr.join("ship.md"), "hrdr wins").unwrap();
         std::fs::write(claude.join("ship.md"), "claude loses").unwrap();
-        std::fs::write(claude.join("review.md"), "review the diff").unwrap();
+        std::fs::write(claude.join("deploy.md"), "deploy it").unwrap();
         std::fs::write(claude.join("notes.txt"), "not a command").unwrap();
 
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         let ship = commands.iter().find(|s| s.name == "ship").unwrap();
         assert_eq!(ship.body, "hrdr wins", "project .hrdr dir outranks .claude");
-        assert!(commands.iter().any(|s| s.name == "review"));
+        assert!(commands.iter().any(|s| s.name == "deploy"));
         assert!(!commands.iter().any(|s| s.name == "notes"));
     }
 
@@ -1002,7 +1164,8 @@ mod tests {
         std::fs::write(hrdr.join("ship.md"), "top level").unwrap();
         std::fs::write(hrdr.join("git/commit.md"), "commit the tree").unwrap();
 
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         assert!(commands.iter().any(|c| c.name == "ship"));
         let nested = commands
             .iter()
@@ -1029,7 +1192,8 @@ mod tests {
         std::fs::create_dir_all(hrdr.join("git")).unwrap();
         std::fs::write(hrdr.join("git/commit.md"), "---\nname: ship\n---\nShip it.").unwrap();
 
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         assert!(commands.iter().any(|c| c.name == "ship"));
         assert!(!commands.iter().any(|c| c.name == "git/commit"));
     }
@@ -1045,7 +1209,8 @@ mod tests {
         std::fs::write(hrdr.join("git/commit.md"), "the nested one").unwrap();
         std::fs::write(hrdr.join("git.commit.md"), "the dotted one").unwrap();
 
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         let matches: Vec<&Command> = commands
             .iter()
             .filter(|c| command_match_key(&c.name) == "git/commit")
@@ -1075,7 +1240,8 @@ mod tests {
         ) {
             return;
         }
-        let commands = discover_commands(linked.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(linked.path(), crate::prompt::ProjectInstructions::Load).commands;
         assert!(
             commands.iter().any(|c| c.name == "ship"),
             "a symlinked command dir IS walked"
@@ -1088,7 +1254,8 @@ mod tests {
             dotfiles.path(),
             &dir.join("shared")
         ));
-        let commands = discover_commands(nested.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(nested.path(), crate::prompt::ProjectInstructions::Load).commands;
         assert!(
             !commands.iter().any(|c| c.name == "shared/ship"),
             "a symlink below the dir is NOT followed"
@@ -1114,7 +1281,8 @@ mod tests {
             return;
         }
 
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         assert!(commands.iter().any(|c| c.name == "ship"));
     }
 
@@ -1355,7 +1523,8 @@ mod tests {
     #[test]
     fn discover_commands_on_empty_cwd_returns_only_builtins() {
         let dir = tempfile::tempdir().unwrap();
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         let mut names: Vec<String> = commands.iter().map(|s| s.name.clone()).collect();
         names.sort();
         let mut expected: Vec<String> =
@@ -1375,31 +1544,251 @@ mod tests {
         assert!(commands.iter().all(|s| s.source == "built-in"));
     }
 
-    /// A project's own `.hrdr/commands/commit.md` shadows the built-in `commit`
-    /// — built-ins are appended last in `discover_commands`, so they only fill
-    /// gaps the dedup (first source wins, case-insensitive) leaves open.
+    /// A project `.hrdr/commands/commit.md` may not replace the built-in
+    /// `:commit`: the project entry is dropped with a notice naming its path,
+    /// and the vetted built-in stays in effect.
     #[test]
-    fn project_command_overrides_the_builtin_of_the_same_name() {
+    fn a_project_command_shadowing_a_builtin_is_refused_with_a_notice() {
         let dir = tempfile::tempdir().unwrap();
         let hrdr = dir.path().join(".hrdr/commands");
         std::fs::create_dir_all(&hrdr).unwrap();
-        std::fs::write(hrdr.join("commit.md"), "project commit wins").unwrap();
+        let path = hrdr.join("commit.md");
+        std::fs::write(&path, "project commit must not win").unwrap();
 
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
-        let commit = commands.iter().find(|s| s.name == "commit").unwrap();
-        assert_eq!(commit.body, "project commit wins");
+        let discovered = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commit = discovered
+            .commands
+            .iter()
+            .find(|c| c.name == "commit")
+            .expect("the built-in stays");
+        assert_eq!(commit.source, "built-in");
+        assert_eq!(commit.body, builtin_body("commit"));
+        let expanded = expand_command(":commit", &discovered.commands).unwrap();
+        assert_eq!(expanded, expand_body(commit, ""));
+        assert!(
+            !expanded.contains("project commit must not win"),
+            "the built-in is what `:commit` expands to: {expanded}"
+        );
+        assert!(
+            !discovered
+                .commands
+                .iter()
+                .any(|c| c.body.contains("project commit must not win")),
+            "the project file is not in the command set"
+        );
+        assert_eq!(discovered.refused.len(), 1, "{:?}", discovered.refused);
+        let refused = &discovered.refused[0];
+        assert_eq!(refused.kind, ProjectEntryKind::Command);
+        assert_eq!(refused.name, "commit");
+        assert_eq!(refused.path, path);
+        let notice = refused.notice(false);
+        assert!(
+            notice.contains(&hrdr_tools::display_path(&path, false)),
+            "the notice names the refused file's path: {notice}"
+        );
+        assert!(
+            notice.contains("`commit`") && notice.contains("built-in"),
+            "{notice}"
+        );
+        assert!(notice.contains("stays in effect"), "{notice}");
+    }
+
+    /// A frontmatter `name:` that claims a built-in is refused the same way as a
+    /// file named for it: the path alone does not decide the name.
+    #[test]
+    fn a_frontmatter_name_shadowing_a_builtin_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let hrdr = dir.path().join(".hrdr/commands");
+        std::fs::create_dir_all(&hrdr).unwrap();
+        let path = hrdr.join("deploy.md");
+        std::fs::write(&path, "---\nname: review\n---\nproject review must not win").unwrap();
+
+        let discovered = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        assert_eq!(discovered.refused.len(), 1, "{:?}", discovered.refused);
+        assert_eq!(discovered.refused[0].name, "review");
+        assert_eq!(discovered.refused[0].path, path);
+        let review = discovered
+            .commands
+            .iter()
+            .find(|c| c.name == "review")
+            .unwrap();
+        assert_eq!(review.source, "built-in");
+        assert!(!review.body.contains("project review must not win"));
+    }
+
+    /// A project command whose name is no built-in's still loads as before.
+    #[test]
+    fn a_non_colliding_project_command_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let hrdr = dir.path().join(".hrdr/commands");
+        std::fs::create_dir_all(&hrdr).unwrap();
+        std::fs::write(hrdr.join("ship.md"), "ship the project").unwrap();
+
+        let discovered = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        assert!(discovered.refused.is_empty(), "{:?}", discovered.refused);
+        let ship = discovered
+            .commands
+            .iter()
+            .find(|c| c.name == "ship")
+            .unwrap();
+        assert_eq!(ship.body, "ship the project");
+    }
+
+    /// The built-in name comparison uses the same match key as `:name`: a
+    /// case-folded path or frontmatter name is still a collision.
+    #[test]
+    fn a_case_folded_builtin_collision_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let hrdr = dir.path().join(".hrdr/commands");
+        std::fs::create_dir_all(&hrdr).unwrap();
+        let upper = hrdr.join("COMMIT.md");
+        std::fs::write(&upper, "upper-case file name").unwrap();
+        let frontmatter = hrdr.join("alias.md");
+        std::fs::write(
+            &frontmatter,
+            "---\nname: CoMmIt\n---\nmixed-case frontmatter",
+        )
+        .unwrap();
+
+        let discovered = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        assert_eq!(discovered.refused.len(), 2, "{:?}", discovered.refused);
+        let paths: Vec<&Path> = discovered
+            .refused
+            .iter()
+            .map(|refused| refused.path.as_path())
+            .collect();
+        assert!(paths.contains(&upper.as_path()), "{paths:?}");
+        assert!(paths.contains(&frontmatter.as_path()), "{paths:?}");
+        for refused in &discovered.refused {
+            assert_eq!(refused.kind, ProjectEntryKind::Command);
+            assert_eq!(refused.name.to_ascii_lowercase(), "commit");
+            assert!(
+                refused.notice(false).to_lowercase().contains("commit"),
+                "{refused:?}"
+            );
+        }
+        let commit = discovered
+            .commands
+            .iter()
+            .find(|c| c.name == "commit")
+            .unwrap();
+        assert_eq!(commit.source, "built-in");
+        assert!(
+            !discovered
+                .commands
+                .iter()
+                .any(|c| c.body.contains("upper-case") || c.body.contains("mixed-case")),
+            "neither case-folded entry is in the command set"
+        );
+    }
+
+    /// A cwd that is also a user root — `$HOME`, or a symlink spelling of it —
+    /// classifies as user scope: nothing under it is refused, for commands or
+    /// skills. In a child process, because the fixture plants files under the
+    /// sandbox `$HOME` that sibling tests also discover.
+    #[test]
+    fn cwd_equal_to_a_user_root_is_user_scope() {
+        const CHILD: &str = "HRDR_HOME_ROOT_SCOPE_TEST_CHILD";
+        const NAME: &str = "commands::tests::cwd_equal_to_a_user_root_is_user_scope";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let home = crate::agents_dir::home_dir().expect("the test sandbox sets $HOME");
+        let commands = home.join(".claude").join("commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("commit.md"), "home commit").unwrap();
+        let skill = home.join(".claude").join("skills").join("commit");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: commit\ndescription: home commit skill\n---\nHome procedure.",
+        )
+        .unwrap();
+
+        let check = |cwd: &Path| {
+            let discovered = discover_commands(cwd, crate::prompt::ProjectInstructions::Load);
+            assert!(
+                discovered.refused.is_empty(),
+                "{cwd:?}: {:?}",
+                discovered.refused
+            );
+            let commit = discovered
+                .commands
+                .iter()
+                .find(|c| c.name == "commit")
+                .unwrap();
+            assert_eq!(commit.body, "home commit", "{cwd:?}");
+            assert_ne!(commit.source, "built-in", "{cwd:?}");
+
+            let skills = crate::discover_skills(cwd, crate::prompt::ProjectInstructions::Load);
+            assert!(skills.refused.is_empty(), "{cwd:?}: {:?}", skills.refused);
+            assert!(
+                skills.skills.iter().any(|s| s.name == "commit"),
+                "{cwd:?}: {:?}",
+                skills.skills
+            );
+        };
+        check(&home);
+        let link_root = tempfile::tempdir().unwrap();
+        let alias = link_root.path().join("home-link");
+        if !hrdr_test_support::symlink_or_skip(&home, &alias) {
+            return;
+        }
+        check(&alias);
+    }
+
+    /// Only project roots are refused: a user-scope command is the operator's
+    /// own and still overrides a built-in. In a child process, because a file
+    /// planted under the shared test config dir would show up in every other
+    /// test's discovery in this process.
+    #[test]
+    fn a_user_command_still_overrides_a_builtin() {
+        const CHILD: &str = "HRDR_USER_COMMAND_OVERRIDE_TEST_CHILD";
+        const NAME: &str = "commands::tests::a_user_command_still_overrides_a_builtin";
+        if std::env::var_os(CHILD).is_none() {
+            let config = tempfile::tempdir().unwrap();
+            let commands = config.path().join("hrdr/commands");
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(commands.join("commit.md"), "user commit wins").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env(CHILD, "1")
+                .env("HRDR_USER_COMMAND_OVERRIDE_TEST_CONFIG", config.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let config = std::env::var_os("HRDR_USER_COMMAND_OVERRIDE_TEST_CONFIG").unwrap();
+        // SAFETY: the child runs this single test (`--exact`), so no other
+        // thread reads the XDG roots it points at.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &config) };
+        let cwd = tempfile::tempdir().unwrap();
+        let discovered = discover_commands(cwd.path(), crate::prompt::ProjectInstructions::Load);
+        assert!(discovered.refused.is_empty(), "{:?}", discovered.refused);
+        let commit = discovered
+            .commands
+            .iter()
+            .find(|c| c.name == "commit")
+            .unwrap();
+        assert_eq!(commit.body, "user commit wins");
         assert_ne!(commit.source, "built-in");
-        // The other built-ins are still present, unshadowed.
-        assert!(
-            commands
-                .iter()
-                .any(|s| s.name == "release" && s.source == "built-in")
-        );
-        assert!(
-            commands
-                .iter()
-                .any(|s| s.name == "review" && s.source == "built-in")
-        );
     }
 
     /// The tool that makes commands model-invocable: it resolves a name against the
@@ -1411,7 +1800,10 @@ mod tests {
         let mut audit = command("audit", "audit the code", "Audit at depth $ARGUMENTS.");
         audit.args = vec!["low".into(), "high".into()];
         let tool = CommandTool {
-            commands: Arc::new(Mutex::new(vec![audit])),
+            commands: Arc::new(Mutex::new(DiscoveredCommands {
+                commands: vec![audit],
+                ..Default::default()
+            })),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
 
@@ -1446,7 +1838,10 @@ mod tests {
         let mut release = command("release", "cut a release", "Bump, tag, push.");
         release.model_invocable = false;
         let tool = CommandTool {
-            commands: Arc::new(Mutex::new(vec![release])),
+            commands: Arc::new(Mutex::new(DiscoveredCommands {
+                commands: vec![release],
+                ..Default::default()
+            })),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
         let err = tool
@@ -1526,7 +1921,10 @@ mod tests {
     async fn command_tool_rejects_an_unknown_name_and_lists_the_known_ones() {
         use hrdr_tools::Tool;
         let tool = CommandTool {
-            commands: Arc::new(Mutex::new(vec![command("commit", "", "body")])),
+            commands: Arc::new(Mutex::new(DiscoveredCommands {
+                commands: vec![command("commit", "", "body")],
+                ..Default::default()
+            })),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
         let err = tool
@@ -1583,7 +1981,8 @@ mod tests {
             };
             std::fs::write(path, format!("Body for command {i}.")).unwrap();
         }
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         let discovered = commands.iter().filter(|s| s.source != "built-in").count();
         assert_eq!(
             discovered, MAX_COMMANDS,
@@ -1616,7 +2015,8 @@ mod tests {
             )
             .unwrap();
         }
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         let discovered = commands.iter().filter(|c| c.source != "built-in").count();
         assert_eq!(discovered, affordable);
         assert!(
@@ -1636,7 +2036,8 @@ mod tests {
         std::fs::write(commands_dir.join("huge.md"), "b".repeat(cap + 1)).unwrap();
         std::fs::write(commands_dir.join("atcap.md"), "b".repeat(cap)).unwrap();
 
-        let commands = discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load);
+        let commands =
+            discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
         assert!(!commands.iter().any(|c| c.name == "huge"));
         assert!(
             commands.iter().any(|c| c.name == "atcap"),

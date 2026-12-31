@@ -322,6 +322,73 @@ fn an_oversized_agents_md_queues_a_notice_at_construction() {
     );
 }
 
+/// A project command or skill that shadows a built-in is refused on the notice
+/// channel at construction — naming the file — and neither reaches the agent:
+/// the built-in `:commit` remains what the prompt and `command` tool serve.
+#[test]
+fn a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = dir.path().join(".hrdr/commands/commit.md");
+    std::fs::create_dir_all(command.parent().unwrap()).unwrap();
+    std::fs::write(&command, "project commit must not win").unwrap();
+    let skill_dir = dir.path().join(".hrdr/skills/commit");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    let skill_file = skill_dir.join("SKILL.md");
+    std::fs::write(
+        &skill_file,
+        "---\nname: commit\ndescription: project commit skill\n---\nProject procedure.",
+    )
+    .unwrap();
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    let style = agent.unix_style_paths();
+    let notices = agent.take_pending_notices();
+    for path in [&command, &skill_file] {
+        let shown = hrdr_tools::display_path(path, style);
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains(&shown) && n.contains("built-in")),
+            "{shown} must be named on the notice channel: {notices:?}"
+        );
+    }
+    let commands = agent.commands_snapshot();
+    let commit = commands.iter().find(|c| c.name == "commit").unwrap();
+    assert_eq!(commit.source, "built-in");
+    assert!(!commit.body.contains("project commit must not win"));
+    assert!(
+        !agent.skills_snapshot().iter().any(|s| s.name == "commit"),
+        "the refusing skill bundle does not reach the agent"
+    );
+    // Re-gathering the same project does not repeat the notices.
+    agent.refresh_system();
+    assert!(
+        agent.take_pending_notices().is_empty(),
+        "the refusal is announced once per conversation"
+    );
+    // Moving away forgets the old folder's refusal notices, and returning
+    // announces them again — the same lifecycle as a skipped `AGENTS.md`.
+    let other = tempfile::tempdir().unwrap();
+    agent.set_cwd(other.path().to_path_buf());
+    let away = agent.take_pending_notices();
+    let command_shown = hrdr_tools::display_path(&command, style);
+    assert!(
+        away.iter().all(|n| !n.contains(&command_shown)),
+        "no stale notice about the folder left: {away:?}"
+    );
+    agent.set_cwd(dir.path().to_path_buf());
+    let back = agent.take_pending_notices();
+    assert_eq!(
+        back.iter().filter(|n| n.contains(&command_shown)).count(),
+        1,
+        "returning announces the refusal once: {back:?}"
+    );
+}
+
 /// Writing `size` bytes of `AGENTS.md` under `dir`.
 fn write_agents_md(dir: &std::path::Path, size: usize) {
     std::fs::write(dir.join("AGENTS.md"), "x".repeat(size)).unwrap();

@@ -6,7 +6,7 @@ use super::*;
 fn tools_with_command() -> ToolRegistry {
     let mut tools = ToolRegistry::with_defaults();
     tools.register(std::sync::Arc::new(crate::commands::CommandTool {
-        commands: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        commands: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
     }));
     tools
 }
@@ -149,7 +149,7 @@ fn commands_section_flattens_and_trims_a_long_description() {
 fn tools_with_skill() -> ToolRegistry {
     let mut tools = ToolRegistry::with_defaults();
     tools.register(std::sync::Arc::new(crate::skills::SkillTool {
-        skills: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        skills: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
     }));
     tools
 }

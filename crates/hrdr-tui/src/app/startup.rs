@@ -195,7 +195,7 @@ impl App {
             (Vec::new(), hrdr_app::DiscoveredSkills::default())
         } else {
             (
-                hrdr_app::discover_commands(&cwd_for_commands, project_instructions),
+                hrdr_app::discover_commands(&cwd_for_commands, project_instructions).commands,
                 hrdr_app::discover_skills(&cwd_for_commands, project_instructions),
             )
         };

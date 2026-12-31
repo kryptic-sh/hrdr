@@ -67,17 +67,20 @@ hrdr ships built-in commands that work with zero setup:
 The built-in bodies live in `crates/hrdr-agent/src/templates/commands/*.md` and
 are baked into the binary by `build.rs` — adding one is adding a file.
 
-They sit last in the discovery order, so a project or user command file with the
-same name overrides them.
+They sit last in the discovery order, so a user command file with the same name
+overrides them. A project-root command with a built-in's name is refused with a
+notice naming its path, and the built-in stays; a project-root skill whose
+directory name is a built-in command's is refused the same way (a skill cannot
+shadow a built-in command — `:name` tries commands first).
 
-In `.hrdr/commands/review.md`:
+In `.hrdr/commands/triage.md`:
 
 ```text
 ---
-description: focused diff review
+description: triage the open findings
 ---
 
-Review the working-tree diff. Focus on: $ARGUMENTS
+Group the open findings by cause. Focus on: $ARGUMENTS
 ```
 
 ## Skills
@@ -93,7 +96,9 @@ Bundles are discovered from `.hrdr/skills/`, `.agents/skills/`,
 `$CODEX_HOME/skills/` (default `~/.codex/skills/`) — first match by name wins.
 Each root is walked recursively, so a grouping directory is fine
 (`skills/docs/pdf-fill/SKILL.md`); the skill's name always comes from the
-directory immediately containing `SKILL.md`.
+directory immediately containing `SKILL.md`. A project-root bundle whose
+directory name is a built-in command's is refused with a notice naming it;
+user-scope bundles are not.
 
 `SKILL.md` must open with YAML frontmatter:
 

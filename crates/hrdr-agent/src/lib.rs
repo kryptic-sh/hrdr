@@ -83,6 +83,9 @@ pub use paths::{
 mod commands;
 pub use commands::{
     Command,
+    DiscoveredCommands,
+    ProjectEntryKind,
+    RefusedProjectEntry,
     builtin_commands,
     command_match_key,
     discover_commands,

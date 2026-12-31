@@ -360,7 +360,7 @@ pub fn prepare_outgoing_tracked(
     let input = if input.trim_start().starts_with(':') {
         match crate::expand_invocation(
             input,
-            &crate::discover_commands(cwd, project),
+            &crate::discover_commands(cwd, project).commands,
             &crate::discover_skills(cwd, project).skills,
             unix_style_paths,
         ) {
@@ -1450,8 +1450,8 @@ mod tests {
         );
         // A command body's own @file mentions expand too.
         std::fs::write(dir.path().join("notes.txt"), "note body").unwrap();
-        std::fs::write(commands.join("review.md"), "Review @notes.txt please").unwrap();
-        let out = prepare_outgoing(&unconfined(), ":review", &[], dir.path(), LOAD, true);
+        std::fs::write(commands.join("verify.md"), "Check @notes.txt please").unwrap();
+        let out = prepare_outgoing(&unconfined(), ":verify", &[], dir.path(), LOAD, true);
         assert!(out.contains("note body"), "{out}");
     }
 

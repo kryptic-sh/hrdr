@@ -502,7 +502,7 @@ pub trait CommandHost {
         let cwd = self.cwd();
         let project = self.project_instructions();
         let entries = crate::prompt_entries(
-            &crate::discover_commands(&cwd, project),
+            &crate::discover_commands(&cwd, project).commands,
             &crate::discover_skills(&cwd, project),
             self.unix_style_paths(),
         );

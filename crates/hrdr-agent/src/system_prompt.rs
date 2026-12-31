@@ -344,10 +344,15 @@ mod tests {
         // assertion below only sees `SECTION_COMMANDS` / `SECTION_SKILLS` with them
         // present.
         tools.register(std::sync::Arc::new(super::commands::CommandTool {
-            commands: std::sync::Arc::new(std::sync::Mutex::new(super::builtin_commands())),
+            commands: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::commands::DiscoveredCommands {
+                    commands: super::builtin_commands(),
+                    ..Default::default()
+                },
+            )),
         }));
         tools.register(std::sync::Arc::new(super::skills::SkillTool {
-            skills: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            skills: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         }));
         let messaging_live = super::AgentRegistry::new();
         tools.register(std::sync::Arc::new(super::session_tools::SessionListTool {

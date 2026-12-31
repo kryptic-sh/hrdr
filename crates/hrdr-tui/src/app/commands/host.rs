@@ -477,7 +477,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         let cwd = std::path::PathBuf::from(self.app.current_cwd());
         let project = self.app.project_instructions;
         let entries = hrdr_app::prompt_entries(
-            &hrdr_app::discover_commands(&cwd, project),
+            &hrdr_app::discover_commands(&cwd, project).commands,
             &hrdr_app::discover_skills(&cwd, project),
             self.app.unix_style_paths(),
         );

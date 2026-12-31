@@ -282,10 +282,10 @@ impl Agent {
         // Registered before the read-only scoping below — `command` is read-only, so
         // an explorer keeps it; a profile with an explicit `tools:` allow-list that
         // omits it loses both the tool and the prompt section together.
-        let commands: commands::SharedCommands = Arc::new(Mutex::new(discover_commands(
-            &config.cwd,
-            project_instructions,
-        )));
+        let discovered_commands = discover_commands(&config.cwd, project_instructions);
+        let refused_command_notices =
+            commands::refusal_notices(&discovered_commands.refused, config.unix_style_paths);
+        let commands: commands::SharedCommands = Arc::new(Mutex::new(discovered_commands));
         tools.register(Arc::new(commands::CommandTool {
             commands: Arc::clone(&commands),
         }));
@@ -294,9 +294,10 @@ impl Agent {
         // read-only explorer keeps it. The invalid bundles discovery reports are for
         // the frontends' picker; the agent carries only what it can actually load.
         let skill_root = config.resolved_cwd.as_deref().unwrap_or(&config.cwd);
-        let skills: skills::SharedSkills = Arc::new(Mutex::new(
-            skills::discover_skills(skill_root, project_instructions).skills,
-        ));
+        let discovered_skills = skills::discover_skills(skill_root, project_instructions);
+        let refused_skill_notices =
+            commands::refusal_notices(&discovered_skills.refused, config.unix_style_paths);
+        let skills: skills::SharedSkills = Arc::new(Mutex::new(discovered_skills));
         tools.register(Arc::new(skills::SkillTool {
             skills: Arc::clone(&skills),
         }));
@@ -539,8 +540,16 @@ impl Agent {
             &config.cwd,
             &project_docs,
             &memory,
-            &commands.lock().unwrap_or_else(|p| p.into_inner()).clone(),
-            &skills.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            &commands
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .commands
+                .clone(),
+            &skills
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .skills
+                .clone(),
             config.agent_prompt.as_deref(),
             config.delegated,
             &ctx.sandbox,
@@ -628,6 +637,15 @@ impl Agent {
                 &mut announced_notices,
                 skip.notice(config.unix_style_paths),
             );
+        }
+        // A project command or skill refused for claiming a built-in's name is a
+        // file the user wrote that hrdr will not offer — the same channel, for
+        // the same reason: stderr is invisible under the TUI.
+        for notice in refused_command_notices
+            .into_iter()
+            .chain(refused_skill_notices)
+        {
+            queue_notice_once(&mut pending_notices, &mut announced_notices, notice);
         }
         // A `[[guardrails]]` entry whose regex does not compile blocks nothing,
         // and from the outside that is indistinguishable from a rule that is

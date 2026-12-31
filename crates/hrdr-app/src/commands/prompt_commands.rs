@@ -17,9 +17,12 @@
 
 pub use hrdr_agent::{
     Command,
+    DiscoveredCommands,
     DiscoveredSkills,
     InvalidSkill,
+    ProjectEntryKind,
     ProjectInstructions,
+    RefusedProjectEntry,
     Skill,
     builtin_commands,
     command_match_key,
@@ -265,6 +268,7 @@ mod tests {
                 source_path: Some(root.join("SKILL.md")),
                 reason: r"reason\is/not/a/path".into(),
             }],
+            refused: Vec::new(),
         };
         let mut prose = command("prose", "");
         prose.source = r"prose\is/not/a/path".into();
@@ -432,6 +436,7 @@ mod tests {
                     source_path: None,
                     reason: "missing `description`".to_string(),
                 }],
+                ..Default::default()
             },
             true,
         );

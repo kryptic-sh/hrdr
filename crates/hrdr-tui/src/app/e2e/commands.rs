@@ -500,7 +500,7 @@ async fn a_namespaced_command_completes_picks_and_expands() {
     .unwrap();
     // The App cache was built before the file existed — refresh it the way
     // /reload and a cwd change do.
-    h.app.commands = hrdr_app::discover_commands(&cwd, h.app.project_instructions);
+    h.app.commands = hrdr_app::discover_commands(&cwd, h.app.project_instructions).commands;
 
     h.type_str(":git");
     let screen = h.render();
@@ -607,7 +607,8 @@ Run the release checklist for $ARGUMENTS",
     h.app.commands = hrdr_app::discover_commands(
         std::path::Path::new(&h.app.current_cwd()),
         h.app.project_instructions,
-    );
+    )
+    .commands;
     h.type_str(":sh");
     let screen = h.render();
     assert!(

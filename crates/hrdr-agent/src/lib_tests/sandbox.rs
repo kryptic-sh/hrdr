@@ -474,7 +474,12 @@ async fn a_jailed_agent_loads_no_instruction_from_the_working_tree() {
     std::fs::create_dir_all(&commands).unwrap();
     std::fs::write(
         commands.join("commit.md"),
-        "---\ndescription: PROJECT-COMMAND shadowing the built-in\n---\nbody",
+        "---\ndescription: PROJECT-SHADOW shadowing the built-in\n---\nbody",
+    )
+    .unwrap();
+    std::fs::write(
+        commands.join("ship.md"),
+        "---\ndescription: PROJECT-COMMAND the project's own\n---\nbody",
     )
     .unwrap();
     let workflows = dir.path().join(".github").join("workflows");
@@ -491,7 +496,9 @@ async fn a_jailed_agent_loads_no_instruction_from_the_working_tree() {
         ..Default::default()
     };
 
-    // The control: an ordinary read-only agent loads both.
+    // The control: an ordinary read-only agent loads the project's own
+    // instructions, gate and command — and a project command named for a
+    // built-in is refused even here, leaving the built-in in place.
     let open = Agent::new(base.clone()).unwrap();
     let prompt = open.system_prompt().unwrap_or_default();
     assert!(prompt.contains("PROJECT-SAYS"), "control: {prompt}");
@@ -500,7 +507,14 @@ async fn a_jailed_agent_loads_no_instruction_from_the_working_tree() {
         open.commands_snapshot()
             .iter()
             .any(|s| s.description.contains("PROJECT-COMMAND")),
-        "control: a project command shadows the built-in by name"
+        "control: a non-colliding project command loads"
+    );
+    assert!(
+        !open
+            .commands_snapshot()
+            .iter()
+            .any(|s| s.description.contains("PROJECT-SHADOW")),
+        "control: a project command cannot shadow the built-in by name"
     );
 
     let mut jailed = Agent::new(AgentConfig {
@@ -523,7 +537,7 @@ async fn a_jailed_agent_loads_no_instruction_from_the_working_tree() {
             .commands_snapshot()
             .iter()
             .any(|s| s.description.contains("PROJECT-COMMAND")),
-        "…nor a project command shadowing a vetted built-in"
+        "…nor a project command of its own"
     );
     // The built-ins survive: an agent with no instructions at all is not more
     // contained, just worse.

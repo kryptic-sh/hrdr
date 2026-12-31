@@ -92,14 +92,16 @@ impl Agent {
         self.commands
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .commands
             .clone()
     }
 
     /// A copy of the shared skill set, for a prompt rebuild.
-    fn skills_snapshot(&self) -> Vec<Skill> {
+    pub(crate) fn skills_snapshot(&self) -> Vec<Skill> {
         self.skills
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .skills
             .clone()
     }
 
@@ -171,6 +173,23 @@ impl Agent {
         // Re-discover commands for the (possibly changed) cwd, through the cell the
         // `command` tool holds — so a project switch moves the listing and the tool's
         // answer together.
+        let style = self.ctx.unix_style_paths;
+        // The previous refusal notices, before the cells are overwritten: a project
+        // entry that is no longer refused (fixed, renamed, or left behind a cwd
+        // move) is forgotten below, like a skipped instruction file.
+        let previous_refused = {
+            let old_commands = self
+                .commands
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let old_skills = self
+                .skills
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut notices = crate::commands::refusal_notices(&old_commands.refused, style);
+            notices.extend(crate::commands::refusal_notices(&old_skills.refused, style));
+            notices
+        };
         let commands = discover_commands(&self.ctx.cwd, self.project_instructions);
         *self
             .commands
@@ -178,11 +197,22 @@ impl Agent {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = commands.clone();
         // Skills likewise, through their own cell — a project switch that changes
         // the listing must change what the `skill` tool serves in the same step.
-        let skills = discover_skills(&self.ctx.resolved_cwd, self.project_instructions).skills;
+        let skills = discover_skills(&self.ctx.resolved_cwd, self.project_instructions);
         *self
             .skills
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = skills.clone();
+        let mut refused = crate::commands::refusal_notices(&commands.refused, style);
+        refused.extend(crate::commands::refusal_notices(&skills.refused, style));
+        for notice in &previous_refused {
+            if !refused.contains(notice) {
+                self.announced_notices.remove(notice);
+                self.pending_notices.retain(|queued| queued != notice);
+            }
+        }
+        for notice in refused {
+            self.announce(notice);
+        }
         // A different project has a different gate, and the ledger must move with
         // the prompt — measuring a new project against the old project's CI is
         // exactly the kind of confident wrong answer the gate exists to remove.
@@ -200,8 +230,8 @@ impl Agent {
             &self.ctx.cwd,
             &self.project_docs,
             &memory,
-            &commands,
-            &skills,
+            &commands.commands,
+            &skills.skills,
             self.agent_prompt.as_deref(),
             self.delegated,
             &self.ctx.sandbox,

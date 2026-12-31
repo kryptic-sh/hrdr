@@ -20,7 +20,9 @@
 //! switch, a skill is a validated directory bundle whose sibling files are half
 //! the point. They share one `:name` namespace, and **a command wins** a
 //! collision ([`expand_invocation`]); the shadowed skill stays loadable through
-//! the `skill` tool.
+//! the `skill` tool. hrdr ships no built-in skills, so a built-in name is a
+//! built-in command's: a project-root bundle whose directory name is one is
+//! refused rather than loaded (see [`discover_skills`]).
 
 use std::collections::BTreeMap;
 use std::path::{
@@ -110,9 +112,10 @@ pub struct InvalidSkill {
 }
 
 /// What [`discover_skills`] found: the usable bundles, the ones a
-/// higher-precedence root already claimed the name of, and the ones skipped with
-/// their reasons. All three are returned because a skill that silently does not
-/// appear is the format's most common complaint.
+/// higher-precedence root already claimed the name of, the ones skipped with
+/// their reasons, and the project entries refused for using a built-in's name.
+/// All of them are returned because a skill that silently does not appear is
+/// the format's most common complaint.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscoveredSkills {
     pub skills: Vec<Skill>,
@@ -121,11 +124,14 @@ pub struct DiscoveredSkills {
     /// model; kept only so the `/commands` picker can say why they never run.
     pub shadowed: Vec<Skill>,
     pub invalid: Vec<InvalidSkill>,
+    /// Project-root bundles dropped because their name is a built-in's — the
+    /// built-in stays in effect, and the entry's notice names its path.
+    pub refused: Vec<crate::commands::RefusedProjectEntry>,
 }
 
-/// The skill roots to scan, in precedence order (highest first): the project's
-/// own, then the user's. Each holds `<name>/SKILL.md`, possibly under a grouping
-/// directory.
+/// The skill roots to scan, in precedence order (highest first), with whose they
+/// are: the project's own, then the user's. Each holds `<name>/SKILL.md`,
+/// possibly under a grouping directory.
 ///
 /// hrdr's own directory comes first in each scope; the rest are the other
 /// harnesses' conventions, read as-is so one bundle serves all of them.
@@ -134,33 +140,59 @@ pub struct DiscoveredSkills {
 /// `project` decides whether the working tree's own directories are scanned at
 /// all — see [`ProjectInstructions`](crate::prompt::ProjectInstructions), and
 /// [`crate::commands::discover_commands`] for why an untrusted repo contributes
-/// no prompt text. User roots are always scanned.
-///
-/// Also the exact set [`crate::Agent`] grants read access to in **every** sandbox
-/// mode: a jailed agent that can see a skill listing it cannot read is worse
-/// than useless. One definition, so the grant and the discovery cannot drift.
-pub fn skill_dirs(cwd: &Path, project: crate::prompt::ProjectInstructions) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if project == crate::prompt::ProjectInstructions::Load {
-        dirs.push(cwd.join(".hrdr").join("skills"));
-        dirs.push(cwd.join(".agents").join("skills"));
-        dirs.push(cwd.join(".claude").join("skills"));
-        dirs.push(cwd.join(".codex").join("skills"));
-    }
+/// no prompt text.
+fn skill_roots(
+    cwd: &Path,
+    project: crate::prompt::ProjectInstructions,
+) -> Vec<(PathBuf, crate::commands::RootScope)> {
+    use crate::commands::RootScope;
+    // User scopes first, so a project path that is also a user root — cwd ==
+    // `$HOME` puts `~/.claude/skills` in both lists, in any spelling
+    // [`crate::commands::root_scope`] resolves — is recognised as the
+    // operator's own and is never refused.
+    let mut user = Vec::new();
     if let Some(d) = crate::config_dir() {
-        dirs.push(d.join("skills")); // ~/.config/hrdr/skills
+        user.push(d.join("skills")); // ~/.config/hrdr/skills
     }
     if let Some(home) = crate::agents_dir::home_dir() {
-        dirs.push(home.join(".agents").join("skills"));
-        dirs.push(home.join(".claude").join("skills"));
+        user.push(home.join(".agents").join("skills"));
+        user.push(home.join(".claude").join("skills"));
         // `$CODEX_HOME/skills`, codex's own user location.
         let codex_home = std::env::var_os(CODEX_HOME)
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| home.join(".codex"));
-        dirs.push(codex_home.join("skills"));
+        user.push(codex_home.join("skills"));
     }
-    dirs
+    let mut roots = Vec::new();
+    if project == crate::prompt::ProjectInstructions::Load {
+        let project_dirs = [
+            cwd.join(".hrdr").join("skills"),
+            cwd.join(".agents").join("skills"),
+            cwd.join(".claude").join("skills"),
+            cwd.join(".codex").join("skills"),
+        ];
+        for dir in project_dirs {
+            let scope = crate::commands::root_scope(&dir, &user);
+            roots.push((dir, scope));
+        }
+    }
+    for dir in user {
+        roots.push((dir, RootScope::User));
+    }
+    roots
+}
+
+/// The skill roots [`skill_roots`] scans, in the same precedence order.
+///
+/// Also the exact set [`crate::Agent`] grants read access to in **every** sandbox
+/// mode: a jailed agent that can see a skill listing it cannot read is worse
+/// than useless. One definition, so the grant and the discovery cannot drift.
+pub fn skill_dirs(cwd: &Path, project: crate::prompt::ProjectInstructions) -> Vec<PathBuf> {
+    skill_roots(cwd, project)
+        .into_iter()
+        .map(|(dir, _)| dir)
+        .collect()
 }
 
 /// The key two skill names are compared by — names are lowercase by validation,
@@ -172,8 +204,16 @@ fn skill_match_key(name: &str) -> String {
 /// Discover skill bundles across the hrdr/agents/Claude/codex roots, relative to
 /// `cwd` for project scopes. Each root is walked recursively for `SKILL.md`
 /// files; the skill's identity comes from the directory immediately containing
-/// it. One skill per name, first root in precedence order wins; the losers go to
+/// it, and frontmatter `name:` only has to match that directory. One skill per
+/// name, first root in precedence order wins; the losers go to
 /// [`DiscoveredSkills::shadowed`] rather than being dropped.
+///
+/// **A project-root bundle may not use a built-in command's name.** hrdr ships
+/// no built-in skills, and a skill cannot shadow a built-in command (`:name`
+/// tries commands first); this only stops a project bundle from sharing one's
+/// name. One that does is dropped and recorded on
+/// [`DiscoveredSkills::refused`], with the built-in left in effect and a
+/// [`crate::commands::RefusedProjectEntry::notice`] naming its `SKILL.md`.
 pub fn discover_skills(
     cwd: &Path,
     project: crate::prompt::ProjectInstructions,
@@ -184,7 +224,7 @@ pub fn discover_skills(
     let mut file_count: usize = 0;
     let mut total_bytes: usize = 0;
     let mut truncated = false;
-    for dir in skill_dirs(cwd, project) {
+    for (dir, scope) in skill_roots(cwd, project) {
         if !dir.is_dir() {
             continue;
         }
@@ -232,6 +272,16 @@ pub fn discover_skills(
             };
             match parse_skill_file(&text, dir_name, &source, base_dir) {
                 Ok(mut skill) => {
+                    if scope == crate::commands::RootScope::Project
+                        && crate::commands::shadows_builtin(&skill.name)
+                    {
+                        out.refused.push(crate::commands::RefusedProjectEntry {
+                            kind: crate::commands::ProjectEntryKind::Skill,
+                            name: skill.name,
+                            path: path.to_path_buf(),
+                        });
+                        continue;
+                    }
                     skill.source_path = Some(dir.clone());
                     found.push(skill);
                 }
@@ -409,10 +459,10 @@ pub fn expand_invocation(
     Some(skill_prompt(skill, rest, unix_style_paths))
 }
 
-/// The live skill set, shared between the agent — which re-discovers it whenever
-/// the cwd changes, so the prompt listing and the tool never disagree — and
-/// [`SkillTool`].
-pub(crate) type SharedSkills = Arc<Mutex<Vec<Skill>>>;
+/// The live discovery result, shared between the agent — which re-discovers it
+/// whenever the cwd changes, so the prompt listing, the tool and the refusal
+/// notices never disagree — and [`SkillTool`].
+pub(crate) type SharedSkills = Arc<Mutex<DiscoveredSkills>>;
 
 /// Cap on the bytes one `skill` call returns, matching the `command` tool's: a
 /// skill body is a procedure the model just asked for by name, and half a
@@ -482,6 +532,7 @@ impl hrdr_tools::Tool for SkillTool {
             .skills
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .skills
             .clone();
         let key = skill_match_key(name);
         let Some(skill) = skills.iter().find(|s| skill_match_key(&s.name) == key) else {
@@ -695,8 +746,8 @@ mod tests {
         );
         bundle(
             &claude,
-            "review",
-            &skill_md("review", "review a diff", "Review it."),
+            "deploy",
+            &skill_md("deploy", "deploy the app", "Deploy it."),
         );
         bundle(&claude, "broken", &skill_md("mismatch", "d", "Body."));
 
@@ -707,7 +758,7 @@ mod tests {
             "project .hrdr root outranks .claude"
         );
         assert_eq!(ship.base_dir, hrdr.join("ship"));
-        assert!(found.skills.iter().any(|s| s.name == "review"));
+        assert!(found.skills.iter().any(|s| s.name == "deploy"));
         assert!(!found.skills.iter().any(|s| s.name == "broken"));
         let invalid = found
             .invalid
@@ -836,7 +887,10 @@ mod tests {
             metadata: BTreeMap::new(),
         };
         let tool = SkillTool {
-            skills: Arc::new(Mutex::new(vec![skill])),
+            skills: Arc::new(Mutex::new(DiscoveredSkills {
+                skills: vec![skill],
+                ..Default::default()
+            })),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
 
@@ -879,7 +933,10 @@ mod tests {
             metadata: BTreeMap::new(),
         };
         let tool = SkillTool {
-            skills: Arc::new(Mutex::new(vec![skill.clone()])),
+            skills: Arc::new(Mutex::new(DiscoveredSkills {
+                skills: vec![skill.clone()],
+                ..Default::default()
+            })),
         };
         let trailing = r"Keep trailing\with/slashes";
         for style in [false, true] {
@@ -914,7 +971,7 @@ mod tests {
                 skill_prompt(&skill, trailing, style),
                 format!("{}\n\n{trailing}{footer}", skill.body)
             );
-            let stored = tool.skills.lock().unwrap();
+            let stored = tool.skills.lock().unwrap().skills.clone();
             assert_eq!(
                 stored[0].base_dir,
                 PathBuf::from(r"/tmp/literal\name/skill")
@@ -931,17 +988,20 @@ mod tests {
     async fn skill_tool_rejects_an_unknown_name_and_lists_the_known_ones() {
         use hrdr_tools::Tool;
         let tool = SkillTool {
-            skills: Arc::new(Mutex::new(vec![Skill {
-                name: "pdf-fill".to_string(),
-                description: "fill a pdf".to_string(),
-                body: "Body.".to_string(),
-                source: "test".to_string(),
-                source_path: None,
-                base_dir: PathBuf::from("/tmp/skills/pdf-fill"),
-                license: None,
-                compatibility: None,
-                metadata: BTreeMap::new(),
-            }])),
+            skills: Arc::new(Mutex::new(DiscoveredSkills {
+                skills: vec![Skill {
+                    name: "pdf-fill".to_string(),
+                    description: "fill a pdf".to_string(),
+                    body: "Body.".to_string(),
+                    source: "test".to_string(),
+                    source_path: None,
+                    base_dir: PathBuf::from("/tmp/skills/pdf-fill"),
+                    license: None,
+                    compatibility: None,
+                    metadata: BTreeMap::new(),
+                }],
+                ..Default::default()
+            })),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
         let err = tool
@@ -1043,6 +1103,124 @@ mod tests {
         assert_eq!(found.shadowed[0].body, "claude loses");
     }
 
+    /// A project bundle whose directory name is a built-in command's is refused:
+    /// dropped from `skills` with a notice naming its `SKILL.md`, and `:commit`
+    /// still expands to the vetted built-in command.
+    #[test]
+    fn a_project_skill_shadowing_a_builtin_is_refused_with_a_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".hrdr/skills");
+        let bundle_dir = bundle(
+            &root,
+            "commit",
+            &skill_md(
+                "commit",
+                "project commit skill",
+                "Project commit procedure.",
+            ),
+        );
+        let path = bundle_dir.join(SKILL_FILENAME);
+
+        let found = discover_skills(dir.path(), crate::prompt::ProjectInstructions::Load);
+        assert!(
+            !found.skills.iter().any(|s| s.name == "commit"),
+            "the project bundle is dropped: {:?}",
+            found.skills
+        );
+        assert!(found.shadowed.is_empty(), "{:?}", found.shadowed);
+        assert_eq!(found.refused.len(), 1, "{:?}", found.refused);
+        let refused = &found.refused[0];
+        assert_eq!(refused.kind, crate::ProjectEntryKind::Skill);
+        assert_eq!(refused.name, "commit");
+        assert_eq!(refused.path, path);
+        let notice = refused.notice(false);
+        assert!(
+            notice.contains(&hrdr_tools::display_path(&path, false)),
+            "the notice names the refused SKILL.md: {notice}"
+        );
+        assert!(
+            notice.contains("`commit`") && notice.contains("skill"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("built-in") && notice.contains("stays in effect"),
+            "the notice says the built-in's name stays claimed: {notice}"
+        );
+        assert!(
+            !notice.contains("shadow"),
+            "a skill does not shadow a built-in command: {notice}"
+        );
+
+        // The built-in still answers `:commit`.
+        let commands =
+            crate::discover_commands(dir.path(), crate::prompt::ProjectInstructions::Load).commands;
+        let commit = commands.iter().find(|c| c.name == "commit").unwrap();
+        assert_eq!(commit.source, "built-in");
+        let expanded = crate::expand_invocation(":commit", &commands, &found.skills, true).unwrap();
+        assert_eq!(expanded, crate::expand_body(commit, ""));
+        assert!(
+            !expanded.contains("Project commit procedure"),
+            "the built-in is what `:commit` expands to: {expanded}"
+        );
+    }
+
+    /// A project bundle whose name is no built-in's still loads.
+    #[test]
+    fn a_non_colliding_project_skill_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".hrdr/skills");
+        bundle(
+            &root,
+            "pdf-fill",
+            &skill_md("pdf-fill", "fill a pdf", "Do it."),
+        );
+
+        let found = discover_skills(dir.path(), crate::prompt::ProjectInstructions::Load);
+        assert!(found.refused.is_empty(), "{:?}", found.refused);
+        assert!(found.skills.iter().any(|s| s.name == "pdf-fill"));
+    }
+
+    /// Only project roots are refused: a user-root bundle named like a built-in
+    /// is the operator's own and still loads. In a child process, because a
+    /// bundle planted under the shared test home, or `$CODEX_HOME` pointed at
+    /// one, would show up in every other test's discovery in this process.
+    #[test]
+    fn a_user_root_skill_named_like_a_builtin_is_not_refused() {
+        const CHILD: &str = "HRDR_USER_SHADOW_SKILL_TEST_CHILD";
+        const NAME: &str = "skills::tests::a_user_root_skill_named_like_a_builtin_is_not_refused";
+        if std::env::var_os(CHILD).is_none() {
+            let codex_home = tempfile::tempdir().unwrap();
+            bundle(
+                &codex_home.path().join("skills"),
+                "commit",
+                &skill_md("commit", "user commit skill", "User commit procedure."),
+            );
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env(CHILD, "1")
+                .env(CODEX_HOME, codex_home.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let found = discover_skills(
+            Path::new("/nonexistent-cwd"),
+            crate::prompt::ProjectInstructions::Load,
+        );
+        assert!(found.refused.is_empty(), "{:?}", found.refused);
+        assert!(
+            found.skills.iter().any(|s| s.name == "commit"),
+            "{:?}",
+            found.skills
+        );
+    }
+
     /// `$CODEX_HOME` moves codex's user root, and an empty value is no value.
     /// [`skill_dirs`] is tested rather than discovery because a real bundle
     /// planted under the shared sandbox `$HOME` would leak into every other
@@ -1104,17 +1282,20 @@ mod tests {
             "padding\n".repeat(SKILL_OUTPUT_MAX_BYTES / 4)
         );
         let tool = SkillTool {
-            skills: Arc::new(Mutex::new(vec![Skill {
-                name: "long".to_string(),
-                description: "a very long procedure".to_string(),
-                body: body.clone(),
-                source: "test".to_string(),
-                source_path: None,
-                base_dir: PathBuf::from("/tmp/skills/long"),
-                license: None,
-                compatibility: None,
-                metadata: BTreeMap::new(),
-            }])),
+            skills: Arc::new(Mutex::new(DiscoveredSkills {
+                skills: vec![Skill {
+                    name: "long".to_string(),
+                    description: "a very long procedure".to_string(),
+                    body: body.clone(),
+                    source: "test".to_string(),
+                    source_path: None,
+                    base_dir: PathBuf::from("/tmp/skills/long"),
+                    license: None,
+                    compatibility: None,
+                    metadata: BTreeMap::new(),
+                }],
+                ..Default::default()
+            })),
         };
         let ctx = hrdr_tools::ToolContext::new(std::env::temp_dir());
 

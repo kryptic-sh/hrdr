@@ -91,6 +91,7 @@ fn a_swapped_cwd_link_keeps_skills_on_the_resolved_cwd() {
             .skills
             .lock()
             .unwrap()
+            .skills
             .iter()
             .map(|s| s.name.clone())
             .collect()

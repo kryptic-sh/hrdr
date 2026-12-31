@@ -225,12 +225,29 @@ does **not** answer is what a trusted directory's files may then do:
   `TuiHost::cwd_changed` (`/cwd` into a directory the user _has_ trusted); both
   go through `App::rediscover`.
 
-- **A project command or skill may not shadow a built-in by name** (owner,
-  2026-12-21; not built). `command_dirs` and `skill_dirs` start with the working
-  tree's own roots, all under the writable cwd, and today a project entry is
-  discovered before the built-ins and wins the name, so a project
-  `.hrdr/commands/commit.md` silently replaces the vetted `:commit`. Decided:
-  such an entry is refused with a notice naming it, and the built-in stays.
+- **A project command or skill may not take a built-in's name** (owner,
+  2026-12-21; built). A project-root entry whose name — a command's path or
+  frontmatter `name:`, a skill's directory name (which its frontmatter must
+  match) — is a built-in command's is refused before it can claim the slot.
+  Discovery drops it, leaves the vetted built-in in effect, and records it on
+  `refused`; `Agent::new` and `refresh_system` queue a notice naming the file on
+  the same channel and with the same forget-and-re-announce lifecycle as a
+  skipped `AGENTS.md`. User-scope commands are the operator's own and still
+  override a built-in, and user-scope skills still load. A skill cannot shadow a
+  built-in command anyway (`:name` tries commands first, and hrdr ships no
+  built-in skills), so the skill check only stops a project bundle from using a
+  built-in command's name. A root that is both project and user (`~/.claude/…`
+  when cwd is `$HOME`, in any spelling, compared after `canonicalize_nearest`)
+  counts as user scope. Covered by
+  `a_project_command_shadowing_a_builtin_is_refused_with_a_notice`,
+  `a_frontmatter_name_shadowing_a_builtin_is_refused`,
+  `a_case_folded_builtin_collision_is_refused` and
+  `a_user_command_still_overrides_a_builtin` (`commands.rs`),
+  `cwd_equal_to_a_user_root_is_user_scope` (`commands.rs`),
+  `a_project_skill_shadowing_a_builtin_is_refused_with_a_notice` and
+  `a_user_root_skill_named_like_a_builtin_is_not_refused` (`skills.rs`), and
+  `a_project_entry_shadowing_a_builtin_queues_a_notice_at_construction`
+  (`lib_tests/prompt.rs`).
 
 - **A write sub-agent may still edit `AGENTS.md`** (owner, 2026-12-21). The
   harness still allows it; the prompt now tells a sub-agent to report the fact
