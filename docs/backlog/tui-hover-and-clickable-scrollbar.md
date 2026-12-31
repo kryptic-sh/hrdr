@@ -16,3 +16,8 @@ underlining in `app/e2e/mouse.rs` and `app/e2e/ask.rs` to assert the background
 change; add scrollbar-click and non-hoverable panel tests.
 
 **What it takes:** UI changes plus tests listed; not implemented.
+
+**Parked:** implementation is on `wt/clickable-hover` at `7789f01` (pushed),
+including the background hover blend, actionable-only targets, clickable and
+draggable scrollbar, tests and guide update. Resume by re-reviewing, rebasing
+onto `main`, adding the changelog entry and deleting this item.

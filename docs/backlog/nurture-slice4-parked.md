@@ -2,13 +2,13 @@
 
 _2026-12-31_
 
-**Parked branch:** `wip/nurture-slice4` (commit `0caa2ee` —
-`feat(skills): embed built-in skills and add nurture playbook`).
+**Parked branch:** `wip/nurture-slice4` (commit `6b9eeda` —
+`feat(skills): embed built-in skills and add nurture playbook`, pushed).
 
-Slice 4 of [the nurture plan](../plan/nurture.md) was written and passed its
-local checks, but its independent review had not finished when the session
-wrapped up (the reviewer run was cancelled on wrap-up, so start a fresh review
-on resume). Nothing from slice 4 is on `main` yet.
+Slice 4 of [the nurture plan](../plan/nurture.md) was written, passed its local
+checks, and had its first review blockers and nits applied in `6b9eeda`. The
+fresh re-review was cancelled when the slice was parked, so start a fresh review
+when resuming. Nothing from slice 4 is on `main` yet.
 
 ## What is left
 

@@ -17,3 +17,8 @@ Raised 2026-12-22.
 
 **What it takes:** completion filtering with a per-shell test, and moving the
 asides out of the clap doc comment.
+
+**Parked:** implementation is on `wt/cli-output-cleanup` at `a027de4` (pushed);
+the four review nits were applied and only the final re-review was cancelled
+when the slice was parked. Resume by re-reviewing, rebasing onto `main`, adding
+the changelog entry and deleting this item.
