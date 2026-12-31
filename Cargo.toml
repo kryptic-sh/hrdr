@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/hrdr-transcript",
+    "crates/hrdr-transcript-wasm",
     "crates/hrdr-llm",
     "crates/hrdr-tools",
     "crates/hrdr-agent",

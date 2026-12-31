@@ -6,8 +6,10 @@ hub PWA (and later desktop and mobile hub renderers), and the measurements and
 decisions behind its shape. The durable file contract it has to keep is in
 [sessions.md](sessions.md#on-disk-layout).
 
-Everything here was read on the tree or measured on 2026-12-21. The measurements
-were taken on scratch copies of the code, not on a product build.
+The behaviour inventory and the measurements dated 2026-12-21 were read on the
+tree or measured on scratch copies of the code, not on a product build. The
+Slice 4 S4-A measurements dated 2027-01-01 were taken on the product build and
+the checked-in artifact.
 
 ## Direction and boundaries
 
@@ -119,6 +121,30 @@ stays with each renderer. "Hub-only" is network-stack state.
   other tools, running/failed state and the formatted summary segments; the
   types are serializable for the WASM edge.
 
+### `crates/hrdr-transcript-wasm/src/`
+
+- **Built (2027-01-01, Slice 4 S4-A):** the `wasm-bindgen` bridge over
+  `hrdr-transcript`, compiled as both `cdylib` and `rlib` and pinned to
+  `wasm-bindgen =0.2.131`. `TranscriptState` holds the entries and calls the
+  core (`apply_event`, `fold_lines`, `activity_sections`); it carries no
+  transcript logic of its own. The JS-facing `Transcript` class exports `new`
+  (create), `apply(event_json)` (one stamped `Event` in, patch JSON out:
+  `earliest_dirty`, the entries from that index on, and the sections),
+  `fold(jsonl, fallback_time_ms)` (canonical JSONL in, view JSON out: entries,
+  sections, `skipped`, `cost`), `view()`, and wasm-bindgen's generated `free()`.
+  The host injects the fallback unix-millisecond time for legacy unstamped
+  lines; the bridge never reads a clock. Invalid event JSON and a
+  `fallback_time_ms` that is not a safe integer or not a representable timestamp
+  are not silently swallowed: they return/throw an error naming the bad input.
+  Malformed JSONL lines are counted in the view's `skipped` instead, and a
+  parsed `at_ms` outside jiff's timestamp range is not refused — the entry keeps
+  the raw `first_at_ms` and its `time` falls back to the injected time (the
+  fallback time in `fold`, the Unix epoch in `apply`). Native unit tests
+  exercise the JSON boundary, including each error path reachable from the
+  bridge's input (`ViewJson` cannot be triggered: the view and patch types are
+  plain data); the hub's `tests/transcript-wasm.test.js` loads the built module
+  under Node and checks that the invalid inputs throw `Error` objects.
+
 ### `crates/hrdr-agent/src/transcript_log.rs`
 
 - **Storage:** `TranscriptLog` (exclusive `create`, resuming `append`, the
@@ -214,7 +240,9 @@ writes a file, and `hrdr hub` has no `--state-dir`.
 A scratch crate held verbatim copies of `transcript.rs`, `Record` with its
 `merge`/`fold_lines`, and the TUI grouping functions, with a stand-in
 `AgentEvent` that keeps the transcript-bearing variants. Toolchain: rustc
-1.100.1, `wasm32-unknown-unknown`, wasm-bindgen CLI 0.2.126, Node 24.8.0.
+1.100.1, `wasm32-unknown-unknown`, wasm-bindgen CLI 0.2.126 (the pinned CLI is
+0.2.131 now), Node 24.8.0. The built-artifact sizes and fold timings in the S4-A
+paragraph below were measured on the product build instead.
 
 ### Compiling for the browser
 
@@ -294,6 +322,29 @@ which installs Rust too. A checked-in artifact with a freshness check therefore
 needs a pinned rustc for the WASM build and path remapping for `$CARGO_HOME` and
 the toolchain sysroot; the `linux` job already has Rust for the check.
 
+**Built (2027-01-01, Slice 4 S4-A):** the bridge artifact is checked in at
+`crates/hrdr-agent/web/hub/wasm/transcript_core_bg.wasm` and
+`transcript_core.js`. `scripts/build-wasm.mjs` builds it with pinned rustc
+1.100.1 (`wasm32-unknown-unknown`), wasm-bindgen-cli 0.2.131 (the crate's exact
+version, cross-checked against `Cargo.lock`), the release profile `lto = true`,
+`codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` and `strip = true`,
+and remaps `$CARGO_HOME`, the toolchain sysroot and the workspace root.
+`scripts/check-wasm.mjs` rebuilds into a temp directory and fails on any
+missing, extra or byte-differing file, and enforces size budgets of 300 KiB for
+the `.wasm` and 16 KiB for the JS glue. The artifact stays in `wasm/` for now;
+S4-B wires it into `dist/assets`, `build.rs` embedding and the service worker
+alongside the PWA loader. `linux` CI installs the pinned toolchain and CLI and
+runs `node scripts/check-wasm.mjs`. Built size: 254,317 bytes wasm (83,887 bytes
+gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The module embeds no
+machine-specific paths: the Cargo registry is remapped to `/cargo-home`, the
+workspace is relative, and the precompiled `std` contributes `/cargo/registry/…`
+(dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0
+fold sanity on a synthetic log (two reasoning chunks, a tool call with two
+output chunks, and a reply in two text chunks per turn; median of five folds):
+160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049
+in 3.64 ms (view 146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041
+bytes).
+
 ### Browser: CSP and MIME
 
 Headless Chromium 161.0.8219.4 (Playwright 1.66.1), serving a module under the
@@ -337,7 +388,12 @@ Settled by the evidence above:
   measurements show is needed.
 - **Incremental across the boundary, snapshots for cold loads.** Live events go
   in one at a time and come back as patches (append operations for streamed
-  text); a history page or an offline cache is folded in one call.
+  text); a history page or an offline cache is folded in one call. S4-A's
+  `apply` patch is not there yet: it re-sends the dirty entry tail and
+  recomputes `activity_sections` over the whole state, serializing every section
+  on each event (O(state) per event, quadratic over a live stream); S4-B must
+  make it incremental (append operations for streamed text, reasoning and tool
+  output, and only the sections from the earliest changed one on).
 - **Path style is data.** `tool_display` takes the agent machine's path style as
   an argument instead of reading `cfg!(windows)`.
 
@@ -486,7 +542,10 @@ which a database backend would do differently.
 The WASM bridge is a thin `wasm-bindgen` crate over `Transcript`: create,
 `apply` (JSON event in, JSON patch out), `fold` (JSONL in, JSON view out),
 `view`, free. A future desktop or mobile shell either links the crate natively
-or loads the same module; nothing in the contract names Svelte or the DOM.
+or loads the same module; nothing in the contract names Svelte or the DOM. The
+bridge's `Transcript` class now exists in `crates/hrdr-transcript-wasm` (state
+holder and JSON edge only); the core's `Transcript` view facade over the same
+state is still proposed.
 
 ## Hub state directory
 

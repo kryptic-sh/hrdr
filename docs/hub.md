@@ -22,9 +22,16 @@ harness.
   generates `dist/sw.js`; `scripts/check-build.mjs` fails CI when the checked-in
   deterministic `dist/` differs; `build.rs` emits the embedded asset table
   (`HUB_PWA_ASSETS`) so the server serves `/`, `/index.html`, `/assets/*`,
-  `/sw.js`, the manifest and icons with no runtime filesystem dependency. CSP is
-  `'self'` only (no inline script/style, no CDN or external origin); hashed
-  `/assets/*` are immutable, while HTML/`sw.js` and manifest/icons revalidate.
+  `/sw.js`, the manifest and icons with no runtime filesystem dependency. The
+  transcript-core WASM artifact (`wasm/transcript_core.js` and
+  `wasm/transcript_core_bg.wasm`, built deterministically by
+  `scripts/build-wasm.mjs` with pinned rustc 1.100.1 and wasm-bindgen-cli
+  0.2.131, checked by `scripts/check-wasm.mjs`) is checked in beside the PWA;
+  wiring it into `dist/assets/`, embedding and precache, the PWA adapter that
+  loads it, `'wasm-unsafe-eval'` and `application/wasm` serving are still
+  pending ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is `'self'`
+  only (no inline script/style, no CDN or external origin); hashed `/assets/*`
+  are immutable, while HTML/`sw.js` and manifest/icons revalidate.
   Service-worker `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the
   versioned built shell, leaves API/SSE/auth/POST/cross-origin traffic and
   `/sw.js` unhandled, and clears old `hrdr-hub-shell-*` caches.

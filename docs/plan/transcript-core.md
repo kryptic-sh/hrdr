@@ -12,11 +12,14 @@ record fields, log coalescing and continuation seeding) and 2e
 definition with one cleaner) and Display Slice B (`Entry::display()` and the
 TUI, search and export consumers) are done (2026-12-30); Slice 3 — the shared
 unified activity view model in `hrdr-transcript` and the TUI consuming it — is
-done (2026-12-30). Remaining slices and their order are below; neither display
-Slice A, display Slice B nor Slice 3 is a prerequisite for
-[agent-seam](agent-seam.md) slice 1. [agent-seam](agent-seam.md)'s slice 1
-depends on 2a-2, slices 2b, 2c and 2e; its slice 2 depends on 2d; its hub slices
-need the storage seam (Slice 2 below).
+done (2026-12-30). Slice 4 S4-A (2027-01-01) added the
+`crates/hrdr-transcript-wasm` `wasm-bindgen` bridge crate and the deterministic
+checked-in WASM artifact pipeline; S4-B (CSP, MIME serving, service-worker
+versioning, PWA loader and browser tests) remains. Remaining slices and their
+order are below; neither display Slice A, display Slice B nor Slice 3 is a
+prerequisite for [agent-seam](agent-seam.md) slice 1.
+[agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
+slice 2 depends on 2d; its hub slices need the storage seam (Slice 2 below).
 
 ## Slice order
 
@@ -194,23 +197,29 @@ slice 2.
 
 ### Slice 4 — WASM artifact, loader, embedding, CSP and service worker
 
-- Compile the core and its `wasm-bindgen` bridge crate to WASM with a
-  deterministic checked-in/build-integrated pipeline under
-  `crates/hrdr-agent/web/hub/` or the Rust workspace: a pinned rustc, path
-  remapping and the `wasm-bindgen-cli` pinned to the crate's exact version in CI
-  ([reproducible artifact](../transcript-core.md#reproducible-artifact)), and
-  `'wasm-unsafe-eval'` added to the PWA's `script-src`. Wire
-  `scripts/build.mjs`, `scripts/check-build.mjs`, `build.rs` embedding, `.wasm`
-  MIME serving, CSP policy and service-worker cache/versioning; add the required
-  CI toolchain setup.
-- Load the WASM module in the PWA behind a small adapter with explicit error
-  handling (failed load/compile must surface clearly, not silently fall back to
-  a second JS implementation). Add native and browser/WASM boundary tests and a
-  bounded-size/latency check; confirm no network or non-`self` dependency is
-  introduced.
-- Tests: artifact freshness/reproducibility, CSP/MIME/service-worker serving,
-  Playwright loads WASM and renders a fixture, offline/reload behavior, and
-  explicit failure behavior when the module cannot load.
+- **S4-A (done 2027-01-01):** the `hrdr-transcript-wasm` workspace crate (thin
+  `wasm-bindgen` JSON-string bridge over `hrdr-transcript`'s state and view
+  model, native boundary tests, and a hub Vitest error-contract test against the
+  checked-in module) and the deterministic checked-in artifact pipeline under
+  `web/hub/wasm/`: `scripts/build-wasm.mjs` / `scripts/check-wasm.mjs`
+  (`build:wasm` / `check:wasm` npm scripts), pinned rustc 1.100.1 and
+  wasm-bindgen-cli 0.2.131, path remapping, size budgets, and the `linux` CI
+  step. Details and measurements are in
+  [transcript-core.md](../transcript-core.md).
+- **S4-B (remaining):** make the bridge's live `apply` patch incremental —
+  append operations for streamed text, reasoning and tool output, and only the
+  activity sections from the earliest changed one on, instead of re-sending the
+  dirty entry tail and recomputing `activity_sections` over the whole state and
+  serializing every section on each event (S4-A currently does the latter,
+  O(state) per event and quadratic over a live stream); add `'wasm-unsafe-eval'`
+  to the PWA's `script-src` and `application/wasm` MIME serving (`build.rs`,
+  `scripts/serve-dist.mjs`), wire the artifact into `scripts/build.mjs` /
+  `scripts/check-build.mjs` (copy or import into `dist/assets/`), `build.rs`
+  embedding and service-worker cache/versioning, the PWA adapter loader with
+  explicit load/compile failure semantics (no silent fallback to a second JS
+  implementation), and the browser/Playwright tests (loads WASM and renders a
+  fixture, offline/reload, explicit failure when the module cannot load),
+  respecting the bounded-size/ latency check.
 
 **Done when** the same Rust core runs in the PWA via WASM with a verified,
 reproducible embedded artifact and explicit failure semantics.

@@ -28,19 +28,22 @@ such as `--version` after the smoke build, is gated on that step too; any other
 step still runs after a failed check. The exception is `rust-checks` on Windows,
 which still runs when the ConPTY pin for its nextest step failed: the job is
 already red by then, and gating it would hide clippy and the build. `linux` also
-runs the fuzz lockfile check, the wasm32 check, the leak guard, the smoke
-checks, the hub PWA checks and the GUI-guidance checks; `windows` also runs the
-leak guard and smoke checks, and pins the ConPTY host for the nextest run, the
-leak guard and the smoke TUI test; `macos` also runs the leak guard and smoke
-checks, and builds, packages and uploads the darwin dry-run artifact. `linux`,
-`windows` and `macos` each set `all-features: 'true'`,
-`extra-clippy-args: --all-features` and `nextest-args: --no-fail-fast` on
-`rust-checks`, so it passes `--all-features` to every check that takes features
-(clippy, doc, build, nextest and doc-tests) — `all-features: 'true'` on doc,
-build, nextest and doctests, `extra-clippy-args: --all-features` on clippy — and
-runs nextest with `--no-fail-fast`; the action's defaults are off, so dropping
-those inputs would drop the flags. `deny` passes `--all-features` by its own
-command, and `fmt`, `audit` and `machete` take none. `rust-checks` builds with
+runs the fuzz lockfile check, the wasm32 check for the core and its bridge, the
+pinned-toolchain rebuild and freshness check of the checked-in transcript WASM
+artifact (installing rustc 1.100.1 and wasm-bindgen-cli 0.2.131), the leak
+guard, the smoke checks, the hub PWA checks and the GUI-guidance checks;
+`windows` also runs the leak guard and smoke checks, and pins the ConPTY host
+for the nextest run, the leak guard and the smoke TUI test; `macos` also runs
+the leak guard and smoke checks, and builds, packages and uploads the darwin
+dry-run artifact. `linux`, `windows` and `macos` each set
+`all-features: 'true'`, `extra-clippy-args: --all-features` and
+`nextest-args: --no-fail-fast` on `rust-checks`, so it passes `--all-features`
+to every check that takes features (clippy, doc, build, nextest and doc-tests) —
+`all-features: 'true'` on doc, build, nextest and doctests,
+`extra-clippy-args: --all-features` on clippy — and runs nextest with
+`--no-fail-fast`; the action's defaults are off, so dropping those inputs would
+drop the flags. `deny` passes `--all-features` by its own command, and `fmt`,
+`audit` and `machete` take none. `rust-checks` builds with
 `CARGO_BUILD_WARNINGS=deny`, which persists to the later steps of each check job
 (the `macos` dry-run/release build included); the Linux and Windows release
 builds in `build` leave it unset (`build-warnings: ''`). `ci-result` calls
@@ -59,7 +62,7 @@ goes before `gatr job`):
 - `cargo nextest run --workspace --all-features --locked --no-fail-fast` plus
   `cargo test --workspace --doc --all-features --locked`
 - `cargo machete` (as the machete action runs it)
-- `cargo check -p hrdr-transcript --target wasm32-unknown-unknown --locked`
+- `cargo check -p hrdr-transcript -p hrdr-transcript-wasm --target wasm32-unknown-unknown --locked`
 - `cargo deny --all-features check` and `cargo audit` (as their actions run
   them)
 - `HRDR_LEAK_GUARD=1 gatr job -- cargo test --locked -p hrdr-test-support --test leak_guard -- --nocapture`
@@ -76,8 +79,10 @@ goes before `gatr job`):
   empty files is enough to lint for Windows and macOS targets on Linux
 - the hub PWA's `npm run check:build`, `npm test` and (after
   `npx playwright install --with-deps chromium`) `npm run test:e2e` when the PWA
-  changes: the npm commands run in `crates/hrdr-agent/web/hub` after `npm ci`,
-  as CI does
+  changes, and the transcript WASM artifact's `node scripts/check-wasm.mjs`
+  (needs rustc 1.100.1 with `wasm32-unknown-unknown` and wasm-bindgen-cli
+  0.2.131 on `PATH`) when the bridge, core or artifact changes: the npm commands
+  run in `crates/hrdr-agent/web/hub` after `npm ci`, as CI does
 
 The actions pin their tool versions (cargo-nextest 0.9.152, cargo-deny 0.22.3,
 cargo-audit 0.23.0, cargo-machete 0.10.1), so a different local version can
@@ -183,4 +188,5 @@ and v2.2.2 is still `step-security`'s newest.
   brand-new crate, under crates.io's new-crate rate limit. The action's `crates`
   input only names which crates to publish and in what order, so it cannot
   restore the check; a member that should stay private needs `publish = false`
-  before the tag.
+  before the tag. `hrdr-test-support` and `hrdr-transcript-wasm` are the private
+  members today.

@@ -80,14 +80,26 @@ jobs:
         run:
           cargo metadata --manifest-path fuzz/Cargo.toml --locked
           --format-version 1 > /dev/null
-      # The transcript core is meant to run in the hub PWA as WebAssembly, so it
-      # must keep building for the browser target: no I/O, no dependency that does
-      # not build there.
-      - name: hrdr-transcript (wasm32)
+      # The transcript core and its wasm-bindgen bridge are meant to run in the
+      # hub PWA as WebAssembly, so they must keep building for the browser
+      # target: no I/O, no dependency that does not build there.
+      - name: hrdr-transcript and bridge (wasm32)
         if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo check -p hrdr-transcript --target wasm32-unknown-unknown --locked
+          cargo check -p hrdr-transcript -p hrdr-transcript-wasm --target wasm32-unknown-unknown --locked
+      # The checked-in transcript WASM artifact is reproducible only with the
+      # pinned toolchain and the wasm-bindgen CLI matching the crate version:
+      # the module bytes depend on the exact rustc, and wasm-bindgen must match
+      # `wasm-bindgen` in Cargo.lock. `scripts/check-wasm.mjs` below rebuilds
+      # with both and fails on any byte difference.
+      - name: Install pinned Rust and wasm-bindgen CLI for the transcript WASM artifact
+        id: pwa-wasm-tools
+        if: ${{ !cancelled() && steps.rust-checks.outputs.setup-ok == 'true' }}
+        timeout-minutes: 20
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          cargo +1.100.1 install wasm-bindgen-cli --version 0.2.131
       # No test may touch the developer's real files. Layer 1 is a life-before-main ctor
       # (`hrdr-test-support`) that moves $HOME and every XDG root to a throwaway dir in every
       # test binary, with nothing to opt into. This is layer 2: run the whole suite in a
@@ -143,6 +155,17 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: crates/hrdr-agent/web/hub/package-lock.json
+      # Rebuilds the transcript-core WASM artifact with the pinned toolchain and
+      # wasm-bindgen CLI, then byte-compares it with the checked-in copy under
+      # web/hub/wasm/. A stale, edited or non-reproducible artifact fails here.
+      - name: Check transcript WASM artifact is fresh and reproducible
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.pwa-node.outcome == 'success' && steps.pwa-wasm-tools.outcome ==
+          'success' }}
+        timeout-minutes: 20
+        working-directory: crates/hrdr-agent/web/hub
+        run: node scripts/check-wasm.mjs
       - name: Install PWA dependencies with lockfile
         id: pwa-install
         if:

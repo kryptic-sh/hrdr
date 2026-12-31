@@ -60,17 +60,18 @@ refactors already weighed and declined.
 
 ## Workspace
 
-| Crate               | Role                                                                              |
-| ------------------- | --------------------------------------------------------------------------------- |
-| `hrdr-llm`          | OpenAI-compatible client: types, streaming, tool-call assembly.                   |
-| `hrdr-tools`        | The tool set + registry.                                                          |
-| `hrdr-transcript`   | Transcript model + event reducer, model-facing wrappers; pure, builds for wasm32. |
-| `hrdr-agent`        | The agent loop + system-prompt assembly.                                          |
-| `hrdr-editor`       | FSM-agnostic hjkl embedding (`EditorEngine` seam).                                |
-| `hrdr-app`          | UI-agnostic app core: shared slash commands, sessions, status.                    |
-| `hrdr-tui`          | Ratatui UI: transcript + vim input pane, live streaming.                          |
-| `hrdr-test-support` | Test-only ctor isolating `$HOME`/XDG roots for test binaries (unpublished).       |
-| `hrdr`              | Binary: TUI by default, `hrdr run <task>` for headless.                           |
+| Crate                  | Role                                                                              |
+| ---------------------- | --------------------------------------------------------------------------------- |
+| `hrdr-llm`             | OpenAI-compatible client: types, streaming, tool-call assembly.                   |
+| `hrdr-tools`           | The tool set + registry.                                                          |
+| `hrdr-transcript`      | Transcript model + event reducer, model-facing wrappers; pure, builds for wasm32. |
+| `hrdr-transcript-wasm` | `wasm-bindgen` JSON bridge over `hrdr-transcript` for the hub PWA (unpublished).  |
+| `hrdr-agent`           | The agent loop + system-prompt assembly.                                          |
+| `hrdr-editor`          | FSM-agnostic hjkl embedding (`EditorEngine` seam).                                |
+| `hrdr-app`             | UI-agnostic app core: shared slash commands, sessions, status.                    |
+| `hrdr-tui`             | Ratatui UI: transcript + vim input pane, live streaming.                          |
+| `hrdr-test-support`    | Test-only ctor isolating `$HOME`/XDG roots for test binaries (unpublished).       |
+| `hrdr`                 | Binary: TUI by default, `hrdr run <task>` for headless.                           |
 
 ## Crate ownership
 

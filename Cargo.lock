@@ -1800,6 +1800,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrdr-transcript-wasm"
+version = "0.39.0"
+dependencies = [
+ "hrdr-test-support",
+ "hrdr-transcript",
+ "jiff",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "hrdr-tui"
 version = "0.39.0"
 dependencies = [

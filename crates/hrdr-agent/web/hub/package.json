@@ -6,11 +6,13 @@
   "description": "Svelte 5 PWA embedded in hrdr hub",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "check:build": "node scripts/check-build.mjs",
+    "check:wasm": "node scripts/check-wasm.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "bench:transcript": "node scripts/bench-transcript.mjs",
-    "verify": "npm run check:build && npm test && npm run test:e2e"
+    "verify": "npm run check:wasm && npm run check:build && npm test && npm run test:e2e"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
