@@ -1,9 +1,18 @@
 # Nurture: babysitting tool and layered skills
 
-Status: **planned** (owner, 2026-12-31). A native `nurture` GitHub watch tool
-suite watches issues, PRs, repositories and organisations for events that need
-attention and wakes the session through hrdr's repeating-watch seam; one
-built-in `nurture` skill carries the reaction playbooks for each target level.
+Status: **slice 5 only** — slices 0–4 shipped 2027-01-01 (shared watch seam
+`e936ff6`, `0b02ab7`, `40dbc73`; one-shot poll `2c6336c`, armed watcher
+`7794c64`, repo/org targets `57fc0f2`; built-in skill extraction and the
+`nurture` playbook `cdfaae8`, changelog in `4f5385a`). Slice 5 remains: the
+`docs/nurture.md` topic doc plus its `docs/README.md` and `AGENTS.md` links; the
+`docs/commands.md` and `docs/tools.md` updates and the fake-runner arm → event →
+ack/re-arm test already landed. Once the topic doc holds the established facts,
+this plan retires and slice 5 moves to the backlog.
+
+A native `nurture` GitHub watch tool suite watches issues, PRs, repositories and
+organisations for events that need attention and wakes the session through
+hrdr's repeating-watch seam; one built-in `nurture` skill carries the reaction
+playbooks for each target level.
 
 ## Direction
 
@@ -190,11 +199,12 @@ again once acknowledged.
 ## Layered skill
 
 One built-in skill bundle, `nurture`, shipped through the built-in skill
-extraction mechanism (the same mechanism the planned command-to-skill moves
-need: embed the bundle, extract under the user config skills dir with the repo's
-owner-only handling, guard with a fingerprint/marker file, then ordinary
-discovery loads it). Required-tool metadata is embedded and keyed by bundle name
-(not read from the user-editable extracted `SKILL.md`): the built-in's
+extraction mechanism (built 2027-01-01 in `cdfaae8`; the same mechanism the
+planned command-to-skill moves need: embed the bundle, extract under the user
+config skills dir with the repo's owner-only handling, guard with a
+fingerprint/marker file, then ordinary discovery loads it). Required-tool
+metadata is embedded and keyed by bundle name (not read from the user-editable
+extracted `SKILL.md`): the built-in's
 `nurture_arm`/`nurture_poll`/`nurture_status`/`nurture_ack` requirement is
 checked for listing, `skill` tool loading and prompt text against the agent's
 actual tool set, so a local edit to the extracted file cannot remove the gate
@@ -222,8 +232,9 @@ lack.
 
 ## Slices
 
-0. **Shared watch seam refactor (prerequisite for 2).** Three ordered commits in
-   one slice, so the move and the behaviour stay separately reviewable:
+0. **Shared watch seam refactor (prerequisite for 2).** — **done** (2027-01-01:
+   `e936ff6`, `0b02ab7`, `40dbc73`). Three ordered commits in one slice, so the
+   move and the behaviour stay separately reviewable:
    1. move the watch-run reporting path out of `shell/background.rs` into a
       shared module (only-a-move, proven per the org-rules block);
    2. generalise the repeating-watch identity away from
@@ -239,32 +250,34 @@ lack.
       tests). Update `docs/tools.md` and `docs/sessions.md` for the changed
       watch identity/outcome and rename any `repeating_command` wording in the
       same slice (never print a synthetic command for a native watch on resume).
-1. **Event model, state and one-shot poll.** Add the `nurture` module under
-   `hrdr-agent/src/nurture/` (targets, event types, per-watch state/pending
-   store using `store_lock`, `gh` runner trait + sandboxed runner using
-   `hrdr-tools` process helpers, and the tool impls) with `nurture_poll` /
-   `nurture_status` / `nurture_ack`; add `[nurture]` defaults parsing in
-   `hrdr-agent` and pass them + the state directory through `ToolContext`; add
-   **only `nurture_arm`** to `check_narrowing` (`no_watches`/`no_background`,
-   with a test that `nurture_poll` still runs under `no_watches`) and
-   `AfterTurnEnd::Woken` gating for future arm. Unit tests use a fake runner and
-   `with_test_env`: self-authored events ignored, stable cursor/ETag behaviour,
-   no replay after ack/poll, pagination, filters, rate-limit/backoff, auth
-   errors, lock contention and skipped `unknown` mergeability. No background
-   loop yet.
-2. **Armed native watcher and wake.** Build `nurture_arm` on slice 0: drive the
-   native poll loop as a background `WatchRun`, with quiet ticks producing no
-   row/wake and paths that cannot arm the watcher failing clearly. Wire
-   `agent_cancel`, session switch/`/clear` stop paths and the pending-event
-   journal; tests for wake-on-event, silence when quiet, cancellation, one live
-   watcher per watch, re-arm without replay, and no self-wake. Host-owned
-   clear/close wiring migrates with agent-seam slice 4.4; headless `run`/`mcp`/
-   `acp` stay on one-shot `poll` under the `Woken` gate.
-3. **Repo and org targets.** `mine_prs`, whole-repo filters, org discovery and
-   cached repo lists; per-watch budget, jitter, rate-limit pause and backoff;
-   tests for filter expansion, pagination and budget exhaustion. Independent of
-   slices 0/2 after slice 1.
-4. **Built-in skill packaging and playbooks.** Implement built-in skill
+1. **Event model, state and one-shot poll.** — **done** (2027-01-01, `2c6336c`).
+   Add the `nurture` module under `hrdr-agent/src/nurture/` (targets, event
+   types, per-watch state/pending store using `store_lock`, `gh` runner trait +
+   sandboxed runner using `hrdr-tools` process helpers, and the tool impls) with
+   `nurture_poll` / `nurture_status` / `nurture_ack`; add `[nurture]` defaults
+   parsing in `hrdr-agent` and pass them + the state directory through
+   `ToolContext`; add **only `nurture_arm`** to `check_narrowing`
+   (`no_watches`/`no_background`, with a test that `nurture_poll` still runs
+   under `no_watches`) and `AfterTurnEnd::Woken` gating for future arm. Unit
+   tests use a fake runner and `with_test_env`: self-authored events ignored,
+   stable cursor/ETag behaviour, no replay after ack/poll, pagination, filters,
+   rate-limit/backoff, auth errors, lock contention and skipped `unknown`
+   mergeability. No background loop yet.
+2. **Armed native watcher and wake.** — **done** (2027-01-01, `7794c64`). Build
+   `nurture_arm` on slice 0: drive the native poll loop as a background
+   `WatchRun`, with quiet ticks producing no row/wake and paths that cannot arm
+   the watcher failing clearly. Wire `agent_cancel`, session switch/`/clear`
+   stop paths and the pending-event journal; tests for wake-on-event, silence
+   when quiet, cancellation, one live watcher per watch, re-arm without replay,
+   and no self-wake. Host-owned clear/close wiring migrates with agent-seam
+   slice 4.4; headless `run`/`mcp`/ `acp` stay on one-shot `poll` under the
+   `Woken` gate.
+3. **Repo and org targets.** — **done** (2027-01-01, `57fc0f2`). `mine_prs`,
+   whole-repo filters, org discovery and cached repo lists; per-watch budget,
+   jitter, rate-limit pause and backoff; tests for filter expansion, pagination
+   and budget exhaustion. Independent of slices 0/2 after slice 1.
+4. **Built-in skill packaging and playbooks.** — **done** (2027-01-01,
+   `cdfaae8`; changelog in `4f5385a`). Implement built-in skill
    embedding/extraction (or land the prerequisite from
    `docs/backlog/commands-cli-deps-ci-tickets-to-skills.md`), embed the
    required-tool metadata by bundle name and filter listing/loading/prompt/jail
@@ -273,18 +286,15 @@ lack.
    note flips). Tests cover extraction, discovery, tool-gated listing (including
    a local edit that cannot remove the gate) and jail. Depends on slice 1's tool
    names.
-5. **Docs and finishing.** `docs/nurture.md` topic doc (state format, event
-   table, rate-limit rules, decisions and declined ideas), `docs/README.md` and
-   `AGENTS.md` links, command/skill docs, changelog `[Unreleased]` entry, and an
-   end-to-end fake-runner test (explicit fake program path, not a `PATH` shim)
-   covering arm → event → ack/re-arm. Docs that describe behaviour changed by an
-   earlier slice (`docs/tools.md`, `docs/sessions.md`, `docs/commands.md`) are
-   updated in that slice, not deferred here. Depends on slices 0–4.
+5. **Docs and finishing.** — **open.** `docs/nurture.md` topic doc (state
+   format, event table, rate-limit rules, decisions and declined ideas),
+   `docs/README.md` and `AGENTS.md` links, the end-to-end fake-runner test
+   (explicit fake program path, not a `PATH` shim) covering arm → event →
+   ack/re-arm. The changelog `[Unreleased]` entry and the `docs/commands.md` and
+   `docs/tools.md` updates already landed with slices 1–4. Depends on slices 0–4
+   (done).
 
-Slice 0 can start alongside existing work; slice 1 is independent; slice 3 can
-follow slice 1; slice 2 depends on slice 0 (and its host-owned clear/close
-wiring on agent-seam 4.4); slice 4 depends on the built-in skill extraction
-prerequisite and slice 1.
+Slices 0–4 are done (2027-01-01); slice 5 is the only open slice.
 
 ## Non-goals and deferred decisions
 
