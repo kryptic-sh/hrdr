@@ -35,9 +35,10 @@ preserve_recent_tokens = 8000  # …bounded by this token budget
 # unset (unlimited) by default. A working tree takes one writing sub-agent
 # whatever the caps say: a second one is refused: start it after the first
 # one's report, or give it a working tree of its own inside the working
-# directory (`git worktree add`, in a git repository), passed as `cwd`. So
-# parallel writers need a working tree each, the main one counted, and files
-# that do not overlap; set `max_write_subagents` to cap them over all trees.
+# directory (`git worktree add .worktrees/<name>`, in a git repository), passed
+# as `cwd`. So parallel writers need a working tree each, the main one counted,
+# and files that do not overlap; set `max_write_subagents` to cap them over all
+# trees.
 # max_readonly_subagents = 2     # HRDR_MAX_READONLY_SUBAGENTS, --max-readonly-subagents; unset = unlimited
 # max_write_subagents = 4        # HRDR_MAX_WRITE_SUBAGENTS, --max-write-subagents; unset = unlimited
 

@@ -186,8 +186,10 @@ whole session. Parallel writers need a working tree each (the main one counts as
 one), and files that do not overlap. A busy-tree refusal names what helps: wait
 for the holder's report — a notification comes when it ends — or create a
 working tree of its own inside the working directory (`git worktree add`, in a
-git repository) and pass its path as `cwd`. The sandbox confines its file tools
-**and** its shell children the same way as the main agent's — see
+git repository) and pass its path as `cwd` — see
+[AGENTS.md § Worktrees](../AGENTS.md#worktrees) for placement, the shared build
+cache and cleanup. The sandbox confines its file tools **and** its shell
+children the same way as the main agent's — see
 [Sandbox](sandbox-guide.md#sandbox).
 
 A profile can also tune the sub-agent's runtime knobs, each inheriting the main

@@ -52,7 +52,6 @@
 ## Docs and plans
 
 - [Comments, docs and private rustdoc on the wrong item; whether CI documents private items](comments-and-rustdoc-cleanup.md)
-- [Worktree placement and shared build-cache guidance](worktree-placement-guidance.md)
 
 ## Hub
 

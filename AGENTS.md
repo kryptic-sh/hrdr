@@ -450,6 +450,22 @@ the topic.
 **Only when hrdr runs the reviews** (`hrdr run --agent reviewer`): every change
 needs two independent ones. With any other reviewer, one is enough.
 
+### Worktrees
+
+- **Placement:** parallel writer worktrees live under `.worktrees/<name>` at the
+  repository root, listed in the main checkout's `.git/info/exclude` so
+  `git status` stays clean. Never place one inside `target/` or another build
+  directory — build cleanup deletes it along with its uncommitted work.
+- **Shared build cache:** `CARGO_TARGET_DIR` can share the main checkout's
+  `target` directory only when that path is granted to the sub-agent's sandbox
+  (`sandbox_writable_roots` in the config or `--sandbox-writable-root <PATH>`);
+  otherwise build in the worktree's own `target`, inside its writable root.
+  Worktree coders never run `cargo clean` or delete shared build output; if disk
+  runs short, stop and report.
+- **Cleanup:** after review, rebase or cherry-pick the branch onto main, remove
+  the worktree (`git worktree remove .worktrees/<name>`), delete the merged
+  branch, and leave no stale worktree branches.
+
 ### Read before you change
 
 - [docs/architecture.md](docs/architecture.md): before changing crate ownership,
