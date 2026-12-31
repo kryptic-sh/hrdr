@@ -1,13 +1,15 @@
 # Nurture: babysitting tool and layered skills
 
-Status: **slice 5 only** — slices 0–4 shipped 2027-01-01 (shared watch seam
-`e936ff6`, `0b02ab7`, `40dbc73`; one-shot poll `2c6336c`, armed watcher
-`7794c64`, repo/org targets `57fc0f2`; built-in skill extraction and the
-`nurture` playbook `cdfaae8`, changelog in `4f5385a`). Slice 5 remains: the
-`docs/nurture.md` topic doc plus its `docs/README.md` and `AGENTS.md` links; the
-`docs/commands.md` and `docs/tools.md` updates and the fake-runner arm → event →
-ack/re-arm test already landed. Once the topic doc holds the established facts,
-this plan retires and slice 5 moves to the backlog.
+Status: **slice 5 only** — slices 0–4 shipped 2026-12-31 – 2027-01-01 (slices
+0–3 committed 2026-12-31: shared watch seam `e936ff6`, `0b02ab7`, `40dbc73`;
+one-shot poll `2c6336c`, armed watcher `7794c64`, repo/org targets `57fc0f2`;
+slice 4's built-in skill extraction and `nurture` playbook `cdfaae8`, changelog
+`4f5385a` 2027-01-01). Slice 5 remains: the `docs/nurture.md` topic doc plus its
+`docs/README.md` and `AGENTS.md` links, and the end-to-end fake-runner test
+(explicit fake program path, not a `PATH` shim) covering arm → event →
+ack/re-arm; the `docs/commands.md` and `docs/tools.md` updates already landed
+with slices 1–4. Once the topic doc holds the established facts, this plan
+retires and slice 5 moves to the backlog.
 
 A native `nurture` GitHub watch tool suite watches issues, PRs, repositories and
 organisations for events that need attention and wakes the session through
@@ -63,7 +65,7 @@ Nurture must land on the pending hrdr structures, not beside them:
   under `no_background`), while `nurture_poll`/`nurture_status`/`nurture_ack`
   remain available under `no_watches`; headless `hrdr run`/`hrdr mcp`/`hrdr acp`
   use one-shot `nurture_poll` until an owner decision changes the wake gate.
-  Host-owned clear/close wiring waits for agent-seam slice 4.4; slice 2 can land
+  Host-owned clear/close wiring waits for agent-seam slice 4.4; slice 2 landed
   against today's `agent_cancel` + TUI stop paths and migrates with 4.4.
 - **Unified message router and the queue-origin rules:** a nurture event batch
   is a harness/tool-origin special delivery (`Origin::Tool(u64)`,
@@ -199,7 +201,7 @@ again once acknowledged.
 ## Layered skill
 
 One built-in skill bundle, `nurture`, shipped through the built-in skill
-extraction mechanism (built 2027-01-01 in `cdfaae8`; the same mechanism the
+extraction mechanism (built 2026-12-31 in `cdfaae8`; the same mechanism the
 planned command-to-skill moves need: embed the bundle, extract under the user
 config skills dir with the repo's owner-only handling, guard with a
 fingerprint/marker file, then ordinary discovery loads it). Required-tool
@@ -232,7 +234,7 @@ lack.
 
 ## Slices
 
-0. **Shared watch seam refactor (prerequisite for 2).** — **done** (2027-01-01:
+0. **Shared watch seam refactor (prerequisite for 2).** — **done** (2026-12-31:
    `e936ff6`, `0b02ab7`, `40dbc73`). Three ordered commits in one slice, so the
    move and the behaviour stay separately reviewable:
    1. move the watch-run reporting path out of `shell/background.rs` into a
@@ -250,7 +252,7 @@ lack.
       tests). Update `docs/tools.md` and `docs/sessions.md` for the changed
       watch identity/outcome and rename any `repeating_command` wording in the
       same slice (never print a synthetic command for a native watch on resume).
-1. **Event model, state and one-shot poll.** — **done** (2027-01-01, `2c6336c`).
+1. **Event model, state and one-shot poll.** — **done** (2026-12-31, `2c6336c`).
    Add the `nurture` module under `hrdr-agent/src/nurture/` (targets, event
    types, per-watch state/pending store using `store_lock`, `gh` runner trait +
    sandboxed runner using `hrdr-tools` process helpers, and the tool impls) with
@@ -263,7 +265,7 @@ lack.
    stable cursor/ETag behaviour, no replay after ack/poll, pagination, filters,
    rate-limit/backoff, auth errors, lock contention and skipped `unknown`
    mergeability. No background loop yet.
-2. **Armed native watcher and wake.** — **done** (2027-01-01, `7794c64`). Build
+2. **Armed native watcher and wake.** — **done** (2026-12-31, `7794c64`). Build
    `nurture_arm` on slice 0: drive the native poll loop as a background
    `WatchRun`, with quiet ticks producing no row/wake and paths that cannot arm
    the watcher failing clearly. Wire `agent_cancel`, session switch/`/clear`
@@ -272,12 +274,12 @@ lack.
    and no self-wake. Host-owned clear/close wiring migrates with agent-seam
    slice 4.4; headless `run`/`mcp`/ `acp` stay on one-shot `poll` under the
    `Woken` gate.
-3. **Repo and org targets.** — **done** (2027-01-01, `57fc0f2`). `mine_prs`,
+3. **Repo and org targets.** — **done** (2026-12-31, `57fc0f2`). `mine_prs`,
    whole-repo filters, org discovery and cached repo lists; per-watch budget,
    jitter, rate-limit pause and backoff; tests for filter expansion, pagination
    and budget exhaustion. Independent of slices 0/2 after slice 1.
-4. **Built-in skill packaging and playbooks.** — **done** (2027-01-01,
-   `cdfaae8`; changelog in `4f5385a`). Implement built-in skill
+4. **Built-in skill packaging and playbooks.** — **done** (2026-12-31,
+   `cdfaae8`; changelog `4f5385a` 2027-01-01). Implement built-in skill
    embedding/extraction (or land the prerequisite from
    `docs/backlog/commands-cli-deps-ci-tickets-to-skills.md`), embed the
    required-tool metadata by bundle name and filter listing/loading/prompt/jail
@@ -288,13 +290,14 @@ lack.
    names.
 5. **Docs and finishing.** — **open.** `docs/nurture.md` topic doc (state
    format, event table, rate-limit rules, decisions and declined ideas),
-   `docs/README.md` and `AGENTS.md` links, the end-to-end fake-runner test
+   `docs/README.md` and `AGENTS.md` links, and the end-to-end fake-runner test
    (explicit fake program path, not a `PATH` shim) covering arm → event →
-   ack/re-arm. The changelog `[Unreleased]` entry and the `docs/commands.md` and
+   ack/re-arm — the current tests use an in-process `FakeGh`, so this one still
+   remains. The changelog `[Unreleased]` entry and the `docs/commands.md` and
    `docs/tools.md` updates already landed with slices 1–4. Depends on slices 0–4
    (done).
 
-Slices 0–4 are done (2027-01-01); slice 5 is the only open slice.
+Slices 0–4 are done (2026-12-31 – 2027-01-01); slice 5 is the only open slice.
 
 ## Non-goals and deferred decisions
 

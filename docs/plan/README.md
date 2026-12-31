@@ -52,22 +52,23 @@ features. The backlog's Next list is the work queue.
   Markdown rendering and streaming performance and 6a-1 (minimal view-only child
   wire) shipped 2026-12-20. Slices 3–5 are superseded, 6a-2 is deleted, 12 is
   re-scoped onto [agent-seam](agent-seam.md) slices 4.4, 5.1 and 5.3, and 16 is
-  resolved. Remaining: 6a-3, 7–11, 13–15 and 17 — durable hub store, history API
-  and fetch-on-demand, opening a hub-stored session in the TUI, PWA
+  resolved. Remaining: 6a-3, 7–11, 9b, 13–15 and 17 — durable hub store, history
+  API and fetch-on-demand, opening a hub-stored session in the TUI, PWA
   offline/rendering parity, reasoning stats, authorization policy, composer
   parity, attachment uploads; the owner decisions are in the plan
 - [Nurture: babysitting tool and layered skills](nurture.md) — **slice 5 only**
-  — slices 0–4 shipped 2027-01-01: the shared watch seam (`e936ff6`, `0b02ab7`,
-  `40dbc73`), the `nurture` module with one-shot poll, armed native watcher and
-  repo/org targets (`2c6336c`, `7794c64`, `57fc0f2`), and built-in skill
-  embedding with the `nurture` playbook (`cdfaae8`). Slice 5 remains: the
-  `docs/nurture.md` topic doc, the index/`AGENTS.md` links and the end-to-end
-  fake-runner test (the changelog entry and the
-  `docs/commands.md`/`docs/tools.md` updates already landed). Once the topic doc
-  holds the established facts, the plan retires and slice 5 moves to the backlog
+  — slices 0–4 shipped 2026-12-31 – 2027-01-01: the shared watch seam
+  (`e936ff6`, `0b02ab7`, `40dbc73`), the `nurture` module with one-shot poll,
+  armed native watcher and repo/org targets (`2c6336c`, `7794c64`, `57fc0f2`),
+  and built-in skill embedding with the `nurture` playbook (`cdfaae8`, changelog
+  `4f5385a`). Slice 5 remains: the `docs/nurture.md` topic doc, the
+  index/`AGENTS.md` links and the end-to-end fake-runner test (the changelog
+  entry and the `docs/commands.md`/`docs/tools.md` updates already landed). Once
+  the topic doc holds the established facts, the plan retires and slice 5 moves
+  to the backlog
 - [Prompt on demand: move procedural guidance into built-in skills](prompt-on-demand.md)
   — **planned, ready to start** — the built-in skill extraction mechanism it
-  waits for landed 2027-01-01 (`cdfaae8`); slices 1–5 are not started. Move long
+  waits for landed 2026-12-31 (`cdfaae8`); slices 1–5 are not started. Move long
   delegation, git/commit, style/testing/debugging and verification/shell detail
   from the always-on templates into built-in skills loaded on demand, keeping
   safety invariants resident and measuring local prefill/TTFT before and after
@@ -227,41 +228,46 @@ features. The backlog's Next list is the work queue.
 The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
 2026-12-26. The authoritative build order and prerequisites are in
 [agent-seam](agent-seam.md#prerequisites) and
-[agent-seam](agent-seam.md#slices-in-build-order); the short list here is:
+[agent-seam](agent-seam.md#slices-in-build-order); the short list here is the
+work queue's order. Each step names the earlier steps it needs; anything else
+can run in parallel.
 
-1. [agent-seam](agent-seam.md) slices 4.2–4.4 (TUI on the seam), with
-   [input-queue](input-queue.md) slice 1 and
-   [transcript-core](transcript-core.md) Display Slice C (`/export`) needed by
-   4.4. Its submit function calls [messaging-router](messaging-router.md) slice
-   1's `MessageRouter::send` once that lands, before or after; 4.2 and 4.3 need
-   neither.
-2. [agent-seam](agent-seam.md) slices 5.1–5.3 (hub on the seam), with
+1. Prerequisites for the seam: [input-queue](input-queue.md) slice 1 (needed by
+   agent-seam 4.4) and [messaging-router](messaging-router.md) slice 1
+   (`MessageRouter::send`, which agent-seam's host submit function calls once it
+   lands, before or after), plus [transcript-core](transcript-core.md) Display
+   Slice C (`/export`, needed by agent-seam 4.4).
+2. [agent-seam](agent-seam.md) slices 4.2–4.4 (TUI on the seam): 4.2 and 4.3
+   need nothing from step 1; 4.4 needs step 1's input-queue slice 1 and Display
+   Slice C.
+3. [transcript-core](transcript-core.md) Slice 2 (the rest of the storage seam —
+   the `SessionStore` layout seam landed 2027-01-01; the hub adoption and
+   relative sub-agent paths remain) and Slice 5, needed by agent-seam 5.2; can
+   run beside steps 1–2.
+4. [agent-seam](agent-seam.md) slices 5.1–5.3 (hub on the seam), with
    [hub-tui-parity](hub-tui-parity.md) on it: 5.1 needs slice 4.4; 5.2 needs 5.1
-   and [transcript-core](transcript-core.md) Slice 2 (the storage seam — the
-   `SessionStore` layout seam landed 2027-01-01; the hub adoption and relative
-   sub-agent paths remain), and implements the hub store
+   and step 3; 5.3 needs 4.4 and 5.1. 5.2 implements the hub store
    ([transcript-core](transcript-core.md) Slice 5 owns the format,
    [hub-tui-parity](hub-tui-parity.md) Slice 7 keeps hub-only state, retention
-   numbers and permissions); 5.3 needs 4.4 and 5.1.
-3. [hrdr-acp](hrdr-acp.md) slices 3–6: all its prerequisites landed
+   numbers and permissions).
+5. [messaging-router](messaging-router.md) slices 2–4 follow its slice 1; slice
+   3 (attachments on in-session messages) feeds
+   [hub-tui-parity](hub-tui-parity.md) Slice 15 (attachments from the PWA).
+6. [hrdr-acp](hrdr-acp.md) slices 3–6: all its prerequisites landed
    ([agent-seam](agent-seam.md) slice 2, the shared MCP protocol module from
    `hrdr mcp`, [transcript-core](transcript-core.md) display Slice B), so it can
-   run beside steps 1 and 2.
-4. [messaging-router](messaging-router.md) and [input-queue](input-queue.md):
-   slice 1 of each feeds step 1 as noted; messaging-router slices 2–4 follow its
-   slice 1.
-5. [transcript-core](transcript-core.md)'s remaining slices: Display Slice C
-   (feeds agent-seam 4.4), the rest of Slice 2, S4-B, then Slices 5–7;
-   [hub-tui-parity](hub-tui-parity.md)'s remaining slices 6a-3, 7–11 and 13–17
-   ride agent-seam 5.x and transcript-core Slice 2.
-6. [Prompt on demand](prompt-on-demand.md): its prerequisite (built-in skill
-   extraction, `cdfaae8`) landed 2027-01-01; slices 1–4 can land independently
+   run beside steps 2 and 4.
+7. [transcript-core](transcript-core.md)'s remaining slices: S4-B, then Slices
+   6–7; [hub-tui-parity](hub-tui-parity.md)'s remaining slices 6a-3, 7–11, 9b,
+   13–15 and 17 ride agent-seam 5.x, step 3 and step 5.
+8. [Prompt on demand](prompt-on-demand.md): its prerequisite (built-in skill
+   extraction, `cdfaae8`) landed 2026-12-31; slices 1–4 can land independently
    and slice 5 records the final measurement and guard. Independent of the seam.
-7. [Nurture](nurture.md) slice 5 (docs and finishing), then the plan retires.
-8. [Terminal migration from crossterm to ttyr](ttyr-migration.md): starts after
-   agent-seam slices 4.2–4.4, whose TUI files its key-type slice rewrites.
-9. [Shared organisation rules](org-rules.md): slices 2–9 once the jail work
-   lands; independent of the others.
-10. [Image and document input](images.md) — planned;
+9. [Nurture](nurture.md) slice 5 (docs and finishing), then the plan retires.
+10. [Terminal migration from crossterm to ttyr](ttyr-migration.md): starts after
+    agent-seam slices 4.2–4.4, whose TUI files its key-type slice rewrites.
+11. [Shared organisation rules](org-rules.md): slices 2–9 once the jail work
+    lands; independent of the others.
+12. [Image and document input](images.md) — planned;
     [`/buddy` companion](buddy.md) — parked on the owner's decision.
-11. Rebirth — shipped 2027-01-01; details in [tui.md](../tui.md#rebirth).
+13. Rebirth — shipped 2027-01-01; details in [tui.md](../tui.md#rebirth).

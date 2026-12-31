@@ -415,6 +415,15 @@ input; this slice designs the remote side.
 **Done when** an image and a document uploaded from the PWA reach the model and
 show in history, within the bounds, and are tested.
 
+**Depends:** [agent-seam](agent-seam.md) slice 1's `SessionCommand::Submit` with
+`Steer` attachments (done), slices 5.1 and 5.3 for the hub protocol bump and
+remote commands on the seam, [messaging-router](messaging-router.md) slice 3
+(attachments on in-session messages, with the recipient model's media check and
+the sender's read-sandbox check at the router), slice 5.2 with
+[transcript-core](transcript-core.md) Slice 5 (the hub store and history API
+that render attachments read-only in history), and Slice 13's authorization
+policy for the upload route.
+
 ### Slice 16 — Resolved: `hrdr run` is ephemeral and unregistered
 
 **Resolved:** `hrdr run` stays ephemeral (`Persistence::Ephemeral`), saves

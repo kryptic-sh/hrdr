@@ -21,9 +21,11 @@ Re-check (2027-01-01): the workspace has **10 members** now
 `find crates apps -type f -name mod.rs | wc -l` = 27: 9 test/shared helpers (the
 four `tests/mod.rs` roots, `lib_tests/mod.rs`, `mock_server/mod.rs`,
 `mock_server/subagents/mod.rs`, `apps/hrdr/tests/common/mod.rs` and
-`crates/hrdr-agent/tests/common/mod.rs`) and 18 production `mod.rs` files. The
-ten bare `CAP`/`LIMIT` names below are still present, and the slice 8 citation
-list still matches every file it names.
+`crates/hrdr-agent/tests/common/mod.rs`) and 18 production `mod.rs` files.
+`x.rs` with a sibling `x/` directory = 33; split-out test files = 32 `tests.rs`
+against 26 `*_tests.rs`, the two `#[path]` files unchanged. The ten bare
+`CAP`/`LIMIT` names below are still present, and the slice 8 citation list still
+matches every file it names.
 
 - **Workspace members:** 9 (`crates/hrdr-agent`, `hrdr-app`, `hrdr-editor`,
   `hrdr-llm`, `hrdr-test-support`, `hrdr-tools`, `hrdr-transcript`, `hrdr-tui`
@@ -107,15 +109,19 @@ list still matches every file it names.
    of its own, so it gets the same lints in its own `[lints.clippy]` (the
    block's single-crate form). Fix what clippy finds in per-crate commits, not
    in moves. Do not run clippy for this plan's writing; the slice runs it.
-3. **One module file style: `x.rs` (28 already, 18 production `mod.rs` left at
-   the 2027-01-01 re-check).** Convert those 18 `mod.rs` files (all 27 except
-   the 9 test/shared ones listed above) to `x.rs` with their directories beside
-   them, as move-only commits with the same test-name list before and after.
-4. **One split-out test file style: `tests.rs` (25 against 2).** Move
-   `local_ipc/registration_tests.rs` and `transport_tests.rs` to the
-   `<module>/tests.rs` spelling and drop their `#[path]` attributes; leave the
-   test-module submodule names under `delegation/tests/` and `lib_tests/` as
-   they are unless the reviewer asks for them too.
+3. **One module file style: `x.rs` (33 `x.rs` with a sibling directory already,
+   18 production `mod.rs` left at the 2027-01-01 re-check).** Convert those 18
+   `mod.rs` files (all 27 except the 9 test/shared ones listed above) to `x.rs`
+   with their directories beside them, as move-only commits with the same
+   test-name list before and after.
+4. **One split-out test file style: `tests.rs` (32 `tests.rs` files against 26
+   `*_tests.rs` at the 2027-01-01 re-check).** Move
+   `local_ipc/registration_tests.rs` and `transport_tests.rs` (the two split-out
+   `#[path]` files) to the `<module>/tests.rs` spelling and drop their `#[path]`
+   attributes; leave the 24 `*_tests.rs` test-submodule files
+   (`delegation/tests/`, `lib_tests/`, `registry/`, `session_host/`,
+   `hrdr-app/src/commands/`, `hrdr-tools/src/sandbox/`) as they are unless the
+   reviewer asks for them too.
 5. **Config key names (4 keys) and the workflow variables.** Rename
    `context_window` (also `[providers.<name>].context_window`),
    `compaction_reserved`, `todo_ttl` and `scrollback` so the unit is in the
