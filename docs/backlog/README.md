@@ -135,6 +135,7 @@
 
 ## TUI and editor
 
+- [Agent list shows each agent's name without its type](agent-list-type-labels.md)
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
 - [The end of a compaction can show up in the next session](compaction-end-after-new.md)
