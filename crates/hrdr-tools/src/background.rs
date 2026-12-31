@@ -7,6 +7,8 @@ use std::sync::{
     Mutex,
 };
 
+use crate::watch::RepeatSpec;
+
 #[cfg(doc)]
 use crate::{
     Tool,
@@ -143,12 +145,13 @@ pub struct BackgroundTask {
     /// `watch`, or `verify`); defaults to [`ShellCommandType::Normal`] for
     /// other kinds.
     pub command_type: ShellCommandType,
-    /// The whole command of a repeating watch (`repeat: true`), `None` for
-    /// everything else. The command starts again after every run that exits 0:
-    /// the row stays running between runs, and each run's output is delivered
-    /// as its own [`BackgroundKind::WatchRun`]. The text is kept because the
-    /// label is cut short, and a resumed session is told what stopped.
-    pub repeating_command: Option<String>,
+    /// What repeating watch this row is, `None` for everything else: a
+    /// [`RepeatSpec::Command`] for a `shell` watch, which starts again after
+    /// every run that exits 0, and a [`RepeatSpec::Watch`] for a native watch.
+    /// The row stays running between runs, and each run's output is delivered
+    /// as its own [`BackgroundKind::WatchRun`]. The spec also carries what a
+    /// resumed session is told had stopped.
+    pub repeat: Option<RepeatSpec>,
     /// Id of the `task` tool call that spawned it, matching its transcript
     /// entry. `None` when the spawn had no call context (tests, `/task`).
     pub tool_id: Option<String>,
@@ -342,7 +345,7 @@ pub fn cancel_background_task(
     // A watch waiting for this report to be read goes on now, not at the next
     // drain, which an idle session may be long in reaching.
     entry.on_removed = None;
-    if entry.repeating_command.is_some() {
+    if entry.repeat.is_some() {
         for run in v
             .iter_mut()
             .filter(|t| t.kind == BackgroundKind::WatchRun { watch: id } && report_is_owed(t))
@@ -366,12 +369,12 @@ pub fn stop_repeating_watches(tasks: &Mutex<Vec<BackgroundTask>>) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     v.retain(|t| {
-        if t.repeating_command.is_some()
+        if t.repeat.is_some()
             && let Some(notify) = &t.cancel_notify
         {
             notify.notify_waiters();
         }
-        t.repeating_command.is_none() && !matches!(t.kind, BackgroundKind::WatchRun { .. })
+        t.repeat.is_none() && !matches!(t.kind, BackgroundKind::WatchRun { .. })
     });
 }
 

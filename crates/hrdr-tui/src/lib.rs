@@ -1275,7 +1275,7 @@ mod retention_tests {
             .push(hrdr_tools::BackgroundTask {
                 id: 2,
                 kind: hrdr_tools::BackgroundKind::Command,
-                repeating_command: Some("listen".to_string()),
+                repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
                 ..Default::default()
             });
         assert!(!app.is_retention_busy());

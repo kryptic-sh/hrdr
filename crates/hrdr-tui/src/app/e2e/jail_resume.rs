@@ -96,7 +96,7 @@ async fn a_resume_into_jail_stops_the_repeating_watches_of_the_session_left() {
         kind: hrdr_tools::BackgroundKind::Command,
         command_type: hrdr_tools::ShellCommandType::Watch,
         label: "watch: listen".to_string(),
-        repeating_command: Some("listen".to_string()),
+        repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
         cancel_notify: Some(std::sync::Arc::clone(&cancel)),
         ..Default::default()
     });

@@ -961,9 +961,7 @@ impl Session {
         // listens, and the copy is told that it does not listen here.
         state.turn_in_progress = false;
         state.failed_turn = None;
-        state
-            .active_background_tasks
-            .retain(|t| t.repeating_command.is_some());
+        state.active_background_tasks.retain(|t| t.repeat.is_some());
         // A fork is a live session of its own: whatever the source's last exit
         // looked like, the copy has not shut down.
         state.clean_shutdown = false;

@@ -12,6 +12,7 @@ use crate::{
 use anyhow::Result;
 use hrdr_tools::{
     Goal,
+    RepeatSpec,
     TodoItem,
 };
 use serde::{
@@ -43,7 +44,7 @@ const TODO_CONTENT_MAX_CHARS: usize = 80;
 /// before the cut marker.
 const REPEATING_COMMAND_MAX_CHARS: usize = 2000;
 
-/// Appended to a saved `repeating_command` longer than
+/// Appended to a saved repeating watch command longer than
 /// [`REPEATING_COMMAND_MAX_CHARS`]: both a visible mark in the text and what
 /// the resume notice checks to warn against starting the cut text.
 const REPEATING_COMMAND_CUT_MARKER: &str = "… [command shortened]";
@@ -51,13 +52,22 @@ const REPEATING_COMMAND_CUT_MARKER: &str = "… [command shortened]";
 /// Cap `command` for the session file without collapsing its line breaks
 /// (`hrdr_tools::truncate_inline` would flatten them), marking a cut with
 /// [`REPEATING_COMMAND_CUT_MARKER`].
-fn cap_repeating_command(command: &str) -> String {
+fn cap_repeating_watch_command(command: &str) -> String {
     let mut chars = command.chars();
     let head: String = chars.by_ref().take(REPEATING_COMMAND_MAX_CHARS).collect();
     if chars.next().is_none() {
         head
     } else {
         format!("{head}{REPEATING_COMMAND_CUT_MARKER}")
+    }
+}
+
+/// Cap the command a repeating watch is saved with for the session file, and
+/// leave a native watch's id as it is.
+fn cap_repeat(repeat: &RepeatSpec) -> RepeatSpec {
+    match repeat {
+        RepeatSpec::Command(command) => RepeatSpec::Command(cap_repeating_watch_command(command)),
+        RepeatSpec::Watch(id) => RepeatSpec::Watch(id.clone()),
     }
 }
 
@@ -81,13 +91,13 @@ pub struct PersistedBackgroundTask {
     /// logged nothing yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_log: Option<String>,
-    /// The command of a repeating watch, capped at `REPEATING_COMMAND_MAX_CHARS`
-    /// characters plus `REPEATING_COMMAND_CUT_MARKER` when longer, `None` for
-    /// everything else. Such an entry is kept through a clean exit and always
-    /// reported on resume: the conversation says that the watch is still
-    /// listening.
+    /// What repeating watch the entry was, with a command capped at
+    /// [`REPEATING_COMMAND_MAX_CHARS`] characters plus
+    /// [`REPEATING_COMMAND_CUT_MARKER`] when longer, `None` for everything
+    /// else. Such an entry is kept through a clean exit and always reported on
+    /// resume: the conversation says that the watch is still listening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repeating_command: Option<String>,
+    pub repeat: Option<RepeatSpec>,
 }
 
 impl PersistedBackgroundTask {
@@ -112,7 +122,7 @@ impl PersistedBackgroundTask {
                 .rev()
                 .find(|line| !line.trim().is_empty())
                 .map(|line| hrdr_tools::truncate_inline(line.trim(), LAST_LOG_MAX_CHARS)),
-            repeating_command: task.repeating_command.as_deref().map(cap_repeating_command),
+            repeat: task.repeat.as_ref().map(cap_repeat),
         }
     }
 }
@@ -422,7 +432,7 @@ pub struct SessionState {
     /// only then is the dead background work worth a restart notice: a clean
     /// exit stopped that work on purpose, so telling the agent it "died" would
     /// be false. A repeating watch is the exception, reported either way
-    /// ([`PersistedBackgroundTask::repeating_command`]). Cleared at start-up
+    /// ([`PersistedBackgroundTask::repeat`]). Cleared at start-up
     /// (see [`Self::restored`]) and on every live save, so a crash always leaves
     /// `false` behind; a file written before the field existed reads as `false`,
     /// i.e. as a crash.
@@ -869,7 +879,7 @@ impl SessionState {
         let (watches, dead_tasks): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.active_background_tasks)
                 .into_iter()
-                .partition(|t| t.repeating_command.is_some());
+                .partition(|t| t.repeat.is_some());
 
         let repaired_tools = if was_in_progress {
             let repaired = crate::turn_loop::repair_dangling_tool_calls_with_reason(
@@ -954,19 +964,24 @@ fn stopped_watches_notice(watches: &[PersistedBackgroundTask]) -> Option<String>
     let items: Vec<String> = watches
         .iter()
         .filter_map(|t| {
-            let command = t.repeating_command.as_deref()?;
-            if command.ends_with(REPEATING_COMMAND_CUT_MARKER)
-                && command.chars().count() > REPEATING_COMMAND_MAX_CHARS
-            {
-                Some(format!(
-                    "#{} `{command}` (command shortened at save — do not start this cut text; \
-                     take the full command from the earlier tool call if it is still in the \
-                     history, otherwise ask the user)",
-                    t.id
-                ))
-            } else {
-                Some(format!("#{} `{command}`", t.id))
-            }
+            let repeat = t.repeat.as_ref()?;
+            Some(match repeat {
+                RepeatSpec::Command(command) => {
+                    if command.ends_with(REPEATING_COMMAND_CUT_MARKER)
+                        && command.chars().count() > REPEATING_COMMAND_MAX_CHARS
+                    {
+                        format!(
+                            "#{} `{command}` (command shortened at save — do not start this cut \
+                             text; take the full command from the earlier tool call if it is \
+                             still in the history, otherwise ask the user)",
+                            t.id
+                        )
+                    } else {
+                        format!("#{} `{command}`", t.id)
+                    }
+                }
+                RepeatSpec::Watch(id) => format!("#{} (native watch {id})", t.id),
+            })
         })
         .collect();
     (!items.is_empty()).then(|| {

@@ -125,8 +125,7 @@ impl SessionHost {
                     .iter()
                     .filter(|task| {
                         (!task.done && !task.cancelled)
-                            || (task.repeating_command.is_some()
-                                && hrdr_tools::report_is_owed(task))
+                            || (task.repeat.is_some() && hrdr_tools::report_is_owed(task))
                     })
                     .map(crate::PersistedBackgroundTask::from_task)
                     .collect()

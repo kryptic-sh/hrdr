@@ -212,7 +212,7 @@ impl IdleNudgeSnapshot {
             }
             for task in tasks.iter().filter(|t| {
                 t.status() == BackgroundStatus::Running
-                    && t.repeating_command.is_none()
+                    && t.repeat.is_none()
                     && t.user_command.is_none()
             }) {
                 running.push(IdleWaitTask {
@@ -491,7 +491,7 @@ mod tests {
     fn a_listening_repeating_watch_is_never_taken_for_stuck_work() {
         let registry = AgentRegistry::default();
         let watch = BackgroundTask {
-            repeating_command: Some("listen".to_string()),
+            repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
             ..command_task(40, "watch: listen")
         };
 

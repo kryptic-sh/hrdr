@@ -136,7 +136,9 @@ pub fn start_background_command(
                 id,
                 kind: crate::BackgroundKind::Command,
                 command_type,
-                repeating_command: repeat.is_some().then(|| command.clone()),
+                repeat: repeat
+                    .is_some()
+                    .then(|| crate::RepeatSpec::Command(command.clone())),
                 on_removed: None,
                 tool_id,
                 label,

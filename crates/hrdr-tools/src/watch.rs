@@ -1,9 +1,45 @@
 //! The shared repeating-watch reporting path: the row each successful run
 //! pushes, and the pacing and saved-output limits around it.
 
-use std::time::Duration;
+use std::{
+    fmt,
+    time::Duration,
+};
 
 use crate::ToolContext;
+
+/// The identity of a repeating watch row: what restarts after every successful
+/// run, and what a resume names as stopped.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatSpec {
+    /// A `shell` repeating watch, keeping the whole command: the row's label is
+    /// cut short, and a resumed session is told what stopped.
+    Command(String),
+    /// A native watch, named by its persisted watch id. It has no command to
+    /// print on resume.
+    Watch(WatchId),
+}
+
+/// The persisted id of a native watch, minted and owned by the tool that runs
+/// it (no `shell` watch has one). Its spelling names the watch in its state
+/// directory.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct WatchId(String);
+
+impl WatchId {
+    /// The watch id spelled `id` in its persisted state.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+}
+
+impl fmt::Display for WatchId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 /// The shortest time between two starts of a repeating watch.
 ///

@@ -453,7 +453,7 @@ mod roundtrip_audit {
                 label: "ci".into(),
                 command_type: Some("watch".into()),
                 last_log: Some("make: *** [test] Error 1".into()),
-                repeating_command: None,
+                repeat: None,
             }],
             clean_shutdown: true,
             // The durable pointer of a finished run: what a resume finds its
@@ -619,7 +619,7 @@ mod roundtrip_audit {
                 label: "ci".into(),
                 command_type: None,
                 last_log: None,
-                repeating_command: None,
+                repeat: None,
             }],
             ..Default::default()
         };
@@ -1348,7 +1348,7 @@ mod migration_tests {
                     label: "ci run".to_string(),
                     command_type: None,
                     last_log: None,
-                    repeating_command: None,
+                    repeat: None,
                 },
                 PersistedBackgroundTask {
                     id: 2,
@@ -1356,7 +1356,7 @@ mod migration_tests {
                     label: "code review".to_string(),
                     command_type: None,
                     last_log: None,
-                    repeating_command: None,
+                    repeat: None,
                 },
             ],
             ..Default::default()
@@ -1413,7 +1413,7 @@ mod migration_tests {
                 label: "ci build".to_string(),
                 command_type: Some("watch".to_string()),
                 last_log: Some("make: *** [all] Error 1".to_string()),
-                repeating_command: None,
+                repeat: None,
             }],
             clean_shutdown: true,
             ..Default::default()
@@ -1459,7 +1459,9 @@ mod migration_tests {
                     label: "watch: mail listen".to_string(),
                     command_type: Some("watch".to_string()),
                     last_log: None,
-                    repeating_command: Some("mail listen --box main".to_string()),
+                    repeat: Some(hrdr_tools::RepeatSpec::Command(
+                        "mail listen --box main".to_string(),
+                    )),
                 }],
                 clean_shutdown,
                 ..Default::default()
@@ -1533,7 +1535,7 @@ mod migration_tests {
                 label: "ci build".to_string(),
                 command_type: Some("watch".to_string()),
                 last_log: Some("make: *** [all] Error 1".to_string()),
-                repeating_command: None,
+                repeat: None,
             }],
             ..Default::default()
         };
@@ -1627,17 +1629,17 @@ mod migration_tests {
         assert_eq!(snapped_tool.command_type, None);
     }
 
-    fn resume_notice_for(command: &str) -> (Option<String>, String) {
+    fn resume_notice_for(command: &str) -> (Option<hrdr_tools::RepeatSpec>, String) {
         let task = hrdr_tools::BackgroundTask {
             id: 5,
             kind: hrdr_tools::BackgroundKind::Command,
             command_type: hrdr_tools::ShellCommandType::Watch,
             label: "watch: mail listen".to_string(),
-            repeating_command: Some(command.to_string()),
+            repeat: Some(hrdr_tools::RepeatSpec::Command(command.to_string())),
             ..Default::default()
         };
         let snapped = PersistedBackgroundTask::from_task(&task);
-        let saved = snapped.repeating_command.clone();
+        let saved = snapped.repeat.clone();
         let state = SessionState {
             messages: vec![Message::user("listen for mail")],
             active_background_tasks: vec![snapped],
@@ -1655,14 +1657,16 @@ mod migration_tests {
     }
 
     #[test]
-    fn a_long_repeating_command_is_capped_and_the_resume_notice_says_so() {
+    fn a_long_repeating_watch_command_is_capped_and_the_resume_notice_says_so() {
         let command = format!("first line\n{}", "é\n".repeat(REPEATING_COMMAND_MAX_CHARS));
         let (saved, told) = resume_notice_for(&command);
         let saved = saved.expect("a watch command is saved");
         let expected_head: String = command.chars().take(REPEATING_COMMAND_MAX_CHARS).collect();
         assert_eq!(
             saved,
-            format!("{expected_head}{REPEATING_COMMAND_CUT_MARKER}"),
+            hrdr_tools::RepeatSpec::Command(format!(
+                "{expected_head}{REPEATING_COMMAND_CUT_MARKER}"
+            )),
             "exactly the cap is kept, then the marker"
         );
         assert!(
@@ -1674,12 +1678,12 @@ mod migration_tests {
     }
 
     #[test]
-    fn a_repeating_command_at_the_cap_is_kept_whole_and_one_character_over_is_cut() {
+    fn a_repeating_watch_command_at_the_cap_is_kept_whole_and_one_character_over_is_cut() {
         let at_cap: String = "é".repeat(REPEATING_COMMAND_MAX_CHARS);
         let (saved, told) = resume_notice_for(&at_cap);
         assert_eq!(
-            saved.as_deref(),
-            Some(at_cap.as_str()),
+            saved,
+            Some(hrdr_tools::RepeatSpec::Command(at_cap.clone())),
             "a command of exactly the limit is unchanged"
         );
         assert!(
@@ -1692,7 +1696,7 @@ mod migration_tests {
         let saved = saved.expect("a watch command is saved");
         assert_eq!(
             saved,
-            format!("{at_cap}{REPEATING_COMMAND_CUT_MARKER}"),
+            hrdr_tools::RepeatSpec::Command(format!("{at_cap}{REPEATING_COMMAND_CUT_MARKER}")),
             "one character over the limit is cut at the limit"
         );
         assert!(
@@ -1702,12 +1706,12 @@ mod migration_tests {
     }
 
     #[test]
-    fn a_short_repeating_command_is_unchanged_and_its_notice_does_not_say_shortened() {
+    fn a_short_repeating_watch_command_is_unchanged_and_its_notice_does_not_say_shortened() {
         let command = "mail listen \\\n  --box main";
         let (saved, told) = resume_notice_for(command);
         assert_eq!(
-            saved.as_deref(),
-            Some(command),
+            saved,
+            Some(hrdr_tools::RepeatSpec::Command(command.to_string())),
             "a short command is unchanged"
         );
         assert!(
@@ -1721,8 +1725,8 @@ mod migration_tests {
         let command = format!("echo hi {REPEATING_COMMAND_CUT_MARKER}");
         let (saved, told) = resume_notice_for(&command);
         assert_eq!(
-            saved.as_deref(),
-            Some(command.as_str()),
+            saved,
+            Some(hrdr_tools::RepeatSpec::Command(command.clone())),
             "the command is saved as given"
         );
         assert!(
@@ -1818,7 +1822,7 @@ mod migration_tests {
                 label: "deploy".to_string(),
                 command_type: None,
                 last_log: None,
-                repeating_command: None,
+                repeat: None,
             }],
             ..Default::default()
         };
@@ -1858,7 +1862,7 @@ mod migration_tests {
                 label: "deploy pipeline".to_string(),
                 command_type: None,
                 last_log: None,
-                repeating_command: None,
+                repeat: None,
             }],
             ..Default::default()
         };
@@ -1987,7 +1991,7 @@ mod migration_tests {
                     label: "sub".into(),
                     command_type: None,
                     last_log: None,
-                    repeating_command: None,
+                    repeat: None,
                 }],
                 ..Default::default()
             },

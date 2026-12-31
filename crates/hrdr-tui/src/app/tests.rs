@@ -1535,7 +1535,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
                 label: "ci build".to_string(),
                 command_type: Some("watch".to_string()),
                 last_log: Some("make: *** [all] Error 1".to_string()),
-                repeating_command: None,
+                repeat: None,
             },
             hrdr_agent::PersistedBackgroundTask {
                 id: 12,
@@ -1543,7 +1543,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
                 label: "reviewer".to_string(),
                 command_type: None,
                 last_log: None,
-                repeating_command: None,
+                repeat: None,
             },
         ]
     );
@@ -1717,7 +1717,9 @@ fn repeating_watch_row(
         kind: hrdr_tools::BackgroundKind::Command,
         command_type: hrdr_tools::ShellCommandType::Watch,
         label: "watch: mail listen".to_string(),
-        repeating_command: Some("mail listen --box main".to_string()),
+        repeat: Some(hrdr_tools::RepeatSpec::Command(
+            "mail listen --box main".to_string(),
+        )),
         cancel_notify: Some(std::sync::Arc::clone(&cancel)),
         ..Default::default()
     };
@@ -2081,7 +2083,7 @@ async fn a_resumed_session_mints_ids_above_every_persisted_id() {
             label: "ci".to_string(),
             command_type: None,
             last_log: None,
-            repeating_command: None,
+            repeat: None,
         }],
         ..Default::default()
     };
@@ -2130,7 +2132,7 @@ async fn after_a_resume_a_new_todo_shares_no_id_with_anything_on_record() {
             label: "ci".to_string(),
             command_type: None,
             last_log: None,
-            repeating_command: None,
+            repeat: None,
         }],
         ..Default::default()
     };

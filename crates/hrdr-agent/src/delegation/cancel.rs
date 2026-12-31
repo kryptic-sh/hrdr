@@ -179,7 +179,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 {
                     CancelSnapshot {
                         finished: Some(hrdr_tools::FinishedBackground::from(t)),
-                        repeating: t.repeating_command.is_some(),
+                        repeating: t.repeat.is_some(),
                         ..Default::default()
                     }
                 }
@@ -219,7 +219,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                     ..Default::default()
                 },
                 Some(t) => CancelSnapshot {
-                    repeating: t.repeating_command.is_some(),
+                    repeating: t.repeat.is_some(),
                     ..Default::default()
                 },
                 None => CancelSnapshot::default(),

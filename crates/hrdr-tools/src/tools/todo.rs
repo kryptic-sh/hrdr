@@ -769,7 +769,7 @@ fn task_can_be_waited_on(task: &crate::BackgroundTask) -> bool {
     matches!(
         task.kind,
         crate::BackgroundKind::Command | crate::BackgroundKind::Task
-    ) && task.repeating_command.is_none()
+    ) && task.repeat.is_none()
         && task.user_command.is_none()
         && !task.done
         && !task.cancelled
@@ -1648,7 +1648,7 @@ mod tests {
         let ctx = ctx_with(vec![item(1, "answer the message", "pending")]);
         let watch = ctx.ids.next();
         let row = crate::BackgroundTask {
-            repeating_command: Some("listen".to_string()),
+            repeat: Some(crate::RepeatSpec::Command("listen".to_string())),
             ..task(watch, crate::BackgroundKind::Command, false)
         };
         ctx.background_tasks.lock().unwrap().push(row);

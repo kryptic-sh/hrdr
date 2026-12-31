@@ -144,7 +144,7 @@ fn has_active_subagent_work(registry: &AgentRegistry) -> bool {
 /// it finishes: a running row that is not a repeating watch, which reports for
 /// as long as it is allowed to listen rather than once.
 fn is_running_reporting_row(task: &hrdr_tools::BackgroundTask) -> bool {
-    task.status() == hrdr_tools::BackgroundStatus::Running && task.repeating_command.is_none()
+    task.status() == hrdr_tools::BackgroundStatus::Running && task.repeat.is_none()
 }
 
 fn collapse_ws(text: &str) -> String {

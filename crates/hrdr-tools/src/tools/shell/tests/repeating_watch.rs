@@ -662,7 +662,7 @@ async fn a_run_that_finishes_beside_a_cancel_is_never_delivered() {
         id,
         kind: BackgroundKind::Command,
         command_type: ShellCommandType::Watch,
-        repeating_command: Some("listen".to_string()),
+        repeat: Some(crate::RepeatSpec::Command("listen".to_string())),
         ..Default::default()
     };
     let (first, second) = (ctx.ids.next(), ctx.ids.next());

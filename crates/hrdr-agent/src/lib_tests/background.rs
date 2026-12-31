@@ -538,7 +538,7 @@ fn push_watch_with_a_report(agent: &Agent) -> tokio::sync::oneshot::Receiver<()>
         id: 81,
         kind: hrdr_tools::BackgroundKind::Command,
         command_type: hrdr_tools::ShellCommandType::Watch,
-        repeating_command: Some("listen".to_string()),
+        repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
         label: "watch: listen".to_string(),
         ..Default::default()
     });

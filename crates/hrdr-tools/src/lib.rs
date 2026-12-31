@@ -288,8 +288,10 @@ pub use verification::{
     VerificationLedger,
 };
 pub use watch::{
+    RepeatSpec,
     WATCH_KEPT_OUTPUTS,
     WATCH_REPEAT_MIN_INTERVAL,
+    WatchId,
     deliver_watch_run,
 };
 pub use web::{

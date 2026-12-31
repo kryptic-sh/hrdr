@@ -84,7 +84,7 @@ impl App {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .any(|t| !t.done && !t.cancelled && t.repeating_command.is_none())
+                .any(|t| !t.done && !t.cancelled && t.repeat.is_none())
         })
     }
 
@@ -145,7 +145,7 @@ impl App {
         // [`Self::maybe_deliver_background`], and without it a completion
         // landing between the draw and the select would sit there until the
         // next keypress.
-        if self.any_running_command(|task| task.repeating_command.is_none()) {
+        if self.any_running_command(|task| task.repeat.is_none()) {
             return true;
         }
         self.background_tasks
@@ -171,7 +171,7 @@ impl App {
     pub(crate) fn tick_rate(&self) -> TickRate {
         if self.animates() {
             TickRate::Animated
-        } else if self.any_running_command(|task| task.repeating_command.is_some()) {
+        } else if self.any_running_command(|task| task.repeat.is_some()) {
             TickRate::Listening
         } else {
             TickRate::Off

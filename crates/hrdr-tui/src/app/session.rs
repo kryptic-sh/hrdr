@@ -72,7 +72,7 @@ impl super::App {
                     .iter()
                     .filter(|t| {
                         (!t.done && !t.cancelled)
-                            || (t.repeating_command.is_some() && hrdr_tools::report_is_owed(t))
+                            || (t.repeat.is_some() && hrdr_tools::report_is_owed(t))
                     })
                     .map(hrdr_agent::PersistedBackgroundTask::from_task)
                     .collect()
@@ -1184,7 +1184,7 @@ impl super::App {
         let stopped_watches: Vec<_> = self
             .active_background_tasks_snapshot()
             .into_iter()
-            .filter(|t| t.repeating_command.is_some())
+            .filter(|t| t.repeat.is_some())
             .collect();
         // The exit is deliberate: stop the background work it is about to end,
         // instead of leaving it to die with the process.

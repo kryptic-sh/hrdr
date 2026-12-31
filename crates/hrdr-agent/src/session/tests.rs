@@ -702,7 +702,7 @@ fn forking_a_busy_session_clears_restart_markers() {
             label: "ci".to_string(),
             command_type: None,
             last_log: None,
-            repeating_command: None,
+            repeat: None,
         }];
         // And a delegated run, whose pointer names a transcript under the
         // source's sub-agent dir — a dir the fork does not own.
@@ -762,13 +762,13 @@ fn a_fork_is_told_that_the_watches_of_its_source_do_not_listen_in_it() {
         let cwd = tmp.path().join("watch-fork");
         std::fs::create_dir(&cwd).unwrap();
         let cwd = cwd.to_str().unwrap().to_string();
-        let task = |id, repeating_command: Option<&str>| PersistedBackgroundTask {
+        let task = |id, command: Option<&str>| PersistedBackgroundTask {
             id,
             kind: "command".to_string(),
             label: format!("watch: {id}"),
             command_type: Some("watch".to_string()),
             last_log: None,
-            repeating_command: repeating_command.map(str::to_string),
+            repeat: command.map(|command| hrdr_tools::RepeatSpec::Command(command.to_string())),
         };
         let mut source = state("listening-parent", &cwd);
         source.messages = vec![Message::user("listen for messages")];

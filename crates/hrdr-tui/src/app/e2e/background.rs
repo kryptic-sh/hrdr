@@ -121,7 +121,7 @@ async fn a_report_that_arrives_during_the_slow_tick_is_delivered() {
             kind: hrdr_tools::BackgroundKind::Command,
             command_type: hrdr_tools::ShellCommandType::Watch,
             label: "watch: listen".to_string(),
-            repeating_command: Some("listen".to_string()),
+            repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
             ..Default::default()
         });
     let mut events = futures_util::stream::pending();
