@@ -1,5 +1,10 @@
 # Prompt on demand: move procedural guidance into built-in skills
 
+Status: **planned, ready to start** — the built-in skill extraction mechanism
+(`crates/hrdr-agent/src/builtin_skills.rs`, with `REQUIRED_TOOLS` gating and the
+fingerprint guard) landed 2027-01-01 (`cdfaae8`), which is the prerequisite the
+plan waited for. No slice is started.
+
 _Plan — 2026-12-31_
 
 The static templates for a main write agent total about 110 KB before
@@ -35,6 +40,11 @@ Main-agent templates before any migration: `write.md` 35,211; `delegate.md`
 `committing_main.md` 7,154; `messaging.md` 3,231; `memory.md` 1,954;
 `committing.md` 1,604; `todo.md` 1,039; `goal.md` 487; `agents_md.md` 853.
 Dynamic sections and project/user content are additional.
+
+Re-measured 2027-01-01: `delegate.md` is 17,943 bytes; `write.md` 35,211,
+`base.md` 14,847, `shell.md` 13,226, `write_main.md` 12,527 and
+`committing_main.md` 7,154 are unchanged. Each slice measures its own before and
+after bytes.
 
 ## Slices
 

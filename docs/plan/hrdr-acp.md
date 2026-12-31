@@ -65,13 +65,14 @@ parent/child ACP sessions.
 
 Depends on [agent-seam](agent-seam.md) slice 2, the shared MCP protocol module
 from `hrdr mcp` ([mcp-server.md](../mcp-server.md)) and
-[transcript-core](transcript-core.md)'s display Slice B; its other prerequisites
-are listed in [agent-seam](agent-seam.md#prerequisites). It may run beside
-[agent-seam](agent-seam.md)'s slices 4 and 5 once slice 2 lands; only its
-cross-load test (slice 4) waits for `hrdr mcp`'s saved sessions. Its tool-policy
-gate in `hrdr-agent` should land before or with slice 4.4. A session started by
-`hrdr mcp` (with its narrow-only `agent` profile) is closed before `hrdr acp`
-loads it: `SessionSpec.profile` is persisted in `SessionState`
+[transcript-core](transcript-core.md)'s display Slice B — all landed (2026-12-29
+and 2026-12-30) — so slices 3–6 are ready to start; its other prerequisites are
+listed in [agent-seam](agent-seam.md#prerequisites). It may run beside
+[agent-seam](agent-seam.md)'s slices 4 and 5 now that slice 2 has landed; only
+its cross-load test (slice 4) waits for `hrdr mcp`'s saved sessions. Its
+tool-policy gate in `hrdr-agent` should land before or with slice 4.4. A session
+started by `hrdr mcp` (with its narrow-only `agent` profile) is closed before
+`hrdr acp` loads it: `SessionSpec.profile` is persisted in `SessionState`
 ([agent-seam](agent-seam.md) slice 2 adds the field, `hrdr mcp` writes it; see
 [mcp-server.md](../mcp-server.md)), and `SessionService::resume` re-applies a
 persisted profile only when narrower and keeps a persisted `read_only`, so no

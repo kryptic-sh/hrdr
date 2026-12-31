@@ -4,7 +4,8 @@ Status: **in progress** — docs layout conversion (slice 1) completed 2026-12-2
 the backlog conversion, `docs/plan/README.md` rename, deletion of shipped plans
 04 and 05, and retired/merged plans 20/22/23 are done; remaining plan/slice
 citations in Rust files are tracked in slice 8 below. The rest starts after the
-jail work, in the order within it.
+jail work, in the order within it. Figures re-checked 2027-01-01 in
+[Measurements](#measurements) below; no slice is started.
 
 **Direction (owner, 2026-12-23):** hrdr takes the shared kryptic-sh rules in the
 marked block of [AGENTS.md](../../AGENTS.md). This plan is the refactor work
@@ -12,6 +13,17 @@ those rules ask of existing code: no new features, and each slice lands as a
 refactor of its own, apart from moves and behavioural changes.
 
 ## Measurements (2026-12-23)
+
+Re-check (2027-01-01): the workspace has **10 members** now
+(`crates/hrdr-transcript-wasm` was added), there is still no
+`[workspace.lints.clippy]` and no `[lints]` in any member or `fuzz/`, and the
+`cargo fmtv` alias exists in `.cargo/config.toml`.
+`find crates apps -type f -name mod.rs | wc -l` = 27: 9 test/shared helpers (the
+four `tests/mod.rs` roots, `lib_tests/mod.rs`, `mock_server/mod.rs`,
+`mock_server/subagents/mod.rs`, `apps/hrdr/tests/common/mod.rs` and
+`crates/hrdr-agent/tests/common/mod.rs`) and 18 production `mod.rs` files. The
+ten bare `CAP`/`LIMIT` names below are still present, and the slice 8 citation
+list still matches every file it names.
 
 - **Workspace members:** 9 (`crates/hrdr-agent`, `hrdr-app`, `hrdr-editor`,
   `hrdr-llm`, `hrdr-test-support`, `hrdr-tools`, `hrdr-transcript`, `hrdr-tui`
@@ -84,7 +96,7 @@ refactor of its own, apart from moves and behavioural changes.
 
 ## Slices
 
-2. **Workspace clippy lints (9 members, 0 tables today; `fuzz/` separately).**
+2. **Workspace clippy lints (10 members, 0 tables today; `fuzz/` separately).**
    Add `[workspace.lints.clippy]` to the root `Cargo.toml`: deny `or_fun_call`
    and `unused_peekable`; warn `assigning_clones`, `format_push_string`,
    `manual_let_else`, `map_unwrap_or`, `use_self` and `redundant_pub_crate`.
@@ -95,10 +107,10 @@ refactor of its own, apart from moves and behavioural changes.
    of its own, so it gets the same lints in its own `[lints.clippy]` (the
    block's single-crate form). Fix what clippy finds in per-crate commits, not
    in moves. Do not run clippy for this plan's writing; the slice runs it.
-3. **One module file style: `x.rs` (28 already, 20 `mod.rs` left).** Convert the
-   20 remaining `mod.rs` files (all 21 except `apps/hrdr/tests/common/mod.rs`)
-   to `x.rs` with their directories beside them, as move-only commits with the
-   same test-name list before and after.
+3. **One module file style: `x.rs` (28 already, 18 production `mod.rs` left at
+   the 2027-01-01 re-check).** Convert those 18 `mod.rs` files (all 27 except
+   the 9 test/shared ones listed above) to `x.rs` with their directories beside
+   them, as move-only commits with the same test-name list before and after.
 4. **One split-out test file style: `tests.rs` (25 against 2).** Move
    `local_ipc/registration_tests.rs` and `transport_tests.rs` to the
    `<module>/tests.rs` spelling and drop their `#[path]` attributes; leave the

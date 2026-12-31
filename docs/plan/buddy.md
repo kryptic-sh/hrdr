@@ -1,6 +1,8 @@
 # `/buddy` companion
 
-Status: **planned** (not started; no slices implemented).
+Status: **parked** — the owner's go/no-go is in the backlog
+([buddy-companion](../backlog/buddy-companion.md)); not started, no slices
+implemented.
 
 A small local terminal companion that sits beside the message box, hatched
 through `/buddy`, petted by clicking, and given occasional local remarks. It

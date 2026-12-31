@@ -31,14 +31,15 @@ backlog
 ([hub restart or `Reset` duplicates events](../backlog/hub-restart-reset-duplicate-events.md),
 [hub transcript not backfilled](../backlog/hub-durable-history.md)).
 
-The tree at this plan's writing (protocol v5, `HUB_PROTOCOL_VERSION = 5`,
-prologue `hrdr-hub-v5`, command domain `hrdr-hub-command-v5`):
+The tree today (protocol v5, `HUB_PROTOCOL_VERSION = 5`, prologue `hrdr-hub-v5`,
+command domain `hrdr-hub-command-v5`; the variant lists below were checked
+against the tree on 2027-01-01):
 
-- `HubEvent` has `TextDelta`, `ReasoningDelta`, `ToolStart`, `ToolOutput`,
-  `ToolEnd`, `Notice`, `StatusUpdate`, `AskPrompt`, `TurnStart`, `TurnEnd`,
-  `Usage`. `HubCommand` has `Prompt`, `Steer`, `Cancel`, `AskReply`. Serde uses
-  `deny_unknown_fields`, so adding variants or fields is a wire break and needs
-  the next protocol version bump (v6).
+- `HubEvent` has `UserMessage`, `TextDelta`, `ReasoningDelta`, `ToolStart`,
+  `ToolOutput`, `ToolEnd`, `Notice`, `StatusUpdate`, `AskPrompt`, `TurnStart`,
+  `TurnEnd`, `Usage`. `HubCommand` has `Prompt`, `Cancel`, `AskReply`. Serde
+  uses `deny_unknown_fields`, so adding variants or fields is a wire break and
+  needs the next protocol version bump (v6).
 - `HubServer` keeps a per-session memory-only replay ring (default 500 events /
   8 MiB, `DEFAULT_HUB_REPLAY_CAPACITY`, `DEFAULT_HUB_REPLAY_MAX_BYTES`), evicts
   offline records past `HUB_MAX_OFFLINE_SESSIONS`, mints a new `stream_epoch`

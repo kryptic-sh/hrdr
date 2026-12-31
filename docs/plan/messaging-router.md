@@ -1,17 +1,19 @@
 # Messaging through one transport router
 
-Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
-The in-session router and the cross-session routes of `session_message` and the
-peer adapter have shipped as two routers (see [messaging.md](../messaging.md),
-"Send Paths and Their Checks"); the owner decided 2026-12-21 to unify them
-behind one `MessageRouter` with attachments on every route (slices below).
-Direction recorded 2026-12-20. How [agent-seam](agent-seam.md)'s slice 1 relates
-to this plan's slice 1 is stated once in
-[agent-seam](agent-seam.md#prerequisites): its host submit function calls
-`MessageRouter::send` once slice 1 lands, before or after
-[agent-seam](agent-seam.md) slice 1. Slice 2 delivers the local-IPC and network
-inbound paths through the router and slice 4 deletes `Transport`/`InProcess`,
-both in this plan; hub commands are seam commands, not a router transport.
+Status: **planned** — in the [backlog's Next list](../backlog/README.md), which
+links the work; nothing of the unification slices is started. The in-session
+router (`Router`) and the cross-session routes of `session_message` and the peer
+adapter (`SessionRouter`) are in the tree today, as is the unused
+`Transport`/`InProcess` layer (see [messaging.md](../messaging.md), "Send Paths
+and Their Checks"); the owner decided 2026-12-21 to unify them behind one
+`MessageRouter` with attachments on every route (slices below). Direction
+recorded 2026-12-20. How [agent-seam](agent-seam.md)'s slice 1 relates to this
+plan's slice 1 is stated once in [agent-seam](agent-seam.md#prerequisites): its
+host submit function calls `MessageRouter::send` once slice 1 lands, before or
+after [agent-seam](agent-seam.md) slice 1. Slice 2 delivers the local-IPC and
+network inbound paths through the router and slice 4 deletes
+`Transport`/`InProcess`, both in this plan; hub commands are seam commands, not
+a router transport.
 
 **Direction (owner, 2026-12-20):** the messaging seam is agnostic to its
 transport in fact, not only in type. Main ↔ sub-agent and sibling messages use

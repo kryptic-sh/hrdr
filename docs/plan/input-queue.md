@@ -3,8 +3,12 @@
 Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
 Messages and a queued `/compact` go through `InputQueue` in `hrdr-agent` (see
 [messaging.md](../messaging.md), "Send Paths and Their Checks"); the other
-queued commands are left. Slice list confirmed against the seam review.
-Direction recorded 2026-12-18 and 2026-12-20.
+queued commands are left. Slice 2 (turn reservation in the host) landed with
+[agent-seam](agent-seam.md) slice 1 (2026-12-29); slice 1 (classification,
+queued `QueuedCommand` variants with `AgentRef`, line splitting) is not started,
+and its prerequisite [transcript-core](transcript-core.md) slice 2b landed
+2026-12-29. Slice list confirmed against the seam review. Direction recorded
+2026-12-18 and 2026-12-20.
 
 **Direction (owner):** every user message and every slash command that interacts
 with the model or the transcript goes through one queue, in submission order;
@@ -79,12 +83,13 @@ already reaches the model at the earliest point it can.
    **Done:** classification is recorded beside every command and enforced by the
    walking test; busy commands run from the queue in order; every
    `QueuedCommand` names an `AgentRef`. **Depends:**
-   [transcript-core](transcript-core.md) slice 2b (`AgentRef`). Prerequisite for
-   [agent-seam](agent-seam.md) slice 4.4, which moves command execution into
-   `hrdr-agent` and makes `CommandHost` UI-only.
-2. **Turn reservation folded into the seam.** `submit` reserves and launches the
-   turn atomically under the host's registry lock so two idle submits cannot
-   both start one; no caller invokes `begin_turn`. This replaces this slice's
+   [transcript-core](transcript-core.md) slice 2b (`AgentRef`) — done
+   2026-12-29. Prerequisite for [agent-seam](agent-seam.md) slice 4.4, which
+   moves command execution into `hrdr-agent` and makes `CommandHost` UI-only.
+2. **Turn reservation folded into the seam.** — **done** (2026-12-29, with
+   [agent-seam](agent-seam.md) slice 1). `submit` reserves and launches the turn
+   atomically under the host's registry lock so two idle submits cannot both
+   start one; no caller invokes `begin_turn`. This replaces this slice's
    separate "hub uses the same queue" work and lands in
    [agent-seam](agent-seam.md) slice 1. Per-pane cancellation and queued-command
    work are absorbed by the host's per-agent turns ([agent-seam](agent-seam.md)

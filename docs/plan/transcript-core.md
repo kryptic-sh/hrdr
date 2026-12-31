@@ -15,11 +15,16 @@ unified activity view model in `hrdr-transcript` and the TUI consuming it — is
 done (2026-12-30). Slice 4 S4-A (2027-01-01) added the
 `crates/hrdr-transcript-wasm` `wasm-bindgen` bridge crate and the deterministic
 checked-in WASM artifact pipeline; S4-B (CSP, MIME serving, service-worker
-versioning, PWA loader and browser tests) remains. Remaining slices and their
-order are below; neither display Slice A, display Slice B nor Slice 3 is a
-prerequisite for [agent-seam](agent-seam.md) slice 1.
-[agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
-slice 2 depends on 2d; its hub slices need the storage seam (Slice 2 below).
+versioning, PWA loader and browser tests) remains. Slice 2's `SessionStore`
+layout seam landed 2027-01-01 (`49dc30b`, threaded through session I/O, hosts
+and frontends in `a62d1a8` and `0c54ab4`); the hub does not use it yet and
+`PersistedSubagentRun` paths are not yet relative to their session directory.
+Also remaining: Display Slice C (`/export` and person-facing `hrdr run` text),
+S4-B, Slice 2's rest, and Slices 5–7. Remaining slices and their order are
+below; neither display Slice A, display Slice B nor Slice 3 is a prerequisite
+for [agent-seam](agent-seam.md) slice 1. [agent-seam](agent-seam.md)'s slice 1
+depends on 2a-2, slices 2b, 2c and 2e; its slice 2 depends on 2d; its hub slices
+need the storage seam (Slice 2 below).
 
 ## Slice order
 
@@ -153,6 +158,13 @@ slice 2 depends on 2d; its hub slices need the storage seam (Slice 2 below).
   person-facing output; not [agent-seam](agent-seam.md) slice 1.
 
 ### Slice 2 — Durable format and storage seam
+
+**In progress (2027-01-01):** `crates/hrdr-agent/src/session/store.rs`'s
+`SessionStore` owns the session path shapes under one sessions root and is
+threaded through session I/O, the session hosts and the frontends (`49dc30b`,
+`a62d1a8`, `0c54ab4`). Still open: the hub on `SessionStore`,
+`PersistedSubagentRun`'s `transcript_dir`/`cwd` stored relative to the session
+directory, and any remaining byte-compatibility fixtures the Done below names.
 
 The core crate exists (Slice 1 and 2a-1); what is left of this slice is the
 storage seam:

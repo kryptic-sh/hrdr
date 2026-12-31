@@ -7,6 +7,10 @@ owns an agent, a queue or a save writer. `hrdr mcp`
 ([mcp-server.md](../mcp-server.md)) and [hrdr-acp](hrdr-acp.md) (`hrdr acp`) are
 the two translators; `hrdr mcp` comes first.
 
+Slices 1–2 (2026-12-29) and 4.1 (2026-12-30) are done, and slice 3 (`hrdr mcp`)
+shipped 2026-12-29 ([mcp-server.md](../mcp-server.md)). Slices 4.2–4.4 and
+5.1–5.3 remain; slice 6 is [hrdr-acp](hrdr-acp.md).
+
 ## Direction
 
 Every frontend starts, drives, watches and closes sessions through one
@@ -263,10 +267,12 @@ frontend. TUI-only commands stay TUI-only.
 
 From [transcript-core](transcript-core.md), for slice 1: slice 2a-2 (`Record`
 move), slice 2b (stamped core `Event`), slice 2c (per-agent `StampSource` and
-its producers) and slice 2e (`hrdr run --json` stamps). No display slice (A, B
-or C) is a prerequisite for slice 1. For slice 2:
-[transcript-core](transcript-core.md) slice 2d (durable record fields). For
-slice 5.2: [transcript-core](transcript-core.md)'s storage seam (Slice 2).
+its producers) and slice 2e (`hrdr run --json` stamps) — all done. No display
+slice (A, B or C) is a prerequisite for slice 1. For slice 2:
+[transcript-core](transcript-core.md) slice 2d (durable record fields) — done.
+For slice 5.2: [transcript-core](transcript-core.md)'s storage seam (Slice 2) —
+in progress: the `SessionStore` layout seam landed 2027-01-01, the hub adoption
+and the relative sub-agent paths remain.
 
 Slice 1 does not depend on [messaging-router](messaging-router.md): its `Submit`
 uses one submit function over `InputQueue` inside the host, and when
@@ -386,8 +392,9 @@ slices 4 and 5; its cross-load test also waits for `hrdr mcp`'s saved sessions.
      here from `hrdr-app` and the TUI into `hrdr-agent`. **Done:** typed
      `SessionCommand` variants reach `hrdr-agent`'s command executor from the
      host; every model or transcript slash command reaches the seam as
-     `SessionCommand`; `CommandHost` is UI-only. **Depends:** slice 4.3 and
-     [input-queue](input-queue.md) slice 1.
+     `SessionCommand`; `CommandHost` is UI-only. **Depends:** slice 4.3,
+     [input-queue](input-queue.md) slice 1 and
+     [transcript-core](transcript-core.md) Display Slice C (`/export`).
 
 5. **Hub on the seam**, as three slices. Here are the protocol and the host
    side; [hub-tui-parity](hub-tui-parity.md) owns what the PWA shows and does,

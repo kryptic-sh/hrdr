@@ -225,10 +225,12 @@ Read from the installed `ttyr-0.3.0` source.
   at once (below), so crossterm and ttyr event types coexist only at the slice-3
   adapters, on every OS and only until slice 4: `tui.rs`'s `input_events` (both
   readers) and the trust prompt's own `event::read`.
-- **Merge risk.** Slice 3 rewrites the key types across `app/` and its handlers;
-  [input-queue](input-queue.md)'s coder is editing `app/input.rs`'s and
-  `app/send.rs`'s submit/queue code. Slice 3 starts after that lands, or rebases
-  onto it.
+- **Merge risk.** Slice 3 rewrites the key types across `app/` and its handlers.
+  [agent-seam](agent-seam.md) slices 4.2–4.4 rewrite `app.rs`, `startup.rs`,
+  `session.rs`, `panes.rs`, `send.rs`, `interrupt.rs` and `app/commands/`, which
+  slice 3 also touches; the migration starts after slices 4.2–4.4 land, or
+  rebases onto them. [input-queue](input-queue.md) slice 1 edits `app/input.rs`
+  and `app/send.rs` too, and lands before either.
 
 ## Slice order
 
