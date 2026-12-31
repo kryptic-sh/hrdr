@@ -67,7 +67,6 @@
 - [Hub PWA reuses finished tool cards when a provider repeats tool-call ids](hub-tool-item-key-reused-id-overwrite.md)
 - [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
-- [The hub PWA does not notice a new hub version](hub-update-banner.md)
 
 ## Messaging and transcript
 

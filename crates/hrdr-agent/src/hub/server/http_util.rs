@@ -13,6 +13,11 @@ use serde_json::{
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
+use super::config::{
+    HUB_BUILD_VERSION_HEADER,
+    HubBuildVersion,
+};
+
 // ---------------------------------------------------------------------------
 // HTTP helpers
 // ---------------------------------------------------------------------------
@@ -97,13 +102,14 @@ pub(super) fn percent_decode(input: &str) -> Result<String, ()> {
 pub(super) async fn send_static_response(
     stream: &mut TcpStream,
     access: &mut HttpAccessLog,
+    build_version: &HubBuildVersion,
     content_type: &str,
     extra_headers: &[(&str, &str)],
     body: &[u8],
 ) -> io::Result<()> {
     access.set_status(200);
     let mut head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{HUB_BUILD_VERSION_HEADER}: {build_version}\r\n",
         body.len()
     );
     for (name, value) in extra_headers {
@@ -118,16 +124,26 @@ pub(super) async fn send_static_response(
 pub(super) async fn send_json_error(
     stream: &mut TcpStream,
     access: &mut HttpAccessLog,
+    build_version: &HubBuildVersion,
     status: u16,
     reason: &str,
     message: &str,
 ) -> io::Result<()> {
-    send_json_response(stream, access, status, reason, &json!({ "error": message })).await
+    send_json_response(
+        stream,
+        access,
+        build_version,
+        status,
+        reason,
+        &json!({ "error": message }),
+    )
+    .await
 }
 
 pub(super) async fn send_json_response(
     stream: &mut TcpStream,
     access: &mut HttpAccessLog,
+    build_version: &HubBuildVersion,
     status: u16,
     reason: &str,
     body: &Value,
@@ -136,7 +152,7 @@ pub(super) async fn send_json_response(
     let bytes =
         serde_json::to_vec(body).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{HUB_BUILD_VERSION_HEADER}: {build_version}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(head.as_bytes()).await?;

@@ -233,7 +233,7 @@ async fn handle_http_connection(
         }) => match read {
             Ok(Ok(Some(pos))) => pos,
             Ok(Ok(None)) => {
-                send_json_error(&mut stream, &mut access,431,
+                send_json_error(&mut stream, &mut access, &state.build_version, 431,
                     "Request Header Fields Too Large",
                     "request headers exceed size limit",
                 )
@@ -252,6 +252,7 @@ async fn handle_http_connection(
         send_json_error(
             &mut stream,
             &mut access,
+            &state.build_version,
             400,
             "Bad Request",
             "invalid utf-8 headers",
@@ -266,6 +267,7 @@ async fn handle_http_connection(
         send_json_error(
             &mut stream,
             &mut access,
+            &state.build_version,
             400,
             "Bad Request",
             "missing request line",
@@ -281,6 +283,7 @@ async fn handle_http_connection(
         send_json_error(
             &mut stream,
             &mut access,
+            &state.build_version,
             400,
             "Bad Request",
             "malformed request line",
@@ -306,6 +309,7 @@ async fn handle_http_connection(
             send_json_error(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 400,
                 "Bad Request",
                 "obs-fold header continuation is not supported",
@@ -317,6 +321,7 @@ async fn handle_http_connection(
             send_json_error(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 400,
                 "Bad Request",
                 "malformed header line",
@@ -328,6 +333,7 @@ async fn handle_http_connection(
             send_json_error(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 400,
                 "Bad Request",
                 "invalid header name",
@@ -341,6 +347,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "duplicate Authorization header",
@@ -354,6 +361,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "duplicate Tailscale-User-Login header",
@@ -367,6 +375,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "duplicate Last-Event-ID header",
@@ -378,6 +387,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "invalid Last-Event-ID header length",
@@ -393,6 +403,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "invalid Content-Length",
@@ -406,6 +417,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "conflicting Content-Length headers",
@@ -421,6 +433,7 @@ async fn handle_http_connection(
         send_json_error(
             &mut stream,
             &mut access,
+            &state.build_version,
             501,
             "Not Implemented",
             "Transfer-Encoding is not supported",
@@ -440,20 +453,37 @@ async fn handle_http_connection(
                 "query-string token authentication is not supported; Tailscale auth uses the Tailscale-User-Login header"
             }
         };
-        send_json_error(&mut stream, &mut access, 400, "Bad Request", message).await?;
+        send_json_error(
+            &mut stream,
+            &mut access,
+            &state.build_version,
+            400,
+            "Bad Request",
+            message,
+        )
+        .await?;
         return Ok(());
     }
 
     let route = match match_route(path) {
         Ok(Some(r)) => r,
         Ok(None) => {
-            send_json_error(&mut stream, &mut access, 404, "Not Found", "not found").await?;
+            send_json_error(
+                &mut stream,
+                &mut access,
+                &state.build_version,
+                404,
+                "Not Found",
+                "not found",
+            )
+            .await?;
             return Ok(());
         }
         Err(()) => {
             send_json_error(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 400,
                 "Bad Request",
                 "invalid percent-encoding",
@@ -473,6 +503,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     405,
                     "Method Not Allowed",
                     "method not allowed",
@@ -484,6 +515,7 @@ async fn handle_http_connection(
             send_static_response(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 "application/json",
                 &[
                     ("Cache-Control", "no-store"),
@@ -499,6 +531,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     405,
                     "Method Not Allowed",
                     "method not allowed",
@@ -509,6 +542,7 @@ async fn handle_http_connection(
             send_static_response(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 "text/html; charset=utf-8",
                 &[
                     ("Content-Security-Policy", HUB_PWA_CSP),
@@ -525,6 +559,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     405,
                     "Method Not Allowed",
                     "method not allowed",
@@ -536,12 +571,21 @@ async fn handle_http_connection(
                 .iter()
                 .find(|(asset_path, _, _)| *asset_path == path)
             else {
-                send_json_error(&mut stream, &mut access, 404, "Not Found", "not found").await?;
+                send_json_error(
+                    &mut stream,
+                    &mut access,
+                    &state.build_version,
+                    404,
+                    "Not Found",
+                    "not found",
+                )
+                .await?;
                 return Ok(());
             };
             send_static_response(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 content_type,
                 &[
                     ("X-Content-Type-Options", "nosniff"),
@@ -557,6 +601,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     405,
                     "Method Not Allowed",
                     "method not allowed",
@@ -567,6 +612,7 @@ async fn handle_http_connection(
             send_static_response(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 "application/manifest+json; charset=utf-8",
                 &[
                     ("X-Content-Type-Options", "nosniff"),
@@ -582,6 +628,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     405,
                     "Method Not Allowed",
                     "method not allowed",
@@ -597,6 +644,7 @@ async fn handle_http_connection(
             send_static_response(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 "image/png",
                 &[
                     ("X-Content-Type-Options", "nosniff"),
@@ -612,6 +660,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     405,
                     "Method Not Allowed",
                     "method not allowed",
@@ -622,6 +671,7 @@ async fn handle_http_connection(
             send_static_response(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 "text/javascript; charset=utf-8",
                 &[
                     ("Cache-Control", "no-cache"),
@@ -638,6 +688,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     405,
                     "Method Not Allowed",
                     "method not allowed",
@@ -645,7 +696,15 @@ async fn handle_http_connection(
                 .await?;
                 return Ok(());
             }
-            send_json_response(&mut stream, &mut access, 200, "OK", &json!({ "ok": true })).await?;
+            send_json_response(
+                &mut stream,
+                &mut access,
+                &state.build_version,
+                200,
+                "OK",
+                &json!({ "ok": true }),
+            )
+            .await?;
             return Ok(());
         }
         _ => {}
@@ -655,6 +714,7 @@ async fn handle_http_connection(
         send_json_error(
             &mut stream,
             &mut access,
+            &state.build_version,
             401,
             "Unauthorized",
             "unauthorized",
@@ -682,6 +742,7 @@ async fn handle_http_connection(
         send_json_error(
             &mut stream,
             &mut access,
+            &state.build_version,
             405,
             "Method Not Allowed",
             "method not allowed",
@@ -696,6 +757,7 @@ async fn handle_http_connection(
             send_json_error(
                 &mut stream,
                 &mut access,
+                &state.build_version,
                 413,
                 "Payload Too Large",
                 "request body exceeds size limit",
@@ -730,6 +792,7 @@ async fn handle_http_connection(
                 send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "incomplete request body",
@@ -755,7 +818,15 @@ async fn handle_http_connection(
             let summaries = state.list_sessions();
             let value = serde_json::to_value(&summaries)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            send_json_response(&mut stream, &mut access, 200, "OK", &value).await
+            send_json_response(
+                &mut stream,
+                &mut access,
+                &state.build_version,
+                200,
+                "OK",
+                &value,
+            )
+            .await
         }
         Route::SessionStream { hub_session_id } => {
             serve_sse_stream(
@@ -775,6 +846,7 @@ async fn handle_http_connection(
                     return send_json_error(
                         &mut stream,
                         &mut access,
+                        &state.build_version,
                         400,
                         "Bad Request",
                         &format!("invalid prompt body: {err}"),
@@ -786,6 +858,7 @@ async fn handle_http_connection(
                 return send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "text must not be empty",
@@ -824,6 +897,7 @@ async fn handle_http_connection(
                     return send_json_error(
                         &mut stream,
                         &mut access,
+                        &state.build_version,
                         400,
                         "Bad Request",
                         &format!("invalid ask reply body: {err}"),
@@ -835,6 +909,7 @@ async fn handle_http_connection(
                 return send_json_error(
                     &mut stream,
                     &mut access,
+                    &state.build_version,
                     400,
                     "Bad Request",
                     "ask reply must specify either option or chat_about_it, not both",
@@ -970,7 +1045,15 @@ pub(super) async fn dispatch_http_command(
                 status,
                 "hub command dispatch"
             );
-            return send_json_error(stream, access, status, reason, message).await;
+            return send_json_error(
+                stream,
+                access,
+                &state.build_version,
+                status,
+                reason,
+                message,
+            )
+            .await;
         }
     };
 
@@ -988,6 +1071,7 @@ pub(super) async fn dispatch_http_command(
             return send_json_error(
                 stream,
                 access,
+                &state.build_version,
                 503,
                 "Service Unavailable",
                 "hub is shutting down",
@@ -1008,7 +1092,7 @@ pub(super) async fn dispatch_http_command(
             );
             let body = serde_json::to_value(&ack)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            send_json_response(stream, access, 200, "OK", &body).await
+            send_json_response(stream, access, &state.build_version, 200, "OK", &body).await
         }
         Ok(Ok(ack)) => {
             tracing::info!(
@@ -1021,7 +1105,15 @@ pub(super) async fn dispatch_http_command(
             let message = ack
                 .error
                 .unwrap_or_else(|| "session rejected command".to_string());
-            send_json_error(stream, access, 409, "Conflict", &message).await
+            send_json_error(
+                stream,
+                access,
+                &state.build_version,
+                409,
+                "Conflict",
+                &message,
+            )
+            .await
         }
         Ok(Err(_)) => {
             state.pending_acks.lock().unwrap().remove(&request_id);
@@ -1035,6 +1127,7 @@ pub(super) async fn dispatch_http_command(
             send_json_error(
                 stream,
                 access,
+                &state.build_version,
                 409,
                 "Conflict",
                 "session disconnected before acknowledging command",
@@ -1053,6 +1146,7 @@ pub(super) async fn dispatch_http_command(
             send_json_error(
                 stream,
                 access,
+                &state.build_version,
                 504,
                 "Gateway Timeout",
                 "timed out waiting for session command acknowledgement",

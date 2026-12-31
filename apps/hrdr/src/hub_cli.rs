@@ -13,6 +13,7 @@ use hrdr_agent::hub::{
     DEFAULT_HUB_HTTP_LISTEN_ADDR,
     DEFAULT_HUB_LISTEN_ADDR,
     DEFAULT_HUB_SHUTDOWN_GRACE,
+    HubBuildVersion,
     HubHttpAuth,
     HubServer,
     HubServerConfig,
@@ -299,6 +300,16 @@ fn tailscale_auth_warning(auth: &HubHttpAuth) -> Option<String> {
     }
 }
 
+fn hub_build_version() -> Result<HubBuildVersion> {
+    let raw = format!(
+        "{}+{}",
+        env!("CARGO_PKG_VERSION"),
+        env!("HRDR_BUILD_COMMIT")
+    );
+    raw.parse::<HubBuildVersion>()
+        .map_err(|reason| anyhow::anyhow!("invalid hub build version {raw:?}: {reason}"))
+}
+
 fn resolve_hub_options(
     args: &HubArgs,
     env_get: impl Fn(&str) -> Option<String>,
@@ -458,6 +469,7 @@ fn resolve_hub_options(
     };
 
     let mut config = HubServerConfig::new(node_listen_addr, http_listen_addr, http_auth);
+    config.build_version = hub_build_version()?;
     config.allow_insecure_http = args.allow_insecure_http;
     if args.allow_node.is_empty() {
         config.allow_peers(paired_peers);
@@ -1479,6 +1491,28 @@ mod tests {
         let summary = auth_summary(&resolved.config.http_auth, resolved.bearer_token_source);
         assert_eq!(summary, "bearer (token from --token)");
         assert!(!summary.contains("cli-secret-token"), "{summary}");
+    }
+
+    #[test]
+    fn hub_cli_stamps_the_build_version_on_hub_config() {
+        let (peer, _) = paired_peer("paired");
+        let args = parse_hub(&[]).expect("parse bare hub");
+        let resolved = resolve_hub_options(&args, |_| None, &[peer]).expect("resolve options");
+        let expected = format!(
+            "{}+{}",
+            env!("CARGO_PKG_VERSION"),
+            env!("HRDR_BUILD_COMMIT")
+        );
+        assert_eq!(resolved.config.build_version.as_str(), expected);
+        assert!(
+            resolved
+                .config
+                .build_version
+                .as_str()
+                .starts_with(&format!("{}+", env!("CARGO_PKG_VERSION"))),
+            "{}",
+            resolved.config.build_version
+        );
     }
 
     #[tokio::test]

@@ -132,6 +132,7 @@ mod pwa;
 mod replay;
 mod sessions;
 mod sse;
+mod version;
 
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -400,6 +401,7 @@ fn test_hub_state() -> HubServerState {
         max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
         replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
         replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+        build_version: HubBuildVersion::default(),
         metrics: HubServerMetricCounters::default(),
         active_connections: AtomicUsize::new(0),
         connections_drained: Notify::new(),

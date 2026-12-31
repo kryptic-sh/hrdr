@@ -1,6 +1,10 @@
 use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::fmt::{
+    self,
+    Write as _,
+};
 use std::net::SocketAddr;
+use std::str::FromStr;
 use std::time::Duration;
 
 use rand::RngExt as _;
@@ -69,6 +73,64 @@ pub(super) const HUB_NODE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum number of producer epochs tracked per session for gap detection.
 pub(super) const HUB_PRODUCER_EPOCH_MAX: usize = 8;
 
+/// Response header on every hub HTTP response carrying the hub's build
+/// identity ([`HubBuildVersion`]).
+pub const HUB_BUILD_VERSION_HEADER: &str = "X-Hrdr-Version";
+
+/// Build identity a hub reports when its embedding binary does not supply one:
+/// this crate's version with an unknown commit suffix.
+pub const DEFAULT_HUB_BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+unknown");
+
+/// Build identity stamped in [`HUB_BUILD_VERSION_HEADER`]: the release version
+/// (semver) plus the git commit it was built from, e.g. `0.39.0+4f2a1c9`, so a
+/// rebuild of the same version is still a different identity.
+///
+/// Validated at construction, so no response head can be split by a value a
+/// caller passed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubBuildVersion(String);
+
+impl HubBuildVersion {
+    /// The header value.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for HubBuildVersion {
+    type Err = String;
+
+    /// Parse a build identity for [`HUB_BUILD_VERSION_HEADER`]: a non-empty
+    /// value without whitespace or control characters.
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("build version must not be empty".to_string());
+        }
+        if trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return Err(format!(
+                "build version {trimmed:?} must not contain whitespace or control characters"
+            ));
+        }
+        Ok(Self(trimmed.to_string()))
+    }
+}
+
+impl fmt::Display for HubBuildVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Default for HubBuildVersion {
+    fn default() -> Self {
+        Self(DEFAULT_HUB_BUILD_VERSION.to_string())
+    }
+}
+
 /// Client authentication mode for the hub's HTTP/SSE API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubHttpAuth {
@@ -132,6 +194,9 @@ pub struct HubServerConfig {
     /// Maximum serialized bytes retained per session for SSE replay. Must be at
     /// least `HUB_EVENT_MAX_BYTES`.
     pub replay_max_bytes: usize,
+    /// Build identity stamped in [`HUB_BUILD_VERSION_HEADER`] on every HTTP
+    /// response. Defaults to [`DEFAULT_HUB_BUILD_VERSION`].
+    pub build_version: HubBuildVersion,
 }
 
 impl HubServerConfig {
@@ -153,6 +218,7 @@ impl HubServerConfig {
             max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
             replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
             replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+            build_version: HubBuildVersion::default(),
         }
     }
 

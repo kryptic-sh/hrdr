@@ -1,0 +1,212 @@
+import { describe, expect, it } from "vitest";
+import {
+  HUB_VERSION_HEADER,
+  hubUpdateMessage,
+  initialHubVersionState,
+  normalizeHubVersion,
+  observeHubVersion,
+  readHubVersion,
+  reloadForHubUpdate,
+} from "../src/lib/hub-version.js";
+
+function headersWith(value) {
+  return {
+    get(name) {
+      return name.toLowerCase() === HUB_VERSION_HEADER.toLowerCase() ? value : null;
+    },
+  };
+}
+
+function makeWorker(state = "installing") {
+  const listeners = new Set();
+  return {
+    state,
+    addEventListener(type, handler) {
+      if (type === "statechange") {
+        listeners.add(handler);
+      }
+    },
+    removeEventListener(type, handler) {
+      if (type === "statechange") {
+        listeners.delete(handler);
+      }
+    },
+    activate() {
+      this.state = "activated";
+      for (const handler of Array.from(listeners)) {
+        handler();
+      }
+    },
+    listenerCount() {
+      return listeners.size;
+    },
+  };
+}
+
+describe("hub build version tracking", () => {
+  it("reads a trimmed header value and treats a missing or blank header as absent", () => {
+    expect(normalizeHubVersion(" 0.39.0+abc1234 ")).toBe("0.39.0+abc1234");
+    expect(normalizeHubVersion("")).toBeNull();
+    expect(normalizeHubVersion("   ")).toBeNull();
+    expect(normalizeHubVersion(null)).toBeNull();
+    expect(normalizeHubVersion(undefined)).toBeNull();
+
+    expect(readHubVersion(headersWith("0.39.0+abc1234"))).toBe("0.39.0+abc1234");
+    expect(readHubVersion(headersWith(null))).toBeNull();
+    expect(readHubVersion({})).toBeNull();
+    expect(readHubVersion(null)).toBeNull();
+    expect(readHubVersion(undefined)).toBeNull();
+  });
+
+  it("takes the first reported build as the baseline and keeps it stable", () => {
+    let state = initialHubVersionState();
+    expect(hubUpdateMessage(state)).toBe("");
+
+    state = observeHubVersion(state, "0.39.0+aaaaaaa");
+    expect(state).toEqual({
+      baseline: "0.39.0+aaaaaaa",
+      latest: "0.39.0+aaaaaaa",
+      updateAvailable: false,
+    });
+    expect(hubUpdateMessage(state)).toBe("");
+
+    // The same build on later responses changes nothing.
+    const same = observeHubVersion(state, " 0.39.0+aaaaaaa ");
+    expect(same).toEqual(state);
+    expect(same.updateAvailable).toBe(false);
+    expect(hubUpdateMessage(same)).toBe("");
+  });
+
+  it("raises the banner when a later response reports a different build, and keeps it raised", () => {
+    let state = observeHubVersion(initialHubVersionState(), "0.39.0+aaaaaaa");
+    state = observeHubVersion(state, "0.40.0+bbbbbbb");
+    expect(state).toEqual({
+      baseline: "0.39.0+aaaaaaa",
+      latest: "0.40.0+bbbbbbb",
+      updateAvailable: true,
+    });
+    expect(hubUpdateMessage(state)).toBe(
+      "A new hrdr hub is available (0.39.0+aaaaaaa \u2192 0.40.0+bbbbbbb). Reload to load the new app.",
+    );
+
+    // A rebuild of the same version is still a different build.
+    const rebuilt = observeHubVersion(
+      observeHubVersion(initialHubVersionState(), "0.39.0+aaaaaaa"),
+      "0.39.0+ccccccc",
+    );
+    expect(rebuilt.updateAvailable).toBe(true);
+
+    // Responses without the header leave the state alone; a later answer from
+    // the baseline build does not lower a raised banner, since this tab still
+    // runs the baseline build until it reloads.
+    expect(observeHubVersion(state, null)).toEqual(state);
+    expect(observeHubVersion(state, "")).toEqual(state);
+    const backToBaseline = observeHubVersion(state, "0.39.0+aaaaaaa");
+    expect(backToBaseline.updateAvailable).toBe(true);
+    expect(backToBaseline.latest).toBe("0.39.0+aaaaaaa");
+    expect(hubUpdateMessage(backToBaseline)).toContain("0.39.0+aaaaaaa");
+  });
+
+  it("reports no update while every response lacks the header", () => {
+    let state = initialHubVersionState();
+    state = observeHubVersion(state, null);
+    state = observeHubVersion(state, undefined);
+    state = observeHubVersion(state, "   ");
+    expect(state).toEqual({ baseline: null, latest: null, updateAvailable: false });
+    expect(hubUpdateMessage(state)).toBe("");
+  });
+
+  it("updates the worker, waits for its activation and then reloads", async () => {
+    const calls = [];
+    const worker = makeWorker("installing");
+    const registration = {
+      installing: worker,
+      waiting: null,
+      async update() {
+        calls.push("update");
+      },
+    };
+    const location = {
+      reload() {
+        calls.push("reload");
+      },
+    };
+
+    const pending = reloadForHubUpdate({ location, registration, timeoutMs: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(calls).toEqual(["update"]);
+
+    worker.activate();
+    await pending;
+    expect(calls).toEqual(["update", "reload"]);
+    expect(worker.listenerCount()).toBe(0);
+  });
+
+  it("reloads when the installing worker never activates", async () => {
+    const calls = [];
+    const worker = makeWorker("installing");
+    const registration = {
+      installing: worker,
+      waiting: null,
+      async update() {
+        calls.push("update");
+      },
+    };
+    const location = {
+      reload() {
+        calls.push("reload");
+      },
+    };
+
+    await reloadForHubUpdate({ location, registration, timeoutMs: 10 });
+    expect(calls).toEqual(["update", "reload"]);
+    expect(worker.listenerCount()).toBe(0);
+  });
+
+  it("reloads even when the worker cannot update, or there is none", async () => {
+    const calls = [];
+    const location = {
+      reload() {
+        calls.push("reload");
+      },
+    };
+
+    await reloadForHubUpdate({
+      location,
+      registration: {
+        installing: null,
+        waiting: null,
+        async update() {
+          throw new Error("network down");
+        },
+      },
+    });
+    expect(calls).toEqual(["reload"]);
+
+    calls.length = 0;
+    await reloadForHubUpdate({ location, registration: null });
+    expect(calls).toEqual(["reload"]);
+  });
+
+  it("reloads without waiting when no worker is installing", async () => {
+    const calls = [];
+    const location = {
+      reload() {
+        calls.push("reload");
+      },
+    };
+
+    await reloadForHubUpdate({
+      location,
+      registration: {
+        installing: null,
+        waiting: null,
+        async update() {
+          calls.push("update");
+        },
+      },
+      timeoutMs: 1000,
+    });
+    expect(calls).toEqual(["update", "reload"]);
+  });
+});

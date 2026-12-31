@@ -157,6 +157,7 @@ impl HubServer {
             max_connected_sessions: config.max_connected_sessions,
             replay_capacity: config.replay_capacity,
             replay_max_bytes: config.replay_max_bytes,
+            build_version: config.build_version,
             metrics: HubServerMetricCounters::default(),
             active_connections: AtomicUsize::new(0),
             connections_drained: Notify::new(),

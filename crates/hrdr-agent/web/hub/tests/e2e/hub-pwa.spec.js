@@ -64,11 +64,11 @@ function builtShellPaths() {
   return ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", ...assets];
 }
 
-async function respondJson(route, data, status = 200) {
+async function respondJson(route, data, status = 200, extraHeaders = {}) {
   await route.fulfill({
     status,
     contentType: "application/json",
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": "no-store", ...extraHeaders },
     body: JSON.stringify(data),
   });
 }
@@ -982,4 +982,77 @@ test("follows the browser back and forward buttons between session URLs", async 
   await expect(page.locator("#active-title")).toContainText("alpha · box");
   await expect.poll(() => page.url()).toBe(BASE_URL + "?session=hs_a");
   await expect.poll(() => streams).toContain("/api/sessions/hs_a/stream");
+});
+
+test("shows the update banner when the hub build changes and reloads onto the new build", async ({
+  page,
+}) => {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+  const requested = [];
+  page.on("request", (request) => {
+    requested.push({
+      path: new URL(request.url()).pathname,
+      resourceType: request.resourceType(),
+    });
+  });
+
+  let hubVersion = "0.39.0+aaaaaaa";
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    const versionHeaders = { "X-Hrdr-Version": hubVersion };
+    if (pathname === "/api/auth") {
+      return respondJson(route, { mode: "bearer" }, 200, versionHeaders);
+    }
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession({ run_state: "idle" })], 200, versionHeaders);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          ...versionHeaders,
+        },
+        body: "",
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404, versionHeaders);
+  });
+
+  await page.goto("/");
+  await expect(page.locator("#session-list .session-item").first()).toBeVisible();
+  await expect(page.locator("#hub-update-banner")).toHaveCount(0);
+
+  // The same build on a later response keeps the banner hidden.
+  await page.locator("#refresh-btn").click();
+  await expect(page.locator("#hub-update-banner")).toHaveCount(0);
+
+  // A restarted hub reports a new build: the banner offers the reload.
+  hubVersion = "0.40.0+bbbbbbb";
+  await page.locator("#refresh-btn").click();
+  await expect(page.locator("#hub-update-banner")).toBeVisible();
+  await expect(page.locator("#hub-update-banner")).toContainText(
+    "A new hrdr hub is available (0.39.0+aaaaaaa \u2192 0.40.0+bbbbbbb).",
+  );
+  await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+
+  // Reloading navigates to the hub again, and the new document fetches its
+  // own scripts from the hub instead of keeping the old build's page, then
+  // treats the build it lands on as the baseline.
+  const beforeReload = requested.length;
+  await Promise.all([page.waitForEvent("load"), page.locator("#hub-update-reload").click()]);
+  await expect(page.locator("#session-list .session-item").first()).toBeVisible();
+  await expect(page.locator("#hub-update-banner")).toHaveCount(0);
+  const afterReload = requested.slice(beforeReload);
+  expect(
+    afterReload.some((entry) => entry.resourceType === "document" && entry.path === "/"),
+  ).toBe(true);
+  expect(
+    afterReload.filter(
+      (entry) => entry.resourceType === "script" && entry.path.startsWith("/assets/"),
+    ).length,
+  ).toBeGreaterThan(0);
+  expect(pageErrors).toEqual([]);
 });

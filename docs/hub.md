@@ -140,6 +140,24 @@ harness.
   without the notice the `turn_end` is the only report and shows the card
   itself. `turn_start` and a transcript reset clear that memory
   (`src/App.svelte`).
+- **Noticing a new hub build.** Every hub HTTP response — API JSON, static and
+  PWA assets, errors and the SSE stream head — carries `X-Hrdr-Version`
+  (`HUB_BUILD_VERSION_HEADER`) with the hub's build identity: the crate version
+  plus the git commit (`0.39.0+4f2a1c9`), so a rebuild of the same version is a
+  new identity too. `hrdr hub` sets `HubServerConfig.build_version` from
+  `CARGO_PKG_VERSION` and `HRDR_BUILD_COMMIT`; a hub that sets none reports
+  `DEFAULT_HUB_BUILD_VERSION` (this crate's version and `+unknown`).
+  `src/lib/hub-version.js` takes the first identity the page sees as its
+  baseline and compares every later `/api/auth`, `/api/sessions`, command and
+  stream response against it; a different one raises a banner above the topbar
+  (`#hub-update-banner`) naming the baseline and the new identity, with a Reload
+  button (`#hub-update-reload`). The banner stays raised, because the tab keeps
+  running the baseline build until it reloads; responses without the header (an
+  older hub, or a proxy stripping it) raise nothing. Reload asks the service
+  worker to update, waits (up to `HUB_RELOAD_SW_TIMEOUT_MS`) for a new worker to
+  activate, and then reloads the page, so the shell comes from the hub (the
+  worker fetches it network-first) and the content-hashed assets are the new
+  build's; a worker that cannot update still reloads.
 
 ## Stream replay
 

@@ -34,6 +34,13 @@
   import { sessionIdFromSearch, sessionUrl } from "./lib/session-url.js";
   import { createDraftStore } from "./lib/drafts.js";
   import {
+    hubUpdateMessage,
+    initialHubVersionState,
+    observeHubVersion,
+    readHubVersion,
+    reloadForHubUpdate,
+  } from "./lib/hub-version.js";
+  import {
     clearCommandNoteForTurn,
     clearCommandNotes,
     commandNoteFor,
@@ -152,6 +159,10 @@
   let streamBadgeText = $state("Disconnected");
   let streamBadgeLive = $state(false);
   let sessionsLoaded = $state(false);
+  // Build identity the hub stamped on its responses: the first one seen is
+  // this tab's baseline, and any other raises the update banner.
+  let hubVersion = $state(initialHubVersionState());
+  let serviceWorkerRegistration = null;
 
   let transcriptEl = $state(null);
   let authTokenInputEl = $state(null);
@@ -286,6 +297,25 @@
       return;
     }
     selectSession(urlSessionId);
+  }
+
+  let hubUpdateText = $derived(hubUpdateMessage(hubVersion));
+
+  // Every hub response carries the hub's build identity: the first one seen is
+  // the build this tab loaded, and a later different one means the hub was
+  // updated underneath it.
+  function noteHubVersion(resp) {
+    const next = observeHubVersion(hubVersion, readHubVersion(resp && resp.headers));
+    if (next !== hubVersion) {
+      hubVersion = next;
+    }
+  }
+
+  function handleHubReload() {
+    void reloadForHubUpdate({
+      location: window.location,
+      registration: serviceWorkerRegistration,
+    });
   }
 
   // Swap the composer draft with the target session's: the current text is
@@ -931,6 +961,7 @@
       let mode = "unknown";
       try {
         const resp = await fetch("/api/auth", { cache: "no-store" });
+        noteHubVersion(resp);
         if (resp.ok) {
           const raw = await resp.text();
           mode = parseAuthMode(raw) || "unknown";
@@ -1015,6 +1046,7 @@
     opts.headers = authHeaders(opts.headers);
     const sentBearer = sentBearerAuth(authMode, token);
     const resp = await fetch(path, opts);
+    noteHubVersion(resp);
     if (resp.status === 401) {
       await discardResponseBody(resp);
       await handleUnauthorized(sentBearer);
@@ -1449,6 +1481,7 @@
               cache: "no-store",
             },
           );
+          noteHubVersion(resp);
           if (!isCurrent()) {
             await discardResponseBody(resp);
             return;
@@ -1791,6 +1824,9 @@
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker
         .register("/sw.js", { scope: "/", updateViaCache: "none" })
+        .then((registration) => {
+          serviceWorkerRegistration = registration;
+        })
         .catch((err) => {
           console.warn("hrdr hub service worker registration failed", err);
         });
@@ -1899,6 +1935,17 @@
   </aside>
 
   <main class="main">
+    {#if hubVersion.updateAvailable}
+      <div id="hub-update-banner" class="hub-update-banner" role="status">
+        <span class="hub-update-text">{hubUpdateText}</span>
+        <button
+          id="hub-update-reload"
+          class="btn btn-primary"
+          type="button"
+          onclick={handleHubReload}>Reload</button
+        >
+      </div>
+    {/if}
     <header class="topbar">
       <div class="topbar-left">
         <button

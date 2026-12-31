@@ -22,6 +22,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Hub PWA notices a new hub build:** every hub HTTP response — API JSON,
+  static/PWA assets, errors and the SSE stream head — now carries
+  `X-Hrdr-Version` with the hub's build identity, the crate version plus the
+  build commit (e.g. `0.39.0+4f2a1c9`, from `HubServerConfig.build_version`,
+  which `hrdr hub` fills from `CARGO_PKG_VERSION` and `HRDR_BUILD_COMMIT`). The
+  PWA (`src/lib/hub-version.js`) compares it against the build it loaded and
+  shows an update banner with a Reload button that refreshes the service worker
+  and reloads onto the new build's shell and assets; an older hub that sends no
+  header shows no banner (`crates/hrdr-agent`, `apps/hrdr`).
 - **Built-in skill bundles and the `nurture` skill:** `hrdr` embeds skill
   bundles and extracts them owner-only at startup, lists them in `skill`/`:name`
   expansion, listings, commands pickers and completion only when the agent holds

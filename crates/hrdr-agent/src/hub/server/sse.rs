@@ -18,6 +18,7 @@ use tokio::time::{
     timeout,
 };
 
+use super::config::HUB_BUILD_VERSION_HEADER;
 use super::http_util::{
     HttpAccessLog,
     send_json_error,
@@ -144,17 +145,21 @@ pub(super) async fn serve_sse_stream(
         })
     };
     let Some((catch_up, mut events_rx)) = snapshot else {
-        send_json_error(stream, access, 404, "Not Found", "session not found").await?;
+        send_json_error(
+            stream,
+            access,
+            &state.build_version,
+            404,
+            "Not Found",
+            "session not found",
+        )
+        .await?;
         return Ok(());
     };
 
-    let head = concat!(
-        "HTTP/1.1 200 OK\r\n",
-        "Content-Type: text/event-stream\r\n",
-        "Cache-Control: no-cache\r\n",
-        "Connection: close\r\n",
-        "X-Accel-Buffering: no\r\n",
-        "\r\n",
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n{HUB_BUILD_VERSION_HEADER}: {build_version}\r\n\r\n",
+        build_version = state.build_version,
     );
     access.set_status(200);
     sse_write_all(stream, head.as_bytes()).await?;

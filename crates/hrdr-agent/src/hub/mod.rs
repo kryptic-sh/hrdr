@@ -71,6 +71,7 @@ pub use protocol::{
     write_hub_frame,
 };
 pub use server::{
+    DEFAULT_HUB_BUILD_VERSION,
     DEFAULT_HUB_HTTP_LISTEN_ADDR,
     DEFAULT_HUB_LISTEN_ADDR,
     DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
@@ -79,6 +80,7 @@ pub use server::{
     DEFAULT_HUB_REPLAY_MAX_BYTES,
     DEFAULT_HUB_SHUTDOWN_GRACE,
     HUB_BROADCAST_CAPACITY,
+    HUB_BUILD_VERSION_HEADER,
     HUB_CHILD_REPLAY_CAPACITY,
     HUB_CHILD_REPLAY_MAX_BYTES,
     HUB_COMMAND_ACK_TIMEOUT,
@@ -86,6 +88,7 @@ pub use server::{
     HUB_MAX_PENDING_ACKS,
     HUB_NODE_COMMAND_QUEUE_CAPACITY,
     HUB_SSE_KEEPALIVE_INTERVAL,
+    HubBuildVersion,
     HubCommandAckResponse,
     HubHttpAuth,
     HubServer,
