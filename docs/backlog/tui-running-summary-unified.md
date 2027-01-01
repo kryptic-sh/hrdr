@@ -46,19 +46,23 @@ muted).
 
 - **Summary line, mode 1 (closed / settled):** the settled mark (`✓` success,
   `✗` error, `·` nothing settled yet) then the muted past-tense counts in plain
-  English, joined with `·` — the dots themselves in `theme.faint`, so they sit
-  back while the words carry (assistant's pick, 2027-01-02: the thin mid-dot is
-  hrdr's existing separator — `✓ 0.0s · 5 tokens`, `▸ thinking — … · 1.2s` — so
-  the summary reads as the same instrument line, and it stays lighter than `•`
-  or `│`, which would add weight or compete with the status bar's bars):
-  `✓ Thought for 1m13s · ran 4 commands · read 6 files · updated 1 memory · created 2 memories`.
+  English, each segment capitalised as its own statement, joined with `·` — the
+  dots themselves in `theme.faint`, so they sit back while the words carry
+  (assistant's pick, 2027-01-02: the thin mid-dot is hrdr's existing separator —
+  `✓ 0.0s · 5 tokens`, `▸ thinking — … · 1.2s` — so the summary reads as the
+  same instrument line, and it stays lighter than `•` or `│`, which would add
+  weight or compete with the status bar's bars):
+  `✓ Thought for 1m13s · Ran 4 commands · Read 6 files · Updated 1 memory · Created 2 memories`.
+  Capitalisation is per segment (first word, as `ActivityToolCount::text()` and
+  `ActivitySummary::sections()` produce them); the turn status's own phrases
+  stay lowercase mid-sentence (`running a command`, `waiting for <model>…`).
 - **Summary line, mode 2 (updating):** the same settled part, then one extra
   final segment for the in-flight member, in `theme.accent` **bold**, introduced
   by `▸` and ending in `…`, after the same `·` separator:
-  `✓ Thought for 1m13s · ran 4 commands · read 6 files · updated 1 memory · ▸ Editing a memory…`
+  `✓ Thought for 1m13s · Ran 4 commands · Read 6 files · Updated 1 memory · ▸ Editing a memory…`
   When that member settles the live segment is replaced by its past-tense count
-  in the muted settled style: `… · updated 1 memory · read 1 memory` /
-  `… · updated 2 memories`. Mode 2 shows only when a member is actually in
+  in the muted settled style: `… · Updated 1 memory · Read 1 memory` /
+  `… · Updated 2 memories`. Mode 2 shows only when a member is actually in
   flight (a running tool or a streaming thought); while the turn is only waiting
   for the model or writing text with no member in flight the summary stays in
   mode 1 — the turn status row says `waiting for <model>…` there. The summary
