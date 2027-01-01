@@ -592,15 +592,17 @@ mod tests {
         );
     }
 
-    /// No two rows of a menu answer to the same letter, so no option can be
-    /// shadowed by one beside it.
+    /// Every row is reachable by its own letter: no two rows share one, and no
+    /// row takes a letter `menu_key` answers to itself (`j`/`k` move, `q`
+    /// cancels), which would leave that row unpickable.
     #[test]
-    fn every_rows_letter_is_its_own() {
+    fn every_rows_letter_chooses_that_row() {
         for menu in [&ask_items(false)[..], &ask_items(true)[..], CONFIRM] {
             for (i, item) in menu.iter().enumerate() {
-                assert!(
-                    menu.iter().skip(i + 1).all(|other| other.key != item.key),
-                    "`{}` repeats on {:?}",
+                assert_eq!(
+                    menu_key(KeyCode::Char(item.key), KeyModifiers::NONE, menu, 0),
+                    MenuKey::Pick(i),
+                    "`{}` does not choose row {i} of {:?}",
                     item.key,
                     menu.iter().map(|i| i.key).collect::<Vec<_>>()
                 );

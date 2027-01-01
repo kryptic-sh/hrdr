@@ -391,7 +391,7 @@ fn walking_up_to_trust_and_confirming_records_the_directory() {
 
 /// A row's own letter answers with no walking: `t` opens the confirmation and
 /// `y` confirms it, and `u` declines straight away, recording nothing and
-/// opening the session jailed.
+/// opening the session.
 #[test]
 fn a_rows_letter_answers_without_walking_the_list() {
     if skip_for_want_of_a_pty() {
@@ -613,7 +613,7 @@ fn declining_trust_uses_the_users_agent_over_a_same_named_checkout_agent() {
                 keys: &["k"],
             },
             Step::Keys {
-                show: "❯untrusted",
+                show: "❯u)untrusted",
                 keys: &["\r"],
             },
             Step::Keys {
@@ -739,7 +739,7 @@ fn declining_trust_under_widening_flags_still_opens_a_jailed_read_only_session()
                     keys: &["k"],
                 },
                 Step::Keys {
-                    show: "❯untrusted",
+                    show: "❯u)untrusted",
                     keys: &["\r"],
                 },
                 Step::Keys {
