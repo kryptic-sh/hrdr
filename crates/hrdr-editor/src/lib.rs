@@ -225,9 +225,30 @@ impl<T: EditorEngine + TuiRender> TuiEditorEngine for T {}
 /// [`plain::PlainEngine`]'s renderer so wrap math and cursor placement agree
 /// with what the terminal actually draws — counting chars instead of columns
 /// overflows the input box on wide glyphs and misplaces the cursor.
+///
+/// A `\t` counts as [`TAB_WIDTH_CELLS`], the same cell the vim engine's wrap
+/// model and renderer give it.
 pub(crate) fn char_width(c: char) -> usize {
+    if c == '\t' {
+        return usize::from(TAB_WIDTH_CELLS);
+    }
     c.width().unwrap_or(0)
 }
+
+/// The cells the input wrap model gives a `\t` — one, the answer the input's
+/// paint and cursor math share.
+///
+/// hjkl fixes a tab at one cell without reading this constant: its
+/// `wrap_segments` measures every char as `c.width().unwrap_or(1).max(1)`.
+/// The vim engine publishes this as the viewport's `tab_width`, so
+/// `BufferView`'s tab expansion and the cursor math's `char_col_to_visual_col`
+/// both work from that one number and a tab paints, wraps and moves the cursor
+/// as exactly this many cells. [`char_width`] gives the plain engine's layout
+/// the same width, and [`plain::PlainEngine`]'s renderer paints the blank cells
+/// it counts. The value is pinned to hjkl's by
+/// `vim_tests::a_tab_is_one_cell_in_the_wrap_model`: changing it means
+/// re-deriving that check against the wrap model.
+pub(crate) const TAB_WIDTH_CELLS: u16 = 1;
 
 /// The single-cell glyph that replaces a control character on its way to the
 /// terminal.
@@ -462,16 +483,16 @@ pub(crate) fn compute_wrapped_layout(text: &str, width: usize) -> WrappedLayout 
     WrappedLayout { lines, positions }
 }
 
-/// The cursor's column in display cells inside the wrapped segment it sits in
-/// — through the same tab-stop and wide-glyph accounting `BufferView` paints
-/// with.
-fn cursor_segment_dx(
+/// The cursor's column inside the wrapped segment it sits in — through the
+/// same tab-stop and wide-glyph accounting `BufferView` paints with — in
+/// display cells.
+fn cursor_segment_cell(
     line: &str,
     segments: &[(usize, usize)],
     col: usize,
     tab_width: usize,
 ) -> usize {
-    let start = segments[hjkl_buffer::wrap::segment_for_col(segments, col)].0;
+    let (start, _) = segments[hjkl_buffer::wrap::segment_for_col(segments, col)];
     let visual = |c| hjkl_buffer::char_col_to_visual_col(line, c, tab_width);
     visual(col) - visual(start)
 }
@@ -519,22 +540,23 @@ impl VimEngine {
 
     /// The cursor's column inside its wrapped segment, in display cells
     /// through the same tab-stop and wide-glyph accounting `BufferView` paints
-    /// with, and whether that column lies past the row's last cell. Such a
-    /// cell — an Insert-mode cursor just after a row that fills the text
-    /// width, or a tab whose expansion outruns the one cell `wrap_segments`
-    /// counts — has no place in the row, so the cursor is drawn at column 0
-    /// of the row below, as the plain engine's layout gives it one there.
-    /// `None` while the cursor is not on a wrapped row (wrap off, or no text
-    /// width yet).
+    /// with, and whether that column lies past the row's cells. Such a cell —
+    /// an Insert-mode cursor just after a row that fills the text width — has
+    /// no place in the row, so the cursor is drawn at column 0 of the row
+    /// below, as the plain engine's layout gives it one there. `None` while the
+    /// cursor is not on a wrapped row (wrap off, or no text width yet).
     fn cursor_cell(&self, viewport: &hjkl_engine::types::Viewport) -> Option<(usize, bool)> {
         if matches!(viewport.wrap, hjkl_buffer::Wrap::None) || viewport.text_width == 0 {
             return None;
         }
+        let row_cells = usize::from(viewport.text_width);
         let (row, col) = self.editor.cursor();
         let line = self.editor.line(row).unwrap_or_default();
         let segments = hjkl_buffer::wrap_segments(&line, viewport.text_width, viewport.wrap);
-        let dx = cursor_segment_dx(&line, &segments, col, viewport.effective_tab_width());
-        Some((dx, dx >= usize::from(viewport.text_width)))
+        let dx = cursor_segment_cell(&line, &segments, col, viewport.effective_tab_width());
+        // Column `row_cells` is the first cell past the row's last, so it is
+        // the row below that holds the cursor.
+        Some((dx, dx >= row_cells))
     }
 
     /// Leave Visual mode or drop a half-typed chord, before the text it was begun
@@ -974,6 +996,16 @@ mod wrap_tests {
         assert_eq!(layout.cursor_pos(4), (1, 0)); // 'b'
         assert_eq!(layout.cursor_pos(0), (0, 0)); // 'f'
         assert_eq!(layout.cursor_pos(7), (1, 3)); // EOF
+    }
+
+    /// A tab pushed past a full row is dropped as crossing-edge whitespace, so
+    /// the cursor on it and the EOF cursor after it both land on the next row's
+    /// first column rather than on the dropped tab's cell.
+    #[test]
+    fn cursor_after_a_tab_pushed_past_a_full_row() {
+        let layout = compute_wrapped_layout("1234567890\t", 10);
+        assert_eq!(layout.cursor_pos(10), (1, 0), "the tab crosses the edge");
+        assert_eq!(layout.cursor_pos(11), (1, 0), "EOF after it");
     }
 
     /// The cursor at the end of a row that fills the width sits at column 0 of
@@ -1515,6 +1547,67 @@ mod vim_tests {
             .symbol()
             .to_string();
         assert_eq!(symbol, "x", "{at:?}");
+    }
+
+    /// A `\t` is one cell in the wrap model, the painted row and the cursor
+    /// math alike: a tab-bearing line (reachable through paste, recall or
+    /// `$EDITOR`) wraps at the right edge like any other single cell, and the
+    /// cursor stands on its own row instead of being pushed to the row below
+    /// once an expanded tab reaches the text width. Typing Tab inserts spaces
+    /// (expandtab), so the tab arrives the way a real one does — as text put
+    /// in the box.
+    #[test]
+    fn a_tab_is_one_cell_in_the_wrap_model() {
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+            layout::Position,
+        };
+
+        // Gutter "1 " leaves 8 text cells at width 10.
+        for (text, insert, after, rows, cursor, glyph) in [
+            // A tab mid-line: "ab\tcd" is five cells, so normal mode sits on
+            // the `d` at column 4.
+            ("ab\tcd", false, "", 1, Position::new(2 + 4, 0), "d"),
+            // A tab at the start: "\tabc" is four cells, on `c` at column 3.
+            ("\tabc", false, "", 1, Position::new(2 + 3, 0), "c"),
+            // The normal-mode cursor on a tab's own cell: `h` from the end of
+            // "a\tb\tc" lands on the second tab, one blank cell at column 3.
+            ("a\tb\tc", false, "h", 1, Position::new(2 + 3, 0), " "),
+            // A wide glyph beside the tab: three of them and the tab are seven
+            // cells, so Insert behind them stays on row 0, one blank cell in.
+            ("国国国\t", true, "", 1, Position::new(2 + 7, 0), " "),
+            // Eight cells end exactly at the right edge: the normal-mode
+            // cursor stays on the last glyph, on its own row.
+            ("123456\t7", false, "", 1, Position::new(2 + 7, 0), "7"),
+            // The same line in Insert mode: the cursor behind it has no cell
+            // left on the row, so it takes the row below and the box grows
+            // (the row the end-of-buffer marker `~` opens).
+            ("123456\t7", true, "", 2, Position::new(2, 1), "~"),
+            // A tab the wrap pushes onto the next row: eight cells fill row 0,
+            // the tab opens row 1, and Insert stands right after it.
+            ("12345678\t", true, "", 2, Position::new(2 + 1, 1), " "),
+        ] {
+            let mut e = test_engine();
+            if insert {
+                type_keys(&mut e, "i");
+            }
+            e.set_content(text);
+            type_keys(&mut e, after);
+            assert_eq!(e.is_insert(), insert, "{text:?}");
+            assert_eq!(e.desired_rows(10, 9), rows, "{text:?} insert={insert}");
+            let mut terminal = Terminal::new(TestBackend::new(10, rows)).unwrap();
+            terminal.draw(|f| e.render(f, f.area())).unwrap();
+            assert_eq!(
+                terminal.get_cursor_position().unwrap(),
+                cursor,
+                "{text:?} insert={insert}"
+            );
+            let under = terminal.backend().buffer()[(cursor.x, cursor.y)]
+                .symbol()
+                .to_string();
+            assert_eq!(under, glyph, "{text:?} insert={insert} at {cursor:?}");
+        }
     }
 
     /// hjkl's own `content()` adds a newline that is in no row. Were it passed on,

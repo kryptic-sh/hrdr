@@ -338,6 +338,18 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   newline and strips the backslash (Alt/Shift+Enter also insert newlines);
   deliberate escape design, noted for users who type Windows paths or LaTeX.
 
+- **The input wrap model counts a `\t` as one cell** (2027-01-01). A tab reaches
+  the input only through paste, recall or `$EDITOR` (Tab inserts no tab: the vim
+  editor expands it to spaces, the plain editor ignores it; block bodies still
+  expand tabs at `TAB_WIDTH` in `hrdr-tui`, as above), and the painted row and
+  the cursor column measure it as `TAB_WIDTH_CELLS` in `hrdr-editor`: hjkl's
+  `wrap_segments` fixes a tab at one cell, the host publishes that as the
+  viewport's `tab_width` so `BufferView`'s paint and the cursor math expand it
+  to the same cell, and `char_width` gives the plain engine's layout the same
+  width with its renderer painting the blank cells. A tab-bearing line therefore
+  wraps at the right edge like any other single cell, and a normal-mode cursor
+  on a full one keeps its row rather than growing the box.
+
 - **The agent list groups by type, in first-appearance order** (owner,
   2027-01-01). The main agent stays pinned on top; each sub-agent type
   (`PaneRow.kind` — the profile it runs as, else `subagent`) forms one

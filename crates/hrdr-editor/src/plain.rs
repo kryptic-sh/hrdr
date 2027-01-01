@@ -15,6 +15,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use crate::EditorEngine;
+use crate::TAB_WIDTH_CELLS;
 
 /// A plain UTF-8 text buffer with a char-index cursor.
 #[derive(Default)]
@@ -269,7 +270,7 @@ impl crate::TuiRender for PlainEngine {
             .iter()
             .skip(top)
             .take(height)
-            .map(|vl| Line::from(vl.chars.iter().collect::<String>()))
+            .map(|vl| Line::from(painted_row(&vl.chars)))
             .collect();
         frame.render_widget(Paragraph::new(visible), area);
 
@@ -279,6 +280,21 @@ impl crate::TuiRender for PlainEngine {
         let sy = (crow - top) as u16;
         frame.set_cursor_position((area.x + sx, area.y + sy));
     }
+}
+
+/// The text one visual row paints: a `\t` becomes the blank cells the wrap
+/// model counts for it, so the terminal's own tab stops never move the row
+/// away from the cells [`crate::char_width`] wrapped it into.
+fn painted_row(chars: &[char]) -> String {
+    let mut out = String::with_capacity(chars.len());
+    for &c in chars {
+        if c == '\t' {
+            out.extend(std::iter::repeat_n(' ', usize::from(TAB_WIDTH_CELLS)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -572,6 +588,88 @@ mod tests {
             Position::new(0, 1),
             "and the cursor sits on the row below it"
         );
+    }
+
+    /// A `\t` is one cell in the plain engine's wrap model too: the layout,
+    /// the painted row (a tab paints those blank cells, never a raw `\t` the
+    /// terminal would expand to its own stops) and the cursor all measure it
+    /// the same, so a tab at the right edge moves the text past the edge like
+    /// any other single cell.
+    #[test]
+    fn a_tab_is_one_cell_in_the_layout_paint_and_cursor() {
+        use crate::TuiRender;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
+
+        for (text, rows, cursor, painted0, painted1, tab_col, tab_row) in [
+            // A tab mid-line: "ab\tcd" is five cells.
+            ("ab\tcd", 1, Position::new(5, 0), "ab cd", "", 2u16, 0u16),
+            // A tab at the start: "\tabc" is four cells.
+            ("\tabc", 1, Position::new(4, 0), " abc", "", 0, 0),
+            // A wide glyph beside the tab: three of them and the tab are seven
+            // cells, so the cursor behind them stands one blank cell in. A wide
+            // glyph's second cell carries a blank symbol, hence the gaps.
+            ("国国国\t", 1, Position::new(7, 0), "国 国 国", "", 6, 0),
+            // Nine chars and a tab fill the tenth cell exactly, so the cursor
+            // behind them takes the row below.
+            ("123456789\t", 2, Position::new(0, 1), "123456789", "", 9, 0),
+            // The tab's cell pushes the next word past the edge: nine chars
+            // and the tab fill row 0, and the `X` wraps to row 1.
+            (
+                "123456789\tX",
+                2,
+                Position::new(1, 1),
+                "123456789",
+                "X",
+                9,
+                0,
+            ),
+            // The word wraps first, so the tab paints its blank cell on row 1:
+            // ten chars fill row 0, `ab` opens row 1 and `cd` follows the tab.
+            (
+                "1234567890 ab\tcd",
+                2,
+                Position::new(5, 1),
+                "1234567890",
+                "ab cd",
+                2,
+                1,
+            ),
+        ] {
+            let mut e = PlainEngine::new();
+            e.set_content(text);
+            assert_eq!(e.desired_rows(10, 5), rows, "{text:?}");
+            let mut term = Terminal::new(TestBackend::new(10, rows)).unwrap();
+            term.draw(|f| e.render(f, Rect::new(0, 0, 10, rows)))
+                .unwrap();
+            assert_eq!(
+                term.get_cursor_position().unwrap(),
+                cursor,
+                "{text:?} cursor"
+            );
+            let row = |y: u16| -> String {
+                (0..10)
+                    .map(|x| term.backend().buffer()[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            };
+            assert_eq!(row(0), painted0, "{text:?} painted row 0");
+            if rows > 1 {
+                assert_eq!(row(1), painted1, "{text:?} painted row 1");
+            }
+            let tab_cell = term.backend().buffer()[(tab_col, tab_row)]
+                .symbol()
+                .to_string();
+            assert_eq!(
+                tab_cell, " ",
+                "{text:?}: the tab paints one blank cell at ({tab_col}, {tab_row})"
+            );
+        }
     }
 
     #[test]

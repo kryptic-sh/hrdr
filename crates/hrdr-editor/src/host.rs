@@ -49,6 +49,10 @@ impl HrdrHost {
                 width: 80,
                 height: 24,
                 wrap: hjkl_buffer::Wrap::Word,
+                // hjkl's `wrap_segments` counts a tab as one cell; publishing
+                // that as the tab width makes `BufferView`'s paint and the
+                // cursor math agree with it (see `TAB_WIDTH_CELLS`).
+                tab_width: crate::TAB_WIDTH_CELLS,
                 ..Viewport::default()
             },
         }
