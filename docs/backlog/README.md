@@ -166,6 +166,7 @@ goes into the work queue or its area section at the right priority position.
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 - [Selected agent row uses REVERSED, not the hover style or the whole line](tui-agent-list-selected-row-style.md)
+- [Status line has no snug (unpadded) rendering option](tui-statusline-padded-option.md)
 
 ## Testing and flakes
 
