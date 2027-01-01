@@ -18,7 +18,10 @@ Storage is plain Markdown under the XDG data dir (`~/.local/share/hrdr/memory/`)
 — an **index** (`MEMORY.md`, or OKF-style `index.md`) plus topic files,
 greppable, git-diffable, human-editable. Both index names are recognized, so
 memory copied from Claude Code (`MEMORY.md`) or an OKF bundle (`index.md`) loads
-without renaming. At session start the bounded index (≤200 lines / 25 KB, like
+without renaming. The index is **derived**: every write and every load renders
+it from the topic files' frontmatter, so it cannot drift from them, and a line
+you hand-edit into it that names a memory that exists is kept until that memory
+is rewritten. At session start the bounded index (≤200 lines / 25 KB, like
 Claude Code) is loaded into the prompt for each scope; the agent reads topic
 files on demand with `read` and searches them through `shell` (or with `grep` in
 `jail` mode), and the index re-loads after `/clear` and `/compact` so memory
@@ -27,6 +30,16 @@ memory in full), `memory_write` (create or replace a memory), `memory_edit`
 (change the fields given), `memory_delete` and `memory_search` (rank memories by
 a query); writes are confined to the memory store. A read-only agent holds only
 `memory_view` and `memory_search`; a jailed one holds none.
+
+A memory file is frontmatter plus a Markdown body: `name`, `description` (what
+recall matches against), `type` (`user`, `feedback`, `project`, `reference`) and
+harness-held metadata — `paths:` (a glob list of what the memory is about),
+`modified` (RFC 3339 UTC, stamped on every write) and `origin` (the session that
+created it). The tools stamp that metadata and keep it across a rewrite that
+does not name it. Reading is tolerant: a field missing at the top level is read
+from a nested `metadata:` mapping (Claude Code's shape, where the origin session
+is `originSessionId`), and a file with no frontmatter at all still loads, as
+`reference` with its first non-empty line as the description.
 
 Override the storage location with `memory_dir` in config, `--memory-dir`, or
 `$HRDR_MEMORY_DIR` — point hrdr at another tool's memory store (the

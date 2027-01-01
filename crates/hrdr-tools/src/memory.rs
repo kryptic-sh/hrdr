@@ -15,6 +15,10 @@
 //! name: <slug>
 //! description: <one line — what recall matches against>
 //! type: user | feedback | project | reference
+//! paths:            # optional glob list: what the memory is about
+//! - crates/hrdr-tools/**
+//! modified: 2027-01-02T03:34:54Z   # stamped by the harness on every write
+//! origin: <session id>             # the session that created the memory
 //! ---
 //! <body>
 //! ```
@@ -22,13 +26,19 @@
 //! The `type` classifies the memory: `user` (who the user is), `feedback` (a
 //! correction or preference about how to work that holds in every project),
 //! `project` (about this project on this machine), `reference` (a pointer to a
-//! resource). Default `reference`.
+//! resource). Default `reference`. `paths`, `modified` and `origin` are
+//! harness-held metadata: the tools stamp them and a rewrite that does not name
+//! them keeps them. Each field is also read from a nested `metadata:` mapping,
+//! which is the shape Claude Code writes, so a copied store loads with the type
+//! and stamps it carries.
 //!
-//! **`MEMORY.md` is a tool-generated pointer index**, never written by the
-//! model: after every mutation the tool rebuilds it from the memory files so it
-//! can't drift. It groups one-line pointers by type — this is the map loaded at
-//! session start; the memories themselves stay in their files until viewed or
-//! searched.
+//! **`MEMORY.md` is a generated pointer index**, never written by the model:
+//! every mutation rebuilds it from the memory files, and a load derives it from
+//! them too, so it cannot drift from the files. It groups one-line pointers by
+//! type — this is the map loaded at session start; the memories themselves stay
+//! in their files until viewed or searched. A hand edit to the index is not
+//! lost in silence: a line naming a memory file that still exists is kept as
+//! written, until the memory itself is rewritten through the tools.
 //!
 //! Frontmatter is strict YAML, parsed and emitted with `serde-saphyr`, so a
 //! `description` holding a `: `, a quote or a newline survives the round trip.
@@ -137,6 +147,15 @@ struct Memory {
     name: String,
     description: String,
     mem_type: MemType,
+    /// The `paths:` glob list — the files this memory is about. Empty means
+    /// "not scoped to any path".
+    paths: Vec<String>,
+    /// The RFC 3339 UTC time of the last write, stamped by the harness on
+    /// every mutation. `None` for a file hrdr never wrote (a hand-written or
+    /// copied one).
+    modified: Option<String>,
+    /// The session id that first wrote this memory.
+    origin: Option<String>,
     body: String,
 }
 
@@ -291,7 +310,7 @@ impl Tool for MemoryViewTool {
         let a: NamedArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
         let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
-            return Ok(view_index(scope, root, ctx.unix_style_paths));
+            return Ok(view_index(scope, root));
         };
         let slug = safe_stem(name)?;
         let file = resolve(root, &format!("{slug}.md"))?;
@@ -364,13 +383,26 @@ impl Tool for MemoryWriteTool {
         let name = require_field(self.name(), &a.name, "name")?;
         let slug = safe_stem(name)?;
         let description = require_field(self.name(), &a.description, "description")?.to_string();
+        let file = resolve(root, &format!("{slug}.md"))?;
+        // A replace keeps the harness-held metadata the call cannot set: the
+        // `paths` the memory is scoped to and the session that first wrote it.
+        let existing = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|raw| parse_memory(&raw, &slug).ok());
         let mem = Memory {
             name: slug.clone(),
             description,
             mem_type: input_type(a.mem_type.as_deref())?.unwrap_or(MemType::Reference),
+            paths: existing
+                .as_ref()
+                .map(|m| m.paths.clone())
+                .unwrap_or_default(),
+            modified: Some(now_rfc3339()),
+            origin: existing
+                .and_then(|m| m.origin)
+                .or_else(|| ctx.session_id.clone()),
             body: a.body.unwrap_or_default(),
         };
-        let file = resolve(root, &format!("{slug}.md"))?;
         std::fs::create_dir_all(root)?;
         // An existing file that a hand-edit or sibling session drifted from the
         // tool's format is preserved as a backup before the rewrite clobbers it.
@@ -381,7 +413,7 @@ impl Tool for MemoryWriteTool {
             None
         };
         std::fs::write(&file, emit_memory(&mem))?;
-        rebuild_index(root)?;
+        rebuild_index(root, &[slug.as_str()])?;
         let ty = mem.mem_type.as_str();
         match backup {
             Some(bak) => Ok(format!(
@@ -447,8 +479,14 @@ impl Tool for MemoryEditTool {
         if let Some(b) = a.body {
             mem.body = b;
         }
+        // The harness stamps the write it performed; `origin` is who created the
+        // memory, so an edit only fills it in when the file arrived without one.
+        mem.modified = Some(now_rfc3339());
+        if mem.origin.is_none() {
+            mem.origin = ctx.session_id.clone();
+        }
         std::fs::write(&file, emit_memory(&mem))?;
-        rebuild_index(root)?;
+        rebuild_index(root, &[slug.as_str()])?;
         match backup {
             Some(bak) => Ok(format!(
                 "updated {scope} memory '{slug}' — preserved a hand-edited file as {bak}"
@@ -488,7 +526,7 @@ impl Tool for MemoryDeleteTool {
         let file = resolve(root, &format!("{slug}.md"))?;
         std::fs::remove_file(&file)
             .map_err(|e| anyhow::anyhow!("deleting {scope} memory '{slug}': {e}"))?;
-        rebuild_index(root)?;
+        rebuild_index(root, &[slug.as_str()])?;
         Ok(format!("deleted {scope} memory '{slug}'"))
     }
 }
@@ -666,15 +704,18 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(root.join(p))
 }
 
-/// The three frontmatter fields a memory file can carry, each absent when the
-/// block does not set it.
+/// The frontmatter fields a memory file can carry, each absent when the block
+/// does not set it.
 struct ParsedFrontmatter {
     name: Option<String>,
     description: Option<String>,
     mem_type: Option<String>,
+    paths: Vec<String>,
+    modified: Option<String>,
+    origin: Option<String>,
 }
 
-/// Read `name`/`description`/`type` out of a frontmatter block with strict YAML
+/// Read the memory fields out of a frontmatter block with strict YAML
 /// parsing (`serde-saphyr`), so a `description` that needed quoting — one
 /// holding a `: `, a newline, or leading/trailing quote characters — comes back
 /// as the value that was written rather than as its first line.
@@ -686,6 +727,12 @@ struct ParsedFrontmatter {
 /// `at line L, column C` in a returned error therefore points at the line the
 /// user has to edit.
 ///
+/// Each field is read from the top level, falling back to the nested
+/// `metadata:` mapping: that is the shape Claude Code writes (`type`,
+/// `modified` and `originSessionId` under `metadata:`, beside `node_type`), so
+/// a store copied from it loads with the type and stamps it carries instead of
+/// every memory reading as an untyped `reference`.
+///
 /// Errors rather than salvaging what it can. Salvage would have to guess at the
 /// author's intent, and it guesses silently: the memory that comes back is one
 /// nobody wrote, and the mistake that produced it is never reported and so never
@@ -696,7 +743,7 @@ struct ParsedFrontmatter {
 /// * the parser rejects the block (an unquoted `description: repo: note` is a
 ///   YAML scanner error) — its message is returned verbatim;
 /// * the block parses but is not a mapping (a bare line, a list), which cannot
-///   carry `name`/`description`/`type`.
+///   carry a memory's fields.
 ///
 /// An empty block (`---` immediately followed by `---`) parses as YAML null and
 /// is accepted as "no fields set", not an error: it claims nothing, so there is
@@ -722,12 +769,44 @@ fn parse_frontmatter(doc: &str) -> Result<ParsedFrontmatter, String> {
             ));
         }
     };
-    let scalar = |key: &str| map.get(key).and_then(scalar_to_string);
+    let meta = map.get("metadata").and_then(|v| v.as_object());
+    let scalar = |key: &str| {
+        map.get(key)
+            .and_then(scalar_to_string)
+            .or_else(|| meta.and_then(|m| m.get(key)).and_then(scalar_to_string))
+    };
+    // Claude Code spells the origin session `originSessionId`; hrdr's own key is
+    // `origin`. Both name the same thing, so either is read.
+    let origin = scalar("origin").or_else(|| scalar("originSessionId"));
     Ok(ParsedFrontmatter {
         name: scalar("name"),
         description: scalar("description"),
         mem_type: scalar("type"),
+        paths: scalar_list(map.get("paths")),
+        modified: scalar("modified"),
+        origin,
     })
+}
+
+/// A frontmatter list of scalars — the `paths:` glob list. A single scalar is
+/// accepted as a one-element list, which is what a hand edit writing
+/// `paths: apps/hrdr/**` means; a mapping or anything else is not a list of
+/// paths and is ignored rather than guessed at.
+fn scalar_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(scalar_to_string)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(v) => scalar_to_string(v)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .into_iter()
+            .collect(),
+        None => Vec::new(),
+    }
 }
 
 /// The name of a YAML value's kind, for the error naming what was found where a
@@ -799,6 +878,9 @@ fn parse_memory(content: &str, stem: &str) -> Result<Memory, String> {
             name,
             description,
             mem_type,
+            paths,
+            modified,
+            origin,
         } = parse_frontmatter(&lines[..close].join("\n"))?;
         let body = lines[close + 1..].join("\n");
         return Ok(Memory {
@@ -810,6 +892,9 @@ fn parse_memory(content: &str, stem: &str) -> Result<Memory, String> {
                 .as_deref()
                 .map(MemType::from_file)
                 .unwrap_or(MemType::Reference),
+            paths,
+            modified,
+            origin,
             body,
         });
     }
@@ -824,6 +909,9 @@ fn parse_memory(content: &str, stem: &str) -> Result<Memory, String> {
         name: stem.to_string(),
         description,
         mem_type: MemType::Reference,
+        paths: Vec::new(),
+        modified: None,
+        origin: None,
         body: content.to_string(),
     })
 }
@@ -839,10 +927,26 @@ struct Frontmatter<'a> {
     description: &'a str,
     #[serde(rename = "type")]
     mem_type: &'a str,
+    /// Omitted when the memory is not scoped to any path: a key with an empty
+    /// list would be noise in every file hrdr writes.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    paths: &'a [String],
+    /// Omitted for a memory the harness never stamped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<&'a str>,
 }
 
-/// Emit a memory deterministically: frontmatter (name, description, type) then
-/// the body, always newline-terminated.
+/// The RFC 3339 UTC stamp the harness writes into `modified` — the shape
+/// Claude Code uses too, so a store read by either keeps one timestamp format.
+fn now_rfc3339() -> String {
+    jiff::Timestamp::now().to_string()
+}
+
+/// Emit a memory deterministically: frontmatter (name, description, type, then
+/// the optional `paths`/`modified`/`origin`) then the body, always
+/// newline-terminated.
 ///
 /// The frontmatter goes through the YAML emitter, so a value needing quotes
 /// gets them — a `description` containing `: `, a newline, a leading `-`/`#`/`%`
@@ -853,10 +957,14 @@ fn emit_memory(mem: &Memory) -> String {
         name: &mem.name,
         description: &mem.description,
         mem_type: mem.mem_type.as_str(),
+        paths: &mem.paths,
+        modified: mem.modified.as_deref(),
+        origin: mem.origin.as_deref(),
     })
-    // Serializing three string fields into an in-memory buffer has no failure
-    // path: the emitter only errors on I/O, and the writer is a `Vec<u8>`.
-    .expect("a three-string mapping always serializes to YAML");
+    // Serializing a handful of string fields into an in-memory buffer has no
+    // failure path: the emitter only errors on I/O, and the writer is a
+    // `Vec<u8>`.
+    .expect("a small string mapping always serializes to YAML");
     let mut out = String::new();
     out.push_str("---\n");
     out.push_str(&frontmatter);
@@ -1025,8 +1133,8 @@ fn invalidate_memory_cache(root: &Path) {
 ///
 /// A store with a broken file still works — one unreadable file must not take
 /// the scope down — but the skip is never silent: `skipped` carries the stems,
-/// and every surface built from a `Store` says so (the `MEMORY.md` index, the
-/// scope listing, `memory_search`). The one deliberate exception is [`recall`],
+/// and every surface built from a `Store` says so (the `MEMORY.md` index and
+/// `memory_search`). The one deliberate exception is [`recall`],
 /// which is injected into every turn and is not a place to spend tokens on
 /// maintenance chatter.
 struct Store {
@@ -1157,19 +1265,25 @@ fn flatten_line(s: &str) -> String {
     crate::collapse_whitespace(s)
 }
 
-/// Rebuild `MEMORY.md` from the memory files: pointers grouped by type (user,
-/// feedback, project, reference), sorted by name within each group.
-fn rebuild_index(root: &Path) -> Result<()> {
-    // A mutation just rewrote memory files. The mtime cache keys on the file's
-    // mtime alone, and a rewrite can land within the same tick on a
-    // coarse-granularity filesystem — so drop the cached entries first, or the
-    // index is rebuilt from the stale pre-mutation state (see
-    // [`invalidate_memory_cache`]).
-    invalidate_memory_cache(root);
-    let store = load_memories(root);
-    let mut out = String::from(
-        "# Memory\n\n<!-- Generated by the memory tools — edit the memory files, not this index. -->\n",
-    );
+/// The header every generated index opens with.
+const INDEX_HEADER: &str =
+    "# Memory\n\n<!-- Generated by the memory tools — edit the memory files, not this index. -->\n";
+
+/// Render `MEMORY.md`'s content for `root` from the memory files: pointers
+/// grouped by type (user, feedback, project, reference), sorted by name within
+/// each group.
+///
+/// The pointers come from the memory files' frontmatter, which is why the index
+/// cannot drift from them. The existing index file is read for one thing only:
+/// a line a hand edit wrote for a memory that still exists is kept verbatim —
+/// a better title, a note beside it — instead of being re-derived. A line
+/// naming a file that is gone is dropped, and a memory the index never listed
+/// gets its derived line. `regenerate` names the stems a write just rewrote:
+/// their lines are rebuilt from the fresh frontmatter, since the index is
+/// regenerated after every mutation.
+fn render_index(root: &Path, store: &Store, regenerate: &[&str]) -> String {
+    let kept = kept_pointer_lines(root, store);
+    let mut out = String::from(INDEX_HEADER);
     for ty in TYPE_ORDER {
         let mut group: Vec<&(String, Arc<Memory>)> = store
             .memories
@@ -1182,14 +1296,23 @@ fn rebuild_index(root: &Path) -> Result<()> {
         group.sort_by(|a, b| a.1.name.cmp(&b.1.name));
         out.push_str(&format!("\n## {}\n", ty.as_str()));
         for (stem, mem) in group {
-            // One pointer per memory: both fields are flattened, because either
-            // can hold a newline once the frontmatter is real YAML.
-            out.push_str(&format!(
-                "- [{}]({}.md) — {}\n",
-                flatten_line(&mem.name),
-                stem,
-                flatten_line(&mem.description)
-            ));
+            // One pointer per memory: either the line the index already holds
+            // for this memory or the one derived from its frontmatter.
+            let keep = !regenerate.contains(&stem.as_str());
+            match kept.get(stem).filter(|_| keep) {
+                Some(line) => out.push_str(line),
+                None => {
+                    // Both fields are flattened, because either can hold a
+                    // newline once the frontmatter is real YAML.
+                    out.push_str(&format!(
+                        "- [{}]({}.md) — {}",
+                        flatten_line(&mem.name),
+                        stem,
+                        flatten_line(&mem.description)
+                    ));
+                }
+            }
+            out.push('\n');
         }
     }
     // The index is what a session loads at start, so a file the load could not
@@ -1199,43 +1322,106 @@ fn rebuild_index(root: &Path) -> Result<()> {
         out.push_str("\n## unreadable\n\n");
         out.push_str(&store.skipped_note());
     }
+    out
+}
+
+/// The index file a store already holds: `MEMORY.md` (the file hrdr writes),
+/// else `index.md` (an OKF bundle's hand-written index, which hrdr reads and
+/// never rewrites).
+fn existing_index_text(root: &Path) -> Option<String> {
+    ["MEMORY.md", "index.md"]
+        .iter()
+        .map(|name| root.join(name))
+        .find_map(|path| std::fs::read_to_string(path).ok())
+}
+
+/// The pointer lines an existing index already holds for memories that still
+/// exist, by file stem — read for [`render_index`] so a hand edit to an index
+/// line is not lost in silence.
+fn kept_pointer_lines(root: &Path, store: &Store) -> HashMap<String, String> {
+    let Some(text) = existing_index_text(root) else {
+        return HashMap::new();
+    };
+    let mut kept: HashMap<String, String> = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(stem) = named_memory_stem(line, &store.memories) {
+            // The first line for a memory wins, so the index keeps one pointer
+            // per memory even when a hand edit left two.
+            kept.entry(stem.to_string())
+                .or_insert_with(|| line.to_string());
+        }
+    }
+    kept
+}
+
+/// The memory a line of the index names — the first `<stem>.md` in it whose
+/// stem is a memory in the store. A link target (`[name](stem.md)`) and a bare
+/// file name both count; the match is on a whole token, so a line about
+/// `backup-of-x.md` does not count as naming the memory `x`.
+fn named_memory_stem<'a>(line: &'a str, memories: &[(String, Arc<Memory>)]) -> Option<&'a str> {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
+        .filter_map(|token| token.strip_suffix(".md"))
+        .find(|stem| memories.iter().any(|(held, _)| held == stem))
+}
+
+/// The index a session reads for `root`, regenerated from the memory files:
+/// [`render_index`] with nothing being rewritten right now. `None` when the
+/// store holds no memory file at all, so a hand-authored index (an OKF
+/// `index.md`, a `MEMORY.md` with no topic files beside it) stands as written.
+fn derived_index_text(root: &Path) -> Option<String> {
+    let store = load_memories(root);
+    if store.memories.is_empty() && store.skipped.is_empty() {
+        return None;
+    }
+    Some(render_index(root, &store, &[]))
+}
+
+/// Regenerate a scope's index at load: the derived index for `root`, written
+/// back to `MEMORY.md` when the file on disk has drifted from it, so the index
+/// a human opens matches the files too. Returns the derived index, or `None`
+/// when the store holds no memory file to derive one from (a hand-authored
+/// index then stands as written).
+///
+/// The write is best-effort on purpose: the derived index is what the caller
+/// gets either way, and a read-only store — a jailed agent, a read-only mount —
+/// must not fail a session start to save a file it could not write.
+pub fn load_index(root: &Path) -> Option<String> {
+    let text = derived_index_text(root)?;
+    let index = root.join("MEMORY.md");
+    if std::fs::read_to_string(&index).ok().as_deref() != Some(text.as_str()) {
+        let _ = std::fs::write(&index, &text);
+    }
+    Some(text)
+}
+
+/// Rebuild `MEMORY.md` on disk after a mutation. `regenerate` names the stems
+/// this mutation rewrote, whose pointers are rebuilt from the fresh frontmatter
+/// (see [`render_index`]).
+fn rebuild_index(root: &Path, regenerate: &[&str]) -> Result<()> {
+    // A mutation just rewrote memory files. The mtime cache keys on the file's
+    // mtime alone, and a rewrite can land within the same tick on a
+    // coarse-granularity filesystem — so drop the cached entries first, or the
+    // index is rebuilt from the stale pre-mutation state (see
+    // [`invalidate_memory_cache`]).
+    invalidate_memory_cache(root);
+    let store = load_memories(root);
+    let out = render_index(root, &store, regenerate);
     std::fs::create_dir_all(root)?;
     std::fs::write(root.join("MEMORY.md"), out)?;
     Ok(())
 }
 
-/// `memory_view` with no name: return the generated pointer index, or a scope
-/// listing if none exists yet.
-fn view_index(scope: &str, root: &Path, unix_style_paths: bool) -> String {
-    match std::fs::read_to_string(root.join("MEMORY.md")) {
-        Ok(text) if !text.trim().is_empty() => text,
-        _ => list_scope(scope, root, unix_style_paths),
-    }
-}
-
-/// A plain listing of the scope's memory files (fallback when there's no index).
-fn list_scope(scope: &str, root: &Path, unix_style_paths: bool) -> String {
-    let store = load_memories(root);
-    if store.memories.is_empty() && store.skipped.is_empty() {
-        return format!("(no {scope} memory yet — save some with `memory_write`)");
-    }
-    let mut names: Vec<&str> = store
-        .memories
-        .iter()
-        .map(|(stem, _)| stem.as_str())
-        .collect();
-    names.sort_unstable();
-    let mut out = format!(
-        "{scope} memory ({}):\n",
-        crate::display_path(root, unix_style_paths)
-    );
-    for name in names {
-        out.push_str(&format!("- {name}.md\n"));
-    }
-    // This listing is computed live, unlike the generated index, so it reports a
-    // file broken since the last mutation rebuilt `MEMORY.md`.
-    out.push_str(&store.skipped_note());
-    out
+/// `memory_view` with no name: the derived pointer index, or the scope's own
+/// hand-written index file when it holds no memory files to derive one from,
+/// or the note that the scope is empty. A read never writes.
+fn view_index(scope: &str, root: &Path) -> String {
+    derived_index_text(root)
+        .or_else(|| existing_index_text(root).filter(|t| !t.trim().is_empty()))
+        .unwrap_or_else(|| format!("(no {scope} memory yet — save some with `memory_write`)"))
 }
 
 /// A memory's searchable fields, lowercased once so every needle scored against
@@ -1399,7 +1585,7 @@ pub fn recall(
     // generated index files. Its report of unreadable files is deliberately
     // dropped here and nowhere else: this block is injected into every turn, and
     // a maintenance notice on that path costs tokens on turns that did not ask
-    // for it. The index, the scope listing and `memory_search` all carry it.
+    // for it. The index and `memory_search` both carry it.
     let mut hits: Vec<(i32, Arc<Memory>)> = Vec::new();
     for root in [project, global].into_iter().flatten() {
         for (_, mem) in load_memories(root).memories {

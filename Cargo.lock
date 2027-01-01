@@ -1772,6 +1772,7 @@ dependencies = [
  "hrdr-test-support",
  "hrdr-transcript",
  "ignore",
+ "jiff",
  "landlock",
  "libc",
  "rand 0.10.5",

@@ -675,6 +675,56 @@ fn compaction_refreshes_the_memory_index() {
     );
 }
 
+/// The index a session is handed is derived from the memory files at load, so
+/// a `MEMORY.md` that drifted from them cannot reach the prompt, and the file
+/// on disk is brought back in step. A store with no memory files beside its
+/// index is still read as written — see `compaction_refreshes_the_memory_index`.
+#[test]
+fn the_prompt_index_is_derived_from_the_memory_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("project");
+    let glob = dir.path().join("global");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&glob).unwrap();
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    agent.memory_enabled = true;
+    agent.ctx.memory_project = Some(proj.clone());
+    agent.ctx.memory_global = Some(glob.clone());
+    agent.messages = Arc::new(vec![ChatMessage::system("stale prompt".to_string())]);
+
+    // A memory the index never listed, and an index line whose file is gone.
+    std::fs::write(
+        proj.join("tabs.md"),
+        "---\nname: tabs\ndescription: this project pins hjkl 0.33.6\ntype: project\n---\n\nbody\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("MEMORY.md"),
+        "# Memory\n\n## project\n\n- [gone](gone.md) — a memory deleted long ago\n",
+    )
+    .unwrap();
+
+    agent.refresh_system_prompt_in_place();
+    let prompt = agent.messages[0].content.as_deref().unwrap_or_default();
+    assert!(
+        prompt.contains("- [tabs](tabs.md) — this project pins hjkl 0.33.6"),
+        "the prompt must carry the pointer derived from the file: {prompt}"
+    );
+    assert!(!prompt.contains("gone.md"), "a dead pointer: {prompt}");
+
+    let on_disk = std::fs::read_to_string(proj.join("MEMORY.md")).unwrap();
+    assert!(
+        on_disk.contains("- [tabs](tabs.md) — this project pins hjkl 0.33.6"),
+        "the index file must be brought back in step: {on_disk}"
+    );
+    assert!(!on_disk.contains("gone.md"), "{on_disk}");
+}
+
 #[test]
 fn generated_prompt_paths_follow_live_style_without_rewriting_bodies() {
     let dir = tempfile::tempdir().unwrap();

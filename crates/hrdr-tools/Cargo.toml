@@ -40,6 +40,7 @@ serde-saphyr.workspace = true
 # hrdr-llm; this promotes it to a direct dependency.
 hjkl-xdg.workspace = true
 hrdr-transcript.workspace = true
+jiff.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Linux sandbox backend: a filesystem ruleset the shell child applies to

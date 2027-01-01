@@ -47,12 +47,21 @@ pub(super) fn memory_dirs(
     Some((project, global))
 }
 
-/// Read a scope's memory index (`MEMORY.md` or `index.md`), bounded to the
-/// prompt budget. Returns the resolved file path + bounded text; `None` when
-/// there's no index or it's empty.
+/// Read a scope's memory index, bounded to the prompt budget. Returns the
+/// resolved file path + bounded text; `None` when there's no index or it's
+/// empty.
+///
+/// The text is the index regenerated from the memory files at load (see
+/// `hrdr_tools::memory::load_index`), so a `MEMORY.md` that drifted from the
+/// files cannot reach the prompt; a store with no memory files beside its index
+/// — a hand-authored one — is read as written.
 fn read_memory_index(root: &std::path::Path, unix_style_paths: bool) -> Option<(PathBuf, String)> {
-    let file = memory_index_file(root)?;
-    let text = std::fs::read_to_string(&file).ok()?;
+    let derived = hrdr_tools::memory::load_index(root);
+    let file = memory_index_file(root).unwrap_or_else(|| root.join("MEMORY.md"));
+    let text = match derived {
+        Some(text) => text,
+        None => std::fs::read_to_string(&file).ok()?,
+    };
     let text = text.trim();
     if text.is_empty() {
         return None;

@@ -80,7 +80,14 @@ loudly).
 - **Slice 1 — Format and derived index.** Frontmatter schema with read
   compatibility for today's files and Claude Code's; harness `modified` stamp;
   index regenerated from topic files at load; tests for a file without
-  frontmatter, a drifted index and a hand edit.
+  frontmatter, a drifted index and a hand edit. **Landed** (what is now true is
+  in [memory.md](../memory.md)): `paths:`/`modified`/`origin` in frontmatter
+  with the `metadata:` read fallback, the harness stamping `modified` and
+  `origin` on write, and the index rendered from the files at load (rewritten
+  when it drifted) and after every write, keeping a hand-written line for a
+  memory that exists. `paths:` has no reader yet — the scoped injection is Slice
+  4 — and a missing `modified` still falls back to nothing rather than the
+  file's mtime.
 - **Slice 2 — Native edit path.** Memory roots reachable by `read`/`write`/
   `edit` (and confined there) from any cwd; sandbox and jail rules for the
   roots; the create tool with metadata; retire `memory_view`/`memory_edit`/

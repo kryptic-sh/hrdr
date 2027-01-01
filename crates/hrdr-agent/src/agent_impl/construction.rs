@@ -640,6 +640,9 @@ impl Agent {
         // (see `Agent::set_session_id`).
         let session_id = new_prompt_cache_key();
         client.set_session_id(Some(session_id.clone()));
+        // The same id is what a memory written by this session carries as its
+        // `origin`, so a file can be traced back to the session that created it.
+        ctx.session_id = Some(session_id.clone());
         client.set_api_version(resolved.api_version().map(str::to_string));
         client.set_cache_ttl_1h(config.prompt_cache_ttl.as_deref().map(str::trim) == Some("1h"));
         client.set_timeout(

@@ -52,6 +52,7 @@ impl Agent {
         // gateway would group two unrelated conversations together.
         self.session_id = new_prompt_cache_key();
         self.client.set_session_id(Some(self.session_id.clone()));
+        self.ctx.session_id = Some(self.session_id.clone());
         self.set_acp_session(None);
         self.pending_acp_resume = None;
     }
@@ -101,6 +102,7 @@ impl Agent {
     pub fn set_session_id(&mut self, id: String) {
         self.session_id = id;
         self.client.set_session_id(Some(self.session_id.clone()));
+        self.ctx.session_id = Some(self.session_id.clone());
     }
 
     /// The gateway conversation id currently in force — the value sent as

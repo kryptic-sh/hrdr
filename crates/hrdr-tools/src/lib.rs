@@ -575,6 +575,9 @@ pub struct ToolContext {
     /// `task` records it on the [`BackgroundTask`] it spawns so the frontend can
     /// jump from a panel row to the call that started it. `None` outside a call.
     pub call_id: Option<String>,
+    /// The session this agent belongs to, stamped into the memories it writes
+    /// (their `origin`). `None` outside a session's own agent.
+    pub session_id: Option<String>,
     /// Shell-command guardrails ([`default_guardrails`] plus any user rules);
     /// the shell tools reject a matching command with the rule's message.
     pub guardrails: Arc<Vec<Guardrail>>,
@@ -712,6 +715,7 @@ impl ToolContext {
             max_output_lines: DEFAULT_MAX_OUTPUT_LINES,
             stream: None,
             call_id: None,
+            session_id: None,
             guardrails: Arc::new(default_guardrails()),
             spooled_commands: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             memory_project: None,
