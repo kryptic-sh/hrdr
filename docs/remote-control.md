@@ -315,8 +315,9 @@ before binding. `HubServerHandle::metrics()` exposes server counters
 (`events_accepted`, `events_duplicate`, `events_truncated`,
 `events_missing_from_producer`, `replay_evicted`, `sse_gap_notices`,
 `sse_reset_notices`, `node_idle_timeouts`, `registrations_rejected`,
-`command_queue_rejections`, `pending_ack_rejections`); the unauthenticated
-`/api/health` remains only `{"ok": true}` and does not expose them.
+`command_queue_rejections`, `pending_ack_rejections`, `durable_writes_dropped`);
+the unauthenticated `/api/health` remains only `{"ok": true}` and does not
+expose them.
 
 SSE message events carry `id: <stream_epoch>:<seq>` and `event: message`.
 Clients reconnect with a `Last-Event-ID` header to catch up: the hub replays

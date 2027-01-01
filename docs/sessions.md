@@ -167,10 +167,11 @@ The durable contract every writer of session files has to match
   interchange, collision, torn-tail and compression tests. The hub is its
   partition's writer: `hrdr hub` writes one `SessionState` snapshot per node
   session and appends its transcript through `TranscriptLog`, stamped with the
-  hub's own stream sequence and time (the CLI always resolves a state dir;
-  [hub.md](hub.md#durable-store)). The snapshot's `hub_id` carries the full hub
-  session id (`hs_<hex>`), because the file stem is `sanitize_name`'s of it and
-  that caps at 48 characters.
+  hub's own stream sequence and time — continuing above the file's highest
+  sequence when a restarted hub appends to it again (the CLI always resolves a
+  state dir; [hub.md](hub.md#durable-store), "Stamps"). The snapshot's `hub_id`
+  carries the full hub session id (`hs_<hex>`), because the file stem is
+  `sanitize_name`'s of it and that caps at 48 characters.
 - **Per-cwd directory:** `SessionStore::cwd_dir(cwd)` =
   `<root>/<cwd_slug(cwd)>`, where `cwd_slug` is the flattened path plus `-` and
   the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256

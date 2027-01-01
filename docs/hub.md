@@ -609,13 +609,20 @@ transcript per node session — under its **state directory**:
 - **Permissions.** The state dir the hub creates is owner-only (`0700` on Unix),
   as is the session's own `<cwd-slug>` folder (the transcript writer tightens it
   when it opens the file); the `.json` and `.jsonl` are `0600`. The partition
-  folders above the session's folder (`nodes/`, the partition, `sessions/`) are
-  created at the process umask, so they are only reachable by traversing the
-  state dir. An existing state directory is used as its owner left it, except
-  that one that is group- or world-writable is refused. On Windows no ACL is
-  set: the guarantee is only what the containing directory inherits, which is
-  per-user under a per-user data dir and is the caller's own policy for a
-  `--state-dir` elsewhere.
+  folders above the session's folder (`nodes/`, the partition, `sessions/`) and
+  a `<cwd-slug>` folder created before a record lands are created at the process
+  umask, so what other local users can see of them depends on the state dir's
+  own mode: under a `0700` state dir they are unreachable, while a `0755` state
+  dir the operator supplied leaves `nodes/`, the partition, `sessions/` and the
+  folder names (never the `0600` files' contents) listable. An existing state
+  directory is used as its owner left it, except that one that is group- or
+  world-writable is refused — so under `umask 0002` the default
+  `~/.local/share/hrdr` can be `0775` (the session and model-usage stores create
+  it at the umask; the usage ledger and trust store create it owner-only), and
+  `hrdr hub` refuses such a state dir until it is `chmod 700` or a `--state-dir`
+  of the hub's own is given. On Windows no ACL is set: the guarantee is only
+  what the containing directory inherits, which is per-user under a per-user
+  data dir and is the caller's own policy for a `--state-dir` elsewhere.
 - **Not yet.** Nothing reads the store back: the history/state/list API is Slice
   8, reading persisted sessions at startup without a node reconnecting is
   [agent-seam](plan/agent-seam.md) slice 5.2, and retention bounds with the
