@@ -901,6 +901,195 @@ test("a tool card stays touch-sized and readable on a phone", async ({
   expect(desktop).toBe("11px");
 });
 
+test("every control a thumb taps clears the 44px touch target floor", async ({
+  page,
+  context,
+}) => {
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page, {
+    sessions: [makeSession({ run_state: "waiting_ask" })],
+    frames: [
+      sseFrame(1, "turn_start"),
+      sseFrame(2, "tool_start", { id: "t1", name: "shell", args: "echo hi" }),
+      sseFrame(3, "tool_end", { id: "t1", name: "shell", ok: true, result: "hi" }),
+      sseFrame(4, "usage", { prompt_tokens: 1, completion_tokens: 2 }),
+      sseFrame(5, "ask_prompt", {
+        request_id: "req1",
+        question: "Pick",
+        options: ["A"],
+      }),
+    ],
+  });
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await page.goto("/");
+  await expect(page.locator(".activity-summary")).toHaveCount(1);
+  await page.locator(".activity-summary").click();
+  await expect(page.locator(".tool-card")).toHaveCount(1);
+  await expect(page.locator(".interactive-card")).toBeVisible();
+
+  const targets = async (selectors, where) => {
+    for (const selector of selectors) {
+      const heights = await page
+        .locator(selector)
+        .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+      expect(heights.length, `${selector} is rendered ${where}`).toBeGreaterThan(0);
+      for (const height of heights) {
+        expect(height, `${selector} target ${where}`).toBeGreaterThanOrEqual(
+          44 - BOX_TOLERANCE_PX,
+        );
+      }
+    }
+  };
+
+  const pageControls = [
+    "#menu-btn",
+    "#cancel-btn",
+    "#send-btn",
+    ".activity-summary",
+    ".tool-head",
+    ".interactive-actions .btn",
+  ];
+  const drawerControls = ["#refresh-btn", "#drawer-close-btn", ".session-item"];
+  for (const viewport of PHONE_VIEWPORTS) {
+    await page.setViewportSize(viewport);
+    await targets(pageControls, `at ${viewport.width}px`);
+  }
+
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await page.locator("#menu-btn").click();
+  await expect(page.locator("#sidebar")).toHaveClass(/open/);
+  await targets(drawerControls, "in the phone drawer");
+  await page.locator("#drawer-close-btn").click();
+  await expect(page.locator("#sidebar")).not.toHaveClass(/open/);
+
+  // The desktop layout keeps the smaller controls the phone floor raises.
+  await page.setViewportSize(DESKTOP_VIEWPORT);
+  const desktop = await page.evaluate(() => ({
+    send: document.querySelector("#send-btn").getBoundingClientRect().height,
+    summary: document.querySelector(".activity-summary").getBoundingClientRect().height,
+  }));
+  expect(desktop.send).toBeLessThan(44);
+  expect(desktop.summary).toBeLessThan(44);
+});
+
+test("the dim secondary text clears the AA contrast floor on its own surface", async ({
+  page,
+  context,
+}) => {
+  const prompts = [];
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: [
+          sseFrame(1, "turn_start"),
+          sseFrame(2, "tool_start", { id: "t1", name: "shell", args: "echo hi" }),
+          sseFrame(3, "tool_end", { id: "t1", name: "shell", ok: true, result: "hi" }),
+          sseFrame(4, "usage", { prompt_tokens: 1, completion_tokens: 2 }),
+        ].join(""),
+      });
+    }
+    if (pathname === "/api/sessions/hs_a/prompt") {
+      prompts.push(request.postDataJSON());
+      return respondJson(route, { ok: true });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await setAuthCookie(context, "good-token");
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await page.goto("/");
+  // A command prompt carries the dim note under the user's own bubble, which
+  // sits on the tinted user surface rather than the plain page background.
+  await page.locator("#prompt-input").fill("/new");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.locator(".command-note")).toBeVisible();
+  expect(prompts).toEqual([{ text: "/new" }]);
+  await page.locator(".activity-summary").click();
+  await expect(page.locator(".tool-card")).toHaveCount(1);
+  await page.locator(".tool-head").click();
+  await expect(page.locator(".tool-label").first()).toBeVisible();
+  await expect(page.locator(".usage-status")).toBeVisible();
+
+  const selectors = [
+    ".session-cwd",
+    ".turn-divider",
+    ".activity-summary",
+    ".tool-label",
+    ".command-note",
+    ".usage-status",
+  ];
+  // Each element's text colour against the surface behind it: the element's
+  // own and its ancestors' background colours, blended from the root down.
+  const ratios = await page.evaluate((list) => {
+    const parse = (value) => {
+      const match = /rgba?\(([^)]+)\)/.exec(value || "");
+      if (!match) return null;
+      const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      if (parts.length < 3 || parts.some((part) => Number.isNaN(part))) {
+        return null;
+      }
+      return {
+        r: parts[0],
+        g: parts[1],
+        b: parts[2],
+        a: parts.length > 3 ? parts[3] : 1,
+      };
+    };
+    const blend = (top, under) => ({
+      r: top.r * top.a + under.r * (1 - top.a),
+      g: top.g * top.a + under.g * (1 - top.a),
+      b: top.b * top.a + under.b * (1 - top.a),
+      a: 1,
+    });
+    const channel = (value) => {
+      const c = value / 255;
+      return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const luminance = (colour) =>
+      0.2126 * channel(colour.r) +
+      0.7152 * channel(colour.g) +
+      0.0722 * channel(colour.b);
+    const ratio = (fg, bg) => {
+      const values = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+      return (values[0] + 0.05) / (values[1] + 0.05);
+    };
+    const surface = (el) => {
+      const layers = [];
+      for (let node = el; node; node = node.parentElement) {
+        const colour = parse(getComputedStyle(node).backgroundColor);
+        if (colour && colour.a > 0) layers.push(colour);
+      }
+      let base = { r: 255, g: 255, b: 255, a: 1 };
+      for (const layer of layers.reverse()) base = blend(layer, base);
+      return base;
+    };
+    const report = {};
+    for (const selector of list) {
+      const el = document.querySelector(selector);
+      if (!el) {
+        report[selector] = null;
+        continue;
+      }
+      const backdrop = surface(el);
+      const text = parse(getComputedStyle(el).color);
+      report[selector] =
+        Math.round(ratio(blend(text, backdrop), backdrop) * 100) / 100;
+    }
+    return report;
+  }, selectors);
+
+  for (const selector of selectors) {
+    expect(ratios[selector], `${selector} is rendered`).not.toBeNull();
+    expect(ratios[selector], `${selector} contrast ratio`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
 test("the touch keyboard's Enter inserts a newline instead of sending", async ({
   page,
   hasTouch,

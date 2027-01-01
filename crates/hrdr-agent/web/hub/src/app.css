@@ -8,7 +8,9 @@
       --border-strong: #484f58;
       --text: #e6edf3;
       --text-muted: #8b949e;
-      --text-dim: #6e7681;
+      /* The dimmest text still has to clear WCAG AA contrast on every surface it
+         sits on, which leaves --text-muted's value as the darkest it can be. */
+      --text-dim: #8b949e;
       --accent: #58a6ff;
       --accent-hover: #79c0ff;
       --green: #3fb950;
@@ -1576,6 +1578,12 @@
       color: var(--text-muted);
     }
 
+    /* The browser is offline: the composer's line says why Send is off. */
+    .offline-hint {
+      font-size: 12px;
+      color: var(--amber);
+    }
+
     .composer-right {
       display: flex;
       align-items: center;
@@ -1725,7 +1733,16 @@
       .subagent-tab {
         font-size: 12px;
       }
-      /* A tool card's header and its controls are touch targets on a phone. */
+      /* Every control a thumb taps clears the 44px touch target floor: the
+         buttons, the drawer's own controls, a session row, the sub-agent tabs,
+         a card's summary and the tool card's header and its controls. */
+      .btn,
+      .icon-btn,
+      .menu-btn,
+      .session-item,
+      .subagent-tab,
+      .activity-summary,
+      .reasoning-card summary,
       .tool-head,
       .tool-more,
       .tool-copy,

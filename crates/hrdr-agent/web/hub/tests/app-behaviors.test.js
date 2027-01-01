@@ -4,6 +4,7 @@ import App from "../src/App.svelte";
 import {
   authResponse,
   capturePollTimer,
+  errorResponse,
   hangingStreamResponse,
   installFetch,
   jsonResponse,
@@ -130,5 +131,123 @@ describe("hub question and composer behaviour", () => {
     scrollHeight = 40;
     await fireEvent.input(input, { target: { value: "" } });
     await waitFor(() => expect(input.style.height).toBe("40px"));
+  });
+
+  it("turns Send off while the browser is offline and back on when it returns", async () => {
+    capturePollTimer();
+    const prompts = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") return hangingStreamResponse();
+      if (path === "/api/sessions/hs_a/prompt") {
+        prompts.push(JSON.parse(init.body));
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "held draft" } });
+
+    window.dispatchEvent(new Event("offline"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled(),
+    );
+    expect(document.querySelector(".offline-hint")).toHaveTextContent(
+      "Offline — sending is off until the connection returns.",
+    );
+    // The draft stays editable and in the box while the browser is offline.
+    expect(input).not.toBeDisabled();
+    expect(input).toHaveValue("held draft");
+
+    // Ctrl+Enter reaches the send with the button off: it refuses and says why.
+    await fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await waitFor(() =>
+      expect(document.querySelector("#toast")).toHaveTextContent(
+        "This browser is offline; prompt not sent.",
+      ),
+    );
+    expect(prompts).toEqual([]);
+
+    window.dispatchEvent(new Event("online"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    expect(document.querySelector(".offline-hint")).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(prompts).toEqual([{ text: "held draft" }]));
+  });
+
+  it("clears the session-load error once the hub answers again, and keeps a send failure", async () => {
+    capturePollTimer();
+    let sessionCalls = 0;
+    let sessionsFail = true;
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        sessionCalls += 1;
+        return sessionsFail ? errorResponse(500) : jsonResponse([makeSession()]);
+      }
+      if (path === "/api/sessions/hs_a/stream") return hangingStreamResponse();
+      if (path === "/api/sessions/hs_a/prompt") {
+        return jsonResponse({ ok: false, error: "boom" });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector("#toast")).toHaveTextContent(
+        "Failed to load sessions: HTTP 500",
+      ),
+    );
+
+    // The hub is back: the next successful list clears the outage's toast.
+    sessionsFail = false;
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await waitFor(() => expect(sessionCalls).toBe(2));
+    await waitFor(() =>
+      expect(document.querySelector("#toast")).toHaveTextContent(/^$/),
+    );
+
+    // A send failure is the reader's to act on: a refresh that succeeds
+    // leaves it on the page.
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "will fail" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(document.querySelector("#toast")).toHaveTextContent("Send failed: boom"),
+    );
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await waitFor(() => expect(sessionCalls).toBe(3));
+    expect(document.querySelector("#toast")).toHaveTextContent("Send failed: boom");
+    // The refused prompt's row went with its claim.
+    expect(document.querySelectorAll(".msg-user")).toHaveLength(0);
+  });
+
+  it("tells the reader how to start when no session is connected", async () => {
+    capturePollTimer();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([]);
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(
+        document.querySelector('.notice-card[data-kind="no-session"]'),
+      ).toBeInTheDocument(),
+    );
+    const notice = document.querySelector('.notice-card[data-kind="no-session"]');
+    expect(notice).toHaveTextContent("No session selected.");
+    expect(notice).toHaveTextContent("Pick one under Sessions");
+    expect(notice).toHaveTextContent("/remote-control on");
   });
 });

@@ -168,6 +168,10 @@
   let draftRevision = 0;
   let promptRevision = 0;
   const draftRevisions = new Map();
+  // Whether the browser itself has a connection: `navigator.onLine` at boot,
+  // then the window's `online`/`offline` events. A send while the browser is
+  // offline can only fail, so Send is off and the composer says why.
+  let browserOnline = $state(navigatorOnline());
   let sending = $state(false);
   let canceling = $state(false);
   let failedTurn = $state("");
@@ -177,6 +181,10 @@
   let transcriptItems = $state([]);
   let showPlaceholder = $state(true);
   let toastMessage = $state("");
+  // What raised the toast, so a successful session refresh clears the load
+  // failure it reported without wiping a send, reply or stream error the reader
+  // may still be looking at.
+  let toastCause = "";
   let authVisible = $state(false);
   let authError = $state("");
   let authTokenInput = $state("");
@@ -309,6 +317,10 @@
   // the way back to the parent.
   let selectedIsChild = $derived(isChildSession(selectedSession));
   let promptDisabled = $derived(!selectedSession || isOffline || selectedIsChild);
+  // The browser itself is offline, so a send can only fail: the button goes off
+  // and the composer says why, while the draft stays editable.
+  let sendOffline = $derived(browserOffline());
+  let sendDisabled = $derived(promptDisabled || sending || sendOffline);
   // The open ask queue the cards settle against: null while no `ask_queue` has
   // said what is open, which leaves every card as it is.
   let openAskIds = $derived(
@@ -407,8 +419,9 @@
     return new CoreTranscript(loaded.Transcript);
   }
 
-  function showToast(msg) {
+  function showToast(msg, cause = "") {
     toastMessage = msg || "";
+    toastCause = msg ? cause : "";
   }
 
   // Keep the URL's `/<hub_session_id>` path in step with the selection,
@@ -1309,8 +1322,12 @@
     clearStreamCursor(streamCursor);
   }
 
+  function navigatorOnline() {
+    return typeof navigator === "undefined" || navigator.onLine !== false;
+  }
+
   function browserOffline() {
-    return typeof navigator !== "undefined" && navigator.onLine === false;
+    return !browserOnline;
   }
 
   function getSelectedSession() {
@@ -1464,6 +1481,11 @@
     (list) => {
       hideAuthModal();
       sessionsLoaded = true;
+      // The hub answers again, so the load failure the outage reported is no
+      // longer true: only that toast goes, never one about a send or reply.
+      if (toastCause === "sessions") {
+        showToast("");
+      }
       // The server sorts by last-seen, which moves with every event; keep the
       // order already shown so a refresh alone never reorders the sidebar.
       sessions = mergeSessionOrder(sessions, list);
@@ -1471,7 +1493,7 @@
     },
     (err) => {
       if (err.message !== "unauthorized" && !browserOffline()) {
-        showToast("Failed to load sessions: " + err.message);
+        showToast("Failed to load sessions: " + err.message, "sessions");
       }
     },
   );
@@ -2051,7 +2073,10 @@
       selectedHubSessionId = null;
       resetTranscript();
       showToast("");
-      setTranscriptNotice("no-session", "No session selected.");
+      setTranscriptNotice(
+        "no-session",
+        "No session selected. Pick one under Sessions, or run /remote-control on in an hrdr session to connect one.",
+      );
     } else if (plan.action === "offline") {
       stopStream();
       setStreamBadge("Offline", false);
@@ -2136,13 +2161,19 @@
       showToast("Session is offline; prompt not sent.");
       return;
     }
+    // Ctrl+Enter reaches here with Send off, so an offline browser is refused
+    // here too rather than as a failed POST.
+    if (browserOffline()) {
+      showToast("This browser is offline; prompt not sent.");
+      return;
+    }
 
     showToast("");
     sending = true;
-    // This prompt's own `user` item: the send draws it when the POST answers,
-    // or a `user_message` echo through the stream that arrived first. A prompt
-    // the session queues behind its running turn is drawn as its queued item
-    // instead until that echo arrives (`setQueuedPrompts`).
+    // This prompt's own `user` item, drawn the moment it is sent rather than
+    // when the hub answers: the core's `user` entry for its `user_message` echo
+    // binds to this item, and a prompt the session queues behind its running
+    // turn is drawn as its queued item instead (`setQueuedPrompts`).
     const sent = {
       text,
       hubSessionId,
@@ -2151,6 +2182,10 @@
       queuedItemId: undefined,
     };
     sentPrompts.push(sent);
+    // Sending a prompt goes to the bottom, so the mark below never fires for it.
+    stickToBottom = true;
+    drawSentPrompt(sent);
+    scheduleStickToBottom();
 
     try {
       const resp = await apiFetch(
@@ -2180,20 +2215,24 @@
           prompt = "";
         }
         // The transcript belongs to the session that was sent to; a switch
-        // mid-send must not drop the text into another conversation.
-        // Sending a prompt goes to the bottom, so the mark below never fires
-        // for it.
-        stickToBottom = true;
-        // A command's note belongs to the newest prompt alone, and only while
-        // no turn has started for it: a `turn_start` that beat this response
-        // means its output is already streaming here.
+        // mid-send must not drop the text into another conversation. The item
+        // is already on the page from the send, so this draws only a prompt a
+        // queued item still stands in for; a command's note belongs to the
+        // newest prompt alone, and only while no turn has started for it.
         drawSentPrompt(sent);
         scheduleStickToBottom();
       }
       void refreshSessions();
     } catch (err) {
-      // Refused, so no echo of it will come: the text is a prompt of its own
-      // again if it is sent later.
+      // Refused, so no echo of it will come: the row the send drew goes with
+      // its claim, and the text is a prompt of its own again if it is sent
+      // later. An echoed prompt is the transcript's already and stays.
+      if (sent.drawn && !sent.echoed) {
+        const item = findItem(sent.itemId);
+        if (item) {
+          dropItem(item);
+        }
+      }
       sentPrompts = sentPrompts.filter((entry) => entry !== sent);
       if (err.message !== "unauthorized") {
         showToast("Send failed: " + err.message);
@@ -2319,6 +2358,7 @@
   }
 
   function handleOffline() {
+    browserOnline = false;
     stopStream();
     setStreamBadge("Offline", false);
     setTranscriptNotice(
@@ -2328,6 +2368,7 @@
   }
 
   function handleOnline() {
+    browserOnline = true;
     void refreshSessions();
   }
 
@@ -2706,19 +2747,28 @@
         ></textarea>
         <div class="composer-footer">
           <div class="composer-left">
-            <span class="shortcut-hint"
-              >{desktopKeyboard
-                ? "Enter to send · Shift/Alt+Enter or \\+Enter for newline"
-                : "Ctrl/Cmd+Enter to send"}</span
-            >
+            {#if sendOffline}
+              <span class="offline-hint"
+                >Offline — sending is off until the connection returns.</span
+              >
+            {:else}
+              <span class="shortcut-hint"
+                >{desktopKeyboard
+                  ? "Enter to send · Shift/Alt+Enter or \\+Enter for newline"
+                  : "Ctrl/Cmd+Enter to send"}</span
+              >
+            {/if}
           </div>
           <div class="composer-right">
             <button
               id="send-btn"
               class="btn btn-primary"
               type="submit"
-              disabled={promptDisabled || sending}
-            >Send</button>
+              disabled={sendDisabled}
+              title={sendOffline
+                ? "This browser is offline; reconnect to send."
+                : undefined}>Send</button
+            >
           </div>
         </div>
       </form>

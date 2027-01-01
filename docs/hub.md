@@ -161,6 +161,21 @@ harness.
   (`MAX_PENDING_CORE_EVENTS` in `src/lib/pending-core-events.js`, oldest event
   dropped), so a core that neither resolves nor fails does not grow it for the
   life of the page.
+- **The composer while the browser is offline.** `browserOnline` in
+  `src/App.svelte` starts from `navigator.onLine` and follows the window's
+  `offline` and `online` events. While it is false Send is disabled and the
+  composer's hint line says why in place of the key hint, the draft stays
+  editable, and a `Ctrl/Cmd+Enter` send is refused with a toast instead of
+  posted; the `online` event turns Send back on. The session-load failure toast
+  ("Failed to load sessions: …") is cleared by the next refresh that succeeds,
+  while a send, reply or stream failure stays until the reader's next action.
+  With nothing selected the transcript notice says how to start: pick a session
+  under Sessions, or run `/remote-control on` in an hrdr session.
+- **Dim text clears WCAG AA.** `--text-dim` in `src/app.css` is the
+  `--text-muted` value: the darkest grey that still clears 4.5:1 on every
+  surface dim text sits on — the page background, the elevated panel, the tool
+  card and the tinted user bubble. `tests/e2e/mobile.spec.js` computes each dim
+  element's ratio against its own composited background.
 - **Mobile viewport.** `src/app.css` keeps `.composer textarea` and
   `.auth-input` at a 16px font floor, the size below which iOS Safari zooms the
   visual viewport on focus, and declares `color-scheme: dark` on `:root` beside
@@ -202,25 +217,28 @@ harness.
   `overscroll-behavior: contain` so their over-scroll does not chain to the
   document. Under `@media (max-width: 768px)` every 10–11px rule (machine header
   and badge, session meta and state pill, tool label and badge, the usage strip
-  and stream badge, turn divider, failed-turn note) is raised to a 12px floor.
-  The composer textarea (`resize: none`) grows with its draft from
-  `scrollHeight`, clamped between the stylesheet's `min-height` and `max-height`
-  (`fitComposer` in `src/lib/composer-autosize.js`, run by an `$effect` on the
-  draft and on a viewport resize). `playwright.config.js` adds a
-  `mobile-chromium` project on `devices["Pixel 7"]` whose `testMatch` limits it
-  to `tests/e2e/mobile.spec.js` — the desktop specs drive the sidebar, which the
-  ≤768px drawer hides, so they cannot pass on a phone viewport, and a phone spec
-  in another file needs that regex widened. The spec asserts computed styles and
-  rendered layout boxes at 390×844 and 360×800, and the unchanged desktop sizes
-  and hidden drawer controls at 1024×800, in headless Chromium: it pins the CSS
-  values and geometry, not iOS behaviour itself. Headless Chromium reports every
-  `env(safe-area-inset-*)` as 0, so the spec injects non-zero `--safe-*` values
-  and checks each box's padding grows by the inset, and it stubs the
-  `VisualViewport` height and `offsetTop` getters to check `--vvh`/`--vv-top`
-  drive the app's box, and it fetches the manifest, checks each icon's PNG size
-  and its background ring outside the maskable safe circle, and checks the
-  180×180 `apple-touch-icon`; a real notch, home indicator, soft keyboard, iOS
-  zoom and Android maskable crop still need a device check.
+  and stream badge, turn divider, failed-turn note) is raised to a 12px floor,
+  and every control a thumb taps — buttons, the drawer's own controls, a session
+  row, the sub-agent tabs, a card's summary and a tool card's header and
+  controls — gets a 44px minimum height, while the desktop layout keeps its
+  smaller sizes. The composer textarea (`resize: none`) grows with its draft
+  from `scrollHeight`, clamped between the stylesheet's `min-height` and
+  `max-height` (`fitComposer` in `src/lib/composer-autosize.js`, run by an
+  `$effect` on the draft and on a viewport resize). `playwright.config.js` adds
+  a `mobile-chromium` project on `devices["Pixel 7"]` whose `testMatch` limits
+  it to `tests/e2e/mobile.spec.js` — the desktop specs drive the sidebar, which
+  the ≤768px drawer hides, so they cannot pass on a phone viewport, and a phone
+  spec in another file needs that regex widened. The spec asserts computed
+  styles and rendered layout boxes at 390×844 and 360×800, and the unchanged
+  desktop sizes and hidden drawer controls at 1024×800, in headless Chromium: it
+  pins the CSS values and geometry, not iOS behaviour itself. Headless Chromium
+  reports every `env(safe-area-inset-*)` as 0, so the spec injects non-zero
+  `--safe-*` values and checks each box's padding grows by the inset, and it
+  stubs the `VisualViewport` height and `offsetTop` getters to check
+  `--vvh`/`--vv-top` drive the app's box, and it fetches the manifest, checks
+  each icon's PNG size and its background ring outside the maskable safe circle,
+  and checks the 180×180 `apple-touch-icon`; a real notch, home indicator, soft
+  keyboard, iOS zoom and Android maskable crop still need a device check.
 - **Desktop composer keys.** On a desktop keyboard — a device matching
   `(hover: hover) and (pointer: fine)` (`hasDesktopKeyboard` in
   `src/lib/composer-keys.js`) — the composer uses the TUI plain editor's
@@ -305,12 +323,12 @@ harness.
   harness messages never emit it. A prompt the session runs as a local command
   (`!cmd`, `/name`) draws its `user` item here but opens no turn, so it has no
   stream entry. The page renders `user_message` as a normal `user` item — the
-  shared core's `user` entry — the same look as the item `sendPrompt` adds at
-  once, and the two are one item: whichever of the send's answer and the core's
-  entry arrives first draws it and the other binds to it, so a hub-sent prompt
-  shows once live and still appears from the replay after a reload or a session
-  switch. A replayed opener lands ahead of the `turn_start` divider, which the
-  session uploads before it.
+  shared core's `user` entry — and a prompt sent from this page draws that same
+  item the moment it is submitted, before the hub answers: the core's entry for
+  its echo binds to the item the send drew, and a send the hub refuses takes the
+  row back with its claim, so a prompt shows once live and still appears from
+  the replay after a reload or a session switch. A replayed opener lands ahead
+  of the `turn_start` divider, which the session uploads before it.
 - **Queued prompts.** A prompt sent while a turn runs — typed in the TUI, sent
   from this page, or a peer message, tool report or harness note waiting on the
   session — is drawn under the transcript with its badge until its turn drains

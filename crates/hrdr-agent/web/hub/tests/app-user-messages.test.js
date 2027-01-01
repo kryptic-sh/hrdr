@@ -87,6 +87,61 @@ describe("hub user messages", () => {
     expect(userItems()).toEqual(["ship it"]);
   });
 
+  it("draws the user's own prompt before the hub has answered", async () => {
+    const stream = controllableSse();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    installPage(
+      () => stream.response,
+      () => promptInFlight.then(() => jsonResponse({ ok: true })),
+    );
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+
+    await sendPrompt("ship it");
+    // The POST is still unanswered, and the prompt is already on the page.
+    await waitFor(() => expect(userItems()).toEqual(["ship it"]));
+
+    finishPrompt();
+    await waitFor(() =>
+      expect(document.querySelector("#prompt-input")).toHaveValue(""),
+    );
+    // Its echo binds to the one row the send drew.
+    stream.push(sseFrame(1, "user_message", { text: "ship it" }));
+    stream.push(sseFrame(2, "turn_start"));
+    await waitFor(() =>
+      expect(document.querySelector(".turn-divider")).toHaveTextContent(
+        "Turn started",
+      ),
+    );
+    expect(userItems()).toEqual(["ship it"]);
+  });
+
+  it("takes the row it drew back when the hub refuses the prompt", async () => {
+    const stream = controllableSse();
+    installPage(() => stream.response, () =>
+      jsonResponse({ ok: false, error: "nope" }),
+    );
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+
+    await sendPrompt("refused text");
+    await waitFor(() =>
+      expect(document.querySelector("#toast")).toHaveTextContent(
+        "Send failed: nope",
+      ),
+    );
+    expect(userItems()).toEqual([]);
+    // The text stayed in the box for another try.
+    expect(document.querySelector("#prompt-input")).toHaveValue("refused text");
+  });
+
   it("keeps one item when a hub-sent prompt's echo arrives after the send answers", async () => {
     const stream = controllableSse();
     installPage(() => stream.response);

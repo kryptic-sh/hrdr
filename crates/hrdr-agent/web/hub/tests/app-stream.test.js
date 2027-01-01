@@ -266,7 +266,9 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(promptRequest.init.method).toBe("POST");
     expect(promptRequest.init.headers["Content-Type"]).toBe("application/json");
     expect(JSON.parse(promptRequest.init.body)).toEqual({ text: "while running" });
-    expect(promptInput.value).toBe("");
+    // The transcript shows the prompt at once; the box empties when the hub's
+    // answer lands.
+    await waitFor(() => expect(promptInput).toHaveValue(""));
 
     await fireEvent.click(document.querySelector("#cancel-btn"));
     await waitFor(() =>
@@ -1158,7 +1160,8 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     await fireEvent.input(input, { target: { value: "plain text" } });
     await fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(screen.getByText("plain text")).toBeInTheDocument());
-    expect(document.querySelector("#prompt-input")).toHaveValue("");
+    // The prompt is on the page at once; the box empties on the hub's answer.
+    await waitFor(() => expect(input).toHaveValue(""));
   });
 
   it("sends one prompt for two Ctrl+Enter presses during one send", async () => {
