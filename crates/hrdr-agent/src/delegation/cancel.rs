@@ -404,6 +404,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             id,
+            hrdr_tools::WaitState::Ended,
         )
         .unwrap_or_default();
         match kind {

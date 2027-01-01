@@ -176,6 +176,7 @@ pub use todo::{
     TodoCreateTool,
     TodoListTool,
     TodoUpdateTool,
+    WaitState,
     todo_is_blocked,
     waits_on_running_watch,
     watch_dependents_note,

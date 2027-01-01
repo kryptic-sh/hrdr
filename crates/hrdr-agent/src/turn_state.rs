@@ -262,19 +262,24 @@ impl Agent {
                 .shell_failure_note
                 .on_shell_failure(failed)
                 .unwrap_or_default();
+            // A run's own row carries a fresh id; the items that wait name the
+            // watch whose row stays running, and that watch is still listening,
+            // so its note keeps the link (the report's own footline says the
+            // same). Any other row is its task's end.
+            let (target, state) = match kind {
+                hrdr_tools::BackgroundKind::WatchRun { watch } => {
+                    (watch, hrdr_tools::WaitState::StillListening)
+                }
+                _ => (id, hrdr_tools::WaitState::Ended),
+            };
             let dependents = hrdr_tools::watch_dependents_note(
                 &self
                     .ctx
                     .todos
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
-                // A run's own row carries a fresh id; the items that wait name
-                // the watch whose row stays running, so name them on this run's
-                // report.
-                match kind {
-                    hrdr_tools::BackgroundKind::WatchRun { watch } => watch,
-                    _ => id,
-                },
+                target,
+                state,
             )
             .unwrap_or_default();
             let retention_note = if kind == hrdr_tools::BackgroundKind::Task {

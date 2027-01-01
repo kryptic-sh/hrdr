@@ -284,6 +284,7 @@ pub use tools::{
     TodoListTool,
     TodoUpdateTool,
     TreeTool,
+    WaitState,
     WriteTool,
     available_shell_tools,
     redact_secret_diffs,

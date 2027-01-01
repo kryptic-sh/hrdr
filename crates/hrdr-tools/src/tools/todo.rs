@@ -819,23 +819,45 @@ pub fn todo_is_blocked(
         })
 }
 
-/// The note naming the unfinished TODO items that wait on task `id`, now that
-/// the task has ended — or `None` when nothing waits on it. Whatever the
-/// outcome (met, failed, timed out, cancelled), those items are no longer
-/// blocked, so the agent is asked to reassess each one rather than leave it
-/// waiting on a task that will never report again.
-pub fn watch_dependents_note(todos: &[TodoItem], id: u64) -> Option<String> {
+/// What the task the open items wait on is doing, for [`watch_dependents_note`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitState {
+    /// The task has ended — met, failed, timed out, cancelled or stopped — so
+    /// the link is inert and the item is no longer waiting.
+    Ended,
+    /// One run of the repeating watch `id` just reported and the watch is
+    /// still listening, so the link stands and the report may have made the
+    /// item actionable.
+    StillListening,
+}
+
+/// The note naming the open TODO items that wait on task `id`, or `None` when
+/// nothing waits on it. What it asks depends on `state`: an ended task leaves
+/// those items unblocked, so each one is to be finished, changed or cancelled
+/// with its `waits_on` cleared; a watch that just reported a run is still
+/// listening — the same report says so (`deliver_watch_run`'s footline) — so
+/// each item is reassessed now and keeps its link while it still waits on it.
+pub fn watch_dependents_note(todos: &[TodoItem], id: u64, state: WaitState) -> Option<String> {
     let waiting: Vec<String> = todos
         .iter()
         .filter(|t| t.waits_on == Some(id) && is_open(t))
         .map(|t| format!("#{} {}", t.id, t.content))
         .collect();
-    (!waiting.is_empty()).then(|| {
-        format!(
+    if waiting.is_empty() {
+        return None;
+    }
+    let items = waiting.join("\n");
+    Some(match state {
+        WaitState::Ended => format!(
             "\n\n[TODO items waiting on #{id}, which has ended — reassess each now with \
-             `todo_update`: finish it, change it, or cancel it, and clear its `waits_on`:\n{}]",
-            waiting.join("\n")
-        )
+             `todo_update`: finish it, change it, or cancel it, and clear its `waits_on`:\n{items}]"
+        ),
+        WaitState::StillListening => format!(
+            "\n\n[TODO items waiting on #{id}, which just reported a run and is still listening — \
+             reassess each now with `todo_update`: the report may have made it actionable, so \
+             finish it, change it, or cancel it; keep its `waits_on` while it still waits on \
+             #{id}:\n{items}]"
+        ),
     })
 }
 
@@ -1842,10 +1864,29 @@ mod tests {
             waits_on: Some(40),
             ..item(4, "old", "completed")
         };
-        let note = watch_dependents_note(&[open, closed], 40).unwrap();
+        let note = watch_dependents_note(&[open, closed], 40, WaitState::Ended).unwrap();
         assert!(note.contains("#3 confirm"), "{note}");
         assert!(note.contains("`todo_update`"), "{note}");
+        assert!(note.contains("has ended"), "{note}");
+        assert!(note.contains("clear its `waits_on`"), "{note}");
         assert!(!note.contains("#4 old"), "{note}");
-        assert!(watch_dependents_note(&[], 40).is_none());
+        assert!(watch_dependents_note(&[], 40, WaitState::Ended).is_none());
+    }
+
+    /// A run's report is not the watch's end: its note says the watch is still
+    /// listening and keeps the link, matching the footline `deliver_watch_run`
+    /// appends to the same message.
+    #[test]
+    fn a_watch_that_just_reported_keeps_the_link_its_dependents_name() {
+        let open = TodoItem {
+            waits_on: Some(81),
+            ..item(3, "answer the message", "in_progress")
+        };
+        let note = watch_dependents_note(&[open], 81, WaitState::StillListening).unwrap();
+        assert!(note.contains("#3 answer the message"), "{note}");
+        assert!(note.contains("still listening"), "{note}");
+        assert!(note.contains("keep its `waits_on`"), "{note}");
+        assert!(!note.contains("has ended"), "{note}");
+        assert!(!note.contains("clear"), "{note}");
     }
 }

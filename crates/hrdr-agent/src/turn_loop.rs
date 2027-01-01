@@ -412,13 +412,18 @@ impl Agent {
                 // turn to either finish the list or explicitly defer it,
                 // instead of silently accepting the promise as done.
                 //
-                // Not while background work is running, for the reason the goal
-                // backstop below gives: a long gate in a background `shell` or a
-                // sub-agent is a reason to end the turn and wait for it, and its
-                // delivery wakes the agent to revisit the list then.
+                // Not while background work is running — whatever
+                // `has_running_background_work` counts: a background `shell`
+                // command, a watch, a sub-agent or a detached tool call. This is
+                // the reason the goal backstop below gives: ending the turn to
+                // wait for it is the right move, and its report wakes the agent
+                // to the list then. A session whose only background work is a
+                // repeating watch gets no turn-end nudge here and no idle nudge
+                // either; the watch's own runs wake it.
                 if !nudged_this_turn && !self.has_running_background_work() {
-                    // An item linked to a still-running watch is waiting, not
-                    // neglected: its watch's delivery wakes the agent to it.
+                    // An item linked to another open todo is waiting, not
+                    // neglected; the items linked to a running task never reach
+                    // this block, since that task's own row gates the nudge.
                     let watches = self
                         .ctx
                         .background_tasks

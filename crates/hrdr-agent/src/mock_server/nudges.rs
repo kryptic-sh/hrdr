@@ -663,6 +663,16 @@ fn running_watch(id: u64) -> hrdr_tools::BackgroundTask {
     }
 }
 
+/// A repeating watch as the shell tool registers it: one row that stays running
+/// between runs, each run reporting on a row of its own.
+fn repeating_watch(id: u64) -> hrdr_tools::BackgroundTask {
+    hrdr_tools::BackgroundTask {
+        repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
+        label: "watch: listen".to_string(),
+        ..running_watch(id)
+    }
+}
+
 pub(super) fn todo_item(content: &str, status: &str, waits_on: Option<u64>) -> TodoItem {
     TodoItem {
         content: content.to_string(),
@@ -673,10 +683,10 @@ pub(super) fn todo_item(content: &str, status: &str, waits_on: Option<u64>) -> T
     }
 }
 
-/// While a watch runs, the turn-end nudge stays quiet — for an item linked to
-/// the watch and for an open item that links nothing: ending the turn to wait
-/// for background work is the right move, and the watch's report wakes the
-/// agent to the list. The idle-wait nudge is the one that still arms in that
+/// While a one-shot watch runs, the turn-end nudge stays quiet — for an item
+/// linked to the watch and for an open item that links nothing: ending the turn
+/// to wait for background work is the right move, and the watch's report wakes
+/// the agent to the list. The idle-wait nudge is the one that still arms in that
 /// state, so a stuck command cannot leave the session idle forever.
 #[tokio::test]
 async fn agent_run_no_todo_nudge_while_a_watch_runs_and_the_idle_nudge_stays_armed() {
@@ -728,6 +738,68 @@ async fn agent_run_no_todo_nudge_while_a_watch_runs_and_the_idle_nudge_stays_arm
         )
         .is_some(),
         "the idle-wait nudge stays armed while the watch runs"
+    );
+}
+
+/// A repeating watch holds the turn-end nudge back the same way — for the open
+/// item that links nothing too, so the gate and not the link rule is what
+/// keeps the turn quiet. The idle-wait nudge does not arm on it either: a watch
+/// that listens for hours says nothing about being stuck. A session whose only
+/// background work is a repeating watch is woken by the watch's own runs
+/// instead.
+#[tokio::test]
+async fn agent_run_no_todo_nudge_while_a_repeating_watch_listens() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "Waiting for a message."),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent
+        .background_tasks()
+        .lock()
+        .unwrap()
+        .push(repeating_watch(74));
+    *agent.todos().lock().unwrap() = vec![
+        todo_item("answer the message", "in_progress", Some(74)),
+        todo_item("write release notes", "pending", None),
+    ];
+    assert!(
+        agent.has_running_background_work(),
+        "the watch is listening"
+    );
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("wait for it", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
+
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "no turn-end nudge while a repeating watch listens"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("unfinished TODOs"))),
+        "no nudge Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+    assert!(
+        IdleNudgeSnapshot::from_state(
+            &agent.todos(),
+            &agent.goal(),
+            &agent.background_tasks(),
+            &agent.registry,
+        )
+        .is_none(),
+        "a repeating watch never arms the idle-wait nudge"
     );
 }
 
@@ -825,7 +897,9 @@ async fn agent_run_nudges_unfinished_todos_once_the_background_shell_command_fin
 
 /// A repeating watch's run reports on a row of its own, while the items that
 /// wait name the watch's row: the run's report still names them, so the agent
-/// reassesses them instead of leaving them parked.
+/// reassesses them instead of leaving them parked. The note says the watch is
+/// still listening and keeps the link — it must not read as the watch's end,
+/// which the same message contradicts.
 #[tokio::test]
 async fn a_delivered_watch_run_names_the_items_waiting_on_its_watch() {
     let mut agent = Agent::new(AgentConfig::default()).unwrap();
@@ -833,14 +907,7 @@ async fn a_delivered_watch_run_names_the_items_waiting_on_its_watch() {
         .background_tasks()
         .lock()
         .unwrap()
-        .push(hrdr_tools::BackgroundTask {
-            id: 81,
-            kind: hrdr_tools::BackgroundKind::Command,
-            command_type: hrdr_tools::ShellCommandType::Watch,
-            repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
-            label: "watch: listen".to_string(),
-            ..Default::default()
-        });
+        .push(repeating_watch(81));
     agent
         .background_tasks()
         .lock()
@@ -869,8 +936,17 @@ async fn a_delivered_watch_run_names_the_items_waiting_on_its_watch() {
         .to_string();
     assert!(delivered.contains("a message arrived"), "{delivered}");
     assert!(
-        delivered.contains("waiting on #81"),
-        "the run's report names the items waiting on its watch: {delivered}"
+        delivered.contains("waiting on #81, which just reported a run and is still listening"),
+        "the run's report names the items waiting on its watch, as still \
+         listening: {delivered}"
+    );
+    assert!(
+        delivered.contains("keep its `waits_on`"),
+        "the link the report just made valid stays: {delivered}"
+    );
+    assert!(
+        !delivered.contains("which has ended"),
+        "the watch has not ended: {delivered}"
     );
     assert!(delivered.contains("answer the message"), "{delivered}");
     assert!(!delivered.contains("unrelated"), "{delivered}");

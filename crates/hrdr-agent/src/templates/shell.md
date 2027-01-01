@@ -102,8 +102,8 @@ Shell:
   only while its turn is running. Tag background commands with `type: "watch"`
   when waiting on an external event or `type: "verify"` for a CI gate check;
   when your tool set includes a task list, a TODO item can name the returned id
-  in `waits_on`, except that of a watch with `repeat: true`. A command that may
-  first wait on something else — a lock another process holds, a shared build
+  in `waits_on`. A command that may first wait on something else — a lock
+  another process holds, a shared build
   queue, a job scheduler — runs with `background: true` even when your next step
   needs its result. In the foreground the wait can spend the whole
   `timeout_secs`, the command is killed at the end of it with its work lost, and

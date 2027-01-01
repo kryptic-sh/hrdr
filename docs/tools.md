@@ -305,14 +305,18 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   re-nudged a model whose reconciling call shrank the list; with no delete the
   shape it watched for cannot happen.
 - **The turn-end TODO nudge stays quiet while background work runs** (owner
-  decision 2027-01-01), the same gate the goal backstop has: a long gate in a
-  background `shell`, a watch or a sub-agent is a reason to end the turn and
-  wait, and its delivery wakes the agent to the list then. Open items that wait
-  on a running task or on another open todo are left out of the nudge either
-  way, and named separately in its "Waiting, not unfinished" block. The
-  idle-wait nudge is the exception: it is the one that still fires while
+  decision 2027-01-01), the same gate the goal backstop has
+  (`Agent::has_running_background_work`): a running background `shell` command,
+  watch, sub-agent or detached tool call is a reason to end the turn, and the
+  report wakes the agent to the list when it is delivered. Open items that wait
+  on another open todo are left out of the nudge either way, and named
+  separately in its "Waiting, not unfinished" block; an item linked to a running
+  task never reaches that block, since the task's own row gates the nudge first.
+  The idle-wait nudge is the exception: it is the one that still fires while
   background work runs, so a stuck command cannot leave the model idle forever
-  (`idle_nudge_timeout_secs`).
+  (`idle_nudge_timeout_secs`). A session whose only background work is a
+  repeating watch gets neither the turn-end nudge nor the idle one; the watch's
+  own runs wake it.
 - **The evidence gate checks presence, not relevance** (deferred by the owner,
   2026-12-21). A completion's `evidence` such as "git log shows 3 commits"
   satisfies a claim it does not support; whether evidence answers its claim is a
@@ -564,8 +568,9 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   why.
 - **A TODO can wait on it.** `waits_on` a repeating watch stands, and counts as
   waiting: the watch's runs each report back, and each report names the items
-  waiting on its watch, so the agent is woken to them rather than left to find
-  them at the next turn end.
+  waiting on its watch as still listening, so every run wakes the agent to them
+  and asks it to reassess them, keeping the link while the item still waits on
+  the watch.
 - **What a run leaves in the background survives it.** As with any successful
   `shell` command, a child that a run started with its output redirected away
   goes on after the run. A repeating watch leaves one set per run, and
