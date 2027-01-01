@@ -13,51 +13,51 @@ summary blocks instead: the TUI only (the hub PWA keeps its current behaviour),
 with `/verbose` statistics rows and compaction/retry rows kept as they are
 today.
 
-**Design**
+**Design (refined by the owner, 2027-01-02)**
 
-- While a turn runs, the section in progress's summary block is listed
-  automatically:
-  `· read 2 files · running shell "run the session tests" · 12.3s` — the running
-  part in the accent colour with the spinner on the summary mark (same pulse
-  tick the working row uses today), settled counts muted. When the member
-  finishes, its row becomes a settled ✓ row and its counts join the settled
-  summary; when the section settles, the block folds back to today's
-  `✓ Thought · read 2 files`.
-- The summary line carries a present-tense tail even when folded (settled
-  summary first, then `now: <what the running member is doing>`), so folding
-  never hides what is happening now.
-- When no member is running (waiting for the model, thinking, writing), the
-  block's mark is the spinner and the tail names that phase — the live block
-  exists from turn start, and the separate working line is gone for those phases
-  too (retry countdowns and compaction keep their own rows).
-- One moving thing on screen: the spinner lives only on the live block (summary
-  mark and running member row); everything settled is muted.
-- Auto-expand lists the running member plus its immediate predecessors (say the
-  last 2–3 members, then `… N more`), so a long section does not churn the
-  screen row by row as members land.
-- Respect the user's choice: if they clicked the summary open, do not auto-fold
-  it at settle; only auto-fold what was auto-expanded. A failed member keeps its
-  row in the error colour and the block stays listed until the turn ends.
-- The live block sits at the top of the live area, above the queued prompts
-  ([tui-working-status-above-queued](tui-working-status-above-queued.md)). The
-  running member row stays clickable to open its live output tail (the existing
-  activity member mechanics).
-- Model note: `ActivitySummary` deliberately never animates and never reads the
-  wall clock, and the golden parity fixtures pin that. The live state is a
-  separate field on the section view (running member index + phase; the elapsed
-  time is TUI-side), not animation or timing folded into `ActivitySummary`.
+Two elements, each with one job:
 
-**What it would take:** `hrdr_transcript::activity` (or the TUI's section view)
-must expose the in-flight tail: the running member index and the current phase;
-`crates/hrdr-tui/src/ui/tool_group.rs` (`summary_lines`,
-`activity_member_row_block`), `crates/hrdr-tui/src/ui/assembly.rs`
-(`ActivitySectionState` handling) and `crates/hrdr-tui/src/ui/panels.rs`
-(`loader_line`) carry the rendering change;
-`crates/hrdr-tui/src/ui/working_line.rs` provides the phases folded into the
-summary tail. `docs/tui.md` and `docs/transcript-core.md` updated, tests for the
-live block, auto-list, folded tail, pin-on-click and failure-stays-listed.
+- **The turn status** — the existing working line (`loader_line` /
+  `working_phrases`): one animated line, a simple status of what the turn is
+  doing (`waiting for <model>…`, `running "…"`, `thinking…`, `writing…`, retry
+  countdowns, compaction), with the Esc Esc hint to stop the running turn. It
+  stays as it is (and sits above the queued prompts from
+  [tui-working-status-above-queued](tui-working-status-above-queued.md)). Name
+  it _turn status_ in `docs/tui.md` and the code comments. `/verbose` statistics
+  rows stay as today.
+- **The summary line** — becomes dynamic, with two display modes:
+  1. **Closed** (the section has settled, or is not the one being updated): the
+     list of what happened in that summary block, as today —
+     `Thought for 3s · agent_release 2 · todo_update 1 · memory_view 1`.
+  2. **Updating** (the summary group is currently being updated): the same
+     settled list, followed by the latest in-flight item described in more
+     detail in the present tense —
+     `Thought for 3s · agent_release 2 · todo_update 1 · memory_view 1 · Editing a memory…`
+     — and when that item finishes, its past-tense count replaces the live tail:
+     `… · memory_view 1 · memory_edit 1`.
+
+So the summary line itself carries the "what is it doing right now" detail in
+the section being updated, and folds back to the plain list when it settles. The
+turn status remains the one animated bottom line; the summary line need not
+animate (it may show the in-flight tail in the accent colour, settled counts
+muted).
+
+**What it would take:** the summary model has to expose the in-flight tail of a
+section (the running member and a present-tense label for it): today
+`hrdr_transcript::activity`'s `ActivitySummary` counts settled members only
+(`has_settled_members`, `ActivityToolCount::text()` past-tense counts). Add a
+present-tense phrasing for the running item (e.g. from `tool_action`, like
+`memory_edit` → `Editing a memory…`, `shell` → `Running <command>…`, a thought →
+`Thinking…`) and render it as the summary line's last segment
+(`crates/hrdr-tui/src/ui/tool_group.rs` `summary_lines`) when the section is
+being updated. Keep `ActivitySummary` deterministic (no clock, no animation);
+the live tail is a separate field on the section view. The hub PWA is out of
+scope for this slice. Update `docs/tui.md` and `docs/transcript-core.md`, and
+add tests for both display modes (updating → the live tail shown; the item
+settling → the live tail replaced by its count; a closed section → the plain
+list). Extend the golden parity fixtures only if the core model changes.
 
 **Evidence:** `crates/hrdr-tui/src/ui/panels.rs:530-640`,
 `crates/hrdr-tui/src/ui/working_line.rs:14-41`,
 `crates/hrdr-tui/src/ui/tool_group.rs:60-270`,
-`crates/hrdr-transcript/src/activity.rs:129-250`.
+`crates/hrdr-transcript/src/activity.rs:95-200`.
