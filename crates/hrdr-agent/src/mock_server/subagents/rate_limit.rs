@@ -72,7 +72,13 @@ async fn two_sub_agents_spawned_in_one_tick_stagger_their_first_requests() {
     assert_eq!(arrivals.len(), 2, "each sub-agent made its first request");
     let gap = arrivals[1].duration_since(arrivals[0]);
     assert!(
-        gap >= Duration::from_millis(500) && gap < Duration::from_secs(5),
+        gap >= Duration::from_millis(500),
         "the second spawn's first request must wait a stagger slot, gap {gap:?}"
+    );
+    // Upper bound is only a sanity guard against a stuck run: the two workers
+    // start on their own threads and a loaded runner can delay either one.
+    assert!(
+        gap < Duration::from_secs(10),
+        "the stagger should be far below ten seconds, gap {gap:?}"
     );
 }
