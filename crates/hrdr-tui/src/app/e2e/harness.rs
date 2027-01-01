@@ -334,6 +334,11 @@ impl Harness {
     /// A queued question's answer is delivered to the asking agent as a user
     /// message, so it lands in the request of the turn that message starts or
     /// steers — never in the one that asked the question.
+    ///
+    /// Pumps on every round, whether or not a turn is running: an agent that
+    /// has already marked itself idle can still have its `Done` waiting in the
+    /// channel, and applying it is what starts the turn for input queued behind
+    /// the one that ended.
     pub(super) async fn await_body(&mut self, needle: &str) -> String {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
@@ -350,9 +355,7 @@ impl Harness {
                 "no request carried {needle:?}: {:?}",
                 self._mock.bodies()
             );
-            if self.app.running() {
-                self.pump().await;
-            }
+            self.pump().await;
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
@@ -461,6 +464,10 @@ impl Harness {
     /// leave the frontend's end-of-turn work (the stats line, the autosave, a
     /// queued message's relaunch) undone. The relaunch is why this loops: draining
     /// can start the next turn.
+    ///
+    /// Safe to call while the agent is idle: it still drains whatever the channel
+    /// holds — the unread `Done` and the relaunch it triggers included — and
+    /// returns at once when nothing is waiting.
     pub(super) async fn pump(&mut self) {
         loop {
             while self.app.running() {
@@ -911,6 +918,70 @@ async fn a_test_app_clipboard_is_a_mock_and_make_clipboard_builds_each_one() {
             .kind(),
         hjkl_clipboard::BackendKind::Mock,
         "a vim editor's clipboard is the mock, not the machine's"
+    );
+}
+
+/// `await_body` must pump on every round, not only while a turn runs: on the
+/// attached-host path the `Done` that starts a prompt queued behind a turn can
+/// arrive after the agent already marked itself idle, so a guard on `running()`
+/// skips it.
+#[tokio::test]
+async fn await_body_starts_a_prompt_queued_behind_an_ended_turn() {
+    const QUEUED: &str = "queued behind the turn";
+    let mut h = Harness::new(vec![
+        // Held open so the prompt below is queued while the turn runs.
+        MockReply::Delayed {
+            delay: std::time::Duration::from_millis(2000),
+            reply: Box::new(MockReply::Text("first reply".to_string())),
+        },
+        MockReply::Text("second reply".to_string()),
+    ])
+    .await;
+
+    h.type_str("start");
+    h.press(KeyCode::Enter);
+    // Wait until the first request is in flight, so the prompt below arrives
+    // after that request was built and cannot ride along in it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h._mock.bodies().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first request reached the mock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(h.app.running(), "the first turn is still running");
+    let generation = h.app.registry.turn_generation(hrdr_agent::MAIN_KEY);
+    h.app
+        .route_hub_prompt(QUEUED.to_string())
+        .expect("the prompt is accepted while the turn runs");
+    assert_eq!(
+        h.app.registry.turn_generation(hrdr_agent::MAIN_KEY),
+        generation,
+        "the prompt queued behind the running turn instead of opening one"
+    );
+
+    // Let the turn end without draining the channel: the agent is idle while
+    // the host's `Done` still waits to be applied, and applying it is what
+    // starts the queued prompt's turn.
+    while h.app.running() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first turn finished"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let bodies = h._mock.bodies();
+    assert!(
+        bodies.len() == 1 && !bodies[0].contains(QUEUED),
+        "one request went out, without the queued prompt: {}",
+        bodies.len()
+    );
+
+    let body = h.await_body(QUEUED).await;
+    assert!(
+        body.contains(QUEUED),
+        "the queued prompt reached the model: {body}"
     );
 }
 

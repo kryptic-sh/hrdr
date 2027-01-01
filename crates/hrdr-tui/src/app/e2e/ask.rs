@@ -57,7 +57,8 @@ async fn uploads_until_turn_end(
 }
 
 /// Pump until `n` questions are queued: a turn that asks twice queues both
-/// without waiting for either answer.
+/// without waiting for either answer. Pumps even while the agent is idle, so a
+/// turn's closing `Done` is still applied (see [`Harness::await_body`]).
 async fn await_queued(h: &mut Harness, n: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -69,9 +70,7 @@ async fn await_queued(h: &mut Harness, n: usize) {
             "only {} of {n} questions were queued",
             h.app.pending_asks.lock().unwrap().len()
         );
-        if h.app.running() {
-            h.pump().await;
-        }
+        h.pump().await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
