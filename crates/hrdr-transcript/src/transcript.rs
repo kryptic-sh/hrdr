@@ -492,24 +492,99 @@ pub fn transcript_to_text(entries: &[Entry]) -> String {
     out.trim_end().to_string()
 }
 
-/// What a reducer application changed. `earliest_dirty` is `None` when the event
-/// caused no rendered transcript change.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// One entry-level change a reducer application made, in the order the reducer
+/// applied it. A bridge carrying the transcript across a boundary turns each
+/// into an incremental patch operation, so a streamed chunk crosses as its own
+/// delta rather than a re-sent entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryOp {
+    /// A new entry was appended at the tail.
+    Push {
+        /// Index of the appended entry once it lands.
+        index: usize,
+    },
+    /// `delta` was appended to the assistant or reasoning text of an entry.
+    AppendText {
+        /// Index of the entry whose text grew.
+        index: usize,
+        /// The appended chunk.
+        delta: String,
+    },
+    /// `delta` was appended to the result of a tool entry.
+    AppendResult {
+        /// Index of the tool entry whose result grew.
+        index: usize,
+        /// The appended output chunk.
+        delta: String,
+    },
+    /// A reasoning block settled with its measured duration.
+    SettleThought {
+        /// Index of the settled reasoning entry.
+        index: usize,
+        /// How long the block was open, in milliseconds.
+        took_ms: u64,
+    },
+    /// An entry was rewritten in place (a tool call ended).
+    Replace {
+        /// Index of the rewritten entry.
+        index: usize,
+    },
+}
+
+impl EntryOp {
+    /// The entry index this operation touches.
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Push { index }
+            | Self::AppendText { index, .. }
+            | Self::AppendResult { index, .. }
+            | Self::SettleThought { index, .. }
+            | Self::Replace { index } => *index,
+        }
+    }
+}
+
+/// What a reducer application changed. `earliest_dirty` is `None` when the
+/// event caused no rendered transcript change; `ops` lists the entry changes in
+/// the order they were applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TranscriptMutation {
     pub earliest_dirty: Option<usize>,
+    pub ops: Vec<EntryOp>,
 }
 
 impl TranscriptMutation {
+    /// A mutation for a caller that changed `index` itself, with no reducer
+    /// entry operation to report.
     pub fn changed(index: usize) -> Self {
         Self {
             earliest_dirty: Some(index),
+            ops: Vec::new(),
         }
     }
 
-    fn include(&mut self, index: Option<usize>) {
-        if let Some(index) = index {
-            self.earliest_dirty = Some(self.earliest_dirty.map_or(index, |old| old.min(index)));
+    /// Fold a row-less event's only effect through the reducer: close the
+    /// still-open reasoning block at the transcript tail, reporting the settle
+    /// operation.
+    pub fn settle_open_reasoning(transcript: &mut [Entry], at_ms: Option<i64>) -> Self {
+        match settle_open_reasoning_at(transcript, at_ms) {
+            Some((index, took_ms)) => Self::from_op(EntryOp::SettleThought { index, took_ms }),
+            None => Self::default(),
         }
+    }
+
+    fn from_op(op: EntryOp) -> Self {
+        let mut mutation = Self::default();
+        mutation.include(op);
+        mutation
+    }
+
+    fn include(&mut self, op: EntryOp) {
+        self.earliest_dirty = Some(
+            self.earliest_dirty
+                .map_or(op.index(), |old| old.min(op.index())),
+        );
+        self.ops.push(op);
     }
 }
 
@@ -563,8 +638,10 @@ fn apply_body(
     fallback_time: Timestamp,
 ) -> TranscriptMutation {
     let mut mutation = TranscriptMutation::default();
-    if !matches!(body, EventBody::Reasoning(_)) {
-        mutation.include(finish_open_reasoning_at(transcript, stamp.at_ms));
+    if !matches!(body, EventBody::Reasoning(_))
+        && let Some((index, took_ms)) = settle_open_reasoning_at(transcript, stamp.at_ms)
+    {
+        mutation.include(EntryOp::SettleThought { index, took_ms });
     }
     match body {
         EventBody::Text(t) => {
@@ -578,7 +655,10 @@ fn apply_body(
                 if let EntryKind::Assistant(s) = &mut last.kind {
                     s.push_str(t);
                     last.fold_content_hash(t);
-                    mutation.include(Some(index));
+                    mutation.include(EntryOp::AppendText {
+                        index,
+                        delta: t.clone(),
+                    });
                 }
             } else if !t.is_empty() {
                 let index = transcript.len();
@@ -587,7 +667,7 @@ fn apply_body(
                     stamp,
                     fallback_time,
                 ));
-                mutation.include(Some(index));
+                mutation.include(EntryOp::Push { index });
             }
         }
         EventBody::Reasoning(t) => {
@@ -600,7 +680,10 @@ fn apply_body(
             {
                 text.push_str(t);
                 last.fold_content_hash(t);
-                mutation.include(Some(index));
+                mutation.include(EntryOp::AppendText {
+                    index,
+                    delta: t.clone(),
+                });
             } else if !t.is_empty() {
                 let index = transcript.len();
                 transcript.push(opened_entry(
@@ -611,7 +694,7 @@ fn apply_body(
                     stamp,
                     fallback_time,
                 ));
-                mutation.include(Some(index));
+                mutation.include(EntryOp::Push { index });
             }
         }
         EventBody::ToolStart { id, name, args } => {
@@ -628,7 +711,7 @@ fn apply_body(
                 stamp,
                 fallback_time,
             ));
-            mutation.include(Some(index));
+            mutation.include(EntryOp::Push { index });
         }
         EventBody::ToolOutput { id, chunk } => {
             if !chunk.is_empty()
@@ -637,7 +720,10 @@ fn apply_body(
             {
                 result.push_str(chunk);
                 entry.fold_content_hash(chunk);
-                mutation.include(Some(index));
+                mutation.include(EntryOp::AppendResult {
+                    index,
+                    delta: chunk.clone(),
+                });
             }
         }
         EventBody::ToolEnd {
@@ -658,7 +744,7 @@ fn apply_body(
                 *o = *ok;
                 *done = true;
                 entry.refresh_hash();
-                mutation.include(Some(index));
+                mutation.include(EntryOp::Replace { index });
             }
         }
         EventBody::Notice(text) => {
@@ -668,7 +754,7 @@ fn apply_body(
                 stamp,
                 fallback_time,
             ));
-            mutation.include(Some(index));
+            mutation.include(EntryOp::Push { index });
         }
         EventBody::PeerDelivered { sender, text } => {
             let index = transcript.len();
@@ -680,7 +766,7 @@ fn apply_body(
                 stamp,
                 fallback_time,
             ));
-            mutation.include(Some(index));
+            mutation.include(EntryOp::Push { index });
         }
         EventBody::PeerRelayed { from, to, text } => {
             let index = transcript.len();
@@ -693,7 +779,7 @@ fn apply_body(
                 stamp,
                 fallback_time,
             ));
-            mutation.include(Some(index));
+            mutation.include(EntryOp::Push { index });
         }
         EventBody::Steered(sent) => {
             let index = transcript.len();
@@ -702,7 +788,7 @@ fn apply_body(
                 stamp,
                 fallback_time,
             ));
-            mutation.include(Some(index));
+            mutation.include(EntryOp::Push { index });
         }
     }
     mutation
@@ -746,6 +832,13 @@ fn open_tool<'a>(transcript: &'a mut [Entry], id: &str) -> Option<(usize, &'a mu
 /// leaves `took_ms` as `None` and reports no change — there is no placeholder
 /// duration. Zero and backward clocks clamp to `0`.
 pub fn finish_open_reasoning_at(transcript: &mut [Entry], at_ms: Option<i64>) -> Option<usize> {
+    settle_open_reasoning_at(transcript, at_ms).map(|(index, _)| index)
+}
+
+/// Close the still-streaming reasoning block at the tail and report the index
+/// with the duration stamped on it; `None` when the tail is anything else or
+/// carries no stamp to measure against.
+fn settle_open_reasoning_at(transcript: &mut [Entry], at_ms: Option<i64>) -> Option<(usize, u64)> {
     let (index, entry) = transcript.iter_mut().enumerate().last()?;
     let first_at_ms = entry.first_at_ms;
     let EntryKind::Reasoning {
@@ -758,8 +851,9 @@ pub fn finish_open_reasoning_at(transcript: &mut [Entry], at_ms: Option<i64>) ->
     let (Some(start), Some(end)) = (first_at_ms, at_ms) else {
         return None;
     };
-    *took = Some(end.saturating_sub(start).max(0) as u64);
-    Some(index)
+    let duration = end.saturating_sub(start).max(0) as u64;
+    *took = Some(duration);
+    Some((index, duration))
 }
 
 #[cfg(test)]
@@ -1710,5 +1804,150 @@ mod apply_event_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_reducer_application_reports_the_entry_op_it_made() {
+        let mut t = Vec::new();
+
+        let m = apply_event(&mut t, &ev(1, 1_000, EventBody::Text("hi".into())));
+        assert_eq!(
+            m,
+            TranscriptMutation {
+                earliest_dirty: Some(0),
+                ops: vec![EntryOp::Push { index: 0 }],
+            }
+        );
+
+        let m = apply_event(&mut t, &ev(2, 1_100, EventBody::Text(" there".into())));
+        assert_eq!(
+            m,
+            TranscriptMutation {
+                earliest_dirty: Some(0),
+                ops: vec![EntryOp::AppendText {
+                    index: 0,
+                    delta: " there".into(),
+                }],
+            }
+        );
+
+        let m = apply_event(&mut t, &ev(3, 1_200, EventBody::Reasoning("hmm".into())));
+        assert_eq!(
+            m,
+            TranscriptMutation {
+                earliest_dirty: Some(1),
+                ops: vec![EntryOp::Push { index: 1 }],
+            }
+        );
+
+        let m = apply_event(&mut t, &ev(4, 1_250, EventBody::Reasoning("…".into())));
+        assert_eq!(
+            m,
+            TranscriptMutation {
+                earliest_dirty: Some(1),
+                ops: vec![EntryOp::AppendText {
+                    index: 1,
+                    delta: "…".into(),
+                }],
+            }
+        );
+
+        let m = apply_event(
+            &mut t,
+            &ev(
+                5,
+                1_300,
+                EventBody::ToolStart {
+                    id: "c1".into(),
+                    name: "shell".into(),
+                    args: "{}".into(),
+                },
+            ),
+        );
+        assert_eq!(
+            m,
+            TranscriptMutation {
+                earliest_dirty: Some(1),
+                ops: vec![
+                    EntryOp::SettleThought {
+                        index: 1,
+                        took_ms: 100,
+                    },
+                    EntryOp::Push { index: 2 },
+                ],
+            },
+            "settling the open thought precedes the pushed entry"
+        );
+
+        let m = apply_event(
+            &mut t,
+            &ev(
+                6,
+                1_400,
+                EventBody::ToolOutput {
+                    id: "c1".into(),
+                    chunk: "out".into(),
+                },
+            ),
+        );
+        assert_eq!(
+            m,
+            TranscriptMutation {
+                earliest_dirty: Some(2),
+                ops: vec![EntryOp::AppendResult {
+                    index: 2,
+                    delta: "out".into(),
+                }],
+            }
+        );
+
+        let m = apply_event(
+            &mut t,
+            &ev(
+                7,
+                1_500,
+                EventBody::ToolEnd {
+                    id: "c1".into(),
+                    name: "shell".into(),
+                    result: "full".into(),
+                    ok: false,
+                },
+            ),
+        );
+        assert_eq!(
+            m,
+            TranscriptMutation {
+                earliest_dirty: Some(2),
+                ops: vec![EntryOp::Replace { index: 2 }],
+            }
+        );
+
+        let m = apply_event(&mut t, &ev(8, 1_600, EventBody::Text(String::new())));
+        assert_eq!(
+            m,
+            TranscriptMutation::default(),
+            "an empty chunk changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_row_less_event_reports_only_the_thought_settle_it_made() {
+        let mut t = Vec::new();
+        apply_event(&mut t, &ev(1, 1_000, EventBody::Reasoning("hmm".into())));
+        assert_eq!(
+            TranscriptMutation::settle_open_reasoning(&mut t, Some(1_250)),
+            TranscriptMutation {
+                earliest_dirty: Some(0),
+                ops: vec![EntryOp::SettleThought {
+                    index: 0,
+                    took_ms: 250,
+                }],
+            }
+        );
+        assert_eq!(
+            TranscriptMutation::settle_open_reasoning(&mut t, Some(1_500)),
+            TranscriptMutation::default(),
+            "an already-settled thought reports nothing"
+        );
     }
 }

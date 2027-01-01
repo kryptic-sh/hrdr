@@ -105,9 +105,7 @@ pub fn apply_event(transcript: &mut Vec<Entry>, ev: &StampedEvent) -> Transcript
         (Some(body), None) => {
             hrdr_transcript::apply_unstamped_event(transcript, &body, jiff::Timestamp::now())
         }
-        (None, _) => TranscriptMutation {
-            earliest_dirty: finish_open_reasoning_at(transcript, Some(event_at_ms(ev))),
-        },
+        (None, _) => TranscriptMutation::settle_open_reasoning(transcript, Some(event_at_ms(ev))),
     }
 }
 

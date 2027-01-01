@@ -28,6 +28,7 @@ pub mod wrapper;
 pub use activity::{
     ActivityRole,
     ActivitySection,
+    ActivitySectionDelta,
     ActivitySummary,
     ActivityToolCount,
     ToolAction,
@@ -35,6 +36,7 @@ pub use activity::{
     activity_section_at,
     activity_section_head,
     activity_sections,
+    activity_sections_delta,
     human_duration,
     is_activity_member,
     is_always_full_tool,

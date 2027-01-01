@@ -265,6 +265,58 @@ pub fn activity_sections(transcript: &[Entry]) -> Vec<ActivitySection> {
     sections
 }
 
+/// The activity-section tail a transcript change invalidated: the index of the
+/// first cached section that may have changed and the sections that replace it
+/// from there on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivitySectionDelta {
+    /// Index in the caller's cached section list where the replacement starts;
+    /// the cached list truncates to this length.
+    pub from: usize,
+    /// The sections replacing the cached tail from `from` on.
+    pub sections: Vec<ActivitySection>,
+}
+
+/// The sections to replace from the first one `earliest_dirty` may have changed
+/// on, given the sections cached for the transcript before the change.
+///
+/// `previous` must be [`activity_sections`] of the transcript before the
+/// change, and `earliest_dirty` the earliest entry index the change touched:
+/// every entry before it is unchanged, and any entry the change appended sits
+/// after them. Sections ending before `earliest_dirty` are left out of the
+/// returned tail, so a change at the tail of a long transcript re-serialises
+/// only the affected sections; a section that began at or before the change is
+/// rebuilt whole.
+pub fn activity_sections_delta(
+    transcript: &[Entry],
+    previous: &[ActivitySection],
+    earliest_dirty: usize,
+) -> ActivitySectionDelta {
+    let from = previous
+        .iter()
+        .position(|section| section.end >= earliest_dirty)
+        .unwrap_or(previous.len());
+    // A section that straddles the change starts before it, so scanning has to
+    // start at its head; anything earlier is already settled.
+    let start = previous
+        .get(from)
+        .map_or(earliest_dirty, |section| section.head.min(earliest_dirty));
+    let mut sections = Vec::new();
+    let mut index = start;
+    while index < transcript.len() {
+        if activity_role(&transcript[index]) == ActivityRole::Member
+            && let Some(section) = activity_section_at(transcript, index)
+            && section.head == index
+        {
+            index = section.end;
+            sections.push(section);
+            continue;
+        }
+        index += 1;
+    }
+    ActivitySectionDelta { from, sections }
+}
+
 /// The head index of the activity section the member at `index` belongs to.
 ///
 /// Returns `None` when `index` is out of bounds or is not a renderable member
@@ -1114,6 +1166,204 @@ mod tests {
         assert!(json.contains(r#""thought_ms":1200"#), "{json}");
         assert!(json.contains(r#""distinct_paths":true"#), "{json}");
         assert!(json.contains(r#""members":[0,1,2,3,4]"#), "{json}");
+    }
+
+    /// The delta's patched result must equal a full recompute: unchanged prefix,
+    /// replaced tail. Returns the delta so the caller can assert how little it
+    /// carried.
+    fn patched(
+        transcript: &[Entry],
+        previous: &[ActivitySection],
+        earliest_dirty: usize,
+    ) -> ActivitySectionDelta {
+        let delta = activity_sections_delta(transcript, previous, earliest_dirty);
+        let full = activity_sections(transcript);
+        assert!(
+            delta.from <= full.len(),
+            "delta.from {} is past the {} recomputed sections",
+            delta.from,
+            full.len()
+        );
+        assert_eq!(
+            &full[..delta.from],
+            &previous[..delta.from],
+            "sections before the delta must be unchanged"
+        );
+        assert_eq!(
+            &full[delta.from..],
+            delta.sections.as_slice(),
+            "the patched tail must equal a full recompute"
+        );
+        delta
+    }
+
+    /// Apply a delta the way a cached-sections consumer does.
+    fn patch_sections(
+        previous: &[ActivitySection],
+        delta: ActivitySectionDelta,
+    ) -> Vec<ActivitySection> {
+        let mut patched = previous[..delta.from].to_vec();
+        patched.extend(delta.sections);
+        patched
+    }
+
+    #[test]
+    fn a_change_in_the_last_section_resends_only_that_section() {
+        let mut transcript = vec![
+            shell("s1", "ls", true, true),
+            Entry::assistant("done"),
+            tool(
+                "r1",
+                "read",
+                serde_json::json!({ "path": "a.rs" }),
+                true,
+                false,
+            ),
+        ];
+        let previous = activity_sections(&transcript);
+        assert_eq!(previous.len(), 2, "two sections before the change");
+
+        if let EntryKind::Tool { done, .. } = &mut transcript[2].kind {
+            *done = true;
+        }
+        let delta = patched(&transcript, &previous, 2);
+        assert_eq!(delta.from, 1, "the first section is left out");
+        assert_eq!(
+            delta.sections.len(),
+            1,
+            "only the changed tail section is sent"
+        );
+        assert_eq!(delta.sections[0].head, 2);
+        assert!(!delta.sections[0].summary.tools_running);
+    }
+
+    #[test]
+    fn a_change_in_an_early_section_resends_it_and_the_sections_after_it() {
+        let mut transcript = vec![
+            tool(
+                "s1",
+                "shell",
+                serde_json::json!({ "command": "ls" }),
+                true,
+                false,
+            ),
+            Entry::assistant("done"),
+            read("r1", "a.rs"),
+        ];
+        let previous = activity_sections(&transcript);
+        assert_eq!(previous.len(), 2);
+
+        if let EntryKind::Tool { done, .. } = &mut transcript[0].kind {
+            *done = true;
+        }
+        let delta = patched(&transcript, &previous, 0);
+        assert_eq!(delta.from, 0, "the changed section heads the sent tail");
+        assert_eq!(delta.sections.len(), 2, "the section after it comes too");
+        assert_eq!(
+            delta.sections.iter().map(|s| s.head).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+    }
+
+    #[test]
+    fn a_member_pushed_after_a_breaker_sends_only_the_new_section() {
+        let mut transcript = vec![shell("s1", "ls", true, true), Entry::assistant("done")];
+        let previous = activity_sections(&transcript);
+        assert_eq!(previous.len(), 1);
+        assert_eq!(previous[0].end, 1, "the breaker ends the section");
+
+        transcript.push(read("r1", "a.rs"));
+        let delta = patched(&transcript, &previous, 2);
+        assert_eq!(
+            delta.from,
+            previous.len(),
+            "no cached section changed: the new one starts at the cache's end"
+        );
+        assert_eq!(delta.sections.len(), 1);
+        assert_eq!(delta.sections[0].head, 2);
+        assert_eq!(
+            patch_sections(&previous, delta),
+            activity_sections(&transcript)
+        );
+    }
+
+    #[test]
+    fn a_thought_that_stops_being_the_tail_is_resent_with_its_section() {
+        // An unstamped open thought reports no change of its own when the next
+        // entry lands, yet its section's `thinking_running` flips because it is
+        // no longer the transcript tail.
+        let mut transcript = vec![Entry::reasoning("legacy")];
+        let previous = activity_sections(&transcript);
+        assert!(previous[0].summary.thinking_running, "it is the open tail");
+        assert_eq!(previous[0].end, 1);
+
+        transcript.push(shell("s1", "ls", true, true));
+        let delta = patched(&transcript, &previous, 1);
+        assert_eq!(delta.from, 0);
+        assert_eq!(delta.sections.len(), 1);
+        assert!(
+            !delta.sections[0].summary.thinking_running,
+            "the thought is no longer the tail, so it stopped streaming"
+        );
+        assert_eq!(delta.sections[0].members, vec![0, 1]);
+    }
+
+    #[test]
+    fn the_section_delta_matches_a_full_recompute_for_every_change_kind() {
+        let mut transcript = vec![
+            Entry::assistant("intro"),
+            streaming_thought("think", 5),
+            shell("s1", "ls", true, true),
+            Entry::assistant("middle"),
+            read("r1", "a.rs"),
+        ];
+        let mut previous = activity_sections(&transcript);
+        assert_eq!(previous.len(), 2, "two sections before any change");
+
+        let step = |dirty: usize, transcript: &[Entry], previous: &mut Vec<ActivitySection>| {
+            let delta = patched(transcript, previous, dirty);
+            *previous = patch_sections(previous, delta);
+        };
+
+        // A breaker appended at the tail extends nothing and changes nothing.
+        transcript.push(Entry::assistant("end"));
+        step(5, &transcript, &mut previous);
+        assert_eq!(previous.len(), 2);
+
+        // Growing a thought's text inside the first section.
+        if let EntryKind::Reasoning { text, .. } = &mut transcript[1].kind {
+            text.push_str(" more");
+        }
+        step(1, &transcript, &mut previous);
+        assert_eq!(previous.len(), 2);
+
+        // Settling that thought.
+        if let EntryKind::Reasoning { took_ms, .. } = &mut transcript[1].kind {
+            *took_ms = Some(100);
+        }
+        step(1, &transcript, &mut previous);
+        assert_eq!(previous[0].summary.thought_ms, Some(100));
+
+        // Emptying the middle breaker merges the two sections into one.
+        transcript[3] = Entry::assistant("");
+        step(3, &transcript, &mut previous);
+        assert_eq!(previous.len(), 1);
+        assert_eq!(previous[0].members, vec![1, 2, 4]);
+
+        // Restoring the breaker splits them apart again.
+        transcript[3] = Entry::assistant("middle");
+        step(3, &transcript, &mut previous);
+        assert_eq!(previous.len(), 2);
+
+        // A new member after the final breaker adds a third section without
+        // resending the two before it.
+        transcript.push(read("r2", "b.rs"));
+        let before = previous.clone();
+        let delta = patched(&transcript, &before, 6);
+        assert_eq!(delta.from, 2, "both earlier sections stay cached");
+        assert_eq!(delta.sections.len(), 1);
+        previous = patch_sections(&before, delta);
+        assert_eq!(previous.len(), 3);
     }
 
     #[test]
