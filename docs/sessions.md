@@ -293,7 +293,9 @@ The durable contract every writer of session files has to match
   `BackgroundResult` names carry aliases). A sub-agent's sibling snapshot gets
   no such re-read: the sweep takes only its `updated`, so an old spelling there
   does not stop the aging, and the purge removes the snapshot with its
-  transcript.
+  transcript. The sweep visits the per-cwd session directories only: the legacy
+  flat layout under the root (snapshots at the root, `subagents/` directly under
+  it) is not swept.
 - **Declined retention options (owner, 2027-01-01):** compressing the old
   ts-less sub-agent transcripts instead of purging them (zstd ~4x, keeps
   everything, ~547 MiB freed against ~726 MiB), and a

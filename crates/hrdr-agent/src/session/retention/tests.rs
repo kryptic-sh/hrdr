@@ -1473,3 +1473,93 @@ fn an_unnamed_legacy_session_with_removed_origin_names_is_purged() {
         );
     });
 }
+
+/// The legacy flat layout — snapshots and `subagents/` directly under the
+/// sessions root — is no longer swept: retention visits the per-cwd session
+/// directories only.
+#[test]
+fn sweep_leaves_the_legacy_flat_layout_alone() {
+    use crate::transcript_log::{
+        EndStatus,
+        Record,
+        TranscriptLog,
+    };
+
+    with_test_env(|_tmp| {
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let now = hrdr_tools::unix_now();
+        let day = 24 * 60 * 60;
+        let week = 7 * day;
+        let month = 30 * day;
+        let old = month + 10 * day;
+
+        let write_run = |dir: &Path, stem: &str| {
+            let mut t = TranscriptLog::create(dir, stem).unwrap();
+            t.write_framing(&Record::Start {
+                model: "m".into(),
+                label: stem.into(),
+                prompt: "p".into(),
+                ts: now.saturating_sub(old),
+            });
+            t.write_framing(&Record::End {
+                status: EndStatus::Ok,
+                bytes: 0,
+                ts: now.saturating_sub(old),
+            });
+        };
+
+        // Flat layout: an old snapshot at the root and an ended sub-agent
+        // transcript under the root's own `subagents/`.
+        let root = crate::sessions_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        let flat = root.join("flat-old.json");
+        let aged = Session {
+            version: SESSION_VERSION,
+            created: now.saturating_sub(old),
+            updated: now.saturating_sub(old),
+            state: state("flat-old", &cwd),
+        };
+        std::fs::write(&flat, serde_json::to_string(&aged).unwrap()).unwrap();
+        let flat_sub = root.join("subagents").join("flat-old");
+        write_run(&flat_sub, "000-flat-run");
+        let flat_transcript = flat_sub.join("000-flat-run.jsonl");
+
+        // The per-cwd layout, at the same ages: this is what the sweep does act
+        // on, so an untouched flat file is the layout and not a sweep that never
+        // ran.
+        let cwd_session = save_aged_session(state("cwd-old", &cwd), "cwd-old", old);
+        let cwd_sub = session_dir(&cwd).join("subagents").join("cwd-old");
+        write_run(&cwd_sub, "000-run");
+        let cwd_transcript = cwd_sub.join("000-run.jsonl");
+
+        sweep_sessions_with_policy(&RetentionPolicy {
+            session_compress_after: Some(week),
+            session_purge_after: Some(month),
+            subagent_compress_after: Some(week),
+            subagent_purge_after: Some(month),
+            purge_named_sessions: false,
+            keep_recent: 0,
+            command_purge_after: None,
+        });
+
+        assert!(
+            !cwd_session.exists(),
+            "the sweep ran: the per-cwd snapshot past purge_after is purged"
+        );
+        assert!(
+            !cwd_transcript.exists(),
+            "and its per-cwd sub-agent transcript with it"
+        );
+        assert!(
+            flat.exists(),
+            "a snapshot in the legacy flat layout is not swept"
+        );
+        assert!(
+            flat_transcript.exists(),
+            "nor is a sub-agent transcript under the root's own `subagents/`"
+        );
+    });
+}
