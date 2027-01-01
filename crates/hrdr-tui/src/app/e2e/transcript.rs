@@ -1007,13 +1007,17 @@ async fn the_input_pane_matches_the_user_prompt_block() {
         "{screen}"
     );
 
-    // A blank row separates the tinted pane from the chrome below it.
+    // The snug default (statusline_padded = false) puts the status line flush
+    // under the input, so the row below the bottom padding is the bar itself.
     let below = row(text_y + 2);
-    assert_eq!(below.trim(), "", "blank row below the input:\n{screen}");
-    assert_eq!(
+    assert!(
+        below.contains("local://test-model"),
+        "the status bar sits directly below the input:\n{screen}"
+    );
+    assert_ne!(
         bg_at(2, text_y + 2),
-        Color::Reset,
-        "and it is not tinted:\n{screen}"
+        h.app.theme.user_bg,
+        "and it is not tinted like the input pane:\n{screen}"
     );
 
     // Nothing below the pane but the status bar: the footer row is gone, so the
