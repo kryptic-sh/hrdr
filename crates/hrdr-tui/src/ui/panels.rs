@@ -383,6 +383,11 @@ fn char_boundary(s: &str, chars: usize) -> usize {
 /// elsewhere); a finished command is not here either — slice 1 lists what is
 /// running, and a finished one is delivered and pruned by the agent's next drain.
 ///
+/// Each row is one line, columns shared out by [`background_row_line`]: a muted
+/// leading column (spinner, `#id`, a sub-agent's `[owner]`) as wide as the
+/// widest id on screen, the compact label in its own column, then the log's
+/// last line in a muted suffix.
+///
 /// Past [`hrdr_app::BACKGROUND_PANEL_MAX_ROWS`] the tail folds into one
 /// `… N more` row, which opens the full `/background` list.
 fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
@@ -401,29 +406,21 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
     } else {
         rows.len()
     };
+    // One column width for every id on screen, so the labels and the previews
+    // below them start in the same column whichever ids are listed.
+    let id_columns = rows
+        .iter()
+        .take(shown)
+        .map(|row| format!("#{}", row.id).len())
+        .max()
+        .unwrap_or_default();
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
     let mut hits: Vec<(usize, RowHit)> = Vec::with_capacity(shown + 1);
-    for (row, command) in rows.iter().take(shown).enumerate() {
-        // The label already carries the command type (`ShellTool` writes
-        // `<command type>: <preview>`), so the row renders marker + id +
-        // optional sub-agent owner + label.
-        let mut text = match &command.owner {
-            Some(owner) => format!("{frame} #{} [{owner}] {}", command.id, command.label),
-            None => format!("{frame} #{} {}", command.id, command.label),
-        };
-        if let Some(last) = &command.last_line {
-            text.push_str(" — ");
-            text.push_str(last);
-        }
-        // Truncated, not wrapped: one command is one click target, and a
-        // wrapped row would shift every hit below it. Sanitized first: the log
-        // line is the command's own raw output, and a raw ESC in it must not
-        // reach the terminal as a live escape.
-        lines.push(Line::from(Span::styled(
-            truncate_columns(&expand_tabs(&text), inner),
-            Style::default().fg(app.theme.warn).bg(bg),
-        )));
-        hits.push((row, RowHit::Background(command.id, command.owner.clone())));
+    for (index, command) in rows.iter().take(shown).enumerate() {
+        lines.push(background_row_line(
+            command, frame, id_columns, inner, &app.theme, bg,
+        ));
+        hits.push((index, RowHit::Background(command.id, command.owner.clone())));
     }
     if rows.len() > max {
         let more = rows.len() - shown;
@@ -434,6 +431,94 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
         hits.push((shown, RowHit::BackgroundList));
     }
     Some((lines, hits))
+}
+
+/// Share of the columns left after the leading column that the label takes when
+/// a preview shares the row: two fifths, so the log line keeps the rest.
+const BACKGROUND_LABEL_SHARE_NUM: usize = 2;
+const BACKGROUND_LABEL_SHARE_DEN: usize = 5;
+
+/// The gap between the label column and the preview.
+const BACKGROUND_PREVIEW_SEPARATOR: &str = " — ";
+
+/// One background panel row, laid out in columns:
+/// `⠹ #267 watch: watch_issue.py — {"id": "8268341239", …`.
+///
+/// The leading column — the spinner, the right-aligned `#id` (`id_columns`
+/// wide) and a sub-agent's `[owner]` — is muted, and its fixed width is what
+/// lines every label up under the one above. The label is the compact display
+/// form ([`hrdr_tools::compact_background_label`]): a watch running
+/// `python3 /home/me/.cache/w/watch_issue.py` reads `watch: watch_issue.py`.
+/// The log's last line follows in a muted suffix whose whitespace is collapsed
+/// to single spaces and whose home directory is `~`, cut to its own column. A
+/// row with no output yet gives the label the whole line instead.
+///
+/// Every piece is cut by display columns ([`truncate_columns`]): the row is one
+/// click target and must never wrap onto a second, which would shift every hit
+/// below it.
+fn background_row_line(
+    row: &hrdr_app::BackgroundRow,
+    frame: &str,
+    id_columns: usize,
+    inner: usize,
+    theme: &Theme,
+    bg: Color,
+) -> Line<'static> {
+    let muted = Style::default().fg(theme.muted).bg(bg);
+    let primary = Style::default().fg(theme.warn).bg(bg);
+    let id = format!("#{}", row.id);
+    let mut lead = format!("{frame} {id:>id_columns$} ");
+    if let Some(owner) = &row.owner {
+        lead.push_str(&format!("[{owner}] "));
+    }
+    let lead_width = UnicodeWidthStr::width(lead.as_str());
+    // A leading column that alone fills the row is the whole row.
+    if lead_width >= inner {
+        return Line::from(Span::styled(truncate_columns(&lead, inner), muted));
+    }
+    let avail = inner - lead_width;
+    let label = hrdr_tools::compact_background_label(&row.label);
+    let preview = row
+        .last_line
+        .as_deref()
+        .map(background_preview)
+        .unwrap_or_default();
+    let mut spans = vec![Span::styled(lead, muted)];
+    let sep_width = UnicodeWidthStr::width(BACKGROUND_PREVIEW_SEPARATOR);
+    let label_columns = avail * BACKGROUND_LABEL_SHARE_NUM / BACKGROUND_LABEL_SHARE_DEN;
+    let preview_columns = if preview.is_empty() {
+        0
+    } else {
+        avail.saturating_sub(label_columns + sep_width)
+    };
+    // No preview, or no room left for one: the label takes the rest of the row
+    // and nothing is padded.
+    if preview_columns == 0 {
+        spans.push(Span::styled(truncate_columns(&label, avail), primary));
+        return Line::from(spans);
+    }
+    // The label is cut to its column and padded to it, so the previews of the
+    // rows on screen start in one column.
+    let label = truncate_columns(&label, label_columns);
+    let pad = label_columns.saturating_sub(UnicodeWidthStr::width(label.as_str()));
+    spans.push(Span::styled(format!("{label}{}", " ".repeat(pad)), primary));
+    spans.push(Span::styled(BACKGROUND_PREVIEW_SEPARATOR, muted));
+    spans.push(Span::styled(
+        truncate_columns(&preview, preview_columns),
+        muted,
+    ));
+    Line::from(spans)
+}
+
+/// The log's last line as a row's preview text: control characters neutralized
+/// ([`expand_tabs`]), all whitespace collapsed to single spaces and the home
+/// directory shortened to `~`. The line is the command's own raw output, so a
+/// tab, a multi-line JSON object or a live ESC must not reach the terminal or
+/// the row's one line as it was written.
+fn background_preview(line: &str) -> String {
+    let clean = expand_tabs(line);
+    let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    hrdr_tools::shorten_home(&collapsed)
 }
 
 /// The inference loader: spinner + live stats (context size, in/out ratio,

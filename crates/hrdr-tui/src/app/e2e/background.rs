@@ -699,8 +699,8 @@ async fn subagent_background_commands_appear_session_wide_in_status_panel_list_a
         "status bar renders sub-agent running count: {screen}"
     );
     assert!(
-        screen.contains("#77 [task#3 (reviewer)] verify: cargo test -p hrdr-app"),
-        "live panel shows sub-agent command with owner: {screen}"
+        screen.contains("#77 [task#3 (reviewer)] verify: cargo test -p …"),
+        "live panel shows the sub-agent command with its owner in the leading column: {screen}"
     );
 
     // F3 lists the sub-agent command and Enter opens its live detail popup.
@@ -726,5 +726,69 @@ async fn subagent_background_commands_appear_session_wide_in_status_panel_list_a
     assert!(
         refreshed.contains("test result: ok. 12 passed"),
         "sub-agent command detail refreshes live: {refreshed}"
+    );
+}
+
+/// A long command label and the log's last line no longer fight over one line:
+/// the panel row shows the script's own name instead of the absolute command
+/// line, the last line is one space-joined preview with the home directory as
+/// `~`, the `/background` list reads alike, and the whole row — preview half
+/// included, clicked at its last column — is still one click target that opens
+/// the command's full label.
+#[tokio::test]
+async fn a_long_background_row_compacts_its_label_and_preview_and_stays_one_click_target() {
+    let mut h = Harness::native().await;
+    let home = hrdr_tools::program_start_dir().expect("the test sandbox sets a home");
+    let script = home.join(".cache/hrdr-issue-watch/watch_issue.py");
+    let label = format!("watch: python3 {} --repo x", script.display());
+    let log = format!(
+        "first line\n{{\"id\": \"8268341239\",   \"path\": \"{}\"}}\n",
+        home.join("x.py").display()
+    );
+    push_background_command(&mut h, 267, &label, &log);
+
+    let screen = h.render();
+    assert!(
+        screen.contains("#267 watch: watch_issue.py"),
+        "the label compacts to the script's own name: {screen}"
+    );
+    assert!(
+        !screen.contains("python3 /"),
+        "no absolute command line in the panel row: {screen}"
+    );
+    assert!(
+        screen.contains("{\"id\": \"8268341239\", \"path\": \"~/x.py\"}"),
+        "the preview is one space-joined line with the home path as ~: {screen}"
+    );
+    assert!(
+        !screen.contains(&home.display().to_string()),
+        "the home path is shortened everywhere in the row: {screen}"
+    );
+
+    let (row, _) = h
+        .app
+        .row_hits
+        .iter()
+        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(267, None)))
+        .cloned()
+        .expect("the command's row is a click target");
+    click_at(&mut h.app, row.x + row.w - 1, row.y);
+    let popup = h
+        .app
+        .popup
+        .as_ref()
+        .expect("the row's last column clicks it");
+    assert!(
+        popup.text.contains(&label),
+        "the detail popup keeps the full command: {}",
+        popup.text
+    );
+    h.press(KeyCode::Esc);
+
+    h.press(KeyCode::F(3));
+    let list = h.render();
+    assert!(
+        list.contains("#267 watch: watch_issue.py --repo x — running"),
+        "the /background list row reads like the panel row: {list}"
     );
 }

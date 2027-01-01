@@ -1308,3 +1308,372 @@ mod working_line_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod background_rows_tests {
+    use super::{
+        background_preview,
+        background_row_line,
+    };
+    use crate::app::App;
+    use crate::theme::Theme;
+    use crate::ui::{
+        SPINNER,
+        render_block,
+    };
+    use hrdr_app::BackgroundRow;
+    use ratatui::text::{
+        Line,
+        Span,
+    };
+
+    /// The row's content width at a terminal 64 columns wide (the panel's own
+    /// horizontal padding is 4).
+    const INNER: usize = 60;
+
+    /// The label column's width at [`INNER`]: two fifths of the 53 columns left
+    /// after a 7-column leading column.
+    const LABEL_COLUMNS: usize = 21;
+
+    /// A fixed spinner frame, so a frame drawn a tick later cannot flip the
+    /// row being asserted.
+    const FRAME: &str = SPINNER[0];
+
+    fn row(id: u64, owner: Option<&str>, label: &str, last_line: Option<&str>) -> BackgroundRow {
+        BackgroundRow {
+            id,
+            owner: owner.map(str::to_string),
+            label: label.to_string(),
+            last_line: last_line.map(str::to_string),
+        }
+    }
+
+    fn line_width(line: &Line<'static>) -> usize {
+        line.spans.iter().map(Span::width).sum()
+    }
+
+    /// The width of everything before `index`, i.e. the column that span starts
+    /// in.
+    fn starts_at(line: &Line<'static>, index: usize) -> usize {
+        line.spans[..index].iter().map(Span::width).sum()
+    }
+
+    fn render(row: &BackgroundRow, theme: &Theme) -> Line<'static> {
+        background_row_line(row, FRAME, 4, INNER, theme, theme.user_bg)
+    }
+
+    /// At a fixed width the label and the preview each get their own column: the
+    /// label is cut to its share of the row, padded to it, and the log's last
+    /// line is cut to whatever is left instead of running on with the label.
+    #[test]
+    fn a_long_command_and_log_line_are_cut_to_their_own_columns() {
+        let theme = Theme::default();
+        let row = row(
+            267,
+            None,
+            "watch: python3 /home/me/.cache/hrdr-issue-watch/watch_issue.py --repo x",
+            Some(
+                "{\"id\": \"8268341239\", \"author\": \"roehnan\", \"url\": \"https://example.test/a/very/long\"}",
+            ),
+        );
+        let line = render(&row, &theme);
+        assert!(
+            line_width(&line) <= INNER,
+            "{line:?} is {} columns, wider than {INNER}",
+            line_width(&line)
+        );
+        let [lead, label, separator, preview] = line.spans.as_slice() else {
+            panic!("expected lead, label, separator and preview: {line:?}");
+        };
+        assert_eq!(lead.content, format!("{FRAME} #267 "));
+        // 53 columns left after the lead: the label takes two fifths and the
+        // preview the rest after the 3-column separator.
+        assert_eq!(
+            label.width(),
+            LABEL_COLUMNS,
+            "the label fills its column: {label:?}"
+        );
+        assert!(
+            label.content.starts_with("watch: watch_issue"),
+            "the label is the compact form: {label:?}"
+        );
+        assert!(
+            label.content.ends_with('…'),
+            "the label is cut in its own column: {label:?}"
+        );
+        assert_eq!(separator.content, " — ");
+        assert_eq!(
+            preview.width(),
+            29,
+            "the preview fills its column: {preview:?}"
+        );
+        assert!(
+            preview.content.starts_with("{\"id\": \"8268341239\""),
+            "the preview is the log's last line: {preview:?}"
+        );
+        assert!(
+            preview.content.ends_with('…'),
+            "the preview is cut in its own column: {preview:?}"
+        );
+    }
+
+    /// The leading column, the label and the preview each wear their own
+    /// colour: the `#id` column and the log's last line are muted, and the label
+    /// is the row's attention colour. A short label is padded to its column so
+    /// every row's preview starts in one column.
+    #[test]
+    fn the_preview_and_the_leading_column_are_muted_and_every_preview_starts_in_one_column() {
+        let theme = Theme::default();
+        let short = row(
+            267,
+            None,
+            "watch: listen",
+            Some("{\"event\": \"pr_head_changed\"}"),
+        );
+        let long = row(
+            302,
+            None,
+            "watch: python3 /home/me/.cache/hrdr-pr-watch/watch_prs.py",
+            Some("{\"event\": \"pr_head_changed\"}"),
+        );
+        let short_line = render(&short, &theme);
+        let long_line = render(&long, &theme);
+        for line in [&short_line, &long_line] {
+            assert_eq!(
+                line.spans[0].style.fg,
+                Some(theme.muted),
+                "the leading column is muted: {line:?}"
+            );
+            assert_eq!(
+                line.spans[1].style.fg,
+                Some(theme.warn),
+                "the label is the row's attention colour: {line:?}"
+            );
+            assert_eq!(
+                line.spans[2].style.fg,
+                Some(theme.muted),
+                "the separator is muted: {line:?}"
+            );
+            assert_eq!(
+                line.spans[3].style.fg,
+                Some(theme.muted),
+                "the preview is muted, not the label's colour: {line:?}"
+            );
+            for span in &line.spans {
+                assert_eq!(span.style.bg, Some(theme.user_bg), "{span:?}");
+            }
+        }
+        assert_eq!(
+            short_line.spans[1].content,
+            format!("{:<LABEL_COLUMNS$}", "watch: listen"),
+            "a short label is padded to its column: {:?}",
+            short_line.spans[1]
+        );
+        assert_eq!(
+            starts_at(&short_line, 3),
+            starts_at(&long_line, 3),
+            "the previews of two rows start in one column"
+        );
+    }
+
+    /// The log's last line is the command's own raw output: tabs and runs of
+    /// spaces collapse to single spaces, a control character is neutralized,
+    /// and the home directory reads `~` — in the preview and in the label.
+    #[test]
+    fn the_preview_collapses_whitespace_and_the_home_path_reads_as_a_tilde() {
+        let home = hrdr_tools::program_start_dir().expect("the test sandbox sets a home");
+        assert_eq!(
+            background_preview(&format!("a\t\tb   c \"{}\"", home.join("x.py").display())),
+            "a b c \"~/x.py\""
+        );
+        assert_eq!(
+            background_preview("warn\x1b[31mred"),
+            "warn·[31mred",
+            "a live escape is neutralized, never passed to the terminal"
+        );
+
+        let theme = Theme::default();
+        let row = row(
+            267,
+            None,
+            &format!(
+                "watch: python3 {}",
+                home.join(".cache/hrdr-issue-watch/watch_issue.py")
+                    .display()
+            ),
+            Some(&format!(
+                "{{\"path\": \"{}\"}}",
+                home.join("x.py").display()
+            )),
+        );
+        let line = render(&row, &theme);
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            text.contains("watch: watch_issue.py"),
+            "the label names the script, not the path: {text}"
+        );
+        assert!(
+            text.contains("{\"path\": \"~/x.py\"}"),
+            "the preview shortens the home directory to ~: {text}"
+        );
+        assert!(
+            !text.contains(&home.display().to_string()),
+            "the home path is nowhere in the row: {text}"
+        );
+    }
+
+    /// With no output yet there is nothing to preview, so the label takes the
+    /// whole row — no separator, no padding, no second column.
+    #[test]
+    fn a_row_without_output_gives_the_label_the_whole_row() {
+        let theme = Theme::default();
+        let row = row(41, None, "shell: cargo test --workspace", None);
+        let line = render(&row, &theme);
+        assert_eq!(line.spans.len(), 2, "{line:?}");
+        assert_eq!(line.spans[1].content, "shell: cargo test --workspace");
+        assert_eq!(line.spans[1].style.fg, Some(theme.warn));
+    }
+
+    /// A sub-agent's command carries its owner in the leading column, and the
+    /// label still lands in its own column after it.
+    #[test]
+    fn a_subagent_row_keeps_its_owner_in_the_leading_column() {
+        let theme = Theme::default();
+        let row = row(
+            77,
+            Some("task#3 (reviewer)"),
+            "verify: cargo test -p hrdr-app",
+            Some("running 12 tests"),
+        );
+        let line = render(&row, &theme);
+        assert_eq!(
+            line.spans[0].content,
+            format!("{FRAME}  #77 [task#3 (reviewer)] ")
+        );
+        assert_eq!(line.spans[0].style.fg, Some(theme.muted));
+        assert!(
+            line_width(&line) <= INNER,
+            "the row is cut, not wrapped: {} columns",
+            line_width(&line)
+        );
+        assert!(
+            line.spans[1].content.ends_with('…'),
+            "{:?}",
+            line.spans[1].content
+        );
+    }
+
+    /// Too narrow for a preview column, the label keeps what fits of the row;
+    /// too narrow even for the label, the leading column alone is the row — and
+    /// the row never wraps, which would shift every hit below it.
+    #[test]
+    fn a_narrow_row_keeps_what_fits_and_never_wraps() {
+        let theme = Theme::default();
+        let row = row(
+            267,
+            None,
+            "watch: python3 /home/me/.cache/hrdr-issue-watch/watch_issue.py",
+            Some("{\"id\": \"8268341239\"}"),
+        );
+        let narrow = background_row_line(&row, FRAME, 4, 12, &theme, theme.user_bg);
+        assert_eq!(narrow.spans.len(), 2, "{narrow:?}");
+        assert_eq!(line_width(&narrow), 12, "{narrow:?}");
+        assert!(narrow.spans[1].content.ends_with('…'), "{narrow:?}");
+
+        let lead_only = background_row_line(&row, FRAME, 4, 5, &theme, theme.user_bg);
+        assert_eq!(lead_only.spans.len(), 1, "{lead_only:?}");
+        assert_eq!(line_width(&lead_only), 5, "{lead_only:?}");
+    }
+
+    /// The row renders through the panel's own block chrome as exactly one body
+    /// row: nothing wraps the second half of the label onto a row of its own.
+    #[test]
+    fn the_row_takes_one_body_row_through_the_panel_chrome() {
+        let theme = Theme::default();
+        let row = row(
+            267,
+            None,
+            "watch: python3 /home/me/.cache/hrdr-issue-watch/watch_issue.py --repo x",
+            Some("{\"id\": \"8268341239\", \"author\": \"roehnan\"}"),
+        );
+        let body = render(&row, &theme);
+        let block = render_block(
+            vec![body],
+            INNER + 4,
+            theme.user_bg,
+            Some(theme.warn),
+            crate::app::LayoutStyle::Comfy,
+        );
+        // The comfy chrome: one pad row above, the body row, one pad row below.
+        assert_eq!(block.len(), 3, "{block:?}");
+    }
+
+    /// The panel sizes its `#id` column to the widest id on screen, so the
+    /// labels and the previews of its rows line up under one another.
+    #[test]
+    fn the_panel_aligns_every_label_under_the_widest_id_on_screen() {
+        let tmp = tempfile::tempdir().expect("temporary cwd");
+        let app = App::new(
+            hrdr_agent::AgentConfig {
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                model: "local://test-model".parse().expect("test model"),
+                cwd: tmp.path().to_path_buf(),
+                sandbox: hrdr_tools::SandboxMode::None,
+                ..Default::default()
+            },
+            hrdr_app::UiConfig {
+                auto_resume: false,
+                ..Default::default()
+            },
+            "logo",
+        )
+        .expect("test app");
+        app.background_tasks
+            .lock()
+            .expect("background registry")
+            .extend([
+                hrdr_tools::BackgroundTask {
+                    id: 7,
+                    kind: hrdr_tools::BackgroundKind::Command,
+                    label: "shell: make".to_string(),
+                    log: "building\n".to_string(),
+                    ..Default::default()
+                },
+                hrdr_tools::BackgroundTask {
+                    id: 267,
+                    kind: hrdr_tools::BackgroundKind::Command,
+                    label: "watch: python3 /opt/w/watch_issue.py".to_string(),
+                    log: "waiting\n".to_string(),
+                    ..Default::default()
+                },
+            ]);
+
+        let (lines, hits) = super::super::background_lines(&app, 60).expect("two rows");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(hits.len(), 2, "every row is a click target: {hits:?}");
+        assert!(
+            lines[0].spans[0].content.ends_with("  #7 "),
+            "the short id pads to the widest: {:?}",
+            lines[0].spans[0].content
+        );
+        assert!(
+            lines[1].spans[0].content.ends_with(" #267 "),
+            "{:?}",
+            lines[1].spans[0].content
+        );
+        assert_eq!(
+            starts_at(&lines[0], 1),
+            starts_at(&lines[1], 1),
+            "the labels line up"
+        );
+        assert_eq!(
+            starts_at(&lines[0], 3),
+            starts_at(&lines[1], 3),
+            "the previews line up"
+        );
+    }
+}

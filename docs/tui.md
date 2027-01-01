@@ -564,6 +564,18 @@ output, aarch64.
   `/background <id>` or a row click opens a live-refreshing detail popup, and
   the `… N more` row opens the full list. The popup/list kinds and key handling
   live in `PopupKind::BackgroundList` / `BackgroundDetail` and `App::popup_key`.
+- **Rows show a compact label, then the log's last line in its own column.**
+  `background_row_line` (`hrdr-tui/src/ui/panels.rs`) lays one command out as
+  one line: a muted leading column (spinner, `#id` right-aligned to the widest
+  id on screen, a sub-agent's `[owner]`), the label cut to two fifths of what is
+  left and padded to it, then the last log line in a muted suffix whose
+  whitespace is collapsed and whose home directory reads `~`. The label is the
+  compact form (`hrdr_tools::compact_background_label`), which keeps the
+  `<type>: ` prefix and replaces the command after it with the script's own name
+  (`watch: watch_issue.py`) or the command's first words, shared with the
+  `/background` list rows (`format_background_list_row`) and a watch run
+  report's own label (`watch #N run M:`, `deliver_watch_run`). The stored
+  `BackgroundTask::label` stays full and is what the detail popup shows.
 - **Retention is agent-side.** A finished `BackgroundKind::Command` row stays
   for the configured `retention_command_purge_after` window (`retention_expired`
   in `hrdr-agent/src/turn_state.rs`; the registry prune and `drain_background`
