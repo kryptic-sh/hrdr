@@ -78,9 +78,9 @@ async fn collapsing_a_tool_group_keeps_its_summary_at_the_top_of_the_view() {
     );
 }
 
-/// Expanding a collapsed group must not scroll the view: the top of the
-/// viewport stays focused on the same line, and the summary the click landed
-/// on stays on the same screen row while the calls fan out beneath it.
+/// Expanding a collapsed group lists its members without moving the view: the
+/// summary the click landed on stays on the same screen row while the rows
+/// appear beneath it, and opening one member body keeps the viewport steady too.
 ///
 /// Regression: the toggle pinned the entry's top to the TOP of the viewport,
 /// so clicking a summary mid-viewport yanked the whole view up to it.
@@ -138,21 +138,36 @@ async fn expanding_a_tool_group_keeps_the_viewport_on_the_same_line() {
     );
     assert!(h.app.scroll_offset > 0, "the reader is scrolled up");
 
-    // Click the summary: the group expands, and the summary stays put.
+    // Click the summary: the members are listed, and the summary stays put.
     let (rect, _) = h.app.tool_hits.first().copied().expect("a tool hit rect");
     assert!(rect.contains(2, before));
     click_at(&mut h.app, 2, before);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-
     let after = row_of(&term, "ran 1 command · read 1 file");
     let screen = buffer_to_string(term.backend().buffer());
     assert_eq!(
         after, before,
-        "expanding must keep the summary on the same screen row:\n{screen}"
+        "listing must keep the summary on the same screen row:\n{screen}"
+    );
+    assert!(
+        screen.contains("▸ ✓ shell: ls") && screen.contains("▸ ✓ read: x"),
+        "one row per member appeared below the summary:\n{screen}"
+    );
+
+    // Open the first member's body from its row: the row stays put and the
+    // body opens beneath it.
+    let row = row_of(&term, "▸ ✓ shell: ls");
+    click_at(&mut h.app, 2, row);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert_eq!(
+        row_of(&term, "▾ ✓ shell: ls"),
+        row,
+        "opening a member holds its row on the same screen row:\n{screen}"
     );
     assert!(
         screen.contains("LONG-RESULT"),
-        "the call fanned out below the summary:\n{screen}"
+        "the member's body opened below its row:\n{screen}"
     );
 }
 
@@ -313,10 +328,11 @@ async fn a_tool_summary_update_rewrites_only_its_own_row() {
     );
 }
 
-/// An expanded group's settled calls render in full — one expansion level, no
+/// A listed section shows one row per settled call and no bodies; opening a
+/// member renders its settled result in full — one expansion level, no
 /// per-call preview truncation.
 #[tokio::test]
-async fn an_expanded_group_renders_settled_calls_in_full() {
+async fn a_listed_group_shows_rows_and_an_opened_call_renders_in_full() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -345,6 +361,22 @@ async fn an_expanded_group_renders_settled_calls_in_full() {
     h.app.active_tool_groups_mut().insert(entry);
 
     let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("▸ ✓ shell: ls") && screen.contains("▸ ✓ read: x"),
+        "the listed section shows one row per call:\n{screen}"
+    );
+    assert!(
+        !screen.contains("line 0") && !screen.contains("SHORT"),
+        "no call body shows until its member is opened:\n{screen}"
+    );
+
+    // Opening the shell member renders its tall result in full; the read stays
+    // closed behind its row.
+    let call = h.app.active_tool_entry("a");
+    h.app.open_entries.insert(call);
+    h.app.invalidate_transcript_view();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
@@ -359,13 +391,17 @@ async fn an_expanded_group_renders_settled_calls_in_full() {
         !screen.contains("earlier line(s)"),
         "no preview truncation marker on settled calls:\n{screen}"
     );
-    assert!(screen.contains("SHORT"), "a short result renders in full");
+    assert!(
+        !screen.contains("SHORT"),
+        "the other member stays closed:\n{screen}"
+    );
 }
 
-/// Clicking a rendered call inside an expanded group collapses the whole group
-/// back to its summary line.
+/// Clicking a member's row opens that member's body alone and leaves the list
+/// and the other members as they were; a second click on the row closes it. A
+/// click on the open body closes that member too, never the list.
 #[tokio::test]
-async fn clicking_a_call_inside_an_expanded_group_collapses_the_group() {
+async fn clicking_a_member_row_toggles_only_that_member() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -395,28 +431,61 @@ async fn clicking_a_call_inside_an_expanded_group_collapses_the_group() {
 
     let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let call_row = screen_row_of(&term, "line 19").expect("the rendered call on screen");
-    click_at(&mut h.app, 5, call_row);
+    let row = screen_row_of(&term, "▸ ✓ shell: ls").expect("the shell row on screen");
+    click_at(&mut h.app, 5, row);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
-        h.app.tool_groups.is_empty(),
-        "clicking a rendered call collapses the group"
+        screen.contains("line 19"),
+        "clicking the row opens that member's body:\n{screen}"
     );
     assert!(
-        screen.contains("ran 1 command · read 1 file"),
-        "the summary remains visible:\n{screen}"
+        !screen.contains("SHORT"),
+        "the other member stays closed:\n{screen}"
     );
     assert!(
-        !screen.contains("line 19") && !screen.contains("SHORT"),
-        "all calls fold back behind the summary:\n{screen}"
+        h.app.active_tool_group_is_open(entry),
+        "the list stays open"
+    );
+    assert!(
+        screen.contains("▾ ✓ shell: ls"),
+        "the opened member's caret turns round:\n{screen}"
+    );
+
+    // A click on the opened body closes the member, not the whole list.
+    let body_row = screen_row_of(&term, "line 19").expect("the open body on screen");
+    click_at(&mut h.app, 5, body_row);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        h.app.active_tool_group_is_open(entry),
+        "clicking an open body leaves the list up"
+    );
+    assert!(
+        !screen.contains("line 19"),
+        "the member body closed:\n{screen}"
+    );
+
+    // Opening it again from the row, then closing it from the row.
+    click_at(&mut h.app, 5, row);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        buffer_to_string(term.backend().buffer()).contains("line 19"),
+        "the row opens the member again"
+    );
+    click_at(&mut h.app, 5, row);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("line 19") && screen.contains("▸ ✓ shell: ls"),
+        "a second click on the row closes the member again:\n{screen}"
     );
 }
 
-/// A still-running call inside an expanded group keeps its live tail while it
-/// streams; settling switches it to its full output.
+/// A still-running call's row shows the spinner mark, and its opened body keeps
+/// its live tail while it streams; settling switches it to its full output.
 #[tokio::test]
-async fn a_running_call_in_an_expanded_group_shows_its_live_tail() {
+async fn a_running_call_in_a_listed_group_shows_its_live_tail() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -440,8 +509,27 @@ async fn a_running_call_in_an_expanded_group_shows_its_live_tail() {
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
+        screen.contains("shell: ls"),
+        "the running member has its one-line row:\n{screen}"
+    );
+    assert!(
+        crate::ui::SPINNER
+            .iter()
+            .any(|mark| screen.contains(&format!("{mark} shell: ls"))),
+        "the running member's row wears the spinner mark:\n{screen}"
+    );
+    assert!(
+        !screen.contains("line 19"),
+        "no live output until the member is opened:\n{screen}"
+    );
+
+    h.app.open_entries.insert(entry);
+    h.app.invalidate_transcript_view();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
         screen.contains("live · 12 earlier line(s)"),
-        "a running call shows its live tail marker:\n{screen}"
+        "a running call's open body shows its live tail marker:\n{screen}"
     );
     assert!(
         !screen.contains("line 0"),
@@ -485,10 +573,11 @@ async fn verbose_renders_long_grouped_calls_in_full_regardless_of_group_state() 
     );
 }
 
-/// Clicking a padding gap between an expanded group's call boxes — not a call,
-/// not the summary — folds the whole group back to its summary line.
+/// A click on the blank separator row between two member rows folds the list
+/// back to its summary; a blank row inside an open member body never does — it
+/// closes that member at most, and the list stays up.
 #[tokio::test]
-async fn clicking_a_gap_between_calls_collapses_the_group() {
+async fn a_separator_click_folds_the_list_but_a_blank_inside_a_member_body_does_not() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -496,15 +585,15 @@ async fn clicking_a_gap_between_calls_collapses_the_group() {
     h.app.push_entry(Entry::now(EntryKind::Tool {
         id: "a".into(),
         name: "shell".into(),
-        args: "{}".into(),
-        result: "RESULT-A".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RESULT-A\n\nAFTER-BLANK".into(),
         ok: true,
         done: true,
     }));
     h.app.push_entry(Entry::now(EntryKind::Tool {
         id: "b".into(),
         name: "read".into(),
-        args: "{}".into(),
+        args: r#"{"path":"x"}"#.into(),
         result: "RESULT-B".into(),
         ok: true,
         done: true,
@@ -514,21 +603,62 @@ async fn clicking_a_gap_between_calls_collapses_the_group() {
 
     let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    assert!(
-        buffer_to_string(term.backend().buffer()).contains("RESULT-A"),
-        "the group is expanded"
-    );
-    // The row below the summary text is the summary's own bottom pad — the gap
-    // between the summary and the first call's box.
-    let summary_row =
-        screen_row_of(&term, "ran 1 command · read 1 file").expect("the summary on screen");
-    click_at(&mut h.app, 5, summary_row + 1);
+
+    // Open the shell member so its body — with a blank output row inside it —
+    // sits between its row and the gap row that follows.
+    let row = screen_row_of(&term, "▸ ✓ shell: ls").expect("the shell row on screen");
+    click_at(&mut h.app, 5, row);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
-    assert!(h.app.tool_groups.is_empty(), "a gap click folds the group");
     assert!(
-        !screen.contains("RESULT-A"),
-        "the calls fold behind the summary:\n{screen}"
+        screen.contains("RESULT-A") && screen.contains("AFTER-BLANK"),
+        "the opened body rendered its output:\n{screen}"
+    );
+    let first_line = screen_row_of(&term, "RESULT-A").expect("the body's first output row");
+    let blank_row = first_line + 1;
+    let blank_rendered = (0..59)
+        .filter_map(|x| {
+            term.backend()
+                .buffer()
+                .cell(Position::new(x, blank_row))
+                .map(|c| c.symbol().to_string())
+        })
+        .collect::<String>();
+    assert!(
+        blank_rendered.trim().is_empty(),
+        "row {blank_row} is the blank line inside the open body:\n{screen}"
+    );
+
+    // That blank row belongs to the open body: clicking it closes the member,
+    // and the list stays listed.
+    click_at(&mut h.app, 5, blank_row);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.active_tool_group_is_open(entry),
+        "a blank row inside an open member body never folds the list"
+    );
+
+    // The gap row between the two member rows is its own target: clicking it
+    // folds the list back to its summary.
+    let gap = h
+        .app
+        .tool_hits
+        .iter()
+        .find(|(_, target)| matches!(target, crate::ui::ChunkTarget::ActivityListGap(_)))
+        .map(|(rect, _)| *rect)
+        .expect("the gap row between the member rows has a hit rect");
+    click_at(&mut h.app, gap.x + 5, gap.y);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        h.app.tool_groups.is_empty(),
+        "a click on the gap between list lines folds the list"
+    );
+    assert!(
+        screen.contains("ran 1 command · read 1 file")
+            && !screen.contains("▸ ✓ shell")
+            && !screen.contains("AFTER-BLANK"),
+        "the list folded back behind its summary:\n{screen}"
     );
 }
 
@@ -588,10 +718,11 @@ fn changed_rows(a: &Buffer, b: &Buffer) -> Vec<u16> {
 }
 
 /// A hidden thought folds behind a summary entry — `✓ Thought for 1m 32s` —
-/// that expands to the full thought on click and folds back behind the
-/// summary on a second click, exactly like a tool group's summary.
+/// that lists its one-line row on click; clicking the row opens the full
+/// thought, and clicking the summary folds the list back. Exactly like a tool
+/// group's summary.
 #[tokio::test]
-async fn a_hidden_thought_folds_behind_a_summary_and_expands_on_click() {
+async fn a_hidden_thought_folds_behind_a_summary_and_lists_on_click() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -611,34 +742,59 @@ async fn a_hidden_thought_folds_behind_a_summary_and_expands_on_click() {
         "the thought stays folded:\n{screen}"
     );
 
-    // Click the summary: the full thought replaces it (the same block
-    // `/thinking on` would render), and a click anywhere on it folds it back.
+    // Click the summary: the member is listed as one row, its body still shut.
     click_at(&mut h.app, 2, summary_row);
     let screen = h.render();
+    let row = line_index_of(&screen, "▸ thinking — SECRET-THOUGHT · 1m 32s")
+        .unwrap_or_else(|| panic!("the thought's row:\n{screen}"));
     assert!(
-        screen.contains("SECRET-THOUGHT"),
-        "clicking the summary opens the thought:\n{screen}"
+        screen.contains("Thought for 1m 32s"),
+        "the summary line stays above the list:\n{screen}"
     );
     assert!(
-        !screen.contains("Thought for 1m 32s"),
-        "the block replaces the summary while open, like /thinking on:\n{screen}"
+        !screen
+            .lines()
+            .any(|line| line.trim_start().starts_with("SECRET-THOUGHT")),
+        "the thought body stays shut while only listed:\n{screen}"
     );
 
-    // Click it again: folded back behind the summary.
-    let thought_row = line_index_of(&screen, "SECRET-THOUGHT")
-        .unwrap_or_else(|| panic!("the open thought:\n{screen}"));
-    click_at(&mut h.app, 2, thought_row);
+    // Click the row: the full thought opens under it, the caret turns round.
+    click_at(&mut h.app, 2, row);
     let screen = h.render();
     assert!(
-        !screen.contains("SECRET-THOUGHT"),
-        "a second click folds the thought back:\n{screen}"
+        screen
+            .lines()
+            .any(|line| line.trim_start().starts_with("SECRET-THOUGHT")),
+        "clicking the row opens the thought:\n{screen}"
+    );
+    assert!(
+        screen.contains("▾ thinking — SECRET-THOUGHT · 1m 32s"),
+        "the opened row's caret turns round:\n{screen}"
+    );
+
+    // Click the summary: the list folds, body and all.
+    let list_summary = line_index_of(&screen, "Thought for 1m 32s")
+        .unwrap_or_else(|| panic!("the summary line:\n{screen}"));
+    click_at(&mut h.app, 2, list_summary);
+    let screen = h.render();
+    assert!(
+        !screen.contains("SECRET-THOUGHT") && !screen.contains("thinking —"),
+        "a summary click folds the list and its open body:\n{screen}"
+    );
+    assert!(
+        screen.contains("Thought for 1m 32s"),
+        "the summary remains:\n{screen}"
+    );
+    assert!(
+        h.app.open_entries.is_empty(),
+        "folding closes the open bodies"
     );
 }
 
-/// Clicking a *streaming* thought's summary opens it and keeps it open as more
+/// Clicking a *streaming* thought's row opens it and keeps it open as more
 /// tokens arrive. Its content hash changes with every chunk, so the open state
-/// keys on the entry's index — keyed on the hash, the next token would silently
-/// fold the open thought back to its summary.
+/// keys on the entry's identity — keyed on the hash, the next token would
+/// silently fold the open thought back behind its row.
 #[tokio::test]
 async fn an_open_streaming_thought_stays_open_as_it_streams() {
     let mut h = Harness::new(vec![]).await;
@@ -656,9 +812,15 @@ async fn an_open_streaming_thought_stays_open_as_it_streams() {
         screen_row_of(&term, "Thinking for").expect("the streaming summary on screen");
     click_at(&mut h.app, 2, summary_row);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let row =
+        screen_row_of(&term, "▸ thinking — the first words").expect("the thought's row on screen");
+    click_at(&mut h.app, 2, row);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     assert!(
-        buffer_to_string(term.backend().buffer()).contains("the first words"),
-        "clicking opens the streaming thought"
+        buffer_to_string(term.backend().buffer())
+            .lines()
+            .any(|line| line.trim_start().starts_with("the first words")),
+        "clicking the row opens the streaming thought"
     );
 
     // More tokens arrive: the text grows and the content hash changes.
@@ -671,12 +833,14 @@ async fn an_open_streaming_thought_stays_open_as_it_streams() {
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
-        screen.contains("and more words keep coming"),
-        "the streamed text renders:\n{screen}"
+        screen.lines().any(|line| line
+            .trim_start()
+            .starts_with("the first words, and more words keep coming")),
+        "the streamed text renders in the still-open body:\n{screen}"
     );
     assert!(
-        !screen.contains("Thinking for"),
-        "the thought stays open — no summary, no auto-close:\n{screen}"
+        screen.contains("▾ thinking — the first words"),
+        "the open row stays open and tracks the text:\n{screen}"
     );
 }
 
@@ -796,7 +960,8 @@ async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
         buffer_to_string(buf)
     );
 
-    // Expanded: summary, one blank, then the first call's box.
+    // Listed: summary, one blank row (its own bottom pad), then one row per
+    // call with a blank gap row between them; every row sits on the page.
     let entry = h.app.active_tool_entry("a");
     h.app.active_tool_groups_mut().insert(entry);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -824,41 +989,80 @@ async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
             .trim()
             .is_empty()
     };
+    let bg_at = |y: u16| buf.cell(Position::new(2, y)).unwrap().bg;
     let summary = row_of("ran 1 command · read 1 file");
-    let result_a = row_of("RESULT-A");
+    let shell_row = row_of("▸ ✓ shell");
+    let read_row = row_of("▸ ✓ read");
     assert!(
         blank(summary + 1),
         "one blank row under the summary:\n{}",
         buffer_to_string(buf)
     );
-    assert!(
-        result_a > summary + 1,
-        "the first call starts below the blank, not flush against the summary:\n{}",
+    assert_eq!(
+        shell_row,
+        summary + 2,
+        "the first member row starts below the summary's blank, not flush:\n{}",
         buffer_to_string(buf)
     );
-    // The blank before the box is on the page — the box's tint starts below
-    // it, on the box's own top pad.
-    let bg_at = |y: u16| buf.cell(Position::new(2, y)).unwrap().bg;
     assert_eq!(
-        bg_at(summary + 1),
+        read_row,
+        shell_row + 2,
+        "one blank gap row between the member rows:\n{}",
+        buffer_to_string(buf)
+    );
+    assert_eq!(
+        bg_at(shell_row),
         Color::Reset,
-        "the blank before the box is on the page:\n{}",
+        "a member row sits on the page:\n{}",
+        buffer_to_string(buf)
+    );
+
+    // Opened, the member body is a tinted box whose top pad starts on the row
+    // directly below its row.
+    let call = h.app.active_tool_entry("a");
+    h.app.open_entries.insert(call);
+    h.app.invalidate_transcript_view();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer();
+    let row_of = |needle: &str| -> u16 {
+        (0..30)
+            .find(|&y| {
+                (0..59)
+                    .filter_map(|x| {
+                        buf.cell(Position::new(x, y))
+                            .map(|c| c.symbol().to_string())
+                    })
+                    .collect::<String>()
+                    .contains(needle)
+            })
+            .unwrap_or_else(|| panic!("no row containing {needle:?}"))
+    };
+    let bg_at = |y: u16| buf.cell(Position::new(2, y)).unwrap().bg;
+    let opened = row_of("▾ ✓ shell");
+    assert!(
+        bg_at(opened) == Color::Reset,
+        "the opened member's row stays on the page:\n{}",
         buffer_to_string(buf)
     );
     assert_eq!(
-        bg_at(summary + 2),
+        bg_at(opened + 1),
         h.app.theme.user_bg,
-        "the box tint starts below the page blank:\n{}",
+        "the box tint starts on the row below the member row:\n{}",
+        buffer_to_string(buf)
+    );
+    assert!(
+        row_of("RESULT-A") > opened + 1,
+        "the call's boxed body starts below its row:\n{}",
         buffer_to_string(buf)
     );
 }
 
-/// A run of tool calls groups behind one `{mark} called N tools · ran 2
-/// commands · read 1 file` summary line — the only collapsed mode. Clicking
-/// the summary renders every call in full; clicking it again folds the group
-/// back behind the summary. There is no intermediate one-liner state.
+/// A run of tool calls groups behind one `{mark} ran 1 command · read 1 file`
+/// summary line. Clicking the summary lists one row per call — no bodies;
+/// clicking a row opens that call; clicking the summary again folds the list
+/// back behind the summary.
 #[tokio::test]
-async fn tool_groups_collapse_behind_a_summary_and_expand_on_click() {
+async fn tool_groups_collapse_behind_a_summary_and_list_on_click() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -891,13 +1095,17 @@ async fn tool_groups_collapse_behind_a_summary_and_expand_on_click() {
         "no call bodies while collapsed:\n{screen}"
     );
 
-    // Click the summary → fully expanded: every call renders in full.
+    // Click the summary → listed: one row per call, still no bodies.
     let (rect, _) = h.app.tool_hits.first().copied().expect("a tool hit rect");
     click_at(&mut h.app, rect.x + 2, rect.y + 1);
     let screen = h.render();
     assert!(
-        screen.contains("RESULT-A") && screen.contains("RESULT-B"),
-        "both calls render in full once the group is expanded:\n{screen}"
+        screen.contains("▸ ✓ shell: ls -la") && screen.contains("▸ ✓ read: x.rs"),
+        "one row per member appears:\n{screen}"
+    );
+    assert!(
+        !screen.contains("RESULT-A") && !screen.contains("RESULT-B"),
+        "listing shows no call bodies:\n{screen}"
     );
 
     // Click the summary again → folded back behind it.
@@ -908,19 +1116,18 @@ async fn tool_groups_collapse_behind_a_summary_and_expand_on_click() {
         "the group folds back behind the summary:\n{screen}"
     );
     assert!(
-        !screen.contains("RESULT-A"),
-        "the calls hide again:\n{screen}"
+        !screen.contains("▸ ✓ shell") && !screen.contains("RESULT-A"),
+        "the rows hide again:\n{screen}"
     );
 }
 
-/// A described shell call shows its description on the header row and its raw
-/// command beneath it once its activity section is expanded; a click on the call
-/// inside a section the reader expanded collapses the whole section, like every
-/// other grouped call (under `/verbose` the section stays open). A call without
-/// a description still renders its command inline, and the collapsed group
-/// summary is unchanged.
+/// A described shell call's list row names its command; its opened body carries
+/// the description header and the raw command beneath it. A click on the body
+/// closes that member only, never the list, and `/verbose` still shows every
+/// call's description and command. A call without a description renders its
+/// command inline, and the collapsed summary is unchanged.
 #[tokio::test]
-async fn clicking_a_described_shell_call_collapses_its_section_and_verbose_shows_the_command() {
+async fn a_described_shell_call_lists_its_command_and_opens_its_body() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -953,56 +1160,72 @@ async fn clicking_a_described_shell_call_collapses_its_section_and_verbose_shows
         "no call rows while collapsed:\n{screen}"
     );
 
-    // Expanded: the described call shows its description and its raw command
-    // below it; the plain call still shows its command.
+    // Listed: one row per call, each naming its own command.
     let head = h.app.active_tool_entry("a");
     h.app.active_tool_groups_mut().insert(head);
     let screen = h.render();
     assert!(
-        screen.contains("✓ shell List files"),
-        "the description labels the call:\n{screen}"
+        screen.contains("▸ ✓ shell: ls -la") && screen.contains("▸ ✓ shell: echo plain"),
+        "each call has its one-line row:\n{screen}"
     );
     assert!(
-        screen.contains("ls -la"),
-        "the raw command shows beneath the description header:\n{screen}"
-    );
-    assert!(
-        screen.contains("RESULT-A"),
-        "the result still shows:\n{screen}"
-    );
-    assert!(
-        screen.contains("echo plain"),
-        "a shell call without a description keeps its command inline:\n{screen}"
+        !screen.contains("List files")
+            && !screen.contains("RESULT-A")
+            && !screen.contains("RESULT-B"),
+        "no description or output while only listed:\n{screen}"
     );
 
-    // Clicking the described call collapses the whole activity section instead
-    // of toggling its command preview in place (one expansion level).
-    let row = line_index_of(&screen, "List files").expect("the call's header row");
+    // Open the described call: the description labels its body's header, its
+    // raw command renders beneath it and its result follows; the plain call
+    // stays closed behind its row.
+    let row = line_index_of(&screen, "▸ ✓ shell: ls -la").expect("the described call's row");
     click_at(&mut h.app, 2, row);
     let screen = h.render();
     assert!(
-        !h.app.active_tool_group_is_open(head),
-        "clicking a described shell call folds its section"
+        screen.contains("✓ shell List files"),
+        "the description labels the body's header:\n{screen}"
     );
     assert!(
-        screen.contains("ran 2 commands") && !screen.contains("List files"),
-        "the section folded behind its summary rather than opening the preview:\n{screen}"
+        screen.contains("RESULT-A"),
+        "the opened call's output renders:\n{screen}"
+    );
+    assert!(
+        !screen.contains("RESULT-B"),
+        "the plain call stays closed behind its row:\n{screen}"
     );
 
-    // `/verbose` shows the described call's raw command.
+    // Clicking the open body closes that member, not the section list.
+    let body = line_index_of(&screen, "List files").expect("the body's header row");
+    click_at(&mut h.app, 2, body);
+    let screen = h.render();
+    assert!(
+        h.app.active_tool_group_is_open(head),
+        "clicking an open body folds the member, not the list"
+    );
+    assert!(
+        !screen.contains("List files") && !screen.contains("RESULT-A"),
+        "the member body closed:\n{screen}"
+    );
+
+    // `/verbose` shows every call's description and raw command.
     h.submit("/verbose on").await;
     let screen = h.render();
     assert!(
         screen.contains("List files") && screen.contains("ls -la"),
         "/verbose shows the described call's command:\n{screen}"
     );
+    assert!(
+        screen.contains("echo plain"),
+        "a shell call without a description keeps its command inline:\n{screen}"
+    );
 }
 
-/// Regression: expanding an activity section reveals a described shell call's
-/// raw command — continuation lines included — while the collapsed section
-/// summary stays compact and the call header keeps its description.
+/// Regression: a listed section's row names a described shell call by its
+/// command's first line, and opening the member reveals the raw command —
+/// continuation lines included — with the description header, while the
+/// collapsed section summary stays compact.
 #[tokio::test]
-async fn expanded_activity_section_shows_a_described_shell_calls_raw_command() {
+async fn a_listed_activity_section_opens_a_described_shell_calls_raw_command() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -1029,20 +1252,53 @@ async fn expanded_activity_section_shows_a_described_shell_calls_raw_command() {
         );
     }
 
-    // Expanded: the description header, its raw command with continuation lines,
-    // and its output all show in order.
+    // Listed: the row names the call by its command's first line only.
     let head = h.app.active_tool_entry("a");
     h.app.active_tool_groups_mut().insert(head);
+    let screen = h.render();
+    assert!(
+        screen.contains("▸ ✓ shell: ls -la"),
+        "the row names the call by its command:\n{screen}"
+    );
+    assert!(
+        !screen.contains("echo continued") && !screen.contains("RESULT-A"),
+        "the continuation and output wait for the body:\n{screen}"
+    );
+
+    // Opened: the description header, its raw command with continuation lines,
+    // and its output all show in order.
+    let row = line_index_of(&screen, "▸ ✓ shell: ls -la").expect("the call's row");
+    click_at(&mut h.app, 2, row);
     let screen = h.render();
     let row_of = |needle: &str| {
         line_index_of(&screen, needle)
             .unwrap_or_else(|| panic!("no row containing {needle:?}:\n{screen}"))
     };
+    assert_eq!(
+        screen
+            .lines()
+            .filter(|line| line.contains("ls -la"))
+            .count(),
+        2,
+        "the row and the opened body's command both name the call:\n{screen}"
+    );
     assert!(
-        row_of("✓ shell List files") < row_of("ls -la")
-            && row_of("ls -la") < row_of("echo continued")
+        row_of("✓ shell List files") < row_of("echo continued")
             && row_of("echo continued") < row_of("RESULT-A"),
         "description, command, continuation and output in order:\n{screen}"
+    );
+    // The body's command line sits under the description header, before the
+    // continuation line and the output.
+    let command_line = screen
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("ls -la"))
+        .map(|(y, _)| y as u16)
+        .nth(1)
+        .expect("the body's own command line renders");
+    assert!(
+        row_of("✓ shell List files") < command_line && command_line < row_of("echo continued"),
+        "the raw command renders below the description header, above the continuation:\n{screen}"
     );
 }
 
@@ -1213,9 +1469,9 @@ async fn visible_entries_bound_a_tool_group() {
     h.app
         .transcript_mut()
         .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
-    // Open both thoughts so they render as visible entries — without
-    // `/verbose`, which would also expand the tool group and push the summary
-    // off a 40-row viewport.
+    // `/thinking on` shows both thoughts in full — without `/verbose`, which
+    // would also show every tool call and push the summary off a 40-row
+    // viewport.
     let tool = |id: &str, name: &str| {
         Entry::now(EntryKind::Tool {
             id: id.into(),
@@ -1235,8 +1491,7 @@ async fn visible_entries_bound_a_tool_group() {
     h.app.push_entry(tool("r2", "replace"));
     h.app.push_entry(Entry::reasoning("thinking again"));
     h.app.push_entry(Entry::assistant("the output"));
-    h.app.open_entries.insert(h.app.transcript()[0].id());
-    h.app.open_entries.insert(h.app.transcript()[10].id());
+    h.app.thinking = true;
 
     let mut term = Terminal::new(TestBackend::new(60, 40)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -1290,12 +1545,14 @@ async fn visible_entries_bound_a_tool_group() {
     );
 }
 
-/// Collapsing an expanded tool group by clicking a child call pins the group
-/// summary's top row, not the clicked child call's row — pinning to the child
-/// row below the summary would slide the viewport down by that gap while
-/// scrolled up.
+/// Folding a listed section by clicking the gap row between its member rows
+/// pins the section summary's top row — not the clicked gap row — so the view
+/// stays on the summary while the list folds away beneath it.
+///
+/// Pinning to the clicked row (which sits below the summary) would slide the
+/// viewport down by that gap while scrolled up.
 #[tokio::test]
-async fn collapsing_a_group_from_a_child_call_pins_the_summary_row() {
+async fn folding_from_a_gap_click_pins_the_summary_row() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -1314,7 +1571,7 @@ async fn collapsing_a_group_from_a_child_call_pins_the_summary_row() {
     let long = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9".to_string();
     h.app.push_entry(tool("a", long.clone()));
     h.app.push_entry(tool("b", long.clone()));
-    // Expand the group so every call renders as its own block under the summary.
+    // List the section so its member rows and the gap between them render.
     let head_entry = h.app.transcript()[0].id();
     h.app.active_tool_groups_mut().insert(head_entry);
     let mut term = Terminal::new(TestBackend::new(60, 50)).unwrap();
@@ -1327,23 +1584,23 @@ async fn collapsing_a_group_from_a_child_call_pins_the_summary_row() {
         .iter()
         .find(|(_, target)| *target == crate::ui::ChunkTarget::SectionSummary(head))
         .map(|(r, _)| r.y)
-        .expect("the group summary has a clickable rect");
-    let call_row = h
+        .expect("the section summary has a clickable rect");
+    let gap_row = h
         .app
         .tool_hits
         .iter()
-        .find(|(_, target)| *target == crate::ui::ChunkTarget::Entry(2))
+        .find(|(_, target)| matches!(target, crate::ui::ChunkTarget::ActivityListGap(_)))
         .map(|(r, _)| r.y)
-        .expect("the child call block has a clickable rect");
+        .expect("the gap between the member rows has a clickable rect");
     assert!(
-        call_row > summary_top,
-        "the clicked call sits below the summary — the pin must not use its row"
+        gap_row > summary_top,
+        "the clicked gap sits below the summary — the pin must not use its row"
     );
 
-    h.app.click_transcript(1, call_row);
+    h.app.click_transcript(1, gap_row);
     assert!(
         h.app.tool_groups.is_empty(),
-        "clicking the child call collapses the group"
+        "clicking the gap between the member rows folds the list"
     );
     assert_eq!(
         h.app.pending_scroll_entry,
@@ -1356,11 +1613,11 @@ async fn collapsing_a_group_from_a_child_call_pins_the_summary_row() {
     );
 }
 
-/// With the summary scrolled above the viewport, a click on a rendered child
-/// still resolves the child's own target, collapses the section, and pins
-/// nothing to the child's row (there is no visible summary row to hold).
+/// With the summary scrolled above the viewport, a click on a visible gap row
+/// still resolves that row's own target, folds the section, and pins nothing
+/// (there is no visible summary row to hold).
 #[tokio::test]
-async fn clicking_a_child_with_a_scrolled_off_summary_collapses_without_pinning() {
+async fn a_gap_click_with_a_scrolled_off_summary_folds_without_pinning() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -1383,6 +1640,9 @@ async fn clicking_a_child_with_a_scrolled_off_summary_collapses_without_pinning(
     h.app.push_entry(tool("b", &long));
     let head = h.app.active_tool_entry("a");
     h.app.active_tool_groups_mut().insert(head);
+    // Open the first member's long body so the list overflows a short viewport
+    // and the summary scrolls off while the gap row below the body stays on.
+    h.app.open_entries.insert(head);
 
     let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -1393,23 +1653,23 @@ async fn clicking_a_child_with_a_scrolled_off_summary_collapses_without_pinning(
             .any(|(_, target)| *target == crate::ui::ChunkTarget::SectionSummary(0)),
         "the summary is scrolled off the viewport"
     );
-    let (child_rect, child_target) = h
+    let (gap_rect, gap_target) = h
         .app
         .tool_hits
         .iter()
         .copied()
-        .find(|(_, target)| matches!(target, crate::ui::ChunkTarget::Entry(_)))
-        .expect("a rendered child is visible");
+        .find(|(_, target)| matches!(target, crate::ui::ChunkTarget::ActivityListGap(_)))
+        .expect("the gap row below the open body is visible");
 
-    click_at(&mut h.app, child_rect.x + 2, child_rect.y);
+    click_at(&mut h.app, gap_rect.x + 2, gap_rect.y);
     assert!(
         h.app.tool_groups.is_empty(),
-        "clicking the visible child collapses the section"
+        "clicking the visible gap row folds the list"
     );
     assert_eq!(
-        child_target,
-        crate::ui::ChunkTarget::Entry(1),
-        "the visible child resolves by its own target"
+        gap_target,
+        crate::ui::ChunkTarget::ActivityListGap(0),
+        "the visible gap row resolves by its own target"
     );
     assert_eq!(
         h.app.pending_scroll_entry, None,
@@ -1418,10 +1678,10 @@ async fn clicking_a_child_with_a_scrolled_off_summary_collapses_without_pinning(
     assert_eq!(h.app.pending_scroll_row, None);
 }
 
-/// Expanding a folded thought inside a section pins its own child chunk, not
-/// the section summary that shares its head index.
+/// Opening a thought member from its row pins that row — not the section
+/// summary — so the row stays put while the thought's body opens under it.
 #[tokio::test]
-async fn expanding_a_thought_child_pins_the_child_not_the_summary() {
+async fn opening_a_thought_member_pins_its_row_not_the_summary() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -1442,8 +1702,8 @@ async fn expanding_a_thought_child_pins_the_child_not_the_summary() {
         ok: true,
         done: true,
     }));
-    // The section head is the thought at index 0; expanding it renders the
-    // mixed section with the thought folded behind its own child summary.
+    // The section head is the thought at index 0; listing it shows one row per
+    // member with the thought's body shut.
     let head = h.app.transcript()[0].id();
     h.app.active_tool_groups_mut().insert(head);
 
@@ -1464,30 +1724,32 @@ async fn expanding_a_thought_child_pins_the_child_not_the_summary() {
                 .contains("ran 1 command")
         })
         .expect("the section summary is on screen");
-    let (child_rect, _) = h
+    let (row_rect, _) = h
         .app
         .tool_hits
         .iter()
         .copied()
-        .find(|(_, target)| *target == crate::ui::ChunkTarget::Entry(0))
-        .expect("the thought child has its own hit target");
+        .find(|(_, target)| *target == crate::ui::ChunkTarget::ActivityMember(0))
+        .expect("the thought's row has its own hit target");
     assert!(
-        child_rect.y > summary_row,
-        "the thought child sits below the summary"
+        row_rect.y > summary_row,
+        "the thought's row sits below the summary"
     );
 
-    click_at(&mut h.app, child_rect.x + 2, child_rect.y);
+    click_at(&mut h.app, row_rect.x + 2, row_rect.y);
     assert_eq!(
         h.app.pending_scroll_entry,
-        Some(crate::ui::ChunkTarget::Entry(0)),
-        "pinning a child targets the child chunk, not the summary"
+        Some(crate::ui::ChunkTarget::ActivityMember(0)),
+        "pinning a member targets its row, not the summary"
     );
-    assert_eq!(h.app.pending_scroll_row, Some(child_rect.y));
+    assert_eq!(h.app.pending_scroll_row, Some(row_rect.y));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
-        screen.contains("THOUGHT-BODY"),
-        "the clicked thought child opened:\n{screen}"
+        screen
+            .lines()
+            .any(|line| line.trim_start().starts_with("THOUGHT-BODY")),
+        "the clicked thought opened in full:\n{screen}"
     );
     let after_summary_row = (0..20)
         .find(|&y| {
@@ -1504,7 +1766,7 @@ async fn expanding_a_thought_child_pins_the_child_not_the_summary() {
         .expect("the section summary stays on screen");
     assert_eq!(
         after_summary_row, summary_row,
-        "the summary stays put instead of jumping to the child's row:\n{screen}"
+        "the summary stays put instead of jumping to the member's row:\n{screen}"
     );
 }
 
@@ -1599,6 +1861,194 @@ async fn tool_runs_merge_across_invisible_turn_markers() {
         !screen.contains("assistant"),
         "the turn markers render nothing:\n{screen}"
     );
+}
+
+/// The keyboard walks a listed section's rows once the list holds the cursor:
+/// `Down` moves to the first member row, `Enter` opens that member (and a
+/// second `Enter` closes it), `Space` toggles too, and `Enter` on the summary
+/// row — or `Esc` anywhere on the list — folds the list back.
+#[tokio::test]
+async fn the_keyboard_walks_a_listed_section_and_toggles_its_rows() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "read".into(),
+        args: r#"{"path":"x.rs"}"#.into(),
+        result: "RESULT-B".into(),
+        ok: true,
+        done: true,
+    }));
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 0,
+    });
+
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert_eq!(
+        h.app.activity_cursor.map(|cursor| cursor.row),
+        Some(0),
+        "the keyboard cursor starts on the summary row"
+    );
+    let summary_rect = h
+        .app
+        .list_cursor_rect()
+        .expect("the cursor row has a screen rect");
+    let summary_row = screen_row_of(&term, "ran 1 command · read 1 file").unwrap();
+    assert!(
+        summary_rect.y <= summary_row && summary_row < summary_rect.y + summary_rect.h,
+        "the cursor highlight covers the summary row"
+    );
+
+    // Down lands on the first member row, whose highlight follows it.
+    h.press(KeyCode::Down);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert_eq!(h.app.activity_cursor.map(|cursor| cursor.row), Some(1));
+    let shell_row = screen_row_of(&term, "▸ ✓ shell: ls").expect("the shell row on screen");
+    assert_eq!(
+        h.app.list_cursor_rect().map(|rect| rect.y),
+        Some(shell_row),
+        "the cursor highlight sits on the first member row"
+    );
+
+    // Enter opens that member's body; the cursor stays on its row.
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("RESULT-A") && !screen.contains("RESULT-B"),
+        "Enter opens the member under the cursor only:\n{screen}"
+    );
+    assert_eq!(
+        h.app.activity_cursor.map(|cursor| cursor.row),
+        Some(1),
+        "the cursor stays on the opened member's row"
+    );
+
+    // Down to the second member, Space opens it alongside the first.
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Char(' '));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("RESULT-A") && screen.contains("RESULT-B"),
+        "two members open at once:\n{screen}"
+    );
+
+    // Enter closes the second member again, leaving the first open.
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("RESULT-A") && !screen.contains("RESULT-B"),
+        "Enter closes the member under the cursor:\n{screen}"
+    );
+    assert!(
+        h.app.active_tool_group_is_open(entry),
+        "the list stays open through member toggles"
+    );
+
+    // Up to the summary row; Enter there folds the list and drops the cursor.
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Up);
+    assert_eq!(h.app.activity_cursor.map(|cursor| cursor.row), Some(0));
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        h.app.tool_groups.is_empty(),
+        "Enter on the summary row folds the list"
+    );
+    assert!(h.app.activity_cursor.is_none(), "folding drops the cursor");
+    assert!(
+        !screen.contains("▸ ✓ shell") && !screen.contains("RESULT-A"),
+        "the list and its open body folded away:\n{screen}"
+    );
+}
+
+/// `Esc` on a listed section folds it back to its summary; in vim's Normal
+/// mode `j`/`k` walk the rows like the arrows, while a plain editor takes them
+/// as text and drops the cursor.
+#[tokio::test]
+async fn esc_folds_a_listed_section_and_jk_walk_it_only_in_vim_normal_mode() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "read".into(),
+        args: r#"{"path":"x.rs"}"#.into(),
+        result: "RESULT-B".into(),
+        ok: true,
+        done: true,
+    }));
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+
+    // Plain editor: `j` is text, so it drops the list cursor and lands in the
+    // box instead of walking the rows.
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 0,
+    });
+    h.press(KeyCode::Char('j'));
+    assert!(
+        h.app.activity_cursor.is_none(),
+        "a plain editor takes j as text, not as list navigation"
+    );
+    assert_eq!(h.app.editor.content(), "j", "the j was typed into the box");
+    h.app.editor.set_content("");
+
+    // Vim Normal mode: `j`/`k` walk the rows.
+    h.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 0,
+    });
+    h.press(KeyCode::Char('j'));
+    assert_eq!(
+        h.app.activity_cursor.map(|cursor| cursor.row),
+        Some(1),
+        "j moves the cursor down to the first member row"
+    );
+    h.press(KeyCode::Char('j'));
+    assert_eq!(h.app.activity_cursor.map(|cursor| cursor.row), Some(2));
+    h.press(KeyCode::Char('k'));
+    assert_eq!(
+        h.app.activity_cursor.map(|cursor| cursor.row),
+        Some(1),
+        "k moves the cursor back up"
+    );
+
+    // Esc folds the list back to its summary and drops the cursor.
+    h.press(KeyCode::Esc);
+    assert!(h.app.tool_groups.is_empty(), "Esc folds the list");
+    assert!(h.app.activity_cursor.is_none());
 }
 
 /// Expanding or collapsing a tool group while following the newest output must

@@ -112,6 +112,30 @@ pub(crate) enum BlockRole {
     ModelText,
     /// Every other block: the unchanged block chrome.
     Other,
+    /// One member's row in a listed activity section: a single page line with
+    /// no vertical pad rows above or below, so a list of members costs one row
+    /// each.
+    ListRow,
+    /// The blank page row after a member row of a listed section. It *is* the
+    /// gap row, so the block below it drops its top pad, like the block below a
+    /// summary line.
+    ListSeparator,
+}
+
+impl BlockRole {
+    /// Whether this block owns the blank gap row below it: a summary line keeps
+    /// it as its bottom pad, and a listed section's separator row is it — in
+    /// both cases the untinted block below drops its top pad instead of adding
+    /// a second blank row.
+    pub(crate) fn owns_gap_row(self) -> bool {
+        matches!(self, BlockRole::Summary | BlockRole::ListSeparator)
+    }
+
+    /// Whether this block is a listed activity section's decoration (a member
+    /// row or the separator between rows), which wears no vertical pad rows.
+    pub(crate) fn is_list_decoration(self) -> bool {
+        matches!(self, BlockRole::ListRow | BlockRole::ListSeparator)
+    }
 }
 
 /// Width available to a block's *content*, i.e. minus the horizontal padding.

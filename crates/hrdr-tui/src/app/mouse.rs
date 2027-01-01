@@ -2,7 +2,6 @@
 //! wheel, drag selection and copying it.
 
 use super::*;
-use crate::ui::ChunkTarget;
 use crossterm::event::{
     MouseButton,
     MouseEvent,
@@ -415,9 +414,9 @@ impl App {
     }
 
     /// Toggle the expansion of the chunk under `(col, row)`, if a click
-    /// landed on one. A click anywhere on an activity section (its summary
-    /// header or any of its rendered children) toggles the whole section; a
-    /// click on a folded thought inside it toggles that thought's body.
+    /// landed on one. The summary line (or a blank separator between member
+    /// rows) folds or lists an activity section; a member row or an open member
+    /// body toggles that member alone.
     fn toggle_tool_at(&mut self, col: u16, row: u16) {
         let rect = self
             .tool_hits
@@ -425,108 +424,7 @@ impl App {
             .find(|(r, _)| r.contains(col, row))
             .copied();
         let Some((rect, target)) = rect else { return };
-        let transcript = self.panes.active_transcript();
-        match target {
-            ChunkTarget::SectionSummary(head) => {
-                let Some(head_entry) = transcript.get(head) else {
-                    return;
-                };
-                let id = head_entry.id();
-                self.toggle_section(id, head, Some(rect.y));
-            }
-            ChunkTarget::Entry(idx) => {
-                let Some(entry) = transcript.get(idx) else {
-                    return;
-                };
-                if matches!(entry.kind, EntryKind::Reasoning { .. }) {
-                    if self.thinking {
-                        return;
-                    }
-                    let head = hrdr_transcript::activity_section_head(transcript, idx);
-                    let manual_open = head
-                        .and_then(|head| transcript.get(head))
-                        .is_some_and(|head_entry| self.active_tool_group_is_open(head_entry.id()));
-                    let thought_only = head
-                        .and_then(|head| hrdr_transcript::activity_section_at(transcript, head))
-                        .is_some_and(|section| !section.has_tools);
-                    if manual_open && thought_only && !self.open_entries.contains(&entry.id()) {
-                        if let Some(head) = head
-                            && let Some(head_entry) = transcript.get(head)
-                        {
-                            let id = head_entry.id();
-                            let pin = self.summary_row(head);
-                            self.toggle_section(id, head, pin);
-                        }
-                        return;
-                    }
-                    let id = entry.id();
-                    self.toggle_open_entry(id, idx, rect.y);
-                    return;
-                }
-                // One expansion level: any click on a grouped tool — a plain
-                // shell call or a described one — folds or fans out the whole
-                // section, keyed by the head entry — not its tool-call id,
-                // which a backend numbering ids per request (llama.cpp's
-                // `call_0`, …) reuses every turn.
-                let Some(head) = hrdr_transcript::activity_section_head(transcript, idx) else {
-                    return;
-                };
-                let Some(head_entry) = transcript.get(head) else {
-                    return;
-                };
-                let id = head_entry.id();
-                // When the summary is scrolled off above the viewport there is
-                // no row to pin it to; collapsing leaves the view where it is
-                // instead of jumping to a child's row.
-                let pin = self.summary_row(head);
-                self.toggle_section(id, head, pin);
-            }
-        }
-    }
-
-    /// The screen row of the activity summary block for `head`, when it is
-    /// visible in the last frame.
-    fn summary_row(&self, head: usize) -> Option<u16> {
-        self.tool_hits
-            .iter()
-            .find(|(_, target)| *target == ChunkTarget::SectionSummary(head))
-            .map(|(rect, _)| rect.y)
-    }
-
-    /// Fold or fan out the activity section keyed by `id` (the head entry's
-    /// stable identity), pinning its summary block to `pin_row` when known.
-    fn toggle_section(&mut self, id: EntryId, head: usize, pin_row: Option<u16>) {
-        let pane = self.panes.active();
-        let removed = self
-            .tool_groups
-            .get_mut(&pane)
-            .is_some_and(|groups| groups.remove(&id));
-        if removed {
-            if self
-                .tool_groups
-                .get(&pane)
-                .is_some_and(|groups| groups.is_empty())
-            {
-                self.tool_groups.remove(&pane);
-            }
-        } else {
-            self.tool_groups.entry(pane).or_default().insert(id);
-        }
-        self.invalidate_transcript_view();
-        self.pending_scroll_entry = pin_row.map(|_| ChunkTarget::SectionSummary(head));
-        self.pending_scroll_row = pin_row;
-    }
-
-    /// Toggle the folded detail of the entry at transcript index `idx`, holding
-    /// its block on screen row `row` so the viewport stays put while its height
-    /// changes.
-    fn toggle_open_entry(&mut self, id: EntryId, idx: usize, row: u16) {
-        self.pending_scroll_entry = Some(ChunkTarget::Entry(idx));
-        self.pending_scroll_row = Some(row);
-        if !self.open_entries.remove(&id) {
-            self.open_entries.insert(id);
-        }
-        self.invalidate_transcript_view();
+        self.click_tool_target(target, rect.y);
     }
 
     /// The screen rect of the pane a mouse selection is anchored in — the band

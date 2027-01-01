@@ -123,6 +123,12 @@ stays with each renderer. "Hub-only" is network-stack state.
   time, distinct-path counts for the built-in file tools versus call counts for
   other tools, running/failed state and the formatted summary segments; the
   types are serializable for the WASM edge.
+- **Built (2027-01-01):** `ActivitySectionState` — the three-state expansion
+  model (`Collapsed`, `Listed`, `MemberOpen`) with its transitions (`of`,
+  `is_listed`, `has_open_member`, `summary_toggled`, `member_toggled`), which
+  the TUI drives in `crates/hrdr-tui/src/app/activity_list.rs` and the hub PWA
+  can read for its own member list. The section's view state (which section is
+  listed, which member bodies are open) stays with each renderer.
 - **Built (2027-01-01):** the shared code-block highlighter (`highlight.rs`,
   behind the crate's `highlight` feature, on by default nowhere): syntect's
   bundled syntax set and two themes selected by `HighlightTheme` (`Dark` is
@@ -233,11 +239,13 @@ stays with each renderer. "Hub-only" is network-stack state.
   core.
 - **Bespoke:** `thinking_summary_lines` (marks, colours, wrapping, and the live
   "Thinking for Ns" elapsed it computes from the wall clock),
-  `activity_summary_block` and `tool_call_block` (chunk descriptors and dynamic
-  summary materialization), `entry_block_kind`, `lighten_block_bg`, the assembly
-  walk and incremental suffix restart (with distinct summary/child chunk targets
-  for clicks and scroll pins), the expansion state (`active_tool_group_is_open`,
-  `tool_groups`, `open_entries`, `/verbose`, `/thinking`),
+  `activity_summary_block`, the member rows and gap rows
+  (`activity_member_row_block`, `activity_list_separator_block`) and
+  `tool_call_block` (chunk descriptors and dynamic summary materialization),
+  `entry_block_kind`, `lighten_block_bg`, the assembly walk and incremental
+  suffix restart (with distinct summary/member-row/gap/body chunk targets for
+  clicks and scroll pins), the expansion state (`activity_list.rs`:
+  `tool_groups`, `open_entries`, the keyboard cursor, `/verbose`, `/thinking`),
   `App::prune_scrollback` (which keeps the leading `Header`/`Notice` intro), and
   every `App::push_entry` chrome entry.
 - **Replaced:** `App::forward_agent_event_to_hub` (`app/hub.rs`), which drops

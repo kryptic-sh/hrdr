@@ -156,6 +156,14 @@ impl App {
             }
         }
 
+        // A listed activity section's keyboard cursor takes its own keys: the
+        // arrows (or `j`/`k` with the editor idle in Normal mode) walk the rows,
+        // Enter/Space toggles the row, Esc folds the list. Any other key drops
+        // the cursor and falls through to the editor and the handlers below.
+        if let Some(action) = self.activity_list_key(key) {
+            return action;
+        }
+
         // Ctrl+C / Ctrl+Q / Ctrl+G, plus vim-mode scroll.
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {

@@ -36,6 +36,7 @@ use tokio::task::JoinHandle;
 
 use crate::theme::Theme;
 
+mod activity_list;
 pub(crate) mod ask;
 mod commands;
 mod completion;
@@ -681,6 +682,10 @@ pub(crate) struct App {
     /// thought's body — keyed by stable entry identity so pruning cannot
     /// retarget an open entry.
     pub(crate) open_entries: std::collections::HashSet<EntryId>,
+    /// The row of a listed activity section the keyboard cursor is on, when the
+    /// reader opened or walked a list with the mouse. Any key outside the list
+    /// drops it (see [`Self::activity_list_key`]).
+    pub(crate) activity_cursor: Option<activity_list::ActivityListCursor>,
     /// Process-local namespace for this App's thread-local render-cache entries.
     pub(crate) render_cache_id: u64,
     /// Monotonic view-state generation for transcript assemblies. Expansion

@@ -164,21 +164,24 @@ impl App {
         true
     }
 
-    /// Open the tool group the last main-transcript entry is in: a `!command`'s
-    /// output is what the user asked to see, not a summary to click on.
+    /// Open the tool group the last main-transcript entry is in, with that
+    /// entry's own body open too: a `!command`'s output is what the user asked
+    /// to see, not a summary — or a member row — to click on.
     fn open_last_tool_group(&mut self) {
         let transcript = self.panes.main().transcript();
-        let head = transcript
-            .len()
-            .checked_sub(1)
-            .and_then(|last| hrdr_transcript::activity_section_head(transcript, last))
-            .map(|head| transcript[head].id());
-        if let Some(head) = head {
-            self.tool_groups
-                .entry(hrdr_app::PaneId::MAIN)
-                .or_default()
-                .insert(head);
-        }
+        let Some(last) = transcript.len().checked_sub(1) else {
+            return;
+        };
+        let Some(head_index) = hrdr_transcript::activity_section_head(transcript, last) else {
+            return;
+        };
+        let head = transcript[head_index].id();
+        let last_id = transcript[last].id();
+        self.tool_groups
+            .entry(hrdr_app::PaneId::MAIN)
+            .or_default()
+            .insert(head);
+        self.open_entries.insert(last_id);
     }
 
     /// Drop every `!command` of the conversation being left: stop the running

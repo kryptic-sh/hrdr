@@ -412,6 +412,13 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
     h.app.sync_panes();
     let thought_id = h.app.panes.pane_for(1).unwrap().transcript()[0].id();
     h.app.open_entries.insert(thought_id);
+    // List the sub-agent's section too, so the opened thought's body shows
+    // under its row when the pane is focused.
+    h.app
+        .tool_groups
+        .entry(hrdr_app::PaneId(1))
+        .or_default()
+        .insert(thought_id);
 
     for i in 0..=h.app.scrollback {
         h.app
@@ -508,9 +515,9 @@ async fn prune_scrollback_clears_hits_only_when_main_is_active() {
         .app
         .tool_hits
         .iter()
-        .find(|(_, target)| *target == crate::ui::ChunkTarget::Entry(2))
+        .find(|(_, target)| *target == crate::ui::ChunkTarget::ActivityMember(2))
         .copied()
-        .expect("call hit");
+        .expect("member row hit");
     let click_col = h.app.transcript_rect.x;
 
     // Force `"oldest"` out so surviving indices shift down.

@@ -13,6 +13,8 @@ use super::tool_render::{
 
 use hrdr_transcript::ActivitySection;
 
+use super::assembly::list_row_slot;
+
 /// The provider tool-call id of an entry, when it is a tool call (used by
 /// tests to locate an entry by its call id).
 #[cfg(test)]
@@ -25,12 +27,13 @@ pub(crate) fn tool_call_id(kind: &EntryKind) -> Option<&str> {
 
 /// The summary block of an activity section: the packed `{mark} Thought for 1m
 /// 32s · ran 2 commands · read 1 file` line(s) on the page background, like a
-/// thought or the model's output. Clicking it toggles the section — expanded,
-/// its thoughts and calls render below it in original order; collapsed, they
-/// fold away. Built through the same block path as every other entry; its body
-/// is dynamic because the mark, the live thinking time and the counts change
-/// every frame, and while a thought streams its wrapping is re-measured each
-/// frame instead of cached as a fixed height.
+/// thought or the model's output. Clicking it toggles the section between
+/// collapsed and listed (`ActivitySectionState`: collapsed → listed → member
+/// body open); listed, one one-line row per member renders below it, and a row
+/// opens its own member's body. Built through the same block path as every
+/// other entry; its body is dynamic because the mark, the live thinking time
+/// and the counts change every frame, and while a thought streams its wrapping
+/// is re-measured each frame instead of cached as a fixed height.
 pub(super) fn activity_summary_block(
     app: &App,
     transcript: &[Entry],
@@ -75,11 +78,11 @@ pub(super) fn activity_summary_block(
 
 /// One tool call's block — the same path every tool block uses (cached body →
 /// [`tool_lines`] → the shared block chrome). A settled call renders in full;
-/// a running one shows its live tail. It renders only while its activity
-/// section is expanded (or `/verbose` shows everything), so an expanded section
-/// reveals a described shell call's raw command too. Clicking the block folds an
-/// activity section you expanded back to the summary (under `/verbose` the
-/// section stays open).
+/// a running one shows its live tail. It renders as a listed activity
+/// section's member body under that member's row (or under `/verbose`, which
+/// shows every body in full), so the expansion reveals a described shell
+/// call's raw command too. Clicking the body closes that member's body, never
+/// the whole list.
 pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBlock {
     let theme = &app.theme;
     let DisplayEntry::Tool {
@@ -123,9 +126,233 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
         },
         lent: Vec::new(),
         body_key,
-        // A click on an expanded call folds its section back; under `/verbose`
-        // the section stays open, so the call is neither click nor hover target.
+        // A click on an open body closes that member's body, never the whole
+        // list; under `/verbose` the section shows everything, so the call is
+        // neither click nor hover target.
         hit_target: (!app.verbose).then_some(ChunkTarget::Entry(idx)),
+        msgs: 0,
+    }
+}
+
+/// One member's row in a listed activity section: a single line naming the
+/// member — a thought's first line, or a tool call's own one-line summary with
+/// its status mark — indented behind an open/closed caret. Clicking the row
+/// opens or closes that member's body alone; the list stays.
+///
+/// The row is built through the shared block path with [`BlockRole::ListRow`]
+/// (no vertical pad rows), so it costs one screen row whatever it holds, and
+/// cached under a slot of its own so it does not evict the body block that
+/// shares its member's transcript index.
+pub(super) fn activity_member_row_block(
+    app: &App,
+    member: &Entry,
+    idx: usize,
+    w: usize,
+    body_open: bool,
+    clickable: bool,
+) -> PendingBlock {
+    let theme = &app.theme;
+    let unix_style_paths = app.unix_style_paths();
+    // The settled duration a thought row carries (`took_ms` is outside the
+    // content hash, and a running tool's glyph animates through
+    // `CachedAnimated`, so neither belongs in the key).
+    let took_ms = match &member.kind {
+        EntryKind::Reasoning { took_ms, .. } => *took_ms,
+        _ => None,
+    };
+    let running = matches!(&member.kind, EntryKind::Tool { done: false, .. });
+    let mut hasher = DefaultHasher::new();
+    member.content_hash.hash(&mut hasher);
+    body_open.hash(&mut hasher);
+    took_ms.hash(&mut hasher);
+    unix_style_paths.hash(&mut hasher);
+    let body_key = (hasher.finish(), w as u16, body_open, false, false);
+    let inner = usize::from(inner_width(w));
+    let rows = cached_body(app.render_cache_id, list_row_slot(idx), body_key, || {
+        vec![member_row_line(
+            theme,
+            unix_style_paths,
+            member,
+            body_open,
+            inner,
+        )]
+    });
+    PendingBlock {
+        idx,
+        kind: BlockKind::Assistant,
+        role: BlockRole::ListRow,
+        body: if running {
+            BodySource::CachedAnimated { rows }
+        } else {
+            BodySource::Cached(rows)
+        },
+        lent: Vec::new(),
+        body_key,
+        hit_target: clickable.then_some(ChunkTarget::ActivityMember(idx)),
+        msgs: 0,
+    }
+}
+
+/// The one line of a member row: caret, then either `thinking — first line`
+/// (with the settled duration when known) or the tool's status mark and
+/// `name: summary`. A failed call's summary wears the error colour, so a
+/// failure reads apart from a settled success.
+fn member_row_line(
+    theme: &Theme,
+    unix_style_paths: bool,
+    member: &Entry,
+    body_open: bool,
+    width: usize,
+) -> Line<'static> {
+    let caret = if body_open { "▾ " } else { "▸ " };
+    let caret_style = Style::default().fg(theme.faint);
+    let muted = Style::default().fg(theme.muted);
+    let mut spans: Vec<Span<'static>> = vec![Span::styled(caret, caret_style)];
+    match member.display() {
+        DisplayEntry::Reasoning { text, took_ms } => {
+            spans.push(Span::styled("thinking", muted));
+            spans.push(Span::styled(" — ", caret_style));
+            let used: usize = spans.iter().map(Span::width).sum();
+            let suffix = took_ms.map(|ms| format!(" · {}", human_duration(ms)));
+            let reserved = suffix
+                .as_deref()
+                .map_or(0, |suffix| UnicodeWidthStr::width(suffix) + 1);
+            let excerpt = first_line(&text);
+            let room = width.saturating_sub(used + reserved);
+            if room > 0 {
+                spans.push(Span::styled(
+                    truncate_label(&excerpt, room),
+                    Style::default().fg(theme.muted),
+                ));
+            }
+            if let Some(suffix) = suffix {
+                spans.push(Span::styled(suffix, caret_style));
+            }
+        }
+        DisplayEntry::Tool {
+            name,
+            args,
+            ok,
+            done,
+            ..
+        } => {
+            let (mark, mark_color) = if !done {
+                (SPINNER[0], theme.warn)
+            } else if ok {
+                ("✓", theme.success)
+            } else {
+                ("✗", theme.error)
+            };
+            spans.push(Span::styled(
+                format!("{mark} "),
+                Style::default().fg(mark_color),
+            ));
+            spans.push(Span::styled(
+                name.to_string(),
+                Style::default().fg(theme.warn).bold(),
+            ));
+            let summary = tool_row_summary(name, &args, unix_style_paths);
+            if !summary.is_empty() {
+                // The columns the caret, the mark, the name and the `: ` take.
+                let used: usize = spans.iter().map(Span::width).sum::<usize>() + 2;
+                let label_style = if done && !ok {
+                    Style::default().fg(theme.error_text)
+                } else {
+                    muted
+                };
+                spans.push(Span::styled(": ", muted));
+                let room = width.saturating_sub(used);
+                if room > 0 {
+                    spans.push(Span::styled(truncate_label(&summary, room), label_style));
+                }
+            }
+        }
+        _ => unreachable!("only thinking blocks and tool calls are activity members"),
+    }
+    Line::from(spans)
+}
+
+/// The one-line summary a tool member's row prints after its name: a shell
+/// call's command line, the tool's own headline (`read`'s path, a grep
+/// pattern, `git status --short`), or the first argument row of a tool that
+/// has no headline.
+fn tool_row_summary(name: &str, args: &str, unix_style_paths: bool) -> String {
+    let display = hrdr_app::tool_display(name, args, unix_style_paths);
+    if let hrdr_app::ToolBody::Shell { command } = &display.body {
+        let line = first_line(command);
+        if !line.is_empty() {
+            return line;
+        }
+    }
+    if !display.headline.is_empty() {
+        return first_line(&display.headline);
+    }
+    if let hrdr_app::ToolBody::Details(rows) = &display.body
+        && let Some((key, value)) = rows.iter().find(|(_, value)| !value.trim().is_empty())
+    {
+        let value = first_line(value);
+        return if key.is_empty() {
+            value
+        } else {
+            format!("{key} {value}")
+        };
+    }
+    first_line(args)
+}
+
+/// The first non-empty line of `text`, trimmed — the piece of a thinking block
+/// or command that names it on one row.
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// `text` cut to `width` display columns, ending in `…` when it had to be
+/// shortened; empty when `width` leaves no room for a single column.
+fn truncate_label(text: &str, width: usize) -> String {
+    if UnicodeWidthStr::width(text) <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in text.chars() {
+        let w = UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+/// The blank row after a member row of a listed section: the line between two
+/// list rows, or the page gap that closes the section against the block below
+/// it. The gap between two rows is a toggle target — clicking it folds the
+/// list back to its summary (`SectionSummary`); the trailing one after the last
+/// member holds nothing to toggle. The compact layout style draws no blank
+/// rows, so the assembly emits none for it.
+pub(super) fn activity_list_separator_block(
+    idx: usize,
+    w: usize,
+    close: Option<usize>,
+) -> PendingBlock {
+    let body_key = (0u64, w as u16, false, false, false);
+    PendingBlock {
+        idx,
+        kind: BlockKind::Assistant,
+        role: BlockRole::ListSeparator,
+        body: BodySource::Cached(Rc::new(vec![Line::raw("")])),
+        lent: Vec::new(),
+        body_key,
+        hit_target: close.map(ChunkTarget::ActivityListGap),
         msgs: 0,
     }
 }

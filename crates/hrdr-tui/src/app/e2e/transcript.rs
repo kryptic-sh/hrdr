@@ -183,7 +183,8 @@ async fn thinking_and_verbose_toggles_are_independent() {
     );
 
     // Individually opening a reasoning block still works while verbose=true,
-    // and `/verbose off` does not close it.
+    // and `/verbose off` folds the section without clearing that open state:
+    // listing the section again shows the thought's body still open.
     h.app.open_entries.insert(reasoning_id);
     let screen = h.render();
     assert!(
@@ -193,20 +194,44 @@ async fn thinking_and_verbose_toggles_are_independent() {
     h.submit("/verbose off").await;
     let screen = h.render();
     assert!(
-        !screen.contains("VERBOSE-ONLY-OUTPUT"),
-        "/verbose off collapses tool output:\n{screen}"
+        !screen.contains("VERBOSE-ONLY-OUTPUT") && !screen.contains("THINKING-ONLY-THOUGHT"),
+        "/verbose off folds the section back behind its summary:\n{screen}"
     );
     assert!(
-        screen.contains("THINKING-ONLY-THOUGHT"),
-        "/verbose off leaves individually opened reasoning open:\n{screen}"
+        h.app.open_entries.contains(&reasoning_id),
+        "/verbose off does not clear the individually opened reasoning"
+    );
+    let reasoning_idx = h
+        .app
+        .transcript()
+        .iter()
+        .position(|entry| entry.id() == reasoning_id)
+        .expect("the reasoning entry is in the transcript");
+    let head = hrdr_transcript::activity_section_head(h.app.transcript(), reasoning_idx)
+        .map(|index| h.app.transcript()[index].id())
+        .expect("the thought and call share one section");
+    h.app.active_tool_groups_mut().insert(head);
+    h.app.invalidate_transcript_view();
+    let screen = h.render();
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.trim_start().starts_with("THINKING-ONLY-THOUGHT")),
+        "listing the section shows the opened thought's body:\n{screen}"
     );
 
     // `/thinking off` clears individually opened reasoning blocks too.
     h.submit("/thinking off").await;
     let screen = h.render();
     assert!(
-        !screen.contains("THINKING-ONLY-THOUGHT"),
+        !screen
+            .lines()
+            .any(|line| line.trim_start().starts_with("THINKING-ONLY-THOUGHT")),
         "/thinking off folds individually opened reasoning:\n{screen}"
+    );
+    assert!(
+        h.app.open_entries.is_empty(),
+        "/thinking off clears the opened reasoning ids"
     );
 }
 
@@ -915,10 +940,12 @@ async fn a_trailing_tinted_block_ends_with_a_blank_row() {
         ok: true,
         done: true, // the result row is the layout anchor below
     }));
-    // The lone call collapses behind its summary; fan it out so its box — the
-    // surface these background assertions check — renders.
+    // The lone call collapses behind its summary; list it and open its member
+    // body so its box — the surface these background assertions check —
+    // renders.
     let entry = h.app.active_tool_entry("c1");
     h.app.active_tool_groups_mut().insert(entry);
+    h.app.open_entries.insert(entry);
 
     let mut term = Terminal::new(TestBackend::new(40, 24)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();

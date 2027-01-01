@@ -138,6 +138,7 @@ impl App {
         self.user_marks.clear();
         self.pending_scroll_entry = None;
         self.pending_scroll_row = None;
+        self.activity_cursor = None;
     }
 
     /// Clear the transcript.

@@ -369,6 +369,7 @@ impl App {
             tool_hits: Vec::new(),
             tool_groups: HashMap::new(),
             open_entries: std::collections::HashSet::new(),
+            activity_cursor: None,
             render_cache_id: fresh_render_cache_id(),
             transcript_view_revision: 0,
             transcript_rect: HitRect {

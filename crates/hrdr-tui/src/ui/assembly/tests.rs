@@ -954,8 +954,9 @@ mod cache_tests {
         assert_running_tool_dispatcher_cache("edit", true, 5);
     }
 
-    /// Group expansion routes a running groupable tool through `tool_call_block`.
-    /// It must use the same body-key semantics as a standalone tool.
+    /// A listed activity section's running member routes through
+    /// `tool_call_block` once its body is open. It must use the same body-key
+    /// semantics as a standalone tool.
     #[test]
     fn expanded_running_grouped_tool_dispatcher_caches_static_rows_and_animates() {
         assert_running_tool_dispatcher_cache("shell", false, 80);
@@ -1000,8 +1001,11 @@ mod cache_tests {
         });
         app.transcript_mut().push(running.clone());
         if !standalone {
+            // The section is listed and its member's body opened: the row
+            // renders beside the body block, and both keep the body-key rules.
             let entry = app.active_tool_entry("tool-1");
             app.active_tool_groups_mut().insert(entry);
+            app.open_entries.insert(entry);
         }
 
         let render = |app: &mut App, frame: u64| {
@@ -1215,8 +1219,9 @@ mod cache_tests {
     }
 
     /// Every cached body renders the entry's display-cleaned text — no wrapper
-    /// framing reaches the screen — while the stored entries stay raw. The tool
-    /// call is rendered through the expanded-group `tool_call_block` path.
+    /// framing reaches the screen — while the stored entries stay raw. The
+    /// section is listed with its tool member's body opened, so both the
+    /// thought (`/thinking` on) and the call render in full.
     #[test]
     fn cached_bodies_render_cleaned_text_while_entries_stay_raw() {
         clear_transcript_cache();
@@ -1258,6 +1263,8 @@ mod cache_tests {
             .map(|index| app.transcript()[index].id())
             .expect("the tool call belongs to an activity section");
         app.active_tool_groups_mut().insert(head);
+        let tool_id = app.transcript()[3].id();
+        app.open_entries.insert(tool_id);
 
         let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
         let screen = format!("{:?}", chunk_snapshot(chunks));
@@ -1471,10 +1478,11 @@ mod cache_tests {
         );
     }
 
-    /// A unified activity section collapses thinking and tool calls behind one
-    /// summary and expands its children in original transcript order.
+    /// A unified activity section collapses behind one summary, lists its
+    /// thinking blocks and tool calls as one row each in original transcript
+    /// order, and opens only the member body the reader chose.
     #[test]
-    fn unified_activity_section_expands_thoughts_and_tools_in_original_order() {
+    fn unified_activity_section_lists_members_and_opens_one_body() {
         clear_transcript_cache();
         let (_tmp, mut app) = test_app();
         app.transcript_mut().clear();
@@ -1541,13 +1549,40 @@ mod cache_tests {
                 .unwrap_or_else(|| panic!("no row containing {needle:?}: {rows:?}"))
         };
         assert!(
-            row_of("Thought for 4s") < row_of("Thought for 2s")
-                && row_of("Thought for 2s") < row_of("✓ shell")
-                && row_of("✓ shell") < row_of("Thought for 3s")
-                && row_of("Thought for 3s") < row_of("✓ read"),
-            "children keep original order: {rows:?}"
+            row_of("▸ thinking — first thought · 2s") < row_of("▸ ✓ shell: ls")
+                && row_of("▸ ✓ shell: ls") < row_of("▸ thinking — second thought · 3s")
+                && row_of("▸ thinking — second thought · 3s") < row_of("▸ ✓ read: a.rs"),
+            "one row per member, in original order: {rows:?}"
         );
-        assert!(row_of("RESULT-SHELL") < row_of("RESULT-READ"));
+        let listed = rows.join("\n");
+        assert!(
+            !listed.contains("RESULT-SHELL") && !listed.contains("RESULT-READ"),
+            "no member body open yet: {listed}"
+        );
+
+        // Opening the shell member shows its body under its own row only; its
+        // caret turns round and the other members stay closed.
+        let shell = app.transcript()[2].id();
+        app.open_entries.insert(shell);
+        app.invalidate_transcript_view();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let opened = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            opened.contains("▾ ✓ shell: ls") && opened.contains("RESULT-SHELL"),
+            "the opened member's row and body render: {opened}"
+        );
+        assert!(
+            !opened.contains("RESULT-READ"),
+            "another member's body stays closed: {opened}"
+        );
+        assert!(
+            opened.contains("▸ thinking — first thought") && opened.contains("▸ ✓ read: a.rs"),
+            "the other rows keep their closed caret: {opened}"
+        );
     }
 
     /// A streaming thought's summary transitions to the settled form when the
@@ -1583,8 +1618,9 @@ mod cache_tests {
         assert!(!settled.contains("Thinking for"), "{settled}");
     }
 
-    /// A section's summary chunk and its first child carry distinct click/pin
-    /// identities even when they share the section head's transcript index.
+    /// A section's summary chunk, its member rows, the gap between them and a
+    /// member's own body block carry distinct click/pin identities, even where
+    /// they share a transcript index.
     #[test]
     fn summary_and_child_chunks_have_distinct_hit_targets() {
         clear_transcript_cache();
@@ -1611,17 +1647,19 @@ mod cache_tests {
             targets,
             vec![
                 crate::ui::ChunkTarget::SectionSummary(0),
-                crate::ui::ChunkTarget::Entry(0),
-                crate::ui::ChunkTarget::Entry(1),
+                crate::ui::ChunkTarget::ActivityMember(0),
+                crate::ui::ChunkTarget::ActivityListGap(0),
+                crate::ui::ChunkTarget::ActivityMember(1),
             ],
-            "summary and first child are distinct targets"
+            "the summary, the member rows and the gap row are distinct targets"
         );
     }
 
-    /// An expanded settled thought with no recorded duration renders its folded
-    /// `Thought` label (no live spinner or clock read) mid-section.
+    /// A listed settled thought with no recorded duration keeps its row's
+    /// `thinking — <first line>` form (no live spinner or clock read) and carries
+    /// no duration.
     #[test]
-    fn expanded_settled_thought_without_duration_renders_thought_label() {
+    fn listed_settled_thought_without_duration_renders_plain_row() {
         clear_transcript_cache();
         let (_tmp, mut app) = test_app();
         app.transcript_mut().clear();
@@ -1647,8 +1685,13 @@ mod cache_tests {
             .collect();
         let screen = rows.join("\n");
         assert!(
-            rows.iter().any(|row| row.trim() == "✓ Thought"),
-            "the thought child shows the settled Thought label: {screen}"
+            rows.iter()
+                .any(|row| row.contains("▸ thinking — legacy thought")),
+            "the thought row names it by its first line: {screen}"
+        );
+        assert!(
+            !screen.contains("legacy thought ·"),
+            "no duration is shown for a thought without timing: {screen}"
         );
         assert!(
             !screen.contains("Thinking for"),
@@ -1660,7 +1703,7 @@ mod cache_tests {
         );
     }
 
-    /// A reasoned block opened from its folded summary renders through
+    /// A reasoned block opened from its listed row renders through
     /// `DynamicBody::Reasoning` with wrapper framing stripped, while the entry
     /// keeps its raw text.
     #[test]
@@ -1674,7 +1717,16 @@ mod cache_tests {
             text: raw.clone(),
             took_ms: Some(5),
         }));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "done".into(),
+            ok: true,
+            done: true,
+        }));
         let thought = app.transcript_mut()[0].id();
+        app.active_tool_groups_mut().insert(thought);
         app.open_entries.insert(thought);
 
         let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
@@ -1739,13 +1791,13 @@ mod cache_tests {
         );
     }
 
-    /// In an expanded section a folded thought is a summary line like the
-    /// section's own summary: the upper summary owns the one gap row between
-    /// them and the folded thought drops its top pad. Opened, the thought is
-    /// model text — still no top pad under the summary, and the pair keeps its
-    /// rows.
+    /// In a listed section the summary keeps its bottom pad row, every member
+    /// row is exactly one row with no pad of its own, a blank separator row
+    /// stands between the rows (closing the list when clicked), and the block
+    /// after the section drops its top pad for the trailing separator. An open
+    /// member body sits under its own row, between the row and the separator.
     #[test]
-    fn expanded_thought_lines_pair_with_the_summary_above_them() {
+    fn listed_rows_wear_no_pads_and_the_summary_keeps_its_bottom_pad() {
         clear_transcript_cache();
         let (_tmp, mut app) = test_app();
         app.transcript_mut().clear();
@@ -1772,41 +1824,75 @@ mod cache_tests {
         let chunks = chunk_snapshot(chunks);
         let blank = |row: &str| row.trim().is_empty();
 
-        // The section summary keeps its bottom pad; the folded thought below
-        // it drops its top pad and keeps its own bottom pad.
         assert_eq!(chunks[0].1, 3, "summary: top pad + line + bottom pad");
         assert!(blank(&chunks[0].0[0]), "{:?}", chunks[0].0);
         assert!(chunks[0].0[1].contains("Thought for"), "{:?}", chunks[0].0);
         assert!(blank(&chunks[0].0[2]), "{:?}", chunks[0].0);
-        assert_eq!(chunks[1].1, 2, "folded thought: line + bottom pad");
+
+        assert_eq!(chunks[1].1, 1, "the thought row is one row, no pads");
         assert!(
-            chunks[1].0[0].contains("Thought for"),
-            "the folded thought starts with its summarising line: {:?}",
+            chunks[1].0[0].contains("▸ thinking — THOUGHT-BODY"),
+            "{:?}",
             chunks[1].0
         );
-        assert!(blank(&chunks[1].0[1]), "{:?}", chunks[1].0);
+        assert_eq!(chunks[1].2, Some(crate::ui::ChunkTarget::ActivityMember(0)));
 
-        // Opened, the thought is model text: no top pad under the summary,
-        // and its trailing pad stays against the tinted call below.
+        assert_eq!(chunks[2].1, 1, "one blank row between the member rows");
+        assert!(blank(&chunks[2].0[0]), "{:?}", chunks[2].0);
+        assert_eq!(
+            chunks[2].2,
+            Some(crate::ui::ChunkTarget::ActivityListGap(0)),
+            "the gap between list lines folds the list"
+        );
+
+        assert_eq!(chunks[3].1, 1, "the tool row is one row, no pads");
+        assert!(
+            chunks[3].0[0].contains("▸ ✓ shell: ls"),
+            "{:?}",
+            chunks[3].0
+        );
+        assert_eq!(chunks[3].2, Some(crate::ui::ChunkTarget::ActivityMember(1)));
+
+        assert_eq!(chunks[4].1, 1, "the trailing gap row");
+        assert!(blank(&chunks[4].0[0]), "{:?}", chunks[4].0);
+        assert_eq!(chunks[4].2, None, "the trailing gap holds no toggle");
+
+        assert_eq!(chunks[5].1, 2, "the reply and its trailing pad");
+        assert!(
+            chunks[5].0[0].contains("REPLY"),
+            "the reply drops its top pad for the section's gap row: {:?}",
+            chunks[5].0
+        );
+        assert!(blank(&chunks[5].0[1]), "{:?}", chunks[5].0);
+
+        // Opened, the thought body sits under its own row: its top pad under
+        // the row, its text, and no bottom pad (the gap row below separates it
+        // from the next row).
         app.open_entries.insert(thought_id);
         clear_transcript_cache();
         let (chunks, _, _) = test_transcript_chunks!(&mut app, 60);
         let chunks = chunk_snapshot(chunks);
-        let opened = &chunks[1];
+        let body = &chunks[2];
+        assert_eq!(
+            body.2,
+            Some(crate::ui::ChunkTarget::Entry(0)),
+            "the open body toggles its member, not the list"
+        );
+        assert!(blank(&body.0[0]), "the body's top pad: {:?}", body.0);
         assert!(
-            opened.0[0].contains("THOUGHT-BODY"),
-            "the opened thought starts at its own text: {:?}",
-            opened.0
+            body.0.iter().any(|row| row.contains("THOUGHT-BODY")),
+            "the thought text renders in its body: {:?}",
+            body.0
         );
         assert!(
-            blank(&opened.0[opened.1 - 1]),
-            "trailing pad row: {:?}",
-            opened.0
+            !blank(&body.0[body.1 - 1]),
+            "the body drops its bottom pad for the gap row below: {:?}",
+            body.0
         );
         assert_eq!(
-            chunks[0].1 + opened.1,
-            5,
-            "summary + opened thought keep the pair's rows"
+            chunks[3].2,
+            Some(crate::ui::ChunkTarget::ActivityListGap(0)),
+            "the gap row stands between the body and the next row"
         );
     }
 

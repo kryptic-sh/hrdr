@@ -12,6 +12,7 @@ use hrdr_agent::{
 
 use hrdr_app::error_display_text;
 use hrdr_transcript::{
+    ActivitySectionState,
     ActivitySummary,
     activity_section_at,
     activity_section_head,
@@ -19,6 +20,8 @@ use hrdr_transcript::{
 };
 
 use super::tool_group::{
+    activity_list_separator_block,
+    activity_member_row_block,
     activity_summary_block,
     tool_call_block,
 };
@@ -39,6 +42,30 @@ pub(super) type BodyKey = (u64, u16, bool, bool, bool);
 /// line with the model text below it, the timestamp/stats rows lent to it by a
 /// following entry, and which vertical pad rows it keeps around the body.
 type BlockKey = (BodyKey, u64);
+
+/// Render-cache slots reserved for a listed activity section's decoration: the
+/// high bits no transcript index reaches name a member row and the blank
+/// separator after it. Both share their member's transcript index with that
+/// member's own block, and without a slot of their own the two would evict each
+/// other's cached rows every frame.
+const LIST_ROW_SLOT_BIT: usize = 1 << (usize::BITS - 2);
+const LIST_SEPARATOR_SLOT_BIT: usize = 1 << (usize::BITS - 1);
+
+/// The cache slot of a listed activity member's row (see [`LIST_ROW_SLOT_BIT`]).
+pub(super) fn list_row_slot(idx: usize) -> usize {
+    idx | LIST_ROW_SLOT_BIT
+}
+
+/// The cache slot a block's rendered rows live in: its transcript index, except
+/// a listed section's member row and separator, which take the namespaces
+/// above.
+fn block_slot(block: &PendingBlock) -> usize {
+    match block.role {
+        BlockRole::ListRow => list_row_slot(block.idx),
+        BlockRole::ListSeparator => block.idx | LIST_SEPARATOR_SLOT_BIT,
+        _ => block.idx,
+    }
+}
 
 /// A render cache: one slot per transcript entry, holding the key it was rendered
 /// under and the rows it produced.
@@ -555,7 +582,7 @@ fn flush<'a>(
     } = neighbours;
     let BlockChrome { theme, style } = chrome;
     let Some(block) = pending else { return false };
-    let (idx, msgs, hit_target) = (block.idx, block.msgs, block.hit_target);
+    let (msgs, hit_target, slot) = (block.msgs, block.hit_target, block_slot(&block));
     let animated = matches!(block.body, BodySource::Dynamic(_));
     // A live thinking summary re-wraps as the elapsed label grows, so its
     // height is measured every frame instead of remembered in `lazy_height`.
@@ -578,12 +605,12 @@ fn flush<'a>(
     let next_untinted = next_bg.map(|n| n == Color::Reset);
     let summary = block.role == BlockRole::Summary;
     let compact = style == LayoutStyle::Compact;
-    // Two untinted blocks share one gap row: a summary line keeps it as its
-    // bottom pad (so a hover covers pad + text + pad) and the untinted block
-    // after it drops its top pad; every other pair drops this block's bottom
-    // pad and keeps the follower's top pad. The compact style has no pad rows
-    // to share, so every block is its body alone.
-    let pad = if compact {
+    // A listed section's member rows and separators carry no vertical pad rows
+    // of their own: a list of members reads one row each, apart from the
+    // separator rows between them. The compact style likewise has no pad rows
+    // to share, so every other block is its body alone.
+    let listed_row = block.role.is_list_decoration();
+    let pad = if compact || listed_row {
         VerticalPad::NONE
     } else {
         VerticalPad {
@@ -592,8 +619,9 @@ fn flush<'a>(
         }
     };
     // Two tinted blocks would merge into one slab; give them a separator row.
-    // In the compact style they sit flush, as every pair does.
-    let separate = !compact && !untinted && next_untinted == Some(false);
+    // In the compact style they sit flush, as every pair does; a listed row is
+    // its own separator.
+    let separate = !compact && !listed_row && !untinted && next_untinted == Some(false);
 
     let key = (
         block.body_key,
@@ -658,7 +686,7 @@ fn flush<'a>(
             }
         }
     } else {
-        let rows = cached_block(cache_id, idx, key, render);
+        let rows = cached_block(cache_id, slot, key, render);
         match animated_mark {
             Some(mark) => ChunkRows::AnimatedChrome { rows, mark },
             None => ChunkRows::Ready(rows),
@@ -690,18 +718,13 @@ pub(super) fn separator<'a>() -> Chunk<'a> {
     Chunk::plain(ChunkRows::Ready(SEP.with(Rc::clone)), None)
 }
 
-/// The block for one expanded activity-section member: a thought or a
-/// groupable tool call.
-fn reasoning_block(
-    app: &App,
-    entry: &Entry,
-    idx: usize,
-    width: u16,
-    inner: u16,
-    force_full: bool,
-) -> PendingBlock {
+/// The block for one thinking member of an activity section: with `/thinking`
+/// on, the thought's full text; otherwise a folded `✓ Thought for …` summary
+/// line that opens its text on click (`open_entries`), or the open text once
+/// the reader has opened it.
+fn reasoning_block(app: &App, entry: &Entry, idx: usize, width: u16, inner: u16) -> PendingBlock {
     let entry_open = app.open_entries.contains(&entry.id());
-    let full = app.thinking || entry_open || force_full;
+    let full = app.thinking || entry_open;
     let open = !app.thinking && full;
     let ck: BodyKey = (entry.content_hash, width, app.verbose, full, entry_open);
     if app.thinking {
@@ -749,6 +772,35 @@ fn reasoning_block(
             hit_target: Some(ChunkTarget::Entry(idx)),
             msgs: 0,
         }
+    }
+}
+
+/// What an activity section draws for one member this frame.
+enum MemberPlan {
+    /// Folded away behind the section summary.
+    Hidden,
+    /// A listed section's one-line member row, with the member's body under it
+    /// when `body_open`.
+    ListedRow { body_open: bool },
+    /// The member's own block — `/verbose`'s fan-out, or a thought `/thinking`
+    /// holds open in a folded section.
+    Block,
+}
+
+/// The block for an activity member whose body is shown: a tool call's block,
+/// or a thought's (its full text, or the folded `✓ Thought for …` line when it
+/// is not open).
+fn member_body_block(
+    app: &App,
+    member: &Entry,
+    idx: usize,
+    width: u16,
+    inner: u16,
+) -> PendingBlock {
+    if matches!(member.kind, EntryKind::Tool { .. }) {
+        tool_call_block(app, member, idx, width as usize)
+    } else {
+        reasoning_block(app, member, idx, width, inner)
     }
 }
 
@@ -808,12 +860,14 @@ fn assemble_transcript(
         // Unified activity sections: consecutive thinking blocks and groupable
         // tool calls between chat outputs collapse behind one summary line,
         // even for a section of one. The summary renders as its own block on
-        // the page, like a thought or the model's output, and clicking it
-        // toggles the members' visibility: expanded, every thought and call
-        // renders below it in original order; collapsed, the summary stands
-        // alone, even while a call runs (the live preview is `/verbose`
-        // territory). An `edit`/`replace` call or a visible entry (a user
-        // prompt, rendered text, stats, a notice) breaks the section.
+        // the page, like a thought or the model's output, and clicking it walks
+        // the section through its three states (`ActivitySectionState`):
+        // collapsed, listed as one one-line row per member, or listed with a
+        // member's body open under its row. A row opens only its own member; a
+        // folded section shows nothing but the thoughts `/thinking` holds open,
+        // even while a call runs (the live preview is `/verbose` territory). An
+        // `edit`/`replace` call or a visible entry (a user prompt, rendered
+        // text, stats, a notice) breaks the section.
         if is_activity_member(entry) {
             let Some(section) = activity_section_at(transcript, i) else {
                 continue;
@@ -825,36 +879,40 @@ fn assemble_transcript(
                 section_end = Some(section.end);
                 continue;
             }
-            let manual_open = app.active_tool_group_is_open(entry.id());
-            let expanded = app.verbose || manual_open;
-            let has_tools = section.has_tools;
-            let mut visible: Vec<(usize, bool)> = Vec::new();
+            let listed = app.active_tool_group_is_open(entry.id());
+            let open_member = section
+                .members
+                .iter()
+                .any(|&j| app.open_entries.contains(&transcript[j].id()));
+            let state = ActivitySectionState::of(listed, open_member);
+            let absorbed = section.absorbed_assistants;
+            // What each member shows this frame. `hidden` records any member the
+            // section still folds away, which needs the summary line above it.
+            let mut plans: Vec<(usize, MemberPlan)> = Vec::with_capacity(section.members.len());
             let mut hidden = false;
             for &j in &section.members {
                 let member = &transcript[j];
-                if matches!(member.kind, EntryKind::Tool { .. }) {
-                    if expanded {
-                        visible.push((j, false));
-                    } else {
-                        hidden = true;
-                    }
-                    continue;
-                }
+                let tool = matches!(member.kind, EntryKind::Tool { .. });
                 let entry_open = app.open_entries.contains(&member.id());
-                let show = expanded || app.thinking || entry_open;
-                if show {
-                    // A section the reader opened shows its thoughts in full
-                    // when it holds only thoughts; a mixed section keeps
-                    // `/thinking`'s fold for them (a thought already opened in
-                    // `open_entries` or under `/thinking on` is full already).
-                    let force_full = manual_open && !has_tools;
-                    visible.push((j, force_full));
+                let plan = if app.verbose {
+                    MemberPlan::Block
+                } else if state.is_listed() {
+                    MemberPlan::ListedRow {
+                        body_open: if tool {
+                            entry_open
+                        } else {
+                            app.thinking || entry_open
+                        },
+                    }
+                } else if !tool && app.thinking {
+                    MemberPlan::Block
                 } else {
                     hidden = true;
-                }
+                    MemberPlan::Hidden
+                };
+                plans.push((j, plan));
             }
-            let summary_needed = has_tools || hidden;
-            let absorbed = section.absorbed_assistants;
+            let summary_needed = state.is_listed() || section.has_tools || hidden;
             if summary_needed {
                 finalize_block(
                     &mut blocks,
@@ -865,26 +923,57 @@ fn assemble_transcript(
                 summary.msgs = absorbed;
                 pending = Some(summary);
             }
-            let visible_count = visible.len();
+            // A listed section draws one blank row after each member row: the
+            // gap between two rows closes the list when clicked, the trailing
+            // one only spaces the section from the block below. The compact
+            // layout style has no blank rows.
+            let separated = app.layout == LayoutStyle::Comfy;
+            let last_plan = plans.len().saturating_sub(1);
             let mut first_visible = true;
-            for (member_idx, force_full) in visible {
+            let mut shown = false;
+            for (position, (member_idx, plan)) in plans.into_iter().enumerate() {
                 let member = &transcript[member_idx];
                 let child_bg = entry_block_kind(&member.kind).bg(theme);
-                finalize_block(&mut blocks, pending.take(), Some(child_bg));
-                let mut block = if matches!(member.kind, EntryKind::Tool { .. }) {
-                    tool_call_block(app, member, member_idx, w)
-                } else {
-                    reasoning_block(app, member, member_idx, width, inner, force_full)
-                };
-                if first_visible && !summary_needed {
-                    // No summary block to carry the section's absorbed message
-                    // labels; the first visible thought block takes them.
-                    block.msgs += absorbed;
+                match plan {
+                    MemberPlan::Hidden => {}
+                    MemberPlan::ListedRow { body_open } => {
+                        shown = true;
+                        first_visible = false;
+                        // Under `/thinking` a thought's body is open because the
+                        // mode says so, not because the reader opened it: its
+                        // row has nothing to toggle.
+                        let clickable =
+                            !(app.thinking && matches!(member.kind, EntryKind::Reasoning { .. }));
+                        finalize_block(&mut blocks, pending.take(), Some(Color::Reset));
+                        pending = Some(activity_member_row_block(
+                            app, member, member_idx, w, body_open, clickable,
+                        ));
+                        if body_open {
+                            finalize_block(&mut blocks, pending.take(), Some(child_bg));
+                            pending =
+                                Some(member_body_block(app, member, member_idx, width, inner));
+                        }
+                        if separated {
+                            let close = (position < last_plan).then_some(section.head);
+                            finalize_block(&mut blocks, pending.take(), Some(Color::Reset));
+                            pending = Some(activity_list_separator_block(member_idx, w, close));
+                        }
+                    }
+                    MemberPlan::Block => {
+                        shown = true;
+                        finalize_block(&mut blocks, pending.take(), Some(child_bg));
+                        let mut block = member_body_block(app, member, member_idx, width, inner);
+                        if first_visible && !summary_needed {
+                            // No summary block to carry the section's absorbed
+                            // message labels; the first visible block takes them.
+                            block.msgs += absorbed;
+                        }
+                        first_visible = false;
+                        pending = Some(block);
+                    }
                 }
-                first_visible = false;
-                pending = Some(block);
             }
-            if summary_needed && visible_count == 0 {
+            if summary_needed && !shown {
                 // Nothing visible under the summary: flush it so absorbed
                 // turns have a chunk to land on and its follower decides the
                 // bottom padding (the follower's block background), so a
@@ -1158,7 +1247,7 @@ fn materialize_transcript<'a>(
         }
         let block = finalized.block.clone();
         let untinted = block.kind.bg(theme) == Color::Reset;
-        let summary = block.role == BlockRole::Summary;
+        let owns_gap = block.role.owns_gap_row();
         let emitted = flush(
             &mut chunks,
             &mut msg_at,
@@ -1175,7 +1264,7 @@ fn materialize_transcript<'a>(
         // state through untouched, so the page blocks either side keep their
         // one blank gap row.
         if emitted {
-            prev_untinted_summary = untinted && summary;
+            prev_untinted_summary = untinted && owns_gap;
         }
     }
     for (_, count) in leading {

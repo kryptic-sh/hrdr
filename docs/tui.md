@@ -30,6 +30,36 @@ the probe; `:` is a no-op by design (ex commands are the host's).
 
 ## Transcript and frontend chrome
 
+- **Activity sections fold, then list, then open one member body** (owner,
+  2027-01-01). A section of consecutive thinking blocks and groupable tool calls
+  sits behind one summary line; the three states and their transitions live in
+  the shared core (`ActivitySectionState` in
+  `crates/hrdr-transcript/src/activity.rs`: `Collapsed` → `Listed` →
+  `MemberOpen`), and the TUI drives them in
+  `crates/hrdr-tui/src/app/activity_list.rs` (`tool_groups` holds the listed
+  sections, `open_entries` the member bodies open). Clicking the summary lists
+  **one one-line row per member**: a thought reads
+  `▸ thinking — <first line, truncated>` (with its settled duration when known),
+  a tool reads `▸ ✓ shell: cargo test` or `▸ ✗ read: src/x.rs` — its status mark
+  (spinner while running, `✓`, `✗`), the tool's name and its one-line summary (a
+  shell call's first command line, otherwise the tool's own headline), a failed
+  call's summary in the error colour. The caret `▸`/`▾` shows whether the body
+  under the row is open. Clicking a member row toggles that member's body alone
+  (`ChunkTarget::ActivityMember`), several open at once; the body renders under
+  its row and a click on it closes that member, never the list. A blank
+  separator row stands between member rows: clicking it folds the list
+  (`ChunkTarget::ActivityListGap`), while blank rows inside an open member body
+  never do. Clicking the summary again folds the list and closes the bodies it
+  held open, pinning the summary row where it was. Once a list holds the
+  keyboard cursor (a click on the summary or a member row sets it), `Up`/`Down`
+  — or `j`/`k` with the editor idle in vim's Normal mode; a plain editor takes
+  `j`/`k` as text — walk the summary row and the member rows, `Enter`/`Space`
+  toggles the row under the cursor (the summary row folds the list), and `Esc`
+  folds the list; the cursor wears the hover highlight, and any other key drops
+  it and reaches the editor. `/verbose` still shows every tool body in full and
+  `/thinking on` every thought body, and the state is transient, never
+  persisted. A tool row carries no duration: the transcript records no per-call
+  timing — only a thought's `took_ms`.
 - **The transcript belongs to the conversation; frontend chrome is toast or
   popup, never an entry.** A slash command's status line toasts and its data
   output opens a dismissible popup, so nothing a command prints can split a

@@ -317,15 +317,17 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
 }
 
 /// Paint the hover state onto whichever clickable rectangle the pointer
-/// currently rests on, if any. Runs after every widget has published its hit
-/// rects for this frame and before [`crate::glyphs::sanitize`] so the shifted
-/// background is lowered to the terminal's colour depth with the rest of the
-/// frame.
+/// currently rests on, and the keyboard cursor onto the activity list row it is
+/// on, if any. Runs after every widget has published its hit rects for this
+/// frame and before [`crate::glyphs::sanitize`] so the shifted background is
+/// lowered to the terminal's colour depth with the rest of the frame.
 fn draw_hover(f: &mut Frame, app: &App) {
-    let Some(rect) = app.hovered_rect() else {
-        return;
-    };
-    paint_hover(f.buffer_mut(), rect, &app.theme, app.color_depth);
+    if let Some(rect) = app.hovered_rect() {
+        paint_hover(f.buffer_mut(), rect, &app.theme, app.color_depth);
+    }
+    if let Some(rect) = app.list_cursor_rect() {
+        paint_hover(f.buffer_mut(), rect, &app.theme, app.color_depth);
+    }
 }
 
 /// Paint the hover highlight onto every cell in `rect`: each cell's background
@@ -496,9 +498,19 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) -> bool {
 /// resolving to a child's rect and a pinned child resolving to the summary.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ChunkTarget {
-    /// An activity section's summary block, keyed by the section head's
-    /// transcript index.
+    /// An activity section's summary block — or one of the blank separators
+    /// between its member rows, which folds the list — keyed by the section
+    /// head's transcript index.
     SectionSummary(usize),
+    /// One member's row in a listed activity section, keyed by the member
+    /// entry's transcript index. Clicking it opens or closes that member's body
+    /// alone, and the keyboard cursor reuses it as the row's identity.
+    ActivityMember(usize),
+    /// The blank separator row between two member rows of a listed section,
+    /// keyed by the section head's transcript index. Clicking it folds the list
+    /// back to its summary; the trailing separator after the last member holds
+    /// no target.
+    ActivityListGap(usize),
     /// A rendered entry block, keyed by its transcript index.
     Entry(usize),
 }
@@ -509,6 +521,8 @@ impl ChunkTarget {
     pub(crate) fn shifted(self, offset: usize) -> Self {
         match self {
             Self::SectionSummary(index) => Self::SectionSummary(index.saturating_add(offset)),
+            Self::ActivityMember(index) => Self::ActivityMember(index.saturating_add(offset)),
+            Self::ActivityListGap(index) => Self::ActivityListGap(index.saturating_add(offset)),
             Self::Entry(index) => Self::Entry(index.saturating_add(offset)),
         }
     }
@@ -876,7 +890,7 @@ pub(crate) fn scrollbar_scroll_for_row(rect: HitRect, row: u16, max_scroll: usiz
 /// The 4-of-8-dot braille spinner: a four-dot window sliding one dot at a time
 /// around the ring of all eight dots — light (half lit), not the heavy
 /// 7-of-8 disk of the earlier frames.
-const SPINNER: [&str; 8] = ["⠹", "⢸", "⣰", "⣤", "⣆", "⡇", "⠏", "⠛"];
+pub(crate) const SPINNER: [&str; 8] = ["⠹", "⢸", "⣰", "⣤", "⣆", "⡇", "⠏", "⠛"];
 const SPINNER_PADDED: [&str; 8] = ["⠹ ", "⢸ ", "⣰ ", "⣤ ", "⣆ ", "⡇ ", "⠏ ", "⠛ "];
 /// Spinner frame period in milliseconds. The redraw ticker in [`tui`] uses the
 /// same value so the animation and the draw loop stay in sync.
@@ -1322,21 +1336,27 @@ impl ChunkRows<'_> {
 }
 
 /// Replace the cached running-tool marker without touching its already-highlighted
-/// and wrapped static rows.
+/// and wrapped static rows. The marker sits on the block's header row — the
+/// first row below its top pad, or the row itself for a listed section's
+/// member row, which wears no pads — so every row is searched and the first
+/// spinner span is the mark.
 fn animated_tool_rows(rows: &Rows, mark: &str) -> Rows {
     let mut rows = (**rows).clone();
-    if let Some(header) = rows.get_mut(1)
-        && let Some(marker) = header.spans.iter_mut().find_map(|span| {
+    let Some(index) = SPINNER.iter().position(|&spinner| spinner == mark) else {
+        return Rc::new(rows);
+    };
+    for row in rows.iter_mut() {
+        if let Some((marker, space)) = row.spans.iter_mut().find_map(|span| {
             spinner_marker_has_space(span.content.as_ref()).map(|space| (span, space))
-        })
-        && let Some(index) = SPINNER.iter().position(|&spinner| spinner == mark)
-    {
-        marker.0.content = if marker.1 {
-            SPINNER_PADDED[index]
-        } else {
-            SPINNER[index]
+        }) {
+            marker.content = if space {
+                SPINNER_PADDED[index]
+            } else {
+                SPINNER[index]
+            }
+            .into();
+            break;
         }
-        .into();
     }
     Rc::new(rows)
 }
