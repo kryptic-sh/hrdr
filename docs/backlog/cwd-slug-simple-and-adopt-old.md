@@ -28,6 +28,13 @@ for navio-core although its files sit under an earlier key).
   files moved). When several candidate siblings match, do not guess:
   `memory_view` names them ("memories under an earlier folder key: …") instead
   of saying the scope is empty, and the sessions list may say the same.
+- **One-time sweep on the first start** (owner, 2027-01-02): the first hrdr
+  instance launched after the upgrade migrates _all_ legacy folders, not only
+  the cwd in use — the cwd of a legacy `sessions/<old-slug>/` comes from its
+  session files' `cwd`, and a memory folder of the same old slug migrates with
+  it; a memory folder with no recoverable cwd is left for the on-demand lookup.
+  Moves/merges as above, idempotent (new folders carry the marker), and the
+  sweep reports what it moved or skipped.
 - **Empty-scope reply** names the other scope too (`scope: "global"`).
 
 **Touches:** `crates/hrdr-agent/src/paths.rs` and its callers (`session/mod.rs`,
