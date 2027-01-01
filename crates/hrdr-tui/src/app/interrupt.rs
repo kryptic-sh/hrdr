@@ -94,7 +94,7 @@ impl App {
         // what goes back to the composer.
         let drain = self.registry.take_pending_for_cancel(hrdr_agent::MAIN_KEY);
         let dropped_commands = drain.dropped_commands;
-        self.abort_in_flight_turn(restore_queued);
+        let settled_asks = self.abort_in_flight_turn(restore_queued);
         self.settle_interrupted_turn();
         self.end_watched_turn();
         if dropped_commands != 0 {
@@ -114,6 +114,7 @@ impl App {
                 kept_specials: drain.kept_specials,
                 discarded,
                 dropped_commands,
+                settled_asks,
             };
         }
         if pending.is_empty() {
@@ -122,6 +123,7 @@ impl App {
                 kept_specials: drain.kept_specials,
                 discarded,
                 dropped_commands,
+                settled_asks,
             };
         }
         let restored = pending.join("\n");
@@ -141,6 +143,7 @@ impl App {
             kept_specials: drain.kept_specials,
             discarded,
             dropped_commands,
+            settled_asks,
         }
     }
 
@@ -244,8 +247,9 @@ impl App {
     /// [`Self::cancel_turn`] and [`Self::interrupt_and_flush`] share. They differ
     /// in the abort intent set beforehand, in what happens to what was queued,
     /// and in when they call [`Self::settle_interrupted_turn`]: a cancel at
-    /// once, a flush only after the aborted turn is reaped.
-    fn abort_in_flight_turn(&mut self, restore_queued: bool) {
+    /// once, a flush only after the aborted turn is reaped. Returns whether a
+    /// blocking ask was settled; a queued question stays open.
+    fn abort_in_flight_turn(&mut self, restore_queued: bool) -> bool {
         let had_turn = self.turn_handle.is_some() || self.running();
         let was_compaction = self.turn_handle_is_compaction();
         self.compaction_turn = None;
@@ -279,12 +283,12 @@ impl App {
             self.quit_reap = reap;
         }
         self.registry.end_turn(hrdr_agent::MAIN_KEY);
-        if host_turn {
+        let settled_asks = if host_turn {
             // The host cancel settles these asks with Cancelled and AskClosed.
-            self.clear_pending_asks_local();
+            self.clear_pending_asks_local()
         } else {
-            self.drain_asks_cancelled();
-        }
+            self.drain_asks_cancelled()
+        };
         // The turn never reached `Done`, so nothing has autosaved the visible
         // user message + whatever partial reply streamed in before the
         // cancel. Persist it now — the same best-effort save every other
@@ -302,6 +306,7 @@ impl App {
             // the Idle status (above) without an unmatched `TurnEnd`.
             self.notify_hub_turn_end(None);
         }
+        settled_asks
     }
 
     /// Settle whatever an aborted turn left open, except the tool calls it

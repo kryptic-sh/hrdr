@@ -43,8 +43,6 @@ pub(crate) struct AskModal {
     /// Selected row index in `0..=options.len()`, where `options.len()` is
     /// [`CHAT_ABOUT_THIS`].
     pub(crate) selected: usize,
-    /// The agent that asked, when it is not this session's main agent.
-    pub(crate) asker: Option<String>,
     /// Whether the tool call that asked is waiting for this answer (a guardrail
     /// approval or a provider permission) rather than a queued question.
     pub(crate) blocking: bool,
@@ -58,7 +56,6 @@ impl AskModal {
             question: ask.question.clone(),
             options: ask.options.clone(),
             selected: 0,
-            asker: asker_label(ask),
             blocking: ask.kind.is_blocking(),
         }
     }
@@ -91,14 +88,6 @@ impl AskModal {
         } else {
             None
         }
-    }
-}
-
-/// The asking agent as the page names it, when it is not the main agent.
-fn asker_label(ask: &hrdr_agent::PendingAsk) -> Option<String> {
-    match &ask.agent {
-        hrdr_agent::AgentRef::Main => None,
-        hrdr_agent::AgentRef::Sub(id) => Some(format!("task#{id}")),
     }
 }
 
@@ -235,8 +224,8 @@ impl App {
     /// Drop every blocking ask from the local queue and close its page, without
     /// answering the host (its cancel or detach settles those itself). A queued
     /// question is kept: the host leaves it open, so it stays in the queue for
-    /// the user to answer.
-    pub(super) fn clear_pending_asks_local(&mut self) {
+    /// the user to answer. Returns whether a blocking ask was dropped.
+    pub(super) fn clear_pending_asks_local(&mut self) -> bool {
         let dropped = {
             let mut queue = self.pending_asks.lock().unwrap();
             let before = queue.len();
@@ -252,7 +241,7 @@ impl App {
                 .any(|entry| entry.id == ask.ask_id)
         });
         if !dropped && !modal_gone {
-            return;
+            return false;
         }
         if modal_gone {
             self.ask = None;
@@ -260,11 +249,12 @@ impl App {
             self.ask_hits.clear();
         }
         self.install_next_ask();
+        dropped
     }
 
     /// Settle every blocking ask as cancelled, then close its page.
-    pub(super) fn drain_asks_cancelled(&mut self) {
-        self.answer_pending_asks_cancelled();
+    pub(super) fn drain_asks_cancelled(&mut self) -> bool {
+        self.answer_pending_asks_cancelled()
     }
 
     /// Answer every remaining blocking ask as cancelled, then close its page.
@@ -272,9 +262,10 @@ impl App {
     /// question is left open: its tool call has already returned, so its answer
     /// still reaches the agent when the user gives it.
     ///
-    /// With nothing blocking to settle this is a no-op, so the end of an
-    /// ordinary turn leaves the page and the hub registration alone.
-    pub(super) fn answer_pending_asks_cancelled(&mut self) {
+    /// Returns whether a blocking ask was settled; with nothing blocking to
+    /// settle this is a no-op, so the end of an ordinary turn leaves the page
+    /// and the hub registration alone.
+    pub(super) fn answer_pending_asks_cancelled(&mut self) -> bool {
         let settled: Vec<_> = {
             let mut queue = self.pending_asks.lock().unwrap();
             let (settled, kept): (Vec<_>, Vec<_>) =
@@ -283,7 +274,7 @@ impl App {
             settled
         };
         if settled.is_empty() {
-            return;
+            return false;
         }
         for ask in settled {
             self.answer_session_ask(ask.id, AskReply::Cancelled);
@@ -302,6 +293,7 @@ impl App {
             self.ask_hits.clear();
         }
         self.install_next_ask();
+        true
     }
 
     /// Handle a key event while [`Self::ask_open`] is true.

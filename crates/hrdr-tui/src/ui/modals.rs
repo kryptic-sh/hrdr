@@ -115,9 +115,8 @@ fn popup_title_and_body(text: &str) -> (&str, &str) {
 /// fixed "Chat about this" row as clickable rows, and publishes their
 /// [`HitRect`]s into `app.ask_hits` for click and hover handling.
 ///
-/// The title names the ask (`question#N`), the asking agent when it is a
-/// sub-agent and how many asks are open, so a reader can see the queue the page
-/// is the front of.
+/// The title names the ask (`question#N`) and how many asks are open, so a
+/// reader can see the queue the page is the front of.
 ///
 /// Returns `None` when `modal_frame` cannot lay out the page (terminal too
 /// small), leaving `app.ask_hits` empty while keeping the request answerable
@@ -126,9 +125,6 @@ pub(super) fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option
     let ask = app.ask.as_ref()?;
     let theme = &app.theme;
     let mut title = format!("question#{}", ask.ask_id);
-    if let Some(asker) = &ask.asker {
-        title.push_str(&format!(" · {asker}"));
-    }
     // How many asks are open, read live from the queue the page is the front
     // of, so a question queued while the page is open is counted too.
     let open = app.pending_asks.lock().map_or(1, |queue| queue.len());

@@ -47,6 +47,9 @@ pub(crate) struct CancelOutcome {
     pub(crate) discarded: usize,
     /// Queued commands (`/compact`) dropped with the queue.
     pub(crate) dropped_commands: usize,
+    /// Whether a blocking ask (guardrail approval, provider permission) was
+    /// settled by the cancel; a queued question stays open.
+    pub(crate) settled_asks: bool,
 }
 
 /// What cancelling a user `!command` actually did, so a remote `Cancel` can

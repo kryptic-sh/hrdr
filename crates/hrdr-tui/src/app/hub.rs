@@ -566,7 +566,7 @@ impl App {
         let model_active = self.running() || self.turn_handle.is_some();
         let had_ask = self.ask_open() || self.ask.is_some();
 
-        if model_active {
+        let settled_asks = if model_active {
             let outcome = self.cancel_model_turn(false);
             parts.push("cancelled active model turn".to_string());
             if outcome.discarded > 0 {
@@ -581,9 +581,7 @@ impl App {
                     outcome.dropped_commands
                 ));
             }
-            if had_ask {
-                parts.push("discarded pending ask prompt".to_string());
-            }
+            outcome.settled_asks
         } else {
             let drain = self.registry.take_pending_for_cancel(hrdr_agent::MAIN_KEY);
             if drain.dropped_commands > 0 {
@@ -607,9 +605,17 @@ impl App {
                 parts.push(format!("kept {} queued message(s)", drain.kept_specials));
             }
             if had_ask {
-                self.drain_asks_cancelled();
-                parts.push("discarded pending ask prompt".to_string());
+                self.drain_asks_cancelled()
+            } else {
+                false
             }
+        };
+        // A blocking ask settles with the cancelled turn; a queued question
+        // stays open, so the ack must not say it was discarded.
+        if settled_asks {
+            parts.push("discarded pending ask prompt".to_string());
+        } else if had_ask && self.ask_open() {
+            parts.push("kept the queued question open".to_string());
         }
 
         if self.stop_turn_retry() {

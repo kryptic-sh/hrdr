@@ -39,6 +39,14 @@ pub(super) enum MockReply {
     Error { status: u16, body: String },
     /// No answer at all, so the turn runs until something stops it.
     Silence,
+    /// Holds the request open for `delay` before answering with `reply`, so a
+    /// test can act while the request is in flight.
+    Delayed {
+        /// How long the mock waits before it answers.
+        delay: std::time::Duration,
+        /// The reply it answers with once the wait is over.
+        reply: Box<MockReply>,
+    },
 }
 
 /// A tiny in-process HTTP server speaking just enough of the OpenAI API for the
@@ -98,6 +106,13 @@ impl MockServer {
                             .unwrap()
                             .pop_front()
                             .unwrap_or(MockReply::Text("ok".to_string()));
+                        let reply = match reply {
+                            MockReply::Delayed { delay, reply } => {
+                                tokio::time::sleep(delay).await;
+                                *reply
+                            }
+                            other => other,
+                        };
                         if let MockReply::Error { status, body } = &reply {
                             let resp = format!(
                                 "HTTP/1.1 {status} Mock\r\nContent-Type: \
@@ -370,8 +385,9 @@ fn sse_body(reply: &MockReply) -> String {
             )
         }
         // The server answers an error reply with its own non-2xx response
-        // before an SSE body is ever built for it.
-        MockReply::Error { .. } | MockReply::Silence => {
+        // before an SSE body is ever built for it, and unwraps a delayed reply
+        // before it gets here.
+        MockReply::Error { .. } | MockReply::Silence | MockReply::Delayed { .. } => {
             unreachable!("answered without an SSE body, or not at all")
         }
     };

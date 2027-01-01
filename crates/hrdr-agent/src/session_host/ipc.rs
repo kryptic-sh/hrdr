@@ -714,6 +714,10 @@ enum WireEventBody {
         agent: AgentRef,
         record: hrdr_transcript::Event,
     },
+    TurnStarted {
+        agent: AgentRef,
+        generation: u64,
+    },
     TurnEnded {
         agent: AgentRef,
         outcome: TurnOutcome,
@@ -747,6 +751,9 @@ pub(super) struct WireWaitOutcome {
 fn wire_event(event: SessionEvent) -> Option<WireEvent> {
     let body = match event.body {
         SessionEventBody::Record { agent, record } => WireEventBody::Record { agent, record },
+        SessionEventBody::TurnStarted { agent, generation } => {
+            WireEventBody::TurnStarted { agent, generation }
+        }
         SessionEventBody::TurnEnded {
             agent,
             outcome,
@@ -790,6 +797,9 @@ impl From<WireWaitOutcome> for WaitOutcome {
                 let body = match event.body {
                     WireEventBody::Record { agent, record } => {
                         SessionEventBody::Record { agent, record }
+                    }
+                    WireEventBody::TurnStarted { agent, generation } => {
+                        SessionEventBody::TurnStarted { agent, generation }
                     }
                     WireEventBody::TurnEnded {
                         agent,

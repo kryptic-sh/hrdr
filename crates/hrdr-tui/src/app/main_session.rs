@@ -205,19 +205,25 @@ impl App {
     }
 
     /// Mark a submitted or launched turn active unless an earlier `TurnEnded`
-    /// already settled that exact generation.
+    /// already settled that exact generation, or the turn is already marked
+    /// active under it — the app's own submit reply and the host's
+    /// [`SessionEventBody::TurnStarted`] both report the same turn.
     pub(super) fn mark_session_turn_started_if_unsettled(&mut self, generation: u64) {
-        let unsettled = self
-            .main_session
-            .as_ref()
-            .is_some_and(|session| generation > session.last_settled_generation);
-        if unsettled {
-            self.mark_session_turn_started(generation);
+        let Some(session) = &self.main_session else {
+            return;
+        };
+        if generation <= session.last_settled_generation {
+            return;
         }
+        if session.turn_active && session.turn_generation == Some(generation) {
+            return;
+        }
+        self.mark_session_turn_started(generation);
     }
 
-    /// Route one session event from the pump: main-agent events drive the
-    /// transcript and hub, turn ends settle the turn, and asks open the page.
+    /// Route one session event from the pump: a host turn start marks that turn
+    /// active, main-agent events drive the transcript and hub, turn ends settle
+    /// the turn, and asks open the page.
     pub(super) fn on_session_event(&mut self, event: SessionEvent) {
         match event.body {
             SessionEventBody::Record {
@@ -284,6 +290,11 @@ impl App {
                     Err(mpsc::error::TrySendError::Closed(_)) => {}
                 }
             }
+            SessionEventBody::TurnStarted {
+                agent: AgentRef::Main,
+                generation,
+            } => self.mark_session_turn_started_if_unsettled(generation),
+            SessionEventBody::TurnStarted { .. } => {}
             SessionEventBody::TurnEnded { .. } => {}
             SessionEventBody::Ask { ask } => {
                 if ask.agent != AgentRef::Main {

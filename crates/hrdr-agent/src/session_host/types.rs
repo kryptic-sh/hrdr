@@ -347,6 +347,13 @@ pub enum SessionEventBody {
         /// The live event.
         event: AgentEvent,
     },
+    /// A turn on `agent` started and was released to run.
+    TurnStarted {
+        /// The agent whose turn started.
+        agent: AgentRef,
+        /// The registry turn generation this turn belongs to.
+        generation: u64,
+    },
     /// A turn on `agent` ended.
     TurnEnded {
         /// The agent whose turn ended.

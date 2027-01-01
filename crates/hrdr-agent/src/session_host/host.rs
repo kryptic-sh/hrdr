@@ -364,46 +364,33 @@ impl SessionHost {
     /// Deliver the answer to a queued question to the agent that asked, as a
     /// user-origin message naming the question. The turn the question was asked
     /// in is long over, so the message either steers a running turn or starts
-    /// the agent's next one; an agent that is gone is reported, never dropped
-    /// silently.
+    /// the agent's next one; an answer that cannot be delivered is reported,
+    /// never dropped silently.
     fn deliver_question_answer(self: &Arc<Self>, ask: PendingAsk, reply: AskReply) {
         let text = super::ask::question_answer_message(&ask, &reply);
+        // Only the main agent is asked questions: a delegated agent registers no
+        // `ask` tool, and its blocking asks (guardrail, provider permission)
+        // carry a reply straight back to the waiting tool call.
+        if !matches!(ask.agent, AgentRef::Main) {
+            self.notice_undelivered_answer(&ask, "a delegated agent is never asked a question");
+            return;
+        }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             self.notice_undelivered_answer(&ask, "no async runtime is available to deliver it");
             return;
         };
         let host = Arc::clone(self);
         runtime.spawn(async move {
-            let failure = match ask.agent {
-                AgentRef::Main => match host.submit(AgentRef::Main, Steer::plain(text)).await {
-                    Ok((CommandAck::Accepted { .. }, _)) => None,
-                    Ok((CommandAck::Refused(error), _)) => Some(error.to_string()),
-                    Ok((other, _)) => Some(format!("the answer was not accepted: {other:?}")),
-                    Err(error) => Some(error.to_string()),
-                },
-                AgentRef::Sub(_) => host.queue_subagent_answer(&ask.agent, text).err(),
+            let failure = match host.submit(AgentRef::Main, Steer::plain(text)).await {
+                Ok((CommandAck::Accepted { .. }, _)) => None,
+                Ok((CommandAck::Refused(error), _)) => Some(error.to_string()),
+                Ok((other, _)) => Some(format!("the answer was not accepted: {other:?}")),
+                Err(error) => Some(error.to_string()),
             };
             if let Some(reason) = failure {
                 host.notice_undelivered_answer(&ask, &reason);
             }
         });
-    }
-
-    /// Queue a sub-agent's answer in its mailbox through the registry's one
-    /// deliverer, which steers a running run, wakes a retained one, or refuses
-    /// it when the agent is gone.
-    fn queue_subagent_answer(&self, to: &AgentRef, text: String) -> Result<(), String> {
-        let Some(key) = stream::key_for_agent_ref(&self.registry, to) else {
-            return Err("the agent that asked is gone".to_string());
-        };
-        match self
-            .registry
-            .send_prompt(key, crate::Envelope::user(Steer::plain(text)))
-        {
-            Some(crate::PromptDelivery::Delivered) => Ok(()),
-            Some(other) => Err(format!("the agent that asked did not take it: {other:?}")),
-            None => Err("the agent that asked is gone".to_string()),
-        }
     }
 
     /// Record a notice on the main agent that a question's answer could not be
@@ -516,6 +503,10 @@ impl SessionHost {
     /// handle is attached, abort the task (it has not been released to run yet)
     /// and settle its reservation. A launch failure is recorded as a failed
     /// turn and returned so the caller can refuse the command.
+    ///
+    /// A turn that is released emits [`SessionEventBody::TurnStarted`] before it
+    /// runs, so a frontend that did not submit it — the answer to a queued
+    /// question, a follow-up it left to the host — learns the turn is in flight.
     pub(super) fn arm_turn(
         self: &Arc<Self>,
         to: AgentRef,
@@ -566,6 +557,12 @@ impl SessionHost {
             if let Some(turn) = state.turns.get_mut(&to) {
                 turn.handle = Some(handle);
             }
+            // Before the release below: the turn's own records follow this in
+            // the log, so a reader sees the start before anything it produced.
+            self.events.push(SessionEventBody::TurnStarted {
+                agent: to.clone(),
+                generation,
+            });
             drop(state);
             let _ = go.send(());
         } else {

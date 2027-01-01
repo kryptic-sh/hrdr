@@ -794,7 +794,20 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
         bodies.contains("the user wants to chat about question#") && bodies.contains("Q3"),
         "chat reply reached the model: {bodies}"
     );
-    assert!(h.render().contains("all done"));
+    // The page is gone from the screen and the transcript shows the answers,
+    // each one a message in a turn the host started.
+    let shown = h.render();
+    assert!(
+        shown.contains("the user wants to chat about question#3"),
+        "the closed page leaves the transcript on screen:\n{shown}"
+    );
+    assert!(
+        h.app.transcript().iter().any(|entry| matches!(
+            &entry.kind,
+            EntryKind::Assistant(text) if text.contains("all done")
+        )),
+        "the asking turn's own reply is still in the transcript"
+    );
 }
 
 #[tokio::test]
@@ -1059,6 +1072,125 @@ async fn queued_question_stays_answerable_after_the_asking_turn_ends() {
     assert!(!h.app.ask_open(), "the answered question leaves the page");
 }
 
+/// Drain turn messages until `pred` holds on the app — a turn that must be
+/// watched while it is in flight, which [`Harness::pump`] would run to its end.
+async fn await_app(h: &mut Harness, what: &str, pred: impl Fn(&Harness) -> bool) {
+    let wait = async {
+        loop {
+            if pred(h) {
+                return;
+            }
+            match h.rx.recv().await {
+                Some(msg) => h.app.on_turn_msg(msg),
+                None => panic!("the turn channel closed while waiting for {what}"),
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+#[tokio::test]
+async fn a_message_queued_during_the_answer_turn_runs_after_it() {
+    let mut h = Harness::new(vec![
+        ask_call("Which branch?", &["main", "dev"]),
+        // The answer turn is held open so a message can be queued behind it.
+        MockReply::Delayed {
+            delay: std::time::Duration::from_secs(2),
+            reply: Box::new(MockReply::Text("answered".to_string())),
+        },
+        MockReply::Text("queued reply".to_string()),
+    ])
+    .await;
+
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    let id = open_question(&h);
+
+    // The asking turn finishes without waiting for the answer.
+    h.pump().await;
+    assert!(!h.app.running(), "the asking turn has ended");
+
+    // Answering starts a turn the host owns: its answer is the turn's opener,
+    // so the app must be applying that turn's events.
+    let opener = format!("the user answered {id}");
+    h.press(KeyCode::Char('1'));
+    await_app(&mut h, "the answer turn's opener in the transcript", |h| {
+        h.app
+            .transcript()
+            .iter()
+            .any(|entry| matches!(&entry.kind, EntryKind::User(text) if text.contains(&opener)))
+    })
+    .await;
+    assert!(
+        h.app.running(),
+        "the answer turn is in flight while the reply is held"
+    );
+
+    // A message typed while that turn runs waits behind it.
+    h.type_str("and then this");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.app.pending(),
+        ["and then this"],
+        "the message is queued, not sent"
+    );
+
+    // Its turn ends: the message queued behind it runs as a turn of its own.
+    h.pump().await;
+    let queued = h.await_body("and then this").await;
+    assert!(
+        queued.contains("and then this"),
+        "the queued message reaches the model after the answer turn:\n{queued}"
+    );
+    assert!(
+        h.app.transcript().iter().any(|entry| matches!(
+            &entry.kind,
+            EntryKind::Assistant(text) if text.contains("queued reply")
+        )),
+        "the queued message's own turn is in the transcript"
+    );
+    assert!(h.app.pending().is_empty(), "the queue drained");
+}
+
+#[tokio::test]
+async fn hub_cancel_keeps_a_queued_question_open_and_reports_it() {
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+    };
+
+    let mut h = Harness::new(vec![ask_call("Keep me?", &["A", "B"])]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    h.pump().await;
+    assert!(h.app.ask_open(), "the question is queued and on the page");
+
+    let req = hub.send(HubCommand::Cancel);
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "remote cancel accepted: {err:?}");
+    assert!(
+        h.app.ask_open(),
+        "cancel keeps the queued question on the page"
+    );
+    let notice = wait_hub_event(&mut hub, |event| {
+        matches!(event, HubEvent::Notice { message } if message.contains("queued question"))
+    })
+    .await;
+    let HubEvent::Notice { message } = notice.event else {
+        unreachable!()
+    };
+    assert!(
+        message.contains("kept the queued question open") && !message.contains("discarded"),
+        "the ack says the question was kept, not discarded: {message}"
+    );
+}
+
 #[tokio::test]
 async fn hub_ask_lifecycle_publishes_waiting_ask_running_and_idle_states() {
     use hrdr_agent::hub::{
@@ -1108,6 +1240,44 @@ async fn hub_ask_lifecycle_publishes_waiting_ask_running_and_idle_states() {
     assert!(
         !h.app.ask_open(),
         "answering the only question closes the page"
+    );
+
+    // That answer runs in a turn the host started, and the hub sees it as a
+    // turn: `TurnStart` .. answer .. `TurnEnd`, with the run state Running then
+    // Idle for it.
+    let answer_turn = uploads_until_turn_end(&mut h, &mut hub).await;
+    let start = answer_turn
+        .iter()
+        .position(|upload| upload.event == HubEvent::TurnStart)
+        .unwrap_or_else(|| panic!("the answer turn publishes a TurnStart: {answer_turn:?}"));
+    let end = answer_turn.len() - 1;
+    assert!(
+        start < end,
+        "the answer turn starts before it ends: {answer_turn:?}"
+    );
+    assert_eq!(answer_turn[end].event, HubEvent::TurnEnd { error: None });
+    assert!(
+        answer_turn[start..end].iter().any(|upload| matches!(
+            &upload.event,
+            HubEvent::UserMessage { text } if text.contains("the user answered question#")
+        )),
+        "the answer is published inside that turn: {answer_turn:?}"
+    );
+    let _ = hub
+        .wait_registration(|reg| reg.run_state == HubRunState::Idle)
+        .await;
+    let states: Vec<HubRunState> = answer_turn
+        .iter()
+        .filter_map(|upload| match &upload.event {
+            HubEvent::StatusUpdate { run_state, .. } => Some(*run_state),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        states
+            .windows(2)
+            .any(|pair| pair == [HubRunState::Running, HubRunState::Idle]),
+        "answering returns to Running then Idle: {states:?}"
     );
 
     // Ctrl+C while a queued question is open cancels the turn and leaves the
