@@ -16,6 +16,13 @@ unset by default, meaning unlimited), in `config.toml`, through
 `HRDR_MAX_READONLY_SUBAGENTS` / `HRDR_MAX_WRITE_SUBAGENTS`, or on the command
 line.
 
+Separately, the **provider's** admission gate bounds what reaches the model:
+sub-agents spawned in one tick to a provider with a limit take rising stagger
+slots (0–2 s apart) so their first requests are not simultaneous, and every
+request to a provider queues through its shared cool-down and pacing — see
+[providers.md](providers.md#rate-limit-admission). A local provider with no
+limit gets no stagger and no throttling.
+
 ## What the parent sees of a running sub-agent
 
 The user watches each sub-agent in its own pane; the parent agent has no pane

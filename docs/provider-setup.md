@@ -189,6 +189,25 @@ sent on every request (OpenRouter's `HTTP-Referer`/`X-Title`, or a custom
 auth/routing header). They apply at startup and follow a provider switch (the
 `/model` picker or `/login`).
 
+**Rate-limit admission.** hrdr shares one admission gate per provider (name,
+endpoint and key) across the main agent, its sub-agents and compaction, so a
+burst queues instead of every request collecting its own 429; see
+[providers.md](providers.md#rate-limit-admission) for what it does. A hosted
+provider gets a concurrency cap of 8 by default; a local one (a loopback
+endpoint, `remote = false`, or the built-in `local`) gets no limit at all and is
+never throttled. Three optional keys override that per provider:
+
+```toml
+[providers.myserver]
+base_url = "https://api.example.com/v1"
+max_concurrent_requests = 4          # in flight at once; 0 = unlimited
+rate_limit_min_spacing_ms = 500      # minimum gap between request starts
+rate_limit_requests_per_minute = 60  # ceiling on requests per minute
+```
+
+Set them for a provider whose headers say nothing or lie; a provider with none
+set and no rate-limit headers is unlimited (a local service stays unlimited).
+
 **Azure OpenAI:** set `api_version` — hrdr then appends `?api-version=<v>` to
 requests and authenticates with an `api-key` header (instead of `Bearer`). Point
 `base_url` at the deployment:

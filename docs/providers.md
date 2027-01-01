@@ -96,6 +96,66 @@ vendor-doc facts.
   `system_cache_split`; a resumed session rebuilds the prompt so the split
   matches the installed text.
 
+## Rate-limit admission
+
+Every model request — the main agent's, every sub-agent's, compaction's and the
+hub clients' — passes a **per-provider admission gate** in `hrdr-llm`
+(`crates/hrdr-llm/src/pacing.rs`, `ProviderGate`) inside `Client::chat_stream`.
+It used to be that each request went straight at the provider and retried a 429
+on its own (`RetryBudget` is per request), so five sub-agents spawned together
+each discovered the same limit and re-collided on the retry.
+
+- **Keyed per provider, never one global limit** (`ProviderKey`): provider name,
+  endpoint and a digest of the API key. Only that provider's requests wait on
+  its gate. A provider whose policy is unlimited and whose responses carry no
+  rate-limit headers never waits at all — a local llama.cpp / infr / Ollama
+  endpoint or a self-hosted gateway has no rate limit and must not be throttled.
+- **Shared cool-down.** When any request to a provider gets a 429 (over HTTP or
+  inside a 200 as a mid-stream error object), `ProviderGate::record_error`
+  records "blocked until T" on that provider's gate: `Retry-After` or the
+  mid-stream delay where the error carries one, else
+  `DEFAULT_RATE_LIMIT_COOLDOWN` (5 s); clamped to `MAX_BACKOFF`. Every other
+  request to that provider waits on it instead of each failing on its own, and
+  waiters released together are spread over `RELEASE_SPREAD` (400 ms, one slot
+  each) so they do not retry in the same instant. A spent account
+  (`UsageLimit`), a 500 or a network failure records no cool-down.
+- **Concurrency cap.** The permit is held from admission until the response
+  headers arrive (or the call fails), not through the stream body: a long stream
+  never sits on a slot a later request needs. A cancelled turn drops its guard.
+- **Proactive pacing from the provider's own headers**
+  (`ProviderGate::record_response_headers`, all three backends): an exhausted
+  requests or tokens window (`x-ratelimit-remaining-requests` / `-tokens`, or
+  Anthropic's `anthropic-ratelimit-requests-remaining` / `-tokens-remaining`)
+  blocks until its reset header (`x-ratelimit-reset-requests` / `-tokens`;
+  delta-seconds, `30s`, `6m0s` or RFC 3339), and a partly spent window spaces
+  the requests that remain over the time left. Only the provider whose response
+  carried them is paced.
+- **Retry budget interaction.** Waiting on the shared gate happens inside
+  `chat_stream`, below `RetryBudget`: a request held by a cool-down another
+  request recorded waits and then succeeds on its first attempt, spending no
+  retry attempt. A 429 a request receives itself still retries through its own
+  budget, honouring the server's `Retry-After` as before.
+- **Fan-out stagger.** A batch of sub-agents spawned in one tick takes rising
+  `spawn_stagger` slots from its provider's gate (500 ms apart, capped at about
+  two seconds, a little jitter each) and sleeps that delay before its first
+  request; a provider with no limit returns zero and a spawn much later starts a
+  fresh sequence. See [agents.md](agents.md#what-bounds-a-run).
+- **Config knobs per provider** in `[providers.<name>]`:
+  `max_concurrent_requests` (default `DEFAULT_MAX_CONCURRENT_REQUESTS` = 8 for a
+  hosted provider, none for a local one; `0` is explicitly unlimited),
+  `rate_limit_min_spacing_ms`, and `rate_limit_requests_per_minute`. Absent and
+  with no rate-limit headers, a provider is unlimited. The policy is derived by
+  `provider_gate_policy` and applied wherever the client's identity is written
+  (construction and `Agent::adopt_resolved`), so a `/model` switch moves the
+  agent to the new provider's gate. See
+  [provider-setup.md](provider-setup.md#custom-providers).
+
+Known limit: a provider left on its default is treated as hosted unless its
+endpoint is a loopback/local host or its `[providers.<name>]` entry sets
+`remote = false` — point a self-hosted gateway at a public hostname and it gets
+the default concurrency cap until you set `max_concurrent_requests = 0` or
+`remote = false`.
+
 ## Retry and stop-reason behaviour
 
 - **Every status `classify_status` calls transient has a text needle in
