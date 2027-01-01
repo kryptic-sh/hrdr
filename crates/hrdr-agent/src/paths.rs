@@ -29,7 +29,9 @@ pub(crate) fn flatten_slug(s: &str) -> String {
 /// is flattened (e.g. `/home/me/Projects/foo` → `home-me-projects-foo`), and
 /// the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256 of the
 /// normalized path (`normalize_cwd`) are appended, so distinct paths that
-/// flatten alike (`foo-bar` vs `foo_bar`) still get distinct folders. SHA-256
+/// flatten alike (`foo-bar` vs `foo_bar`) still get distinct folders. A slug
+/// longer than `CWD_SLUG_MAX_BYTES` is cut to fit — see `readable_prefix` — so
+/// a long cwd cannot overflow a filesystem's per-component name limit. SHA-256
 /// rather than `std`'s `DefaultHasher`, whose algorithm is unspecified and may
 /// change between Rust releases: the slug names folders on disk, so it has to
 /// stay the same across toolchains.
@@ -48,7 +50,18 @@ pub fn cwd_slug_with(cwd: &str, windows: bool) -> String {
 /// Hex digits of the cwd's SHA-256 kept in [`cwd_slug`]'s suffix: as wide as
 /// the `u64` hash it replaced, so slugs keep their length, and plenty to keep
 /// apart the few paths on one machine that flatten to the same readable prefix.
-const CWD_SLUG_HASH_HEX_CHARS: usize = 16;
+pub(crate) const CWD_SLUG_HASH_HEX_CHARS: usize = 16;
+
+/// Longest per-cwd slug, in bytes — the folder name [`cwd_slug`] makes under
+/// the sessions root and the project-memory directory. The filesystem allows
+/// `NAME_MAX` (255) bytes per component, and a Windows path has its own total
+/// length limit; this stays well under both and counts bytes, not characters,
+/// since that is what the filesystem caps.
+pub(crate) const CWD_SLUG_MAX_BYTES: usize = 120;
+
+// `readable_prefix` subtracts the suffix and its dash from the cap, so the
+// cap has to leave room for them.
+const _: () = assert!(CWD_SLUG_MAX_BYTES > CWD_SLUG_HASH_HEX_CHARS + 1);
 
 /// [`cwd_slug`] over a cwd [`normalize_cwd`] has already normalized.
 fn slug_of_normalized(cwd: &str) -> String {
@@ -56,10 +69,28 @@ fn slug_of_normalized(cwd: &str) -> String {
     let digest = hrdr_llm::sha256_hex(cwd.as_bytes());
     let suffix = &digest[..CWD_SLUG_HASH_HEX_CHARS];
     if s.is_empty() {
-        format!("root-{suffix}")
-    } else {
-        format!("{s}-{suffix}")
+        return format!("root-{suffix}");
     }
+    format!("{}-{suffix}", readable_prefix(&s))
+}
+
+/// The readable part of [`cwd_slug`]: `s` whole when the slug fits
+/// [`CWD_SLUG_MAX_BYTES`] (so an ordinary cwd keeps its name byte for byte),
+/// else as much of it as fits beside the `-<hash>` suffix, cut on a character
+/// boundary and stripped of a trailing dash. The suffix hashes the full path,
+/// so two long cwds sharing the prefix still get distinct slugs.
+fn readable_prefix(s: &str) -> &str {
+    let room = CWD_SLUG_MAX_BYTES - CWD_SLUG_HASH_HEX_CHARS - 1;
+    if s.len() <= room {
+        return s;
+    }
+    let end = s
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .take_while(|&end| end <= room)
+        .last()
+        .unwrap_or(0);
+    s[..end].trim_end_matches('-')
 }
 
 /// The form of `cwd` that [`cwd_slug`] hashes. On Windows (`windows`) the whole
@@ -385,6 +416,115 @@ mod tests {
         assert_ne!(a, b, "colliding paths must produce distinct slugs");
         assert!(a.starts_with("work-foo-bar-"));
         assert!(b.starts_with("work-foo-bar-"));
+    }
+
+    /// A long cwd's slug keeps a readable prefix and the full hash suffix
+    /// within the component byte cap instead of overflowing the filesystem's
+    /// name limit.
+    #[test]
+    fn a_long_cwd_slug_stays_within_the_component_byte_cap() {
+        // A 437-char cwd of seven 56-char components, the shape reproduced on
+        // Linux as ENAMETOOLONG during autosave.
+        let components = vec!["project-".repeat(7); 7].join("/");
+        let cwd = format!("/{}/{}", "w".repeat(37), components);
+        assert_eq!(cwd.len(), 437);
+        let slug = cwd_slug(&cwd);
+        assert!(
+            slug.len() <= CWD_SLUG_MAX_BYTES,
+            "slug is {} bytes: {slug}",
+            slug.len()
+        );
+        let digest = hrdr_llm::sha256_hex(cwd.as_bytes());
+        assert!(slug.ends_with(&format!("-{}", &digest[..CWD_SLUG_HASH_HEX_CHARS])));
+        assert!(slug.starts_with("w"));
+        // The cap holds in the Windows style too, and two case spellings of
+        // one long path still agree there.
+        let windows = format!(r"C:\{}", components.replace('/', r"\"));
+        assert!(cwd_slug_with(&windows, true).len() <= CWD_SLUG_MAX_BYTES);
+        assert_eq!(
+            cwd_slug_with(&windows, true),
+            cwd_slug_with(&windows.to_uppercase(), true)
+        );
+    }
+
+    /// Two long cwds that flatten to the same readable prefix still get
+    /// distinct slugs: the suffix hashes the full path, not the truncated
+    /// prefix.
+    #[test]
+    fn two_long_cwds_get_distinct_slugs() {
+        let room = CWD_SLUG_MAX_BYTES - CWD_SLUG_HASH_HEX_CHARS - 1;
+        let shared = "a".repeat(room);
+        let a = format!("/{shared}/one");
+        let b = format!("/{shared}/two");
+        let a_slug = cwd_slug(&a);
+        let b_slug = cwd_slug(&b);
+        let prefix = |cwd: &str, slug: &str| {
+            slug.strip_suffix(&format!(
+                "-{}",
+                &hrdr_llm::sha256_hex(cwd.as_bytes())[..CWD_SLUG_HASH_HEX_CHARS]
+            ))
+            .unwrap()
+            .to_string()
+        };
+        let a_prefix = prefix(&a, &a_slug);
+        let b_prefix = prefix(&b, &b_slug);
+        // Both prefixes are the same cut of their flattened paths, so only
+        // the hash suffix can keep the slugs apart.
+        assert_eq!(a_prefix, shared);
+        assert_eq!(a_prefix, b_prefix);
+        assert!(a_slug.len() <= CWD_SLUG_MAX_BYTES);
+        assert!(b_slug.len() <= CWD_SLUG_MAX_BYTES);
+        assert_ne!(a_slug, b_slug);
+    }
+
+    /// A cut that lands just after a dash drops the dash instead of leaving
+    /// `--` before the hash suffix.
+    #[test]
+    fn a_cut_landing_on_a_dash_drops_the_trailing_dash() {
+        let room = CWD_SLUG_MAX_BYTES - CWD_SLUG_HASH_HEX_CHARS - 1;
+        // Flattens to `a*(room-1) + "-b"`: the byte at the cut is the dash.
+        let cwd = format!("/{}/b", "a".repeat(room - 1));
+        let slug = cwd_slug(&cwd);
+        let prefix = slug
+            .strip_suffix(&format!("-{}", &hrdr_llm::sha256_hex(cwd.as_bytes())[..16]))
+            .unwrap();
+        assert_eq!(prefix, "a".repeat(room - 1));
+        assert!(!slug.contains("--"), "dash left beside the suffix: {slug}");
+    }
+
+    /// A slug at the cap keeps its full readable prefix; the cap bites only
+    /// past it, and never leaves a trailing dash before the hash suffix.
+    #[test]
+    fn an_ordinary_cwd_keeps_its_uncapped_slug() {
+        let room = CWD_SLUG_MAX_BYTES - CWD_SLUG_HASH_HEX_CHARS - 1;
+        let fits = format!("/work/{}", "a".repeat(room - 5));
+        let slug = cwd_slug(&fits);
+        assert_eq!(slug.len(), CWD_SLUG_MAX_BYTES);
+        assert!(slug.starts_with(&format!("work-{}-", "a".repeat(room - 5))));
+        let over = format!("/work/{}", "a".repeat(room - 4));
+        let slug = cwd_slug(&over);
+        assert!(slug.len() <= CWD_SLUG_MAX_BYTES);
+        let prefix = slug
+            .strip_suffix(&format!(
+                "-{}",
+                &hrdr_llm::sha256_hex(over.as_bytes())[..16]
+            ))
+            .unwrap();
+        assert!(!prefix.ends_with('-'));
+    }
+
+    /// Truncating a multi-byte cwd's slug never splits a character and never
+    /// exceeds the cap.
+    #[test]
+    fn a_long_multibyte_cwd_slug_truncates_on_a_character_boundary() {
+        let cwd = format!("/{}", "é".repeat(200));
+        let slug = cwd_slug(&cwd);
+        assert!(slug.len() <= CWD_SLUG_MAX_BYTES);
+        let prefix = slug
+            .strip_suffix(&format!("-{}", &hrdr_llm::sha256_hex(cwd.as_bytes())[..16]))
+            .unwrap();
+        assert!(prefix.chars().all(|c| c == 'é'));
+        assert!(prefix.len() < CWD_SLUG_MAX_BYTES - CWD_SLUG_HASH_HEX_CHARS);
     }
 
     // ---- in_git_repo ----

@@ -1,5 +1,9 @@
 use super::*;
-use crate::paths::cwd_slug;
+use crate::paths::{
+    CWD_SLUG_HASH_HEX_CHARS,
+    CWD_SLUG_MAX_BYTES,
+    cwd_slug,
+};
 use crate::session::{
     child_transcript_dir,
     journal_file,
@@ -233,6 +237,92 @@ fn store_entry_points_write_read_and_lock_under_the_given_root() {
             2
         );
     });
+}
+
+/// A synthetic long cwd whose uncapped slug would exceed the filesystem's
+/// per-component limit (`NAME_MAX`, 255 bytes), ending in `tail` so two of them
+/// differ only well past the slug's cut.
+fn long_cwd(tail: &str) -> String {
+    let components = vec!["project-".repeat(7); 7].join("/");
+    format!("/{}/{components}/x{tail}", "w".repeat(37))
+}
+
+/// A long cwd whose uncapped slug overflowed NAME_MAX still saves, lists,
+/// resolves and loads through the store.
+#[test]
+fn a_long_cwd_round_trips_through_the_store() {
+    hrdr_test_support::with_test_env(|_| {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(tmp.path());
+        let cwd = long_cwd("one");
+        // The cwd really is long enough that the uncapped slug would overflow
+        // NAME_MAX, and the cap really bit.
+        let flattened = crate::paths::flatten_slug(&cwd);
+        assert!(
+            flattened.len() + 1 + CWD_SLUG_HASH_HEX_CHARS > 255,
+            "the test cwd's uncapped slug still fits NAME_MAX"
+        );
+        assert!(flattened.len() > CWD_SLUG_MAX_BYTES - CWD_SLUG_HASH_HEX_CHARS - 1);
+        let slug = cwd_slug(&cwd);
+        assert!(slug.len() <= CWD_SLUG_MAX_BYTES);
+
+        let mut saved = crate::save_session_in(&store, &store_state(&cwd, "Long"), true)
+            .unwrap()
+            .expect("a saveable session");
+        assert!(saved.first_save);
+        drop(saved.open_lock.take());
+        let path = store.session_json(&cwd, &saved.id);
+        assert!(path.exists(), "{path:?} was not written");
+        assert!(path.starts_with(tmp.path()), "{path:?} escaped the root");
+        let folder = path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        assert!(
+            folder.len() <= CWD_SLUG_MAX_BYTES,
+            "session folder name is {} bytes: {folder}",
+            folder.len()
+        );
+        assert!(
+            crate::list_sessions_in(&store, true)
+                .iter()
+                .any(|m| m.id == saved.id)
+        );
+        assert_eq!(
+            crate::resolve_session_in(&store, &cwd, "Long", true).map(|(id, _)| id),
+            Some(saved.id.clone())
+        );
+        assert_eq!(
+            crate::Session::load_in(&store, &cwd, &saved.id, true)
+                .unwrap()
+                .state
+                .name,
+            "Long"
+        );
+    });
+}
+
+/// Two different long cwds that share the slug's readable prefix keep their
+/// session folders apart.
+#[test]
+fn two_long_cwds_get_distinct_session_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(tmp.path());
+    let a = long_cwd("one");
+    let b = long_cwd("two");
+    let a_dir = store.cwd_dir(&a);
+    let b_dir = store.cwd_dir(&b);
+    assert_ne!(a_dir, b_dir);
+    for dir in [&a_dir, &b_dir] {
+        let name = dir.file_name().unwrap().to_string_lossy();
+        assert!(
+            name.len() <= CWD_SLUG_MAX_BYTES,
+            "folder name is {} bytes: {name}",
+            name.len()
+        );
+    }
 }
 
 /// Retention sweeps only the root its store owns, leaving another root's

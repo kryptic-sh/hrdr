@@ -128,7 +128,17 @@ The durable contract every writer of session files has to match
 - **Per-cwd directory:** `SessionStore::cwd_dir(cwd)` =
   `<root>/<cwd_slug(cwd)>`, where `cwd_slug` is the flattened path plus `-` and
   the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256
-  (`hrdr_llm::sha256_hex`) of the normalized cwd (`normalize_cwd`). A slug is
+  (`hrdr_llm::sha256_hex`) of the normalized cwd (`normalize_cwd`). The slug is
+  capped at `CWD_SLUG_MAX_BYTES` (120 bytes, well under `NAME_MAX`): a longer
+  flattened path is cut to fit beside the hash suffix, on a character boundary
+  and without a trailing dash (`readable_prefix`), because the suffix already
+  hashes the full path, so two long cwds that share a readable prefix still key
+  to different folders. A cwd whose slug fits keeps its name byte for byte, so
+  existing folders still load; a long enough cwd used to overflow the component
+  limit and fail the first autosave (`ENAMETOOLONG`). A cwd whose uncapped slug
+  was over the cap yet still a legal folder name (between `CWD_SLUG_MAX_BYTES`
+  and `NAME_MAX` bytes) now keys to the capped slug, and its earlier folder is
+  left where it is like any old-scheme slug (no migration before 1.0). A slug is
   computed in the style of the node it belongs to: `cwd_slug_with(cwd, windows)`
   takes that style as a parameter, and a store built with
   `SessionStore::with_windows_slugs` slugs its cwds through it, so a hub can lay

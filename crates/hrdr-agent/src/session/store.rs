@@ -69,7 +69,8 @@ impl SessionStore {
     }
 
     /// `<root>/<cwd_slug(cwd)>` — the per-working-directory directory a
-    /// session lives in, slugged in this store's platform style.
+    /// session lives in, slugged in this store's platform style and capped at
+    /// `CWD_SLUG_MAX_BYTES` so a long cwd still names a legal folder.
     pub fn cwd_dir(&self, cwd: &str) -> PathBuf {
         self.root.join(cwd_slug_with(cwd, self.windows))
     }
