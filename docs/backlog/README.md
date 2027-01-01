@@ -96,6 +96,7 @@ TUI front-end/UI polish mixed in.
 - [Delegating prompt tells a main agent to message without the messaging tools](delegate-prompt-when-messaging-is-disabled.md)
 - [Compaction: summarize only what would be lost, and nudge afterwards](compaction-summary-and-nudge.md)
 - [Memory: flag what may be out of date](memory-drift-detection.md)
+- [The pre-compaction memory nudge is missed when a user message lands in the same round](pre-compaction-memory-nudge-missed.md)
 - [Standing `feedback` memories are injected as a one-line index only](memory-feedback-bodies-not-injected.md)
 - [Prompt introspection is missing](prompt-introspection-missing.md)
 - [Four prompt rules that would have caught review findings](prompt-rules-from-reviews.md)
