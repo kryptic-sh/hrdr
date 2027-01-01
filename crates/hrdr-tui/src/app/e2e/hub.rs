@@ -839,6 +839,37 @@ async fn hub_prompt_routes_like_local_input_and_preserves_draft_and_attachments(
     }
 }
 
+/// A draft sent over the hub stops at the item that fails, and the reply names
+/// the lines after it: there is no composer out there to put them back into.
+#[tokio::test]
+async fn a_hub_prompt_that_fails_mid_draft_names_the_lines_it_did_not_run() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::new(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "/definitely-not-a-command\nkeep this line".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(!ok, "the unknown command fails the prompt");
+    let err = err.unwrap_or_default();
+    assert!(
+        err.contains("unknown command: /definitely-not-a-command"),
+        "the failing item's own error: {err}"
+    );
+    assert!(
+        err.contains("the lines after it were not run:\nkeep this line"),
+        "and the lines the draft never ran: {err}"
+    );
+    assert!(
+        h._mock.bodies().is_empty(),
+        "nothing reached the model: {:?}",
+        h._mock.bodies()
+    );
+}
+
 #[tokio::test]
 async fn hub_prompt_while_running_is_delivered_at_the_next_round_boundary() {
     use hrdr_agent::hub::HubCommand;

@@ -1538,3 +1538,43 @@ async fn a_bare_bang_error_returns_the_lines_after_it_to_the_composer() {
         "the line after it is back in the composer, not dropped"
     );
 }
+
+/// A refused message leaves its own text in the composer, so the draft lines
+/// written after it go below that text rather than replacing it.
+#[tokio::test]
+async fn a_refused_message_item_keeps_the_draft_lines_after_it_below_it() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    // Peers fill the mailbox without merging, so the user's item is refused.
+    for i in 0..hrdr_agent::seam::MAX_INBOX_MESSAGES {
+        assert_eq!(
+            h.app.mailbox.send(queued_peer(&format!("peer {i}"))),
+            hrdr_agent::messaging::SendStatus::Accepted
+        );
+    }
+    h.app.editor.set_content("refused line\n/help\nunsent line");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(
+        h.app.editor.content(),
+        "refused line\n/help\nunsent line",
+        "the refused message sits above the lines the draft never ran"
+    );
+    assert!(
+        h.app
+            .toasts
+            .last_body()
+            .is_some_and(|t| t.contains("queue is full")),
+        "the refusal says why: {:?}",
+        h.app.toasts.last_body()
+    );
+    assert!(
+        h.app.popup.is_none(),
+        "the command written after the refused item did not run"
+    );
+    assert_eq!(
+        h.app.mailbox.len(),
+        hrdr_agent::seam::MAX_INBOX_MESSAGES,
+        "nothing was queued past the bound"
+    );
+}
