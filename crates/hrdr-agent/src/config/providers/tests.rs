@@ -113,7 +113,7 @@ fn builtin_chatgpt_aliases_resolve_to_the_openai_builtin() {
 fn other_builtins_resolve_to_builtin_kind() {
     use super::ResolvedProviderKind;
     let cfg = AgentConfig::default();
-    for name in ["openrouter", "openai", "claude", "zen", "local"] {
+    for name in ["openrouter", "openai", "claude", "zen", "xai", "local"] {
         let p = cfg.resolve_provider(name).expect("resolves");
         assert_eq!(
             p.kind,
@@ -121,6 +121,32 @@ fn other_builtins_resolve_to_builtin_kind() {
             "{name} must be an API-key built-in, never OAuth-trusted"
         );
     }
+}
+
+/// The built-in `xai` provider (alias `grok`): xAI's own endpoint and key env,
+/// and — the load-bearing part — that endpoint resolves to the Responses
+/// backend. Without the detection hrdr would send xAI chat-completions.
+#[test]
+fn the_xai_preset_is_an_api_key_builtin_on_the_responses_backend() {
+    use super::ResolvedProviderKind;
+    assert!(BUILTIN_PROVIDERS.contains(&"xai"));
+    let cfg = AgentConfig::default();
+    for name in ["xai", "grok", "XAI", "Grok"] {
+        let p = cfg.resolve_provider(name).expect("the xai preset resolves");
+        assert_eq!(p.kind, ResolvedProviderKind::BuiltIn, "{name}");
+        assert_eq!(p.base_url, "https://api.x.ai/v1", "{name}");
+        assert_eq!(p.key_env.as_deref(), Some("XAI_API_KEY"), "{name}");
+        assert!(p.remote, "{name} is a hosted endpoint");
+        assert!(p.acp.is_none(), "{name} is the direct API provider");
+        assert!(
+            !is_codex_oauth(p.kind, &p.base_url),
+            "{name} must never be handed the ChatGPT account's credentials"
+        );
+    }
+    assert_eq!(
+        hrdr_llm::Client::backend_for("https://api.x.ai/v1"),
+        hrdr_llm::Backend::Responses
+    );
 }
 
 #[test]

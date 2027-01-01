@@ -63,6 +63,7 @@ fn provider_label(name: &str) -> &'static str {
         "claude" => "Anthropic (Claude)",
         "deepseek" => "DeepSeek",
         "command-code" => "Command Code",
+        "xai" | "grok" => "xAI (Grok)",
         "chatgpt" | "codex" | "openai-oauth" => "ChatGPT subscription",
         "local" => "self-hosted, no key",
         _ => "",
@@ -828,6 +829,31 @@ mod tests {
                 "custom shadow {shadow} must route to key entry"
             );
         }
+    }
+
+    /// Every row the wizard offers carries its own label and detail, so no
+    /// built-in can arrive as an unnamed line — the `xai` row's label goes
+    /// through `provider_label`, and a provider added without its arm there
+    /// would show up blank.
+    #[test]
+    fn every_login_row_names_its_provider() {
+        let choices = login_provider_choices();
+        for choice in &choices {
+            assert!(
+                !choice.label.trim().is_empty(),
+                "a login row for `{}` has no label: {choice:?}",
+                choice.name
+            );
+            assert!(!choice.detail.trim().is_empty(), "{choice:?}");
+        }
+        let xai = choices
+            .iter()
+            .find(|c| c.name == "xai")
+            .expect("the built-in xai provider is offered");
+        assert_eq!(xai.label, "xAI (Grok)");
+        assert_eq!(xai.route, LoginRoute::Key);
+        // The alias a user types by name gets the same label, not an empty one.
+        assert_eq!(provider_label("grok"), "xAI (Grok)");
     }
 
     /// The shared (non-TUI) completion line reports a failed browser login for

@@ -88,6 +88,7 @@ const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
     ("claude", &["anthropic"]),
     ("openai", &["chatgpt", "codex", "openai-oauth"]),
     ("local", &["infr"]),
+    ("xai", &["grok"]),
 ];
 
 /// The canonical name `name` folds onto, when the alias table knows it.
@@ -157,6 +158,7 @@ impl ProviderName {
                 | "deepseek"
                 | "command-code"
                 | "local"
+                | "xai"
         )
     }
 
@@ -179,6 +181,7 @@ impl ProviderName {
             "claude" => "anthropic",
             "deepseek" => "deepseek",
             "command-code" => "commandcode",
+            "xai" => "xai",
             _ => return None,
         })
     }
@@ -509,6 +512,12 @@ mod tests {
         assert_eq!(n("command-code"), "command-code");
         assert_eq!(n("  Command-Code "), "command-code");
         assert!(ProviderName::new("command-code").is_builtin());
+        // xAI: `grok` is the alias, `xai` the canonical name.
+        assert_eq!(n("xai"), "xai");
+        assert_eq!(n("grok"), "xai");
+        assert_eq!(n("  Grok \n"), "xai");
+        assert!(ProviderName::new("xai").is_builtin());
+        assert!(ProviderName::new("grok").is_builtin());
         // Case- and whitespace-insensitive, like `builtin_provider`.
         assert_eq!(n("  OpenCode-GO \n"), "go");
         assert_eq!(ProviderName::new("ZEN"), ProviderName::new("opencode"));
@@ -537,6 +546,9 @@ mod tests {
         // models.dev catalogs Command Code under its own key, `commandcode`.
         assert_eq!(p("command-code").catalog_key(), Some("commandcode"));
         assert_eq!(p("Command-Code").catalog_key(), Some("commandcode"));
+        // xAI is `xai` in both namespaces, and its `grok` alias folds there.
+        assert_eq!(p("xai").catalog_key(), Some("xai"));
+        assert_eq!(p("grok").catalog_key(), Some("xai"));
         // No catalog presence.
         assert_eq!(p("local").catalog_key(), None);
         assert_eq!(p("mycustom").catalog_key(), None);
@@ -552,6 +564,9 @@ mod tests {
         assert_eq!(p("codex").auth_key(), "openai");
         assert_eq!(p("mycustom").auth_key(), "mycustom");
         assert_eq!(p("deepseek").auth_key(), "deepseek");
+        // xAI keys on its canonical name; the `grok` alias folds onto it.
+        assert_eq!(p("xai").auth_key(), "xai");
+        assert_eq!(p("grok").auth_key(), "xai");
     }
 
     /// What a catalog call site must pass: the built-in mapping, else the custom
@@ -595,6 +610,9 @@ mod tests {
             catalog_provider_key(Some("  Command-Code ")).as_deref(),
             Some("commandcode")
         );
+        // xAI's key is its own name, and the `grok` alias resolves to it.
+        assert_eq!(catalog_provider_key(Some("xai")).as_deref(), Some("xai"));
+        assert_eq!(catalog_provider_key(Some("grok")).as_deref(), Some("xai"));
         assert_eq!(catalog_provider_key(None), None);
         assert_eq!(catalog_provider_key(Some("   ")), None);
     }
@@ -760,8 +778,9 @@ mod tests {
         assert_eq!(aliases_of("go"), &["opencode-go"]);
         assert_eq!(aliases_of("openai"), &["chatgpt", "codex", "openai-oauth"]);
         assert_eq!(aliases_of("local"), &["infr"]);
+        assert_eq!(aliases_of("xai"), &["grok"]);
         // Every listed alias folds onto the canonical it was listed under.
-        for canonical in ["zen", "go", "claude", "openai", "local"] {
+        for canonical in ["zen", "go", "claude", "openai", "local", "xai"] {
             for alias in aliases_of(canonical) {
                 assert_eq!(ProviderName::new(alias).as_str(), canonical, "{alias}");
             }
@@ -816,6 +835,10 @@ mod tests {
             "zen://x".parse::<ModelSpec>().unwrap(),
             ModelSpec::Full("zen://x".parse().unwrap())
         );
+        // `grok` is a provider alias now, so `grok/<model>` is the separator
+        // mistake too — no vendor id is written `grok/…`.
+        let err = "grok/gpt-5.5".parse::<ModelSpec>().unwrap_err().to_string();
+        assert!(err.contains("grok://gpt-5.5"), "{err}");
     }
 
     /// `apply` is deliberately PARTIAL. A `provider://` has no answer without a

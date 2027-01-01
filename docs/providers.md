@@ -447,7 +447,8 @@ expected cost was stated (about $0.01 in all):
 
 ## Grok (xAI) support
 
-Requested 2026-12-20; not built.
+Requested 2026-12-20. The `xai` provider (alias `grok`) is built; the `grok-acp`
+preset and the ACP `authenticate` handshake it needs are not.
 
 - **No third-party OAuth was found for xAI inference APIs.** xAI documents
   API-key auth (`XAI_API_KEY`), not an OpenAI/ChatGPT-style OAuth login. Grok
@@ -465,11 +466,27 @@ Requested 2026-12-20; not built.
   backend, rather than shipping on Chat Completions first. Key symbols:
   `BUILTIN_PROVIDERS`, `builtin_provider`, `PROVIDER_ALIASES`,
   `ProviderName::is_builtin`/`catalog_key`/`auth_key`, `login_provider_choices`.
-- **Plus a built-in ACP preset `grok-acp`** running `grok agent stdio` (ACP v1
-  JSON-RPC, listed in the ACP registry/Zed catalog), using Grok Build's own
-  `grok login`/`grok login --device-auth` or `XAI_API_KEY` in the environment;
-  hrdr never forwards its saved `xai` key into the child env. This needs a
-  generic ACP `authenticate` handshake (hrdr never sends it today):
+- **The `xai` provider is built.** It is an API-key built-in in
+  `BUILTIN_PROVIDERS`, `grok` folds onto `xai` in `PROVIDER_ALIASES`, and
+  `builtin_endpoint` carries the endpoint and `XAI_API_KEY`. The generalisation
+  of the Responses backend is `detect_backend` in
+  `crates/hrdr-llm/src/client/backend.rs`: `api.x.ai` selects
+  `Backend::Responses` (renamed from `Backend::Codex`) exactly as the
+  `chatgpt.com/…/codex` endpoint does, so requests POST to
+  `{base_url}/responses` through the same `codex.rs` code path — streaming
+  events, tool calls, the encrypted-reasoning replay, `store: false` — and
+  `prompt_cache_key` rides on every request (one key per conversation).
+  `provider_auth_state` reports `Key` once a credential resolves, `/login`
+  offers an API-key row, and `/usage` keeps it ledger-only with no console link
+  (no usage source is investigated). **Not verified live:** every claim about
+  what xAI's endpoint returns for these fields rests on the owner's decision
+  plus the vendor documentation, not on a request made from this machine; the
+  first live run is where it is confirmed.
+- **Still open: a built-in ACP preset `grok-acp`** running `grok agent stdio`
+  (ACP v1 JSON-RPC, listed in the ACP registry/Zed catalog), using Grok Build's
+  own `grok login`/`grok login --device-auth` or `XAI_API_KEY` in the
+  environment; hrdr never forwards its saved `xai` key into the child env. This
+  needs a generic ACP `authenticate` handshake (hrdr never sends it today):
   `AcpServerSpec.auth_methods` plus `ProviderConfig.auth_methods` allowlist,
   `AcpClient::authenticate`, called after `initialize()` in `ensure_acp_session`
   and `probe_acp_client`; Grok advertises `xai.api_key`, `cached_token`,

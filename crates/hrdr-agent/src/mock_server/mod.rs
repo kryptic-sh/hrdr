@@ -48,6 +48,7 @@ mod steering;
 mod stream_timeouts;
 mod subagents;
 mod todos;
+mod xai;
 
 pub(crate) use quota_headers::{
     codex_quota_response,
@@ -256,7 +257,7 @@ impl MockServer {
         .await
     }
 
-    async fn start_with_request_hook<H>(responses: Vec<MockResp>, on_request: H) -> Self
+    pub(crate) async fn start_with_request_hook<H>(responses: Vec<MockResp>, on_request: H) -> Self
     where
         H: Fn(usize, &str, &str) + Send + Sync + 'static,
     {

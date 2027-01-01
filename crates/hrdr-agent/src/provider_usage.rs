@@ -2641,7 +2641,7 @@ mod tests {
                     Some("https://commandcode.ai/settings/usage"),
                     Some(UsageRoute::NoneDocumented),
                 ),
-                "openai" | "claude" | "local" => (UsageSource::None, None, None),
+                "openai" | "claude" | "local" | "xai" => (UsageSource::None, None, None),
                 "deepseek" | "openrouter" => (UsageSource::HttpFetch, None, None),
                 acp if acp_presets.iter().any(|p| p == acp) => {
                     assert!(

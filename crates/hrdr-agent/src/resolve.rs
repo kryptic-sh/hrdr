@@ -387,6 +387,7 @@ mod tests {
         assert_eq!(url("openrouter"), "https://openrouter.ai/api/v1");
         assert_eq!(url("claude"), "https://api.anthropic.com/v1");
         assert_eq!(url("deepseek"), "https://api.deepseek.com");
+        assert_eq!(url("xai"), "https://api.x.ai/v1");
         // `chatgpt`/`codex` fold onto the merged `openai` provider, which — with
         // no OAuth credential in scope — resolves to the STANDARD OpenAI endpoint.
         assert_eq!(url("chatgpt"), "https://api.openai.com/v1");
@@ -410,6 +411,11 @@ mod tests {
         assert_eq!(
             resolve(&r("codex://m"), &cfg(), None).unwrap(),
             resolve(&r("openai://m"), &cfg(), None).unwrap()
+        );
+        // …and `grok://` IS `xai://`.
+        assert_eq!(
+            resolve(&r("grok://m"), &cfg(), None).unwrap(),
+            resolve(&r("xai://m"), &cfg(), None).unwrap()
         );
     }
 

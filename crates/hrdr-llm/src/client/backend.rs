@@ -6,8 +6,8 @@ use super::request::openrouter_pdf_plugins;
 
 /// Which wire protocol the endpoint speaks. Auto-detected from `base_url`
 /// (Anthropic's own host → native Messages API; the ChatGPT/Codex `/codex/`
-/// endpoint → the OpenAI Responses API), else the OpenAI chat-completions shape
-/// every other server uses.
+/// endpoint and xAI's host → the OpenAI Responses API), else the OpenAI
+/// chat-completions shape every other server uses.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {

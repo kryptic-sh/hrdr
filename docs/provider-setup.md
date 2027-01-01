@@ -82,14 +82,23 @@ Built-in presets:
 | `claude` (`anthropic`)        | `https://api.anthropic.com/v1`                                                    | `ANTHROPIC_API_KEY`    |
 | `deepseek`                    | `https://api.deepseek.com`                                                        | `DEEPSEEK_API_KEY`     |
 | `command-code`                | `https://api.commandcode.ai/provider/v1`                                          | `COMMAND_CODE_API_KEY` |
+| `xai` (`grok`)                | `https://api.x.ai/v1` (Responses API: `/v1/responses`)                            | `XAI_API_KEY`          |
 | `local` (`infr`)              | `http://localhost:8080/v1`                                                        | `HRDR_API_KEY`         |
 
 Aliases fold onto the canonical name: `opencode`/`opencode-zen` → `zen`,
-`opencode-go` → `go`, `anthropic` → `claude`, `infr` → `local`, and `chatgpt`,
-`codex`, `openai-oauth` → `openai` (`PROVIDER_ALIASES` in `model_ref.rs`). On
-`openai` an API key talks to `https://api.openai.com/v1`; when no API key
-resolves and an OpenAI OAuth credential is saved (`/login`), `oauth_derived`
-switches the endpoint to `https://chatgpt.com/backend-api/codex`.
+`opencode-go` → `go`, `anthropic` → `claude`, `infr` → `local`, `grok` → `xai`,
+and `chatgpt`, `codex`, `openai-oauth` → `openai` (`PROVIDER_ALIASES` in
+`model_ref.rs`). On `openai` an API key talks to `https://api.openai.com/v1`;
+when no API key resolves and an OpenAI OAuth credential is saved (`/login`),
+`oauth_derived` switches the endpoint to
+`https://chatgpt.com/backend-api/codex`.
+
+(`xai` / `grok` talks to xAI's API over the **OpenAI Responses API** — the same
+wire the ChatGPT/Codex endpoint uses, selected by the endpoint host. Requests
+POST to `/v1/responses` and carry the conversation's `prompt_cache_key`; there
+is no default model and no provider-wide effort default, so name one
+(`--model xai://grok-4`, or pick from `/model`, which lists xAI's own
+`/v1/models` and the models.dev `xai` catalog).)
 
 (`claude` / `anthropic` talks to Anthropic's **native Messages API**
 (`/v1/messages`, `x-api-key` auth) rather than its OpenAI-compat endpoint — that

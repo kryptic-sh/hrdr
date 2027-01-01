@@ -31,6 +31,7 @@ pub const BUILTIN_PROVIDERS: &[&str] = &[
     "claude",
     "deepseek",
     "command-code",
+    "xai",
     "local",
 ];
 
@@ -603,6 +604,14 @@ fn builtin_endpoint(lowered: &str) -> Option<BuiltinEndpoint> {
                 console_url: Some("https://commandcode.ai/settings/usage"),
                 route: Some(UsageRoute::NoneDocumented),
             },
+        ),
+        // xAI's API is implemented on the OpenAI Responses API; the host is
+        // what selects that backend (`hrdr_llm::Client::backend_for`).
+        "xai" | "grok" => (
+            "https://api.x.ai/v1",
+            "XAI_API_KEY",
+            true,
+            BuiltinUsageFacts::default(),
         ),
         "local" | "infr" => (
             "http://localhost:8080/v1",
