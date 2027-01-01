@@ -113,24 +113,25 @@ load can widen what `hrdr mcp` started.
    **Depends:** slice 2. `Ask`, `AskClosed`, `Answer` and
    `AskPolicy::Interactive` are added by this slice or
    [agent-seam](agent-seam.md) slice 4.1, whichever lands first.
-4. **Persisted sessions, load/list/close/resume and replay.**
-   `acp/server/{session,list,replay}.rs` on `SessionHandle::history` and
-   `SessionService::resume`. **Done:** a session started by `hrdr mcp` (closed
-   first, per the header above) loads in `hrdr acp` and replays history without
-   re-running tools; two `hrdr acp` processes share an isolated data dir;
-   create/prompt/close, then second process `session/list` and `load` replays
-   history without re-running tools; `resume` sends no updates; close cancels an
-   active turn; corrupt transcript handled. Advertise `loadSession`, `list`,
-   `close`, `resume` only here. **Depends:** slice 2; the cross-load test also
-   needs `hrdr mcp`'s saved sessions ([mcp-server.md](../mcp-server.md)).
-5. **Capability-gated child sessions, notices and typed compaction.**
-   `acp/server/translate.rs`, `AskKind::Question` elicitation. **Done:**
-   `subagent_update` before child updates with the parent-scoped durable
-   `SubagentId` when `subagents` is advertised, absent otherwise; `notice`
-   updates only with `session.notices`; no `compaction_update` is sent, since
-   the seam carries no typed compaction data; `ask` via `elicitation/create`
-   only when `elicitation.form` is advertised, else fails closed. **Depends:**
-   slice 3 and slice 4.
+4. **Persisted sessions, load/list/close/resume and replay.** — **done**
+   (2027-01-02). `acp/server/{session,list,replay}.rs` on
+   `SessionHandle::history` and `SessionService::resume`. **Done:** a session
+   started by `hrdr mcp` (closed first, per the header above) loads in
+   `hrdr acp` and replays history without re-running tools; two `hrdr acp`
+   processes share an isolated data dir; create/prompt/close, then second
+   process `session/list` and `load` replays history without re-running tools;
+   `resume` sends no updates; close cancels an active turn; corrupt transcript
+   handled. Advertise `loadSession`, `list`, `close`, `resume` only here.
+   **Depends:** slice 2; the cross-load test also needs `hrdr mcp`'s saved
+   sessions ([mcp-server.md](../mcp-server.md)).
+5. **Capability-gated child sessions, notices and typed compaction.** — **done**
+   (2027-01-02). `acp/server/translate.rs`, `AskKind::Question` elicitation.
+   **Done:** `subagent_update` before child updates with the parent-scoped
+   durable `SubagentId` when `subagents` is advertised, absent otherwise;
+   `notice` updates only with `session.notices`; no `compaction_update` is sent,
+   since the seam carries no typed compaction data; `ask` via
+   `elicitation/create` only when `elicitation.form` is advertised, else fails
+   closed. **Depends:** slice 3 and slice 4.
 6. **Optional later capabilities (owner call).** Config options via typed
    `SwitchModel`/`SetEffort`/`SetMode`, `session/options`, `session/set_title`,
    `session/delete`, slash-command advertisement, opt-in client `fs/*` with

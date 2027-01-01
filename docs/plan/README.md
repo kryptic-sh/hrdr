@@ -75,10 +75,12 @@ the build order below gives dependencies.
   prerequisite for [agent-seam](agent-seam.md) slice 4.4
 - [hrdr acp](hrdr-acp.md) — **in progress** — slices 1–3 (shared v1 wire, the
   minimal server on the seam, then tools, plans, usage and guardrail
-  permissions) shipped 2026-12-30 and 2027-01-01; slices 4–6 remain. Its
-  prerequisites all landed: [agent-seam](agent-seam.md) slice 2, the shared MCP
-  protocol module from `hrdr mcp`, and [transcript-core](transcript-core.md)
-  display Slice B
+  permissions) shipped 2026-12-30 and 2027-01-01; slices 4 and 5 (persisted
+  sessions and load/list/close/resume; capability-gated child sessions, notices
+  and elicitation) landed 2027-01-02; slice 6 (optional later capabilities, an
+  owner call) remains. Its prerequisites all landed: [agent-seam](agent-seam.md)
+  slice 2, the shared MCP protocol module from `hrdr mcp`, and
+  [transcript-core](transcript-core.md) display Slice B
 - Nurture: babysitting tool and layered skills — **done** — retired 2027-01-01;
   shipped record below, and the lasting facts and decisions in
   [nurture.md](../nurture.md)
@@ -289,7 +291,8 @@ can run in parallel.
    lifecycle, which also needs step 3's [transcript-core](transcript-core.md)
    Slice 5 attachment-reference record field — 2d landed without it — and Slice
    8's history API) follow 15a.
-6. [hrdr-acp](hrdr-acp.md) slices 3–6: all its prerequisites landed
+6. [hrdr-acp](hrdr-acp.md) slice 6 (optional later capabilities, owner call):
+   slices 3–5 landed 2026-12-30 to 2027-01-02, and all its prerequisites landed
    ([agent-seam](agent-seam.md) slice 2, the shared MCP protocol module from
    `hrdr mcp`, [transcript-core](transcript-core.md) display Slice B), so it can
    run beside steps 2 and 4.
