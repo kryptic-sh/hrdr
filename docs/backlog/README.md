@@ -16,6 +16,11 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [The prompt never tells an agent to tell an issue's reporter when its fix lands](prompt-notify-issue-reporter.md)
+- [The memory prompt asks for saving at the ends of a task, not as facts appear](prompt-save-memory-as-you-go.md)
+- [`agent_release all: true` also drops a retained reviewer, and the prompt invites it](prompt-release-subagents-by-id.md)
+- [The prompt has no rule to order the backlog by importance when new work lands](prompt-backlog-order-by-importance.md)
+- [A peer handoff asks for a receipt only, and the messaging prompt does not say so](prompt-peer-handoff-receipt-only.md)
 - [The TUI draws queued messages above the working status row](tui-working-status-above-queued.md)
 - [The running summary is separate from the activity summary blocks](tui-running-summary-unified.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
