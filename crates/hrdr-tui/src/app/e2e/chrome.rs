@@ -1019,18 +1019,40 @@ async fn the_footer_is_gone_and_the_keys_live_in_help() {
     assert!(help.contains("Ctrl+G=$EDITOR"), "{help}");
     assert!(help.contains("@path attaches a file"), "{help}");
     assert!(help.contains("click a tool block"), "{help}");
-    // The keys lead the page, in order, with the command list below them.
+    // The keys lead the page, in a fixed order — the engine's own hint, then
+    // composing, the drafts and clipboard, stopping, the background list and
+    // the shell escape, the transcript, and the mouse — with the command list
+    // last. Nothing may stand ahead of `Keys:`.
     assert!(help.starts_with("Keys:"), "the keys open the page:\n{help}");
-    let hint = help.find("Enter=send").expect("the engine hint");
-    let commands = help.find("Commands").expect("the Commands heading");
-    assert!(
-        hint < commands,
-        "the keys come before the commands:\n{help}"
-    );
-    // Every key a place it acts in is named: the stop, the stash, the
-    // clipboard, the background list and the shell escape.
-    for key in ["Esc Esc", "Ctrl+S", "Ctrl+]", "F3", "!cmd"] {
-        assert!(help.contains(key), "{key} is listed:\n{help}");
+    let ordered = [
+        "Keys:",
+        "Enter=send",
+        "Ctrl+G=$EDITOR",
+        "Ctrl+C×2=quit",
+        "@path attaches a file",
+        "Up/Down recalls history",
+        "Ctrl+S stashes the draft",
+        "Ctrl+C stashes it too",
+        "Ctrl+] pastes the clipboard",
+        "Ctrl+L redraws",
+        "Esc Esc stops the turn",
+        "Ctrl+Q quits at once",
+        "F3 lists background commands",
+        "!cmd runs a shell command",
+        "PgUp/PgDn scrolls",
+        "Home/End jumps",
+        "End follows new output",
+        "Shift+Up/Down jumps between user messages",
+        "click a tool block to expand it",
+        "click a sub-agent to jump to its agent call",
+        "Commands",
+    ];
+    let mut at = 0;
+    for line in ordered {
+        let found = help[at..].find(line).unwrap_or_else(|| {
+            panic!("{line:?} should come next after byte {at}:\n{help}");
+        });
+        at += found + line.len();
     }
 }
 

@@ -286,10 +286,11 @@ async fn a_paste_that_cannot_attach_says_why() {
     assert!(screen.contains("can't read images"), "{screen}");
 }
 
-/// Ctrl+C on a message with a pasted image discards the image with the text:
-/// nothing is left holding the bytes, and the next message carries none.
+/// Ctrl+C on a message with a pasted image puts the whole draft aside on the
+/// stash: the composer holds neither the text nor the bytes, so the next
+/// message carries no image, and `Ctrl+S` hands the draft back with it.
 #[tokio::test]
-async fn cancelling_a_message_drops_its_pending_attachment() {
+async fn ctrl_c_puts_a_message_with_an_image_on_the_stash() {
     let mut h = Harness::new(vec![MockReply::Text("ok".to_string())]).await;
     let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
     m.preset_available(
@@ -310,18 +311,26 @@ async fn cancelling_a_message_drops_its_pending_attachment() {
     h.ctrl('c');
     assert!(
         h.app.pending_attachments.is_empty(),
-        "the bytes went with the draft"
+        "the bytes left the composer"
     );
     assert!(h.app.editor.content().trim().is_empty());
+    assert_eq!(h.app.stash.len(), 1, "the image waits on the stash");
     let screen = h.render();
     assert!(
         !screen.contains("attached pasted-1.png"),
         "and the composer stopped claiming to hold one:\n{screen}"
     );
 
-    // The next message is a plain one.
+    // The next message is a plain one: the stashed draft is not in it.
     h.submit("never mind").await;
     assert!(sent_attachments(&h).await.is_empty());
+
+    // The interrupted draft waited on the stash, image and all.
+    h.ctrl('s');
+    assert_eq!(h.app.editor.content().trim(), "what is this");
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    assert_eq!(h.app.pending_attachments[0].filename(), "pasted-1.png");
+    assert!(h.app.stash.is_empty());
 }
 
 /// Ctrl+C on an *empty* box with an image pending puts the draft aside rather
