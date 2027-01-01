@@ -533,7 +533,7 @@ mod tests {
                 assert!(!map.contains_key("codex"));
 
                 // Aliases save under their canonical store key and read back
-                // through the canonical or the raw alias spelling.
+                // through that spelling alone.
                 assert_eq!(
                     crate::save_auth_token("anthropic", "sk-claude", style).unwrap(),
                     path
@@ -552,12 +552,18 @@ mod tests {
                 assert_eq!(crate::auth_token("chatgpt").as_deref(), Some("sk-chatgpt"));
                 assert_eq!(crate::auth_token("openai").as_deref(), Some("sk-chatgpt"));
 
-                // A legacy raw-name entry still resolves through the read-side
-                // raw-name fallback.
+                // A store entry left under a raw alias spelling is not read: an
+                // alias resolves through [`crate::auth_key`] alone.
                 save_key_at(&path, "infr", "sk-legacy-local", false).unwrap();
                 assert_eq!(
-                    crate::auth_token("infr").as_deref(),
-                    Some("sk-legacy-local")
+                    crate::auth_token("infr"),
+                    None,
+                    "a raw `infr` entry is not read through a raw-name fallback"
+                );
+                assert_eq!(
+                    crate::auth_token("local"),
+                    None,
+                    "nor does an `infr` entry answer for `local`"
                 );
             }
         }

@@ -45,15 +45,10 @@ pub fn auth_key(provider: &str) -> String {
     ProviderName::new(provider).auth_key().to_string()
 }
 
-/// The stored API key for `provider`, if any. Looks under the canonical
-/// [`auth_key`] first, then the raw provider name (covering legacy entries
-/// saved before the canonicalization rule).
+/// The stored API key for `provider`, if any. The store is read under the
+/// canonical [`auth_key`] alone.
 pub fn auth_token(provider: &str) -> Option<String> {
-    let tokens = load_auth_tokens();
-    tokens
-        .get(&auth_key(provider))
-        .or_else(|| tokens.get(provider))
-        .cloned()
+    load_auth_tokens().get(&auth_key(provider)).cloned()
 }
 
 /// Store `provider`'s `token` in the credential file (creating it, `0600` on
