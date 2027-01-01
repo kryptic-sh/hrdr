@@ -73,17 +73,49 @@ impl App {
         // otherwise open a body the reader never opened there.
         let evicted: Vec<EntryId> = {
             let transcript = self.panes.main().transcript();
+            let len = transcript.len();
             let mut ids = Vec::new();
-            for (idx, entry) in transcript.iter().enumerate().take(keep_start).skip(head) {
-                ids.push(entry.id());
-                if let Some(section) = hrdr_transcript::activity_section_at(transcript, idx) {
-                    ids.extend(
-                        section
-                            .members
-                            .iter()
-                            .filter_map(|&j| transcript.get(j).map(Entry::id)),
-                    );
+            let mut idx = head;
+            // One pass over the runs between breakers: a run holding a
+            // renderable member is a section, and a section whose head is
+            // evicted closes every member body it held open, survivors
+            // included. Rebuilding each section per evicted entry would re-walk
+            // the run and re-parse its members' args once per entry.
+            while idx < len && idx < keep_start {
+                if hrdr_transcript::activity_role(&transcript[idx])
+                    == hrdr_transcript::ActivityRole::Breaker
+                {
+                    if idx < keep_start {
+                        ids.push(transcript[idx].id());
+                    }
+                    idx += 1;
+                    continue;
                 }
+                let run_end = (idx..len)
+                    .find(|&j| {
+                        hrdr_transcript::activity_role(&transcript[j])
+                            == hrdr_transcript::ActivityRole::Breaker
+                    })
+                    .unwrap_or(len);
+                let section_head = (idx..run_end).find(|&j| {
+                    hrdr_transcript::activity_role(&transcript[j])
+                        == hrdr_transcript::ActivityRole::Member
+                });
+                let evicted_end = run_end.min(keep_start);
+                match section_head {
+                    Some(section_head) if section_head < keep_start => {
+                        // Evicted absorbed entries before the head belong to no
+                        // section; the section itself closes whole.
+                        ids.extend(transcript[idx..section_head].iter().map(Entry::id));
+                        ids.extend(transcript[section_head..run_end].iter().map(Entry::id));
+                    }
+                    _ => {
+                        if idx < evicted_end {
+                            ids.extend(transcript[idx..evicted_end].iter().map(Entry::id));
+                        }
+                    }
+                }
+                idx = run_end;
             }
             ids
         };
