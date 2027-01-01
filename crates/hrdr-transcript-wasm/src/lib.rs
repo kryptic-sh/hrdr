@@ -34,7 +34,7 @@
 //!     { "op": "push", "index": 3, "entry": { "kind": "assistant", "data": "hi", "time": 1700000000, "seq": 6, "first_at_ms": 1700000000350 } }
 //!   ],
 //!   "sections_from": 1,
-//!   "sections": [ { "head": 2, "end": 3, "members": [2], "absorbed_assistants": 0, "has_tools": false, "summary": { } } ]
+//!   "sections": [ { "head": 2, "end": 3, "members": [2], "absorbed_assistants": 0, "has_tools": false, "summary": { }, "summary_text": "Thought for 50ms" } ]
 //! }
 //! ```
 //!
@@ -56,6 +56,13 @@
 //!   list to `sections_from` entries and appends `sections`. Sections before
 //!   `sections_from` are unchanged; only the tail from the first section that
 //!   may have changed is sent.
+//!
+//! Each section crosses as the core's [`ActivitySection`] plus `summary_text`,
+//! the core's own collapsed summary line (`ActivitySection::text(None)`: the
+//! settled thinking time and the tool/file phrases). A renderer paints that line
+//! and adds its own live "Thinking for Ns" while `summary.thinking_running`,
+//! from `summary.thinking_since_ms` and the wall clock — the core never reads
+//! one, so a section's summary text is the settled form.
 //!
 //! A streamed text, reasoning or tool-output chunk therefore arrives as its
 //! `delta` alone, never as a re-sent entry. After every patch is applied the
@@ -150,11 +157,35 @@ impl std::error::Error for BridgeError {
     }
 }
 
+/// One activity section as a renderer reads it: the core's
+/// [`ActivitySection`] plus the summary line the core renders for it.
+#[derive(Serialize)]
+struct SectionJson<'a> {
+    #[serde(flatten)]
+    section: &'a ActivitySection,
+    /// The collapsed summary line the core renders, settled (no live thinking
+    /// elapsed: `ActivitySection::text(None)`).
+    summary_text: String,
+}
+
+impl<'a> SectionJson<'a> {
+    fn new(section: &'a ActivitySection) -> Self {
+        Self {
+            summary_text: section.text(None),
+            section,
+        }
+    }
+
+    fn all(sections: &'a [ActivitySection]) -> Vec<Self> {
+        sections.iter().map(Self::new).collect()
+    }
+}
+
 /// The entries and unified activity sections a renderer draws.
 #[derive(Serialize)]
 struct View<'a> {
     entries: &'a [Entry],
-    sections: &'a [ActivitySection],
+    sections: Vec<SectionJson<'a>>,
     skipped: usize,
     cost: Option<TranscriptCost>,
 }
@@ -185,7 +216,7 @@ struct Patch<'a> {
     earliest_dirty: Option<usize>,
     entry_ops: Vec<PatchOp<'a>>,
     sections_from: usize,
-    sections: &'a [ActivitySection],
+    sections: Vec<SectionJson<'a>>,
 }
 
 /// The state over the shared core: the entries, the activity sections cached
@@ -238,7 +269,7 @@ impl TranscriptState {
             earliest_dirty: mutation.earliest_dirty,
             entry_ops,
             sections_from,
-            sections: &self.sections[sections_from..],
+            sections: SectionJson::all(&self.sections[sections_from..]),
         };
         serde_json::to_string(&patch).map_err(BridgeError::ViewJson)
     }
@@ -264,7 +295,7 @@ impl TranscriptState {
     pub fn view(&self) -> Result<String, BridgeError> {
         let view = View {
             entries: &self.entries,
-            sections: &self.sections,
+            sections: SectionJson::all(&self.sections),
             skipped: self.skipped,
             cost: self.cost,
         };

@@ -111,6 +111,10 @@ fn fold_projects_entries_sections_and_cost_over_the_json_boundary() {
     assert_eq!(sections[0]["absorbed_assistants"], 0);
     assert_eq!(sections[0]["has_tools"], true);
     assert_eq!(
+        sections[0]["summary_text"], "Thought for 1s · ran 1 command",
+        "the section carries the core's rendered summary line"
+    );
+    assert_eq!(
         sections[0]["summary"],
         json!({
             "thought_ms": 200,
@@ -730,6 +734,69 @@ fn fallback_time_conversion_accepts_safe_integers_and_refuses_the_rest() {
         );
         assert!(err.to_string().contains("safe integer"), "{bad}: {err}");
     }
+}
+
+#[test]
+fn each_section_carries_the_core_summary_line_settled_and_while_running() {
+    let mut state = TranscriptState::new();
+    let patch = apply(&mut state, 1, T0, json!({ "reasoning": "think" }));
+    assert_eq!(
+        patch["sections"][0]["summary_text"], "Thinking for 0s",
+        "a running thought's summary comes from the core too"
+    );
+
+    let patch = apply(&mut state, 2, T0 + 2_500, json!({ "text": "reply" }));
+    assert_eq!(
+        patch["sections"][0]["summary_text"], "Thought for 3s",
+        "the settled thought's summary line comes from the core"
+    );
+    let patch = apply(
+        &mut state,
+        3,
+        T0 + 3_000,
+        json!({ "tool_start": { "id": "r1", "name": "read", "args": r#"{"path":"a.rs"}"# } }),
+    );
+    assert_eq!(
+        patch["sections"][0]["summary_text"], "reading 1 file",
+        "a tool call in flight uses the progressive verb"
+    );
+
+    let patch = apply(
+        &mut state,
+        4,
+        T0 + 3_100,
+        json!({ "tool_start": { "id": "r2", "name": "read", "args": r#"{"path":"a.rs"}"# } }),
+    );
+    assert_eq!(
+        patch["sections"][0]["summary_text"], "reading 1 file",
+        "two reads of one path count one distinct path"
+    );
+    apply(
+        &mut state,
+        5,
+        T0 + 3_200,
+        json!({ "tool_end": { "id": "r1", "name": "read", "result": "x", "ok": true } }),
+    );
+    let patch = apply(
+        &mut state,
+        6,
+        T0 + 3_300,
+        json!({ "tool_end": { "id": "r2", "name": "read", "result": "x", "ok": true } }),
+    );
+    assert_eq!(
+        patch["sections"][0]["summary_text"], "read 1 file",
+        "distinct paths are counted and the verb settles with the call"
+    );
+
+    let view = parse(&state.view().expect("view serializes"));
+    assert_eq!(
+        view["sections"][1]["summary_text"], "read 1 file",
+        "the folded view carries the same summary line as the patches"
+    );
+    assert_eq!(
+        view["sections"][0]["summary_text"], "Thought for 3s",
+        "the earlier thought section keeps its own settled summary"
+    );
 }
 
 #[test]

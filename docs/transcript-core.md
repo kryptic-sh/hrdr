@@ -182,6 +182,15 @@ stays with each renderer. "Hub-only" is network-stack state.
     are serialized. The core reports both seams: `TranscriptMutation.ops`
     (`EntryOp`) and
     `activity_sections_delta(&transcript, previous, earliest_dirty)`.
+  - **Each section carries its summary line (2027-01-01, Slice 6 part 1):** a
+    section crosses as the core's `ActivitySection` plus `summary_text`,
+    `ActivitySection::text(None)` — the settled thinking time and the tool/file
+    phrases the core renders, so a renderer paints the line instead of
+    re-deriving it from the summary counts. A renderer adds its own live
+    "Thinking for Ns" from `summary.thinking_since_ms` and the wall clock; the
+    core reads no clock, so `summary_text` is the settled form. That grew the
+    artifact to 1,817,630 bytes wasm with the JS glue unchanged at 14,456 bytes
+    (no export changed).
   - The host injects the fallback unix-millisecond time for legacy unstamped
     lines; the bridge never reads a clock. Invalid event JSON and a
     `fallback_time_ms` that is not a safe integer or not a representable
