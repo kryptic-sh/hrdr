@@ -22,8 +22,8 @@ the build order below gives dependencies.
   loader, the shared highlighter and browser tests) are done (2027-01-01); the
   `SessionStore` layout seam of Slice 2 landed 2027-01-01. Remaining: the rest
   of Slice 2 (the hub on `SessionStore`, `PersistedSubagentRun` paths relative
-  to the session directory), Display Slice C and Slices 5–7; its owner calls are
-  decided
+  to the session directory), Display Slice C and Slice 6; Slice 7 (the golden
+  parity fixtures) landed 2027-01-02; its owner calls are decided
 - [One session seam](agent-seam.md) — **in progress** — slices 1–2 (2026-12-29)
   and 4.1 (2026-12-30) are done, and slice 3 is `hrdr mcp`, shipped 2026-12-29
   ([mcp-server.md](../mcp-server.md)). Remaining: slices 4.2–4.4 (TUI on the
@@ -292,7 +292,7 @@ can run in parallel.
    ([agent-seam](agent-seam.md) slice 2, the shared MCP protocol module from
    `hrdr mcp`, [transcript-core](transcript-core.md) display Slice B), so it can
    run beside steps 2 and 4.
-7. [transcript-core](transcript-core.md)'s remaining slices 6–7;
+7. [transcript-core](transcript-core.md)'s remaining slice 6;
    [hub-tui-parity](hub-tui-parity.md)'s remaining slices 7–11, 9b, 13–15 and 17
    ride agent-seam 5.x, step 3 and step 5.
 8. [Prompt on demand](prompt-on-demand.md): its prerequisite (built-in skill
