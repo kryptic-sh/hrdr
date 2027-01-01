@@ -34,7 +34,9 @@ for navio-core although its files sit under an earlier key).
   session files' `cwd`, and a memory folder of the same old slug migrates with
   it; a memory folder with no recoverable cwd is left for the on-demand lookup.
   Moves/merges as above, idempotent (new folders carry the marker), and the
-  sweep reports what it moved or skipped.
+  sweep reports what it moved or skipped. It takes a disk lock under the data
+  root so two instances started together cannot race: the holder sweeps, any
+  other instance skips.
 - **Empty-scope reply** names the other scope too (`scope: "global"`).
 
 **Touches:** `crates/hrdr-agent/src/paths.rs` and its callers (`session/mod.rs`,
