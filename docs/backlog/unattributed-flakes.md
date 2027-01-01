@@ -2,7 +2,7 @@
 
 Raised 2026-10-09.
 
-**Open:** eight unattributed or unreproduced flakes, and one theoretical:
+**Open:** seven unattributed or unreproduced flakes, and one theoretical:
 
 - `a_real_tool_round_keeps_the_scrolled_up_viewport` failed once with
   `Elapsed(())` and leaked tempdirs into `/tmp`; never attributed.
@@ -41,12 +41,6 @@ Raised 2026-10-09.
   test waits until `lock_holder` reports the lock free and then asserts the
   armed registration file is gone, so the lock release can be observed before
   the registration is removed; passed 5× alone.
-- `app::e2e::statusline::the_status_row_is_flush_against_the_input_box_unless_padded`
-  (hrdr-tui) failed once in a full workspace nextest run on 2027-01-01: line
-  `17` vs `16` for `"ping one"` "sits on the same row in both styles"
-  (`crates/hrdr-tui/src/app/e2e/statusline.rs`); passed 5× alone (0.10 s).
-  Load-dependent — one row above the user message differed between the snug and
-  padded frames.
 
 **What it takes:** attribution or a recurrence with a log for each; PowerShell
 needs startup time or a repro; root-cause the Windows native-pipe failures.
