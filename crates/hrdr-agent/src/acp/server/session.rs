@@ -26,6 +26,7 @@ use super::replay;
 use super::translate::{
     OutgoingUpdate,
     UpdateTranslator,
+    child_session_id,
     plan_entries,
     prompt_content,
     retry_notice,
@@ -50,6 +51,7 @@ use crate::{
     AgentEvent,
     AgentRef,
     AskId,
+    AskKind,
     AskReply,
     CommandAck,
     FailureKind,
@@ -104,6 +106,11 @@ pub(super) struct AcpSession {
     pub(super) id: String,
     pub(super) handle: SessionHandle,
     prompt_state: Mutex<PromptState>,
+    /// The ACP child sessions this session has announced, each with its own
+    /// translator. A detached child outlives the prompt turn that spawned it,
+    /// so the set is kept for the session's life: a child is announced once
+    /// and its tool calls keep their start and end across prompt turns.
+    children: Mutex<HashMap<SubagentId, UpdateTranslator>>,
 }
 
 #[derive(Default)]
@@ -120,6 +127,7 @@ impl AcpSession {
             id,
             handle,
             prompt_state: Mutex::new(PromptState::default()),
+            children: Mutex::new(HashMap::new()),
         }
     }
 
@@ -198,10 +206,20 @@ impl AcpSession {
             .active
     }
 
-    /// Answer every ask still open as cancelled now that no prompt loop is
-    /// reading the session's events.
+    /// Answer every blocking ask still open as cancelled now that no prompt
+    /// loop is reading the session's events: a guardrail or provider-permission
+    /// ask waits for the client through that loop, and with the loop gone the
+    /// tool would wait forever. A queued question is left pending: its answer
+    /// arrives out-of-band as a message to the asking agent, so the client's
+    /// `elicitation/create` stays answerable after the turn that asked it.
     fn fail_closed_open_asks(&self) {
-        let pending = self.handle.snapshot().pending_asks;
+        let pending: Vec<PendingAsk> = self
+            .handle
+            .snapshot()
+            .pending_asks
+            .into_iter()
+            .filter(needs_prompt_loop)
+            .collect();
         if pending.is_empty() {
             return;
         }
@@ -213,6 +231,15 @@ impl AcpSession {
             answer_cancelled(&handle, &pending).await;
         });
     }
+}
+
+/// Whether an ask needs a `session/prompt` loop to bridge it to the client: a
+/// blocking ask (guardrail approval, provider permission) waits for the
+/// client's answer through the loop, while a queued question's answer arrives
+/// out-of-band and is delivered to the asking agent as a message, so it is
+/// answerable with no prompt in flight.
+fn needs_prompt_loop(ask: &PendingAsk) -> bool {
+    !matches!(ask.kind, AskKind::Question)
 }
 
 /// Answer every ask in `asks` as cancelled.
@@ -516,22 +543,30 @@ pub(super) async fn run_prompt(
         permission::SessionCleanup::new(Arc::clone(state), session.id.clone());
     let handle = &session.handle;
     let start = handle.snapshot();
-    // An ask already pending when the prompt starts belongs to no turn of this
-    // prompt — `Submit` below is still to come — and this loop reads only the
-    // events after `start.event_head`, so it can neither bridge nor see it.
-    // The watcher may have skipped it as active, so nothing else answers it:
-    // fail it closed here. Its `Ask` event can still lie after `event_head`
-    // when it landed between the snapshot's event-head read and its
-    // pending-ask read, hence the skip for `swept` below.
-    answer_cancelled(handle, &start.pending_asks).await;
-    let swept: Vec<AskId> = start.pending_asks.iter().map(|ask| ask.id).collect();
+    // A blocking ask already pending when the prompt starts belongs to no turn
+    // of this prompt — `Submit` below is still to come — and this loop reads
+    // only the events after `start.event_head`, so it can neither bridge nor
+    // see it. The watcher may have skipped it as active, so nothing else
+    // answers it: fail it closed here. Its `Ask` event can still lie after
+    // `event_head` when it landed between the snapshot's event-head read and
+    // its pending-ask read, hence the skip for `swept` below. A queued question
+    // is left pending: its client elicitation is still answerable, and the
+    // answer reaches the asking agent as a message.
+    let swept_asks: Vec<PendingAsk> = start
+        .pending_asks
+        .iter()
+        .filter(|ask| needs_prompt_loop(ask))
+        .cloned()
+        .collect();
+    answer_cancelled(handle, &swept_asks).await;
+    let swept: Vec<AskId> = swept_asks.iter().map(|ask| ask.id).collect();
     let mut cursor = start.event_head;
     let caps = state.client_capabilities();
     let notices = caps.session.notices;
     let cwd = start.cwd.clone();
     let mut translator =
         UpdateTranslator::new(cwd.clone(), state.unix_style_paths).with_notices(notices);
-    let mut children = ChildSessions::new(&session.id, cwd, state.unix_style_paths, notices);
+    let mut children = ChildSessions::new(session, cwd, state.unix_style_paths, notices);
     let steer = Steer::plain(text).with_labelled_attachments(attachments);
     match handle
         .command(SessionCommand::Submit {
@@ -596,12 +631,13 @@ pub(super) async fn run_prompt(
                     // `subagents`: without it the parent's `task` tool call is
                     // all the client sees, carrying progress and result.
                     AgentRef::Sub(id) if caps.subagents => {
+                        let child_id = child_session_id(&session.id, id);
                         let updates = children
                             .translator_for(state, id)
                             .await?
                             .push_record(&record);
                         for update in &updates {
-                            send_update(state, id.as_str(), update).await?;
+                            send_update(state, &child_id, update).await?;
                         }
                     }
                     AgentRef::Sub(_) => {}
@@ -615,12 +651,13 @@ pub(super) async fn run_prompt(
                             }
                         }
                         AgentRef::Sub(id) if caps.subagents => {
+                            let child_id = child_session_id(&session.id, id);
                             // The child is announced before anything it emits
                             // reaches the client, even when this event maps to
                             // no update of its own.
                             let _ = children.translator_for(state, id).await?;
                             if let Some(update) = update {
-                                send_update(state, id.as_str(), &update).await?;
+                                send_update(state, &child_id, &update).await?;
                             }
                         }
                         AgentRef::Sub(_) => {}
@@ -644,37 +681,50 @@ pub(super) async fn run_prompt(
                     permission::handle_ask(state, handle, &session.id, ask, tool_call_id).await?;
                 }
                 SessionEventBody::AskClosed { id } => permission::close_ask(state, id),
-                SessionEventBody::TurnEnded {
-                    agent: AgentRef::Main,
-                    outcome,
-                    ..
-                } => {
-                    let mut updates = translator.flush();
-                    updates.extend(translator.settle_open_tools());
-                    for update in updates {
-                        send_update(state, &session.id, &update).await?;
-                    }
-                    match outcome {
-                        TurnOutcome::Cancelled => {
-                            return Ok(prompt_result(StopReason::Cancelled));
+                SessionEventBody::TurnEnded { agent, outcome, .. } => match &agent {
+                    AgentRef::Main => {
+                        let mut updates = translator.flush();
+                        updates.extend(translator.settle_open_tools());
+                        for update in updates {
+                            send_update(state, &session.id, &update).await?;
                         }
-                        TurnOutcome::Failed { kind, message, .. } => {
-                            let snapshot = handle.snapshot();
-                            return Err(prompt_failure(
-                                kind,
-                                message,
-                                snapshot.cost_usd,
-                                snapshot.max_cost_usd,
-                            ));
-                        }
-                        outcome @ TurnOutcome::Ended(_) => {
-                            let reason = stop_reason(&outcome).map_err(RpcError::internal)?;
-                            if !matches!(final_reason, Some(StopReason::MaxTurnRequests)) {
-                                final_reason = Some(reason);
+                        match outcome {
+                            TurnOutcome::Cancelled => {
+                                return Ok(prompt_result(StopReason::Cancelled));
+                            }
+                            TurnOutcome::Failed { kind, message, .. } => {
+                                let snapshot = handle.snapshot();
+                                return Err(prompt_failure(
+                                    kind,
+                                    message,
+                                    snapshot.cost_usd,
+                                    snapshot.max_cost_usd,
+                                ));
+                            }
+                            outcome @ TurnOutcome::Ended(_) => {
+                                let reason = stop_reason(&outcome).map_err(RpcError::internal)?;
+                                if !matches!(final_reason, Some(StopReason::MaxTurnRequests)) {
+                                    final_reason = Some(reason);
+                                }
                             }
                         }
                     }
-                }
+                    // A delegated run ends through the registry, not a host
+                    // turn; this is the host ending a child turn it refused or
+                    // abandoned mid-tool. Its held text and its open tool calls
+                    // are settled on the child's own session, as a main turn's
+                    // are on the parent.
+                    AgentRef::Sub(id) if caps.subagents => {
+                        let child_id = child_session_id(&session.id, id);
+                        let translator = children.translator_for(state, id).await?;
+                        let mut updates = translator.flush();
+                        updates.extend(translator.settle_open_tools());
+                        for update in &updates {
+                            send_update(state, &child_id, update).await?;
+                        }
+                    }
+                    AgentRef::Sub(_) => {}
+                },
                 _ => {}
             }
         }
@@ -702,32 +752,41 @@ fn live_update(
 }
 
 /// The ACP child sessions one prompt turn streams: each hrdr sub-agent is an
-/// ACP child session named by its durable [`SubagentId`], announced on the
-/// parent with a `subagent_update` before any update on the child.
-struct ChildSessions {
-    /// The parent ACP session id a child is announced on.
-    parent_id: String,
+/// ACP child session named by its parent ACP session id and its durable
+/// [`SubagentId`], announced on the parent with a `subagent_update` before any
+/// update on the child.
+///
+/// The children belong to the [`AcpSession`]: the set is taken out of it for
+/// the turn and handed back when the turn ends however it ends, so a child
+/// keeps one announcement and one set of open tool calls across prompt turns.
+struct ChildSessions<'a> {
+    /// The ACP session the children are announced on; its id scopes them.
+    session: &'a AcpSession,
     cwd: PathBuf,
     unix_style_paths: bool,
     notices: bool,
-    /// The children this turn has announced, each with its own translator so
-    /// its tool calls keep their start and end in its own session.
     children: HashMap<SubagentId, UpdateTranslator>,
 }
 
-impl ChildSessions {
-    fn new(parent_id: &str, cwd: PathBuf, unix_style_paths: bool, notices: bool) -> Self {
+impl<'a> ChildSessions<'a> {
+    fn new(session: &'a AcpSession, cwd: PathBuf, unix_style_paths: bool, notices: bool) -> Self {
+        let children = std::mem::take(
+            &mut *session
+                .children
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         Self {
-            parent_id: parent_id.to_string(),
+            session,
             cwd,
             unix_style_paths,
             notices,
-            children: HashMap::new(),
+            children,
         }
     }
 
     /// The translator for `id`, announcing the child on the parent session the
-    /// first time this turn sees it so the announcement always precedes any
+    /// first time this session sees it so the announcement always precedes any
     /// update on the child.
     async fn translator_for(
         &mut self,
@@ -735,7 +794,8 @@ impl ChildSessions {
         id: &SubagentId,
     ) -> Result<&mut UpdateTranslator, RpcError> {
         if !self.children.contains_key(id) {
-            send_update(state, &self.parent_id, &subagent_update(id)).await?;
+            let parent_id = &self.session.id;
+            send_update(state, parent_id, &subagent_update(parent_id, id)).await?;
         }
         let Self {
             cwd,
@@ -747,6 +807,16 @@ impl ChildSessions {
         Ok(children.entry(id.clone()).or_insert_with(|| {
             UpdateTranslator::new(cwd.clone(), *unix_style_paths).with_notices(*notices)
         }))
+    }
+}
+
+impl Drop for ChildSessions<'_> {
+    fn drop(&mut self) {
+        *self
+            .session
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = std::mem::take(&mut self.children);
     }
 }
 
@@ -1565,7 +1635,8 @@ mod tests {
 
     /// A queued question reaches a client that advertised form elicitation as
     /// an `elicitation/create` form offering the ask's options, and the option
-    /// the client accepts is delivered to the asking agent as its answer.
+    /// the client accepts still reaches the asking agent as its answer when it
+    /// arrives after the turn that asked has ended.
     #[tokio::test]
     async fn a_question_ask_is_answered_through_elicitation_when_advertised() {
         use crate::mock_server::{
@@ -1695,24 +1766,13 @@ mod tests {
         let session = state.sessions.get(&session_id).expect("session stored");
         let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
         let frame_sink = Arc::clone(&frames);
+        let (read_half, mut write_half) = tokio::io::split(client);
         let reader_task = tokio::spawn(async move {
-            let (read_half, mut write_half) = tokio::io::split(client);
             let mut lines = BufReader::new(read_half).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(frame) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                if frame["method"] == json!("elicitation/create") {
-                    let reply = json!({
-                        "jsonrpc": "2.0",
-                        "id": frame["id"].clone(),
-                        "result": {
-                            "action": "accept",
-                            "content": { "answer": "Postgres" },
-                        },
-                    });
-                    let _ = write_half.write_all(format!("{reply}\n").as_bytes()).await;
-                }
                 frame_sink
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1740,6 +1800,21 @@ mod tests {
             .expect("prompt task")
             .expect("run_prompt");
         assert_eq!(result["stopReason"], json!("end_turn"));
+
+        // The turn ended with the question still open: its elicitation request
+        // outlives the turn, so the user's answer can arrive afterwards.
+        let pending_sessions: Vec<String> = state
+            .pending_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|request| request.session_id.clone())
+            .collect();
+        assert_eq!(
+            pending_sessions,
+            vec![session_id.clone()],
+            "the elicitation request must survive the turn that asked"
+        );
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let elicited = loop {
@@ -1775,6 +1850,20 @@ mod tests {
             elicited["params"]["requestedSchema"]["required"],
             json!(["answer"])
         );
+
+        // Answered only now, after the turn that asked has ended.
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": elicited["id"].clone(),
+            "result": {
+                "action": "accept",
+                "content": { "answer": "Postgres" },
+            },
+        });
+        write_half
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .expect("write the elicitation reply");
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {

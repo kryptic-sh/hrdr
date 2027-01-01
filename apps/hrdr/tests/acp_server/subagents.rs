@@ -391,8 +391,9 @@ fn a_loaded_session_prompt_waits_for_a_delegated_subagent_report_turn() {
 }
 
 /// With `subagents` advertised, each hrdr sub-agent is an ACP child session
-/// named by its durable `SubagentId`, announced by a `subagent_update` on the
-/// parent before any update on the child, and carrying its own updates.
+/// named by its parent ACP session id and its durable `SubagentId`, announced
+/// by a `subagent_update` on the parent before any update on the child, and
+/// carrying its own updates.
 #[test]
 fn subagent_updates_announce_a_child_session_for_a_client_with_the_capability() {
     hrdr_test_support::with_test_env(|tmp| {
@@ -435,9 +436,15 @@ fn subagent_updates_announce_a_child_session_for_a_client_with_the_capability() 
                 .as_str()
                 .expect("the child session id")
                 .to_string();
+            let subagent_id = child
+                .strip_prefix(&format!("{}.", session.session_id))
+                .unwrap_or_else(|| {
+                    panic!("the child session id is scoped to its parent session: {child}")
+                });
             assert!(
-                child.starts_with(|c: char| c.is_ascii_digit()) && child.ends_with("-probe"),
-                "the child id is the durable SubagentId, never the ephemeral task#N: {child}"
+                subagent_id.starts_with(|c: char| c.is_ascii_digit())
+                    && subagent_id.ends_with("-probe"),
+                "the child's own part is the durable SubagentId, never the ephemeral task#N: {child}"
             );
             assert!(!child.contains("task#"), "{child}");
             assert_eq!(update["title"], json!("probe"));

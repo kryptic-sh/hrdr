@@ -337,19 +337,30 @@ pub(super) fn retry_notice(retry: &RetryNotice) -> NoticeUpdate {
     }
 }
 
+/// The ACP session id of the child session for `id` under `parent_id`.
+///
+/// [`SubagentId`] is unique only within the session that minted it, and one
+/// `hrdr acp` connection can hold several sessions, so the parent scopes the
+/// child: `<parent-acp-session-id>.<subagent-id>`. The parent id is base64url
+/// segments joined by `.` and a subagent id carries none, so the last `.`
+/// always separates the child from its parent.
+pub(super) fn child_session_id(parent_id: &str, id: &SubagentId) -> String {
+    format!("{parent_id}.{}", id.as_str())
+}
+
 /// Build the `subagent_update` announcing the child session for `id`.
 ///
-/// The child's ACP session id is its durable [`SubagentId`] — never the
-/// ephemeral `task#N` — and the id's slug (the flattened task label hrdr
-/// minted it from) is its display title. The child is announced as running,
-/// the work state its events show. hrdr grants the client no child mutations
-/// (no cancel), so `capabilities` stays unset, and the seam carries neither
-/// the child's own description nor its working directory, so both are left
-/// unset too: a client falls back to its own presentation and the child
+/// The child's ACP session id is its durable [`SubagentId`] under its parent
+/// — never the ephemeral `task#N` — and the id's slug (the flattened task
+/// label hrdr minted it from) is its display title. The child is announced as
+/// running, the work state its events show. hrdr grants the client no child
+/// mutations (no cancel), so `capabilities` stays unset, and the seam carries
+/// neither the child's own description nor its working directory, so both are
+/// left unset too: a client falls back to its own presentation and the child
 /// inherits its parent's `cwd`.
-pub(super) fn subagent_update(id: &SubagentId) -> OutgoingUpdate {
+pub(super) fn subagent_update(parent_id: &str, id: &SubagentId) -> OutgoingUpdate {
     OutgoingUpdate::Subagent(SubagentAnnouncement {
-        session_id: id.as_str().to_string(),
+        session_id: child_session_id(parent_id, id),
         title: child_title(id),
         state: Some(json!({ "state": "running" })),
     })
@@ -1611,16 +1622,16 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_update_announces_the_durable_id_on_its_parent() {
+    fn a_subagent_update_announces_the_child_under_its_parent() {
         let id = SubagentId::new("003-explore-the-parser");
-        let frame = subagent_update(&id).notification("parent-1");
+        let frame = subagent_update("parent-1", &id).notification("parent-1");
         assert_eq!(frame["method"], METHOD_SESSION_UPDATE);
         assert_eq!(frame["params"]["sessionId"], "parent-1");
         assert_eq!(
             frame["params"]["update"],
             json!({
                 "sessionUpdate": "subagent_update",
-                "sessionId": "003-explore-the-parser",
+                "sessionId": "parent-1.003-explore-the-parser",
                 "title": "explore the parser",
                 "state": { "state": "running" }
             })
@@ -1630,7 +1641,7 @@ mod tests {
         assert_eq!(
             parsed,
             SessionUpdate::SubagentUpdate {
-                session_id: "003-explore-the-parser".to_string(),
+                session_id: "parent-1.003-explore-the-parser".to_string(),
                 title: Some("explore the parser".to_string()),
                 description: None,
                 cwd: None,
@@ -1638,6 +1649,17 @@ mod tests {
                 capabilities: None,
             }
         );
+    }
+
+    #[test]
+    fn the_same_subagent_id_under_two_parents_names_two_child_sessions() {
+        let id = SubagentId::new("001-explore");
+        assert_ne!(
+            child_session_id("parent-a", &id),
+            child_session_id("parent-b", &id),
+            "a subagent id is unique only within its parent session"
+        );
+        assert_eq!(child_session_id("parent-a", &id), "parent-a.001-explore");
     }
 
     #[test]

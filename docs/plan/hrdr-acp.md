@@ -54,12 +54,14 @@ hrdr decides every security boundary; a client can only narrow policy through
 | Refused work               | Background `shell` commands and one-shot or repeating watches return a clear tool error (ACP v1 has no background-work list or lifecycle; a pending prompt would look hung). Cross-session peer messaging, discovery and outbox are disabled (`no_messaging`); same-session sub-agent messages are allowed only through the child-session mapping below. Child prompt/cancel control is deferred to the seam's command scope. |
 
 Sub-agent children: when the client advertises `subagents`, each hrdr sub-agent
-becomes an ACP child session with a durable `SubagentId` (never the ephemeral
-`task#N`), announced by `subagent_update` with title, description, cwd, state
-and capabilities before any child `session/update`. Without the capability, the
-parent `task` tool call carries progress and result only.
-`session_message`/`session_message_chunk` are emitted only for known
-parent/child ACP sessions.
+becomes an ACP child session named `<parent-acp-session-id>.<SubagentId>` (the
+durable id, never the ephemeral `task#N`; a subagent id is unique only within
+its parent session), announced by `subagent_update` carrying its session id,
+title and `running` state before any child `session/update`. Without the
+capability, the parent `task` tool call carries progress and result only.
+`session_message`/`session_message_chunk` updates are not emitted: every ACP
+session runs with `no_messaging`, so the messaging tools are not registered;
+wiring those updates needs a slice that gives an ACP session a messaging scope.
 
 ## Slices in build order
 
@@ -123,10 +125,12 @@ load can widen what `hrdr mcp` started.
    needs `hrdr mcp`'s saved sessions ([mcp-server.md](../mcp-server.md)).
 5. **Capability-gated child sessions, notices and typed compaction.**
    `acp/server/translate.rs`, `AskKind::Question` elicitation. **Done:**
-   `subagent_update` before child updates with durable `SubagentId` when
-   `subagents` is advertised, absent otherwise; `notice`/compaction updates only
-   with capability and typed data; `ask` via elicitation only when advertised,
-   else fails closed. **Depends:** slice 3 and slice 4.
+   `subagent_update` before child updates with the parent-scoped durable
+   `SubagentId` when `subagents` is advertised, absent otherwise; `notice`
+   updates only with `session.notices`; no `compaction_update` is sent, since
+   the seam carries no typed compaction data; `ask` via `elicitation/create`
+   only when `elicitation.form` is advertised, else fails closed. **Depends:**
+   slice 3 and slice 4.
 6. **Optional later capabilities (owner call).** Config options via typed
    `SwitchModel`/`SetEffort`/`SetMode`, `session/options`, `session/set_title`,
    `session/delete`, slash-command advertisement, opt-in client `fs/*` with

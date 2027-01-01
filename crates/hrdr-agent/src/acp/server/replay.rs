@@ -16,9 +16,9 @@ use crate::Event;
 ///
 /// Only the persisted records are read: nothing is re-run and no model is
 /// called. A record that carries no displayable content — the framing, cost and
-/// retry lines, and an error record, whose notice has no ACP update yet — is
-/// skipped, and a tool call the transcript left open is settled as failed
-/// rather than left reading as still running.
+/// retry lines — is skipped, and a tool call the transcript left open is
+/// settled as failed rather than left reading as still running. Notices are
+/// skipped as well: an ACP notice is a live event, not history.
 pub(super) fn replay_updates(
     records: &[hrdr_transcript::Record],
     cwd: PathBuf,

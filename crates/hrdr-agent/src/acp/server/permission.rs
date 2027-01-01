@@ -4,8 +4,7 @@
 //! hrdr keeps the security boundary: the client is only offered `allow_once`
 //! and `reject_once` (never `allow_always`), a question only reaches a client
 //! that advertised form elicitation and every other ask kind fails closed, and
-//! a client that cancels, errors or never answers leaves the ask settled as
-//! cancelled.
+//! a client that cancels or errors settles the ask as cancelled.
 
 use std::sync::Arc;
 use std::sync::PoisonError;
@@ -722,5 +721,87 @@ mod tests {
                 "{declined:?}"
             );
         }
+    }
+
+    fn pending_request(session_id: &str, scope: RequestScope) -> PendingRequest {
+        let (answer, _answer_rx) = oneshot::channel();
+        PendingRequest {
+            session_id: session_id.to_string(),
+            ask_id: AskId::new(1),
+            scope,
+            settle: Box::new(|_| AskReply::Cancelled),
+            answer,
+        }
+    }
+
+    /// A server state holding `entries`, keyed as given.
+    fn state_with_requests(entries: &[(&str, &str, RequestScope)]) -> ServerState {
+        let service = Arc::new(crate::SessionService::new(crate::SessionServiceConfig {
+            config: crate::AgentConfig::default(),
+            trust: crate::TrustMode::Trusted,
+            ask_policy: crate::AskPolicy::FailClosed,
+        }));
+        let writer: crate::acp::SharedWriter =
+            Arc::new(tokio::sync::Mutex::new(Box::new(tokio::io::sink())));
+        let pending = entries
+            .iter()
+            .map(|(key, session_id, scope)| {
+                ((*key).to_string(), pending_request(session_id, *scope))
+            })
+            .collect();
+        ServerState {
+            service,
+            confined_launch: false,
+            unix_style_paths: true,
+            writer,
+            sessions: super::super::session::SessionStore::default(),
+            in_flight: std::sync::Mutex::new(std::collections::HashMap::new()),
+            client_capabilities: std::sync::Mutex::new(crate::acp::ClientCapabilities::default()),
+            tasks: std::sync::Mutex::new(Vec::new()),
+            pending_requests: std::sync::Mutex::new(pending),
+            next_request_id: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    fn pending_keys(state: &ServerState) -> Vec<String> {
+        let mut keys: Vec<String> = state
+            .pending_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn a_turn_end_drops_the_turns_permission_offers_and_keeps_its_question_requests() {
+        let state = state_with_requests(&[
+            ("offer", "sess-1", RequestScope::Turn),
+            ("question", "sess-1", RequestScope::Ask),
+            ("other-offer", "sess-2", RequestScope::Turn),
+        ]);
+        close_session(&state, "sess-1");
+        assert_eq!(
+            pending_keys(&state),
+            vec!["other-offer".to_string(), "question".to_string()],
+            "the ended turn's offer goes, its question and another session's offer stay"
+        );
+    }
+
+    #[test]
+    fn closing_a_session_drops_every_request_of_that_session_and_no_other() {
+        let state = state_with_requests(&[
+            ("offer", "sess-1", RequestScope::Turn),
+            ("question", "sess-1", RequestScope::Ask),
+            ("other-question", "sess-2", RequestScope::Ask),
+        ]);
+        close_session_requests(&state, "sess-1");
+        assert_eq!(
+            pending_keys(&state),
+            vec!["other-question".to_string()],
+            "a closed session answers nothing more, and other sessions keep theirs"
+        );
     }
 }

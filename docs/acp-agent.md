@@ -81,15 +81,22 @@ started by `hrdr mcp` loads here and replays its history.
   `session/load` replays no notices: ACP notices are live events, not history.
 - Each delegated sub-agent becomes an ACP child session for a client that
   advertised `subagents`, announced on the parent by a `subagent_update` before
-  any update on the child. The child's session id is hrdr's durable sub-agent id
-  (`NNN-<slug>`, never the ephemeral `task#N`), its title is that id's slug read
-  as words, and its state is `running`. hrdr grants the client no child
-  mutations, so no `capabilities` are advertised, and the seam carries neither
-  the child's description nor its own working directory, so both are left unset
-  (the child inherits the parent's `cwd`). The child's own records stream as
+  any update on the child. The child's session id is its parent's ACP session id
+  and hrdr's durable sub-agent id (`<parent>.<NNN-slug>`, never the ephemeral
+  `task#N`): a sub-agent id is unique only within its parent session, and one
+  connection can hold several sessions. Its title is that id's slug read as
+  words, and its state is `running`. hrdr grants the client no child mutations,
+  so no `capabilities` are advertised, and the seam carries neither the child's
+  description nor its own working directory, so both are left unset (the child
+  inherits the parent's `cwd`). The child's own records stream as
   `session/update`s on the child session id: text, thoughts, tool calls, plans
-  and notices. Without the capability no child is announced and the parent's
-  `task` tool call carries progress and result only.
+  and notices. A child turn the host ends mid-tool (a refused launch or an
+  abandoned run) has its open tool calls settled as `failed` and its held text
+  flushed, as a main turn's are. Updates stream while a `session/prompt` is in
+  flight: nothing reads the session's event log between prompt turns, so a
+  detached child's updates resume with the next prompt. Without the capability
+  no child is announced and the parent's `task` tool call carries progress and
+  result only.
 - No `compaction_update` is ever sent: hrdr's seam carries no typed compaction
   data, only free-form notice text, which is never turned into a typed
   compaction. The `session.compaction` capability therefore has nothing to gate
@@ -109,13 +116,15 @@ A queued `ask` question reaches a client that advertised `elicitation.form` as
 an `elicitation/create` form: one required single-select field (`answer`)
 listing the question's options. Accepting one of them delivers that option to
 the asking agent as the answer to `question#N`. A decline, a cancel, an error
-reply, an answer that is not one of the offered options and a client that never
-answers all leave the question dismissed, so the agent is never told the user
-chose something they did not. A client that did not advertise form elicitation
-is sent no request at all; the question is dismissed at once. Unlike a
-permission offer, a question's elicitation is not tied to the prompt turn that
-raised it: the answer arrives whenever the user gives it, often after that turn
-has ended, and still reaches the asking agent.
+reply and an answer that is not one of the offered options all leave the
+question dismissed, so the agent is never told the user chose something they did
+not; a client that never answers leaves the question unanswered until the
+session closes. A client that did not advertise form elicitation is sent no
+request at all; the question is dismissed at once. Unlike a permission offer, a
+question's elicitation is not tied to the prompt turn that raised it: the
+question stays pending past the turn, so the answer arrives whenever the user
+gives it, often after that turn has ended, and still reaches the asking agent as
+a message.
 
 A sub-agent's guardrail ask names itself (`Approve sub-agent shell command`) and
 uses its own ask id for `toolCallId`, never the parent's open tool call. An ask
@@ -150,8 +159,11 @@ client's `_meta` and `configId` fields are ignored: they change no session
 policy, model or configuration.
 
 The client's own `clientCapabilities` from `initialize` decide what the server
-sends it; nothing unadvertised is sent, and a malformed or absent field counts
-as not advertised:
+sends it; nothing unadvertised is sent. Each flag is read leniently: `true`, a
+string reading `true` (any case), and any object or array (ACP v1's marker form)
+advertise the capability, while `false`, a number, `null` and an absent field
+read as not advertised. A nested capabilities object that is absent, `null` or
+unparseable contributes none of its fields:
 
 - `subagents`: child sessions, `subagent_update` and child `session/update`s
 - `session.notices`: `notice` updates
