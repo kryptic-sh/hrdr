@@ -46,21 +46,29 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   call's summary in the error colour. The caret `▸`/`▾` shows whether the body
   under the row is open. Clicking a member row toggles that member's body alone
   (`ChunkTarget::ActivityMember`), several open at once; the body renders under
-  its row and a click on it closes that member, never the list. A blank
-  separator row stands between member rows: clicking it folds the list
-  (`ChunkTarget::ActivityListGap`), while blank rows inside an open member body
-  never do. Clicking the summary again folds the list and closes the bodies it
-  held open, pinning the summary row where it was. Any click in a listed
-  section, or a toggle from the keyboard, sets the keyboard cursor; once it is
-  armed, `Up`/`Down` — or `j`/`k` with the editor idle in vim's Normal mode; a
-  plain editor takes `j`/`k` as text — walk the summary row and the member rows,
-  `Enter`/`Space` toggles the row under the cursor (the summary row folds the
-  list), and `Esc` folds the list when the editor is idle and no turn is in
-  flight; the cursor wears the hover highlight, and any other key, or its row
-  scrolling out of view, drops it and reaches the editor. `/verbose` still shows
-  every tool body in full and `/thinking on` every thought body, and the state
-  is transient, never persisted. A tool row carries no duration: the transcript
-  records no per-call timing — only a thought's `took_ms`.
+  its row and a click on it closes that member, never the list. While listed,
+  the whole expanded region — the member rows, the blank separator rows between
+  them and any member body opened under a row — wears the theme's own surface
+  (`Theme::activity_bg`, palette key `bg_activity`; `BlockKind::ActivityBody` in
+  `ui/block.rs`), distinct from the transcript page and from the members' own
+  block backgrounds, so it reads as one delimited block; the collapsed summary
+  line stays on the page, and a separator row is the region's own blank
+  separation (the row or body above drops its bottom pad for it and the block
+  below its top pad). A blank separator row stands between member rows: clicking
+  it folds the list (`ChunkTarget::ActivityListGap`), while blank rows inside an
+  open member body never do. Clicking the summary again folds the list and
+  closes the bodies it held open, pinning the summary row where it was. Any
+  click in a listed section, or a toggle from the keyboard, sets the keyboard
+  cursor; once it is armed, `Up`/`Down` — or `j`/`k` with the editor idle in
+  vim's Normal mode; a plain editor takes `j`/`k` as text — walk the summary row
+  and the member rows, `Enter`/`Space` toggles the row under the cursor (the
+  summary row folds the list), and `Esc` folds the list when the editor is idle
+  and no turn is in flight; the cursor wears the hover highlight, and any other
+  key, or its row scrolling out of view, drops it and reaches the editor.
+  `/verbose` still shows every tool body in full and `/thinking on` every
+  thought body, and the state is transient, never persisted. A tool row carries
+  no duration: the transcript records no per-call timing — only a thought's
+  `took_ms`.
 - **The activity summary line reports only what has settled** (owner,
   2027-01-01). Its mark is the settled outcome — `✓` once a member finished
   without a failure, `✗` when a settled call failed, and a muted `·` while

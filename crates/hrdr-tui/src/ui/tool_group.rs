@@ -8,7 +8,7 @@ use super::assembly::{
 };
 use super::tool_render::{
     ToolState,
-    tool_lines,
+    tool_lines_on,
 };
 
 use hrdr_transcript::ActivitySection;
@@ -86,9 +86,18 @@ pub(super) fn activity_summary_block(
 /// a running one shows its live tail. It renders as a listed activity
 /// section's member body under that member's row (or under `/verbose`, which
 /// shows every body in full), so the expansion reveals a described shell
-/// call's raw command too. Clicking the body closes that member's body, never
-/// the whole list.
-pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBlock {
+/// call's raw command too. `section_bg` is the surface an open body wears when
+/// it sits under a listed section's row ([`Theme::activity_bg`]) — the call's
+/// own block background is the prompt's; `None` for a block outside a listed
+/// section. Clicking the body closes that member's body, never the whole
+/// list.
+pub(super) fn tool_call_block(
+    app: &App,
+    member: &Entry,
+    idx: usize,
+    w: usize,
+    section_bg: Option<Color>,
+) -> PendingBlock {
     let theme = &app.theme;
     let DisplayEntry::Tool {
         name,
@@ -101,12 +110,17 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
     else {
         unreachable!("only tool members render as tool blocks");
     };
-    // `tool_lines` does not branch on `/verbose` for a tool call: the raw shell
-    // command shows whenever the call renders, so the verbose, full-reasoning
-    // and entry-open key fields stay false.
-    let body_key = (member.content_hash, w as u16, false, false, false);
+    // `tool_lines_on` does not branch on `/verbose` for a tool call: the raw
+    // shell command shows whenever the call renders, so the verbose,
+    // full-reasoning and entry-open key fields stay false. The surface the
+    // call renders on is part of the body's key: its spans carry it.
+    let bg = section_bg.unwrap_or_else(|| BlockKind::Tool.bg(theme));
+    let mut hasher = DefaultHasher::new();
+    member.content_hash.hash(&mut hasher);
+    section_bg.is_some().hash(&mut hasher);
+    let body_key = (hasher.finish(), w as u16, false, false, false);
     let body = cached_body(app.render_cache_id, idx, body_key, || {
-        tool_lines(
+        tool_lines_on(
             theme,
             app.unix_style_paths(),
             name,
@@ -117,12 +131,16 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
                 done,
                 frame: SPINNER[0],
             },
+            bg,
             inner_width(w) as usize,
         )
     });
     PendingBlock {
         idx,
-        kind: BlockKind::Tool,
+        kind: match section_bg {
+            Some(_) => BlockKind::ActivityBody,
+            None => BlockKind::Tool,
+        },
         role: BlockRole::Other,
         body: if done {
             BodySource::Cached(body)

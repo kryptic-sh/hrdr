@@ -966,18 +966,24 @@ async fn a_trailing_tinted_block_ends_with_a_blank_row() {
         .expect("tool output rendered");
     let bg_at = |y: u16| buf.cell(Position::new(2, y)).unwrap().bg;
 
-    // The box carries its own bottom padding — one blank row on the tool
-    // background — and the section's page-background pad closes the scrollback
-    // after it, so the tinted surface never butts up against the input.
+    // The expanded section's own gap row closes the region on its surface —
+    // its open body drops the bottom pad for it — and the layout's blank page
+    // row closes the scrollback after it, so the tinted region never butts up
+    // against the input.
+    let section_bg = h.app.theme.activity_bg;
+    assert_ne!(
+        section_bg, h.app.theme.user_bg,
+        "the region is not the tool block's own surface"
+    );
     assert_eq!(
         bg_at(last_content + 1),
-        h.app.theme.user_bg,
-        "the box's own bottom pad:\n{screen}"
+        section_bg,
+        "the section's gap row closes the region on its surface:\n{screen}"
     );
     assert_eq!(
         bg_at(last_content + 2),
         Color::Reset,
-        "a blank row closes the scrollback:\n{screen}"
+        "a blank page row closes the scrollback:\n{screen}"
     );
 }
 

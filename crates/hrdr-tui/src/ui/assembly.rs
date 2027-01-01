@@ -300,6 +300,10 @@ pub(super) enum DynamicBody {
         entry_idx: usize,
         entry_id: EntryId,
         open: bool,
+        /// The thought is opened under a listed activity section's row, so its
+        /// body wears the section's surface ([`Theme::activity_bg`]) rather
+        /// than the page.
+        section: bool,
     },
     Activity {
         entry_idx: usize,
@@ -463,6 +467,7 @@ fn materialize_dynamic_body(
             entry_idx,
             entry_id,
             open,
+            section,
         } => {
             let Some(entry) = transcript.get(*entry_idx) else {
                 return Vec::new();
@@ -474,12 +479,15 @@ fn materialize_dynamic_body(
                 return Vec::new();
             };
             if *open {
-                markdown_lines(
-                    &text,
-                    &app.theme.reasoning_md,
-                    BlockKind::Reasoning.bg(&app.theme),
-                    inner,
-                )
+                // A thought opened in its own block sits on the page; one
+                // opened under a listed section's row sits on the section's
+                // surface, so its code and code spans follow the region.
+                let bg = if *section {
+                    app.theme.activity_bg
+                } else {
+                    BlockKind::Reasoning.bg(&app.theme)
+                };
+                markdown_lines(&text, &app.theme.reasoning_md, bg, inner)
             } else {
                 let streaming =
                     took_ms.is_none() && *entry_idx == transcript.len().saturating_sub(1);
@@ -744,28 +752,42 @@ pub(super) fn separator<'a>() -> Chunk<'a> {
 /// The block for one thinking member of an activity section: with `/thinking`
 /// on, the thought's full text; otherwise a folded `✓ Thought for …` summary
 /// line that opens its text on click (`open_entries`), or the open text once
-/// the reader has opened it.
-fn reasoning_block(app: &App, entry: &Entry, idx: usize, width: u16, inner: u16) -> PendingBlock {
+/// the reader has opened it. `section_bg` is the surface an open body wears
+/// when it sits under a listed section's row ([`Theme::activity_bg`]);
+/// `None` for the block as the entry itself renders it.
+fn reasoning_block(
+    app: &App,
+    entry: &Entry,
+    idx: usize,
+    width: u16,
+    inner: u16,
+    section_bg: Option<Color>,
+) -> PendingBlock {
     let entry_open = app.open_entries.contains(&entry.id());
     let full = app.thinking || entry_open;
     let open = !app.thinking && full;
-    let ck: BodyKey = (entry.content_hash, width, app.verbose, full, entry_open);
+    let theme = &app.theme;
+    let kind = match section_bg {
+        Some(_) => BlockKind::ActivityBody,
+        None => BlockKind::Reasoning,
+    };
+    let bg = section_bg.unwrap_or_else(|| BlockKind::Reasoning.bg(theme));
+    // An open thought's markdown carries the background its code and inline
+    // code spans sit on, so the surface is part of the body's cache key.
+    let mut hasher = DefaultHasher::new();
+    entry.content_hash.hash(&mut hasher);
+    section_bg.is_some().hash(&mut hasher);
+    let ck: BodyKey = (hasher.finish(), width, app.verbose, full, entry_open);
     if app.thinking {
-        let theme = &app.theme;
         let body = cached_body(app.render_cache_id, idx, ck, || {
             let DisplayEntry::Reasoning { text, .. } = entry.display() else {
                 unreachable!("only reasoning members render as reasoning blocks");
             };
-            markdown_lines(
-                &text,
-                &theme.reasoning_md,
-                BlockKind::Reasoning.bg(theme),
-                inner,
-            )
+            markdown_lines(&text, &theme.reasoning_md, bg, inner)
         });
         PendingBlock {
             idx,
-            kind: BlockKind::Reasoning,
+            kind,
             role: BlockRole::ModelText,
             body: BodySource::Cached(body),
             lent: Vec::new(),
@@ -783,12 +805,13 @@ fn reasoning_block(app: &App, entry: &Entry, idx: usize, width: u16, inner: u16)
         };
         PendingBlock {
             idx,
-            kind: BlockKind::Reasoning,
+            kind,
             role,
             body: BodySource::Dynamic(DynamicBody::Reasoning {
                 entry_idx: idx,
                 entry_id: entry.id(),
                 open,
+                section: section_bg.is_some(),
             }),
             lent: Vec::new(),
             body_key: ck,
@@ -812,18 +835,22 @@ enum MemberPlan {
 
 /// The block for an activity member whose body is shown: a tool call's block,
 /// or a thought's (its full text, or the folded `✓ Thought for …` line when it
-/// is not open).
+/// is not open). `section_bg` is the surface a body opened under a listed
+/// section's row wears ([`Theme::activity_bg`]); `None` for a member block the
+/// section does not list (`/verbose`, a folded section's `/thinking` thought),
+/// which keeps its own block background.
 fn member_body_block(
     app: &App,
     member: &Entry,
     idx: usize,
     width: u16,
     inner: u16,
+    section_bg: Option<Color>,
 ) -> PendingBlock {
     if matches!(member.kind, EntryKind::Tool { .. }) {
-        tool_call_block(app, member, idx, width as usize)
+        tool_call_block(app, member, idx, width as usize, section_bg)
     } else {
-        reasoning_block(app, member, idx, width, inner)
+        reasoning_block(app, member, idx, width, inner, section_bg)
     }
 }
 
@@ -974,9 +1001,15 @@ fn assemble_transcript(
                             app, member, member_idx, w, body_open, clickable,
                         ));
                         if body_open {
-                            finalize_block(&mut blocks, pending.take(), Some(child_bg), false);
-                            pending =
-                                Some(member_body_block(app, member, member_idx, width, inner));
+                            finalize_block(&mut blocks, pending.take(), Some(section_bg), false);
+                            pending = Some(member_body_block(
+                                app,
+                                member,
+                                member_idx,
+                                width,
+                                inner,
+                                Some(section_bg),
+                            ));
                         }
                         if separated {
                             let close = (position < last_plan).then_some(section.head);
@@ -987,7 +1020,8 @@ fn assemble_transcript(
                     MemberPlan::Block => {
                         shown = true;
                         finalize_block(&mut blocks, pending.take(), Some(child_bg), false);
-                        let mut block = member_body_block(app, member, member_idx, width, inner);
+                        let mut block =
+                            member_body_block(app, member, member_idx, width, inner, None);
                         if first_visible && !summary_needed {
                             // No summary block to carry the section's absorbed
                             // message labels; the first visible block takes them.

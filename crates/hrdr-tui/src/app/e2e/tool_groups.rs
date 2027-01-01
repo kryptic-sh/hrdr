@@ -1100,8 +1100,10 @@ async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
         );
     }
 
-    // Opened, the member body is a tinted box whose top pad starts on the row
-    // directly below its row.
+    // Opened, the member body is a box whose top pad starts on the row
+    // directly below its row, on the section's surface and not the call's own
+    // block tint: the whole region stays one surface down to the gap row before
+    // the next member.
     let call = h.app.active_tool_entry("a");
     h.app.open_entries.insert(call);
     h.app.invalidate_transcript_view();
@@ -1130,15 +1132,25 @@ async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
     );
     assert_eq!(
         bg_at(opened + 1),
-        h.app.theme.user_bg,
-        "the box tint starts on the row below the member row:\n{}",
+        section_bg,
+        "the box surface starts on the row below the member row:\n{}",
         buffer_to_string(buf)
     );
+    let result = row_of("RESULT-A");
     assert!(
-        row_of("RESULT-A") > opened + 1,
+        result > opened + 1,
         "the call's boxed body starts below its row:\n{}",
         buffer_to_string(buf)
     );
+    let read_row = row_of("▸ ✓ read");
+    for y in opened..=read_row + 1 {
+        assert_eq!(
+            bg_at(y),
+            section_bg,
+            "row {y} of the expanded region wears the section surface:\n{}",
+            buffer_to_string(buf)
+        );
+    }
 }
 
 /// A run of tool calls groups behind one `{mark} ran 1 command · read 1 file`

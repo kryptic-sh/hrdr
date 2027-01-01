@@ -97,10 +97,39 @@ pub(super) fn tool_lines(
     st: ToolState,
     width: usize,
 ) -> Vec<Line<'static>> {
+    tool_lines_on(
+        theme,
+        unix_style_paths,
+        name,
+        args,
+        result,
+        st,
+        BlockKind::Tool.bg(theme),
+        width,
+    )
+}
+
+/// [`tool_lines`] for a block whose surface is `bg` rather than the tool
+/// block's own ([`BlockKind::Tool`]): a call opened under a listed activity
+/// section's row renders on the section's surface, so its spans carry that
+/// background instead of the prompt's.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the call being rendered"
+)]
+pub(super) fn tool_lines_on(
+    theme: &Theme,
+    unix_style_paths: bool,
+    name: &str,
+    args: &str,
+    result: &str,
+    st: ToolState,
+    bg: Color,
+    width: usize,
+) -> Vec<Line<'static>> {
     #[cfg(test)]
     TOOL_LINES_RENDERS.with(|renders| renders.set(renders.get() + 1));
 
-    let bg = BlockKind::Tool.bg(theme);
     let muted_bg = Style::default().fg(theme.muted).bg(bg);
     let mark = if !st.done {
         (st.frame, theme.warn)

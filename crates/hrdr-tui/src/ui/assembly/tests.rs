@@ -2108,6 +2108,99 @@ mod cache_tests {
         }
     }
 
+    /// A member body opened under a listed section's row wears the section's
+    /// surface too — a thought's full text and a tool call's output alike — not
+    /// the block background each wears on its own (the page for a thought, the
+    /// prompt's surface for a tool call), so the expanded region reads as one
+    /// block from the first member row to the last gap row.
+    #[test]
+    fn an_open_member_body_wears_the_section_surface_not_its_own_block() {
+        use ratatui::style::Color;
+
+        for theme_name in ["tokyonight", "claude"] {
+            clear_transcript_cache();
+            let (_tmp, mut app) = test_app();
+            app.theme =
+                crate::theme::Theme::load(Some(theme_name), hrdr_app::ColorDepth::TrueColor);
+            app.transcript_mut().clear();
+            app.thinking = false;
+            let thought = Entry::now(EntryKind::Reasoning {
+                text: "THOUGHT-BODY".into(),
+                took_ms: Some(5_000),
+            });
+            let thought_id = thought.id();
+            app.transcript_mut().push(thought);
+            let tool = Entry::now(EntryKind::Tool {
+                id: "c1".into(),
+                name: "shell".into(),
+                args: r#"{"command":"ls"}"#.into(),
+                result: "TOOL-OUTPUT".into(),
+                ok: true,
+                done: true,
+            });
+            let tool_id = tool.id();
+            app.transcript_mut().push(tool);
+            let head = app.transcript()[0].id();
+            app.active_tool_groups_mut().insert(head);
+            app.open_entries.insert(thought_id);
+            app.open_entries.insert(tool_id);
+            app.invalidate_transcript_view();
+
+            let section_bg = app.theme.activity_bg;
+            let page = app.theme.background.unwrap_or(Color::Reset);
+            assert_ne!(section_bg, page, "{theme_name}: apart from the page");
+            assert_ne!(section_bg, Color::Reset, "{theme_name}: names a surface");
+            assert_ne!(
+                section_bg, app.theme.user_bg,
+                "{theme_name}: apart from the tool call's own block surface"
+            );
+
+            let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+            let rendered: Vec<(Vec<String>, Vec<Option<Color>>)> = chunks
+                .iter()
+                .map(|chunk| {
+                    let rows = chunk.rows.rows();
+                    (
+                        rows.iter().map(ToString::to_string).collect(),
+                        rows.iter()
+                            .map(|row| row.spans.iter().find_map(|span| span.style.bg))
+                            .collect(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                rendered.len(),
+                7,
+                "{theme_name}: summary, thought row and body, gap, tool row and \
+                 body, trailing gap"
+            );
+            assert!(
+                rendered[0].1.iter().all(|bg| *bg == Some(Color::Reset)),
+                "{theme_name}: the summary stays on the page: {:?}",
+                rendered[0].1
+            );
+            for (chunk, (text, bgs)) in rendered.iter().enumerate().skip(1) {
+                assert!(
+                    bgs.iter().all(|bg| *bg == Some(section_bg)),
+                    "{theme_name}: chunk {chunk} of the expanded region wears the \
+                     section surface {section_bg:?}, not {bgs:?}: {text:?}"
+                );
+            }
+            let thought_body = rendered[2].0.join("\n");
+            assert!(
+                thought_body.contains("THOUGHT-BODY"),
+                "{theme_name}: the open thought body renders in the region: \
+                 {thought_body}"
+            );
+            let tool_body = rendered[5].0.join("\n");
+            assert!(
+                tool_body.contains("TOOL-OUTPUT"),
+                "{theme_name}: the open call's output renders in the region: \
+                 {tool_body}"
+            );
+        }
+    }
+
     /// A block that renders no rows (a stale descriptor) is transparent to the
     /// gap-row ownership: the page blocks on either side keep exactly one blank
     /// row between them, as they did before, whichever of them is the summary.
