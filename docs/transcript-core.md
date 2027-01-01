@@ -461,6 +461,13 @@ The module's `highlight_code` export is installed with `setCodeHighlighter` only
 after a successful instantiation — a block rendered before that is recoloured
 when it installs — and there is no JavaScript stand-in for the core. The PWA's
 own view model stays until Slice 6 replaces it.
+`tests/e2e/transcript-core.spec.js` covers the browser side: the core loads and
+colours a fixture transcript's code block (distinct `hl-*` spans and painted
+colours, an `application/wasm` response, no CSP violation); an offline reload
+serves both hashed assets from the service-worker cache and still instantiates
+the core; and a 404 on either the wasm module or the glue script shows the
+`#transcript-core-error` banner, logs the failure and leaves the fixture's code
+plain.
 
 ## Decisions
 
