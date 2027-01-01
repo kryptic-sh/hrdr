@@ -684,6 +684,110 @@ test("keeps the entry under the reader still while rows above are measured", asy
   expect(pageErrors).toEqual([]);
 });
 
+test("never moves a swipe's momentum with the page's own corrections", async ({
+  page,
+  context,
+}) => {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+  // Bearer mode needs a stored token before the session stream runs.
+  await setAuthTokenCookie(context, "good-token");
+
+  let streamCalls = 0;
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      if (streamCalls === 1) {
+        return route.fulfill({
+          status: 200,
+          headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+          body: fs.readFileSync(
+            path.resolve(path.dirname(fileURLToPath(import.meta.url)), "scroll-stream-body.txt"),
+            "utf8",
+          ),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: "",
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("short 599")).toBeVisible();
+
+  // A swipe up from the tail, driven the way a phone reports one: the touch
+  // events, then the scroll position, which is all the page sees of the
+  // momentum a swipe leaves behind. Every scrollTop write is timed, so the
+  // page's own corrections can be told apart from the swipe's movement.
+  const writes = await page.evaluate(async () => {
+    const el = document.querySelector("#transcript");
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    const writes = [];
+    let driving = false;
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      get() {
+        return descriptor.get.call(this);
+      },
+      set(value) {
+        writes.push({ by: driving ? "swipe" : "page", at: performance.now() });
+        descriptor.set.call(this, value);
+      },
+    });
+    const drive = (value) => {
+      driving = true;
+      el.scrollTop = value;
+      driving = false;
+    };
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+    el.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    el.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    for (let step = 0; step < 12; step += 1) {
+      drive(el.scrollTop - 120);
+      await frame();
+      await frame();
+    }
+    el.dispatchEvent(new Event("touchend", { bubbles: true }));
+    for (let step = 0; step < 24; step += 1) {
+      drive(el.scrollTop - 60);
+      await frame();
+      await frame();
+    }
+    // The momentum ends: let the quiet window pass and the correction it held
+    // land.
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return writes;
+  });
+
+  // The page's correction waits for the momentum to settle: no write of its
+  // own lands within the hold that follows a swipe's own movement.
+  const HOLD_MS = 150;
+  const duringMomentum = [];
+  let lastSwipe = null;
+  for (const write of writes) {
+    if (write.by === "swipe") {
+      lastSwipe = write.at;
+      continue;
+    }
+    if (lastSwipe !== null && write.at - lastSwipe < HOLD_MS) {
+      duringMomentum.push(Math.round(write.at - lastSwipe));
+    }
+  }
+  expect(duringMomentum).toEqual([]);
+  // The held correction did land once the swipe settled, so nothing above was
+  // achieved by never correcting at all.
+  expect(writes.some((write) => write.by === "page")).toBe(true);
+  expect(pageErrors).toEqual([]);
+});
+
 test('"↓ New" appears while scrolled up, jumps to the bottom and goes away', async ({
   page,
   context,

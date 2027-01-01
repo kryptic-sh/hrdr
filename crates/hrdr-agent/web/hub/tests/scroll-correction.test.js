@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  createDeferredCorrection,
+  createHeldCorrection,
   createMicrotaskBatcher,
   correctionFor,
 } from "../src/lib/scroll-correction.js";
@@ -88,17 +88,39 @@ describe("createMicrotaskBatcher", () => {
   });
 });
 
-describe("createDeferredCorrection", () => {
-  it("accumulates deltas and hands them over once", () => {
-    const correction = createDeferredCorrection();
-    expect(correction.pending()).toBe(0);
-    correction.add(60);
-    correction.add(-40);
-    expect(correction.pending()).toBe(20);
-    expect(correction.take()).toBe(20);
-    expect(correction.take()).toBe(0);
-    correction.add(30);
+describe("createHeldCorrection", () => {
+  it("holds the first layout it is given and hands it over once", () => {
+    const correction = createHeldCorrection();
+    const started = [72, 72];
+    expect(correction.take()).toBeNull();
+    correction.hold(started);
+    // The next batch's layout is not the one the hold started from.
+    correction.hold([72, 200]);
+    expect(correction.take()).toBe(started);
+    expect(correction.take()).toBeNull();
+  });
+
+  it("drops a held layout and holds the next one afresh", () => {
+    const correction = createHeldCorrection();
+    correction.hold([72, 72]);
     correction.drop();
-    expect(correction.take()).toBe(0);
+    expect(correction.take()).toBeNull();
+    const restarted = [72, 150];
+    correction.hold(restarted);
+    expect(correction.take()).toBe(restarted);
+  });
+
+  it("counts only the measurements above the entry the swipe stopped on", () => {
+    // A fast swipe passes entries 3 and 4 — both measured taller than their
+    // estimate — and stops with entry 3 at the top of the viewport. Only the
+    // growth above entry 3 may move the scroll position: entry 3's own growth
+    // is below the reader's top edge, and the old delta sum counted it too.
+    const items = Array.from({ length: 4 }, (_, index) => ({
+      id: "item-" + (index + 1),
+    }));
+    const started = [72, 72, 72, 72];
+    const settled = [72, 200, 150, 72];
+    const correction = correctionFor(started, settled, 144, items);
+    expect(correction).toEqual({ delta: 128, itemId: "item-3", offset: 0 });
   });
 });

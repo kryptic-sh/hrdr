@@ -310,15 +310,22 @@ harness.
   measurement that changes the height of entries above the first visible one
   moves the scroll position by the same difference (`correctionFor` in
   `src/lib/scroll-correction.js` computes it for a whole microtask batch of
-  measurements, held back while a finger owns the scroll; `src/App.svelte`
-  re-applies the anchor after the DOM flush), so the text under the reader stays
-  still during wheel and touch scrolls without starting to follow the bottom.
-  `npm run bench:transcript` (`scripts/bench-transcript.mjs`, run 2026-12-20, no
-  DOM mount) measured a 2000-entry transcript with 20–28 mounted rows; 1300
-  streaming deltas cost 2792.34 ms naive parse-per-delta versus 201.08 ms
-  debounced+cached (67 parses), and closed-entry cache lookups over 21
-  entries/11 calls cost 259.25 ms naive versus 22.39 ms cached. The script does
-  not measure bundle sizes.
+  measurements; `src/App.svelte` re-applies the anchor after the DOM flush), so
+  the text under the reader stays still during wheel and touch scrolls without
+  starting to follow the bottom. A finger owns the scroll until it lifts, and a
+  swipe keeps owning it after `touchend` and a touch `pointerup`: the browser
+  runs the swipe on momentum and reports it only as scroll events, so the hold
+  lasts until those stop for `TOUCH_MOMENTUM_QUIET_MS` (`holdForTouchMomentum`
+  in `src/App.svelte`), and a finger coming down ends it. Measurements that land
+  during the hold are not applied one by one: `createHeldCorrection` keeps the
+  layout they started from, and the settled scroll is corrected once against it
+  at the entry the reader stopped on, so a swipe's momentum is never moved by
+  the page's own corrections. `npm run bench:transcript`
+  (`scripts/bench-transcript.mjs`, run 2026-12-20, no DOM mount) measured a
+  2000-entry transcript with 20–28 mounted rows; 1300 streaming deltas cost
+  2792.34 ms naive parse-per-delta versus 201.08 ms debounced+cached (67
+  parses), and closed-entry cache lookups over 21 entries/11 calls cost 259.25
+  ms naive versus 22.39 ms cached. The script does not measure bundle sizes.
 - **User prompts in the transcript.** Every prompt that becomes a user turn is a
   stored `HubEvent::UserMessage` in the session's stream: the TUI forwards each
   `AgentEvent::Steered` — the one event every user turn passes through, typed

@@ -1285,6 +1285,166 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
     expect(transcript.scrollTop).toBe(beforeLift);
   });
 
+  it("holds a fast upward swipe's correction while its momentum runs and applies it once the scroll settles", async () => {
+    const env = await setupMomentumTranscript();
+    const { transcript, resizeObserver } = env;
+    vi.useFakeTimers();
+    try {
+      // The reader swipes up from 1500 to 1200.
+      transcript.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      transcript.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      transcript.scrollTop = 1200;
+      transcript.dispatchEvent(new Event("scroll", { bubbles: false }));
+      await tick();
+      expect(transcript.scrollTop).toBe(1200);
+
+      // A row the swipe pushes past measures far taller than its 72px
+      // estimate, above the entry the reader has at the top of the viewport.
+      const draggedRow = transcriptRow(transcript, "item-14");
+      expect(draggedRow).not.toBeNull();
+      expect(resizeObserver.triggerFor(draggedRow, 150)).toBe(true);
+      await tick();
+      expect(transcript.scrollTop).toBe(1200);
+
+      // The finger lifts. The swipe runs on as momentum, which the browser
+      // reports only as scroll events, so the page must not move the viewport
+      // against it.
+      transcript.dispatchEvent(new Event("touchend", { bubbles: true }));
+      await tick();
+      expect(transcript.scrollTop).toBe(1200);
+
+      for (const top of [1100, 1000]) {
+        transcript.scrollTop = top;
+        transcript.dispatchEvent(new Event("scroll", { bubbles: false }));
+        await tick();
+        expect(transcript.scrollTop).toBe(top);
+      }
+      // A row measured while the momentum runs is held with the rest.
+      const momentumRow = transcriptRow(transcript, "item-12");
+      expect(momentumRow).not.toBeNull();
+      expect(resizeObserver.triggerFor(momentumRow, 200)).toBe(true);
+      await tick();
+      await flushApp();
+      expect(transcript.scrollTop).toBe(1000);
+
+      // Momentum scroll events keep coming: the hold lasts until they stop.
+      transcript.scrollTop = 950;
+      transcript.dispatchEvent(new Event("scroll", { bubbles: false }));
+      await vi.advanceTimersByTimeAsync(100);
+      await tick();
+      expect(transcript.scrollTop).toBe(950);
+
+      // The scroll settles. The correction lands once, against the layout the
+      // held measurements started from: the entry the reader stopped on
+      // (item-14, at 936 in the estimate layout) keeps the offset it had there,
+      // 936 - 950.
+      await vi.advanceTimersByTimeAsync(200);
+      await tick();
+      const item14Offset = 11 * 72 + 200 + 72 - transcript.scrollTop;
+      expect(item14Offset).toBe(936 - 950);
+
+      // And nothing moves again after it.
+      await vi.advanceTimersByTimeAsync(500);
+      await tick();
+      await flushApp();
+      expect(item14Offset).toBe(936 - 950);
+      // A row below the reader that measures adds nothing.
+      const belowRow = transcriptRow(transcript, "item-20");
+      expect(belowRow).not.toBeNull();
+      expect(resizeObserver.triggerFor(belowRow, 400)).toBe(true);
+      await tick();
+      await flushApp();
+      expect(item14Offset).toBe(936 - 950);
+    } finally {
+      vi.useRealTimers();
+      env.stream.close();
+    }
+  });
+
+  it("keeps a scrolled-up reader's place when events arrive during a swipe's momentum", async () => {
+    const env = await setupMomentumTranscript();
+    const { stream, transcript, resizeObserver } = env;
+    vi.useFakeTimers();
+    try {
+      transcript.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      transcript.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      transcript.scrollTop = 1200;
+      transcript.dispatchEvent(new Event("scroll", { bubbles: false }));
+      await tick();
+      const row = transcriptRow(transcript, "item-14");
+      expect(row).not.toBeNull();
+      expect(resizeObserver.triggerFor(row, 150)).toBe(true);
+      await tick();
+      transcript.dispatchEvent(new Event("touchend", { bubbles: true }));
+      await tick();
+      expect(transcript.scrollTop).toBe(1200);
+
+      // New events arrive at the tail while the momentum carries the reader
+      // further up: the reader stays where they are, neither pulled to the
+      // bottom nor moved by the rows measured above them.
+      for (const [top, seq] of [
+        [1100, 41],
+        [1000, 42],
+      ]) {
+        transcript.scrollTop = top;
+        transcript.dispatchEvent(new Event("scroll", { bubbles: false }));
+        await tick();
+        stream.push(frameBody([sseFrame(seq, "notice", { message: `late ${seq}` })]));
+        await flushApp();
+        expect(document.querySelector(".new-messages-status")).toHaveTextContent(
+          "New messages below",
+        );
+        expect(transcript.scrollTop).toBe(top);
+      }
+      const momentumRow = transcriptRow(transcript, "item-12");
+      expect(momentumRow).not.toBeNull();
+      expect(resizeObserver.triggerFor(momentumRow, 200)).toBe(true);
+      await tick();
+      await flushApp();
+      expect(transcript.scrollTop).toBe(1000);
+
+      await vi.advanceTimersByTimeAsync(300);
+      await tick();
+      await flushApp();
+      // The settled correction keeps item-14 where the estimate layout put it
+      // (its top at 936 against a scroll position of 1000), rather than
+      // re-pinning or jumping to the tail the new events landed on.
+      expect(11 * 72 + 200 + 72 - transcript.scrollTop).toBe(936 - 1000);
+      expect(transcript.scrollTop).toBeLessThan(2000);
+    } finally {
+      vi.useRealTimers();
+      stream.close();
+    }
+  });
+
+  it("holds a touch pointer's correction at pointerup for the momentum after it, unlike a mouse drag", async () => {
+    const env = await setupMomentumTranscript();
+    const { transcript, resizeObserver } = env;
+    vi.useFakeTimers();
+    try {
+      transcript.dispatchEvent(pointerEvent("pointerdown", 1, true, "touch"));
+      transcript.scrollTop = 1200;
+      transcript.dispatchEvent(new Event("scroll", { bubbles: false }));
+      await tick();
+      const row = transcriptRow(transcript, "item-14");
+      expect(row).not.toBeNull();
+      expect(resizeObserver.triggerFor(row, 150)).toBe(true);
+      await tick();
+      expect(transcript.scrollTop).toBe(1200);
+
+      window.dispatchEvent(pointerEvent("pointerup", 1, false, "touch"));
+      await tick();
+      expect(transcript.scrollTop).toBe(1200);
+
+      await vi.advanceTimersByTimeAsync(300);
+      await tick();
+      expect(transcript.scrollTop).toBe(1200 + 78);
+    } finally {
+      vi.useRealTimers();
+      env.stream.close();
+    }
+  });
+
   it("keeps an id-less tool call's card after the retained rows trim", async () => {
     capturePollTimer();
     const frames = [
@@ -1389,10 +1549,61 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
   });
 });
 
-function pointerEvent(type, pointerId, bubbles = true) {
+function pointerEvent(type, pointerId, bubbles = true, pointerType = "mouse") {
   const event = new Event(type, { bubbles });
   Object.defineProperty(event, "pointerId", { value: pointerId });
+  Object.defineProperty(event, "pointerType", { value: pointerType });
   return event;
+}
+
+function transcriptRow(transcript, itemId) {
+  return transcript.querySelector(`.transcript-item[data-item-id="${itemId}"]`);
+}
+
+// A transcript scrolled up off its tail, with every row still at the estimate
+// height: the test moves the scroll position and reports the heights it wants,
+// the way a swipe moves the viewport and the rows that mount report theirs.
+async function setupMomentumTranscript() {
+  capturePollTimer();
+  const stream = controllableSse();
+  const { getStreamCalls } = installSingleStream(stream.response);
+  const resizeObserver = installMockResizeObserver();
+  render(App);
+  await waitFor(() => expect(getStreamCalls()).toBe(1));
+  const frames = [];
+  for (let index = 0; index < 40; index += 1) {
+    frames.push(sseFrame(index + 1, "notice", { message: `swipe ${index}` }));
+  }
+  stream.push(frameBody(frames));
+  await waitFor(() =>
+    expect(document.querySelector(".transcript-item")).not.toBeNull(),
+  );
+  const transcript = document.querySelector("#transcript");
+  let scrollHeight = 3000;
+  let top = 0;
+  const clientHeight = 400;
+  const maxTop = () => Math.max(0, scrollHeight - clientHeight);
+  Object.defineProperty(transcript, "clientHeight", {
+    configurable: true,
+    get: () => clientHeight,
+  });
+  Object.defineProperty(transcript, "scrollHeight", {
+    configurable: true,
+    get: () => scrollHeight,
+  });
+  Object.defineProperty(transcript, "scrollTop", {
+    configurable: true,
+    get: () => top,
+    set: (value) => {
+      top = Math.max(0, Math.min(Number(value) || 0, maxTop()));
+    },
+  });
+  scrollTranscriptUser(transcript, maxTop());
+  await tick();
+  await tick();
+  scrollTranscriptUser(transcript, 1500);
+  await tick();
+  return { stream, transcript, resizeObserver };
 }
 
 async function flushApp() {

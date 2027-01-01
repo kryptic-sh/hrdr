@@ -1,6 +1,7 @@
 // Scroll correction for measured transcript rows: the delta that keeps the
 // first visible entry in place, collected once per microtask batch of
-// measurements and held back while a finger owns the scroll.
+// measurements and held back while a finger, or the momentum a swipe leaves
+// behind, owns the scroll.
 
 import { captureAnchor, totalHeightBefore } from "./window.js";
 
@@ -51,24 +52,26 @@ export function createMicrotaskBatcher(flush) {
   };
 }
 
-// Scroll correction held back while a touch or pointer gesture owns the
-// scroll. A wheel is corrected at once, but a correction applied under a
-// finger fights it, so those deltas are collected here and applied when the
-// gesture ends.
-export function createDeferredCorrection() {
-  let deferred = 0;
+// A correction held back while a finger, or the momentum a swipe leaves behind,
+// owns the scroll. What it holds is the layout the held measurements started
+// from: when the scroll settles, the entry the reader stopped on is corrected
+// once against it, so every measurement that landed above that entry counts and
+// one below it does not, however far the swipe carried the reader.
+export function createHeldCorrection() {
+  let before = null;
   return {
-    add(delta) {
-      deferred += delta;
+    hold(heights) {
+      if (before === null) {
+        before = heights;
+      }
     },
     take() {
-      const delta = deferred;
-      deferred = 0;
-      return delta;
+      const held = before;
+      before = null;
+      return held;
     },
     drop() {
-      deferred = 0;
+      before = null;
     },
-    pending: () => deferred,
   };
 }

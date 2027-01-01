@@ -62,7 +62,7 @@
   import { createPendingCoreEvents } from "./lib/pending-core-events.js";
   import { holdRowFocus } from "./lib/row-focus.js";
   import {
-    createDeferredCorrection,
+    createHeldCorrection,
     createMicrotaskBatcher,
     correctionFor,
   } from "./lib/scroll-correction.js";
@@ -255,6 +255,11 @@
   let pointerSafetyTimer = null;
   let gestureDirection = "unknown";
   let touchGestureActive = false;
+  // A swipe keeps scrolling after the finger lifts: the browser runs it on
+  // momentum and reports it only as scroll events. That scroll is still the
+  // reader's, so a correction waits for it as it waits for a finger.
+  let touchMomentum = false;
+  let touchMomentumTimer = null;
   let pendingAnchor = null;
   let pendingAnchorTimer = null;
   let programmaticScrollTop = null;
@@ -301,11 +306,11 @@
     },
     onStreaming: setStreamingItem,
   });
-  // One correction per microtask batch of measurements, and the deltas a touch
-  // or pointer gesture holds back until the finger lifts.
+  // One correction per microtask batch of measurements, and the layout
+  // measurements are corrected against while a swipe holds them back.
   let measureBatchBefore = null;
   const measureBatcher = createMicrotaskBatcher(flushMeasuredBatch);
-  const gestureCorrection = createDeferredCorrection();
+  const heldCorrection = createHeldCorrection();
 
   let selectedSession = $derived(
     sessions.find((s) => s.hub_session_id === selectedHubSessionId) || null,
@@ -604,11 +609,11 @@
       measuredHeights = {};
       measureEpoch += 1;
       // The width change invalidates any frame of measurements still waiting
-      // to correct against the old heights, and the deltas a gesture
-      // collected: their sums belong to the heights that are now gone.
+      // to correct against the old heights, and the layout a swipe's
+      // correction is held against: it describes the heights that are now gone.
       measureBatcher.cancel();
       measureBatchBefore = null;
-      gestureCorrection.drop();
+      heldCorrection.drop();
       if (anchor && anchor.index >= 0 && anchor.index < transcriptItems.length) {
         pendingAnchor = {
           id: transcriptItems[anchor.index].id,
@@ -654,8 +659,9 @@
     activePointers.clear();
     touchGestureActive = false;
     userGestureActive = false;
-    // A reset transcript has nothing left to correct for.
-    gestureCorrection.drop();
+    // A reset transcript has nothing left to hold a correction against.
+    stopTouchMomentum();
+    heldCorrection.drop();
   }
 
   function clearPointerSafetyTimer() {
@@ -674,8 +680,33 @@
       activePointers.clear();
       touchGestureActive = false;
       userGestureActive = false;
-      applyGestureCorrection();
+      applyHeldCorrection();
     }, delay);
+  }
+
+  // A swipe's momentum is reported only as scroll events, so the hold it puts
+  // on corrections lasts until those stop for TOUCH_MOMENTUM_QUIET_MS. A finger
+  // coming down ends it: touching the scroller halts the fling.
+  const TOUCH_MOMENTUM_QUIET_MS = 150;
+
+  function stopTouchMomentum() {
+    if (touchMomentumTimer !== null) {
+      clearTimeout(touchMomentumTimer);
+      touchMomentumTimer = null;
+    }
+    touchMomentum = false;
+  }
+
+  function holdForTouchMomentum() {
+    touchMomentum = true;
+    if (touchMomentumTimer !== null) {
+      clearTimeout(touchMomentumTimer);
+    }
+    touchMomentumTimer = setTimeout(() => {
+      touchMomentumTimer = null;
+      touchMomentum = false;
+      applyHeldCorrection();
+    }, TOUCH_MOMENTUM_QUIET_MS);
   }
 
   function pointerKey(event) {
@@ -735,7 +766,12 @@
     const removed = activePointers.delete(key);
     if (removed && activePointers.size === 0) {
       clearPointerSafetyTimer();
-      applyGestureCorrection();
+      if (event.pointerType === "touch") {
+        // A touch pointer's lift leaves the swipe running on momentum.
+        holdForTouchMomentum();
+      } else {
+        applyHeldCorrection();
+      }
       if (userGestureActive) {
         endUserGestureSoon(150);
       }
@@ -760,6 +796,7 @@
   }
 
   function handleTranscriptTouchStart() {
+    stopTouchMomentum();
     touchGestureActive = true;
     beginUserGesture("unknown");
   }
@@ -776,7 +813,7 @@
 
   function handleTranscriptTouchEnd() {
     touchGestureActive = false;
-    applyGestureCorrection();
+    holdForTouchMomentum();
     if (userGestureActive) {
       endUserGestureSoon(120);
     }
@@ -820,6 +857,10 @@
     syncViewportWidth(el);
     if (isProgrammatic) {
       return;
+    }
+    if (touchMomentum) {
+      // The swipe is still running: this is the browser reporting momentum.
+      holdForTouchMomentum();
     }
     if (userGestureActive && activePointers.size > 0) {
       refreshPointerSafetyTimer();
@@ -928,24 +969,41 @@
     syncDrawerTop();
   }
 
-  // True while a touch or pointer owns the scroll: a correction then fights
-  // the finger, so it is collected instead of applied.
-  function fingerOnScreen() {
-    return activePointers.size > 0 || touchGestureActive;
+  // True while a finger, or the momentum a swipe left behind, owns the scroll:
+  // a correction then fights it, so it is held instead of applied.
+  function userScrollInFlight() {
+    return activePointers.size > 0 || touchGestureActive || touchMomentum;
   }
 
-  // Apply the correction a gesture collected, once the finger has lifted.
-  function applyGestureCorrection() {
-    if (fingerOnScreen()) {
+  // Apply the correction a gesture held back, once the scroll has settled. It
+  // is computed against the layout the held measurements started from and the
+  // position the reader stopped at, so a measurement that landed above the
+  // entry they stopped on counts and one below it does not.
+  function applyHeldCorrection() {
+    if (userScrollInFlight()) {
       return;
     }
     if (stickToBottom) {
-      gestureCorrection.drop();
+      heldCorrection.drop();
       return;
     }
-    const delta = gestureCorrection.take();
-    if (delta !== 0 && transcriptEl) {
-      setTranscriptScrollTop(transcriptEl.scrollTop + delta);
+    const before = heldCorrection.take();
+    if (!before || !transcriptEl) {
+      return;
+    }
+    // A trim during the hold re-indexed the entries and anchored the scroll for
+    // the rows it removed, so the held layout no longer describes them.
+    if (before.length > transcriptItems.length) {
+      return;
+    }
+    const correction = correctionFor(
+      before,
+      currentItemHeights(),
+      transcriptEl.scrollTop,
+      transcriptItems,
+    );
+    if (correction) {
+      setTranscriptScrollTop(transcriptEl.scrollTop + correction.delta);
     }
   }
 
@@ -972,16 +1030,18 @@
     // everything below it: move the scroll position by the same amount so the
     // text under the reader stays still, without touching stick-to-bottom.
     if (before && pendingAnchor === null) {
-      const correction = correctionFor(
-        before,
-        currentItemHeights(),
-        scrollTop,
-        transcriptItems,
-      );
-      if (correction) {
-        if (fingerOnScreen()) {
-          gestureCorrection.add(correction.delta);
-        } else {
+      if (userScrollInFlight()) {
+        // A finger, or the momentum it left, owns the scroll: hold the layout
+        // the measurements started from and correct once the scroll settles.
+        heldCorrection.hold(before);
+      } else {
+        const correction = correctionFor(
+          before,
+          currentItemHeights(),
+          scrollTop,
+          transcriptItems,
+        );
+        if (correction) {
           pendingAnchor = {
             id: correction.itemId,
             offset: correction.offset,
