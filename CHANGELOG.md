@@ -137,6 +137,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   output behind a show-more control, a copy button and phone-sized targets, and
   a failed call shows the tool's own error in place of an empty state
   (`crates/hrdr-agent`).
+- **Hub server settings in `config.toml`:** `[hub]` now carries the hub server's
+  own keys — `node_listen_addr`, `http_listen_addr`, `advertise_addr`,
+  `token_file`, `allow_insecure_http`, `tailscale_auth`, `tailscale_user`,
+  `allow_any_tailscale_user` — resolved flag > `HRDR_HUB_*` > file > default (a
+  bearer token stays in `$HRDR_HUB_TOKEN` or the file `token_file` names; no
+  `token` key). `--node-listen-addr` and `--http-listen-addr` are the canonical
+  listener flags now, with `--listen` / `--http-listen` kept as aliases, and
+  `--no-tailscale-auth`, `--no-allow-insecure-http` and
+  `--no-allow-any-tailscale-user` turn a file switch back off (`apps/hrdr`).
 
 ### Changed
 
