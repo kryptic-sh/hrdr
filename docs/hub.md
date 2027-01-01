@@ -405,17 +405,18 @@ all go, while a send still in flight keeps its claim. Page-local ask answers and
 command notes go with it, and the replay states them as the hub sees them: a
 replayed question closes as "Answered elsewhere" or "No longer open" rather than
 "Answered here", and a replayed `user_message` for a prompt this page sent as a
-command gets no command note — the same boundary a session switch draws, and the
-one place a card still comes back open is a ring holding an `ask_prompt` with no
-later status event, which an answer racing the restart can leave. The replay
-then folds through the core into an empty transcript, so a question, an answer
-or an error card the restart repeats is drawn once — the core is the one rule,
-with no second deduplication map beside it. The page keeps one notice for the
-reset (`stream reset; replaying events …`), added after the clear, so a `Reset`
-that arrives again replaces it instead of adding to it, and a `Gap` notice
-belongs to the stream it was sent on and goes with it. What the ring no longer
-holds is gone from the page: until the durable store lands the ring is the only
-history the hub has. A reconnect the hub can serve from the cursor
+command gets no command note — the same boundary a session switch draws. The one
+place a card still comes back open is a ring whose last state is an unanswered
+`ask_prompt` / `waiting_ask`, which an answer racing the restart can leave, with
+no later `status_update`, turn boundary or newer question to close it. The
+replay then folds through the core into an empty transcript, so a question, an
+answer or an error card the restart repeats is drawn once — the core is the one
+rule, with no second deduplication map beside it. The page keeps one notice for
+the reset (`stream reset; replaying events …`), added after the clear, so a
+`Reset` that arrives again replaces it instead of adding to it, and a `Gap`
+notice belongs to the stream it was sent on and goes with it. What the ring no
+longer holds is gone from the page: until the durable store lands the ring is
+the only history the hub has. A reconnect the hub can serve from the cursor
 (`Last-Event-ID` inside the epoch) sends no `Reset` control frame — at most a
 `Gap` notice when the ring evicted the prefix — so nothing is cleared and the
 tail is appended to the transcript already on the page.
