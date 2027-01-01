@@ -1996,6 +1996,7 @@ fn hub_config_validate_accepts_server_only_settings_without_node_client_keys() {
         http_listen_addr: Some("0.0.0.0:45851".to_string()),
         advertise_addr: Some("[fd7a::1]:45850".to_string()),
         token_file: Some("/etc/hrdr/hub-token".to_string()),
+        state_dir: Some("/var/lib/hrdr-hub".into()),
         allow_insecure_http: true,
         ..HubConfig::default()
     };
@@ -2050,6 +2051,13 @@ fn hub_config_validate_rejects_invalid_server_values_and_contradictory_auth() {
                 ..HubConfig::default()
             },
             "hub.token_file must not be empty",
+        ),
+        (
+            HubConfig {
+                state_dir: Some("hub-state".into()),
+                ..HubConfig::default()
+            },
+            "hub.state_dir",
         ),
         (
             HubConfig {
@@ -2111,7 +2119,7 @@ fn hub_config_validate_rejects_invalid_server_values_and_contradictory_auth() {
 #[test]
 fn hub_config_reads_server_keys_from_toml_and_refuses_unknown_and_secret_keys() {
     let fc: FileConfig = toml::from_str(
-        "[hub]\nnode_listen_addr = \"127.0.0.1:45850\"\nhttp_listen_addr = \"127.0.0.1:45851\"\nadvertise_addr = \"hub.example:45850\"\ntoken_file = \"/etc/hrdr/hub-token\"\nallow_insecure_http = true\n",
+        "[hub]\nnode_listen_addr = \"127.0.0.1:45850\"\nhttp_listen_addr = \"127.0.0.1:45851\"\nadvertise_addr = \"hub.example:45850\"\ntoken_file = \"/etc/hrdr/hub-token\"\nstate_dir = \"/var/lib/hrdr-hub\"\nallow_insecure_http = true\n",
     )
     .expect("parse [hub] serving keys");
     let hub = fc.hub.expect("hub table parsed");
@@ -2119,6 +2127,10 @@ fn hub_config_reads_server_keys_from_toml_and_refuses_unknown_and_secret_keys() 
     assert_eq!(hub.http_listen_addr.as_deref(), Some("127.0.0.1:45851"));
     assert_eq!(hub.advertise_addr.as_deref(), Some("hub.example:45850"));
     assert_eq!(hub.token_file.as_deref(), Some("/etc/hrdr/hub-token"));
+    assert_eq!(
+        hub.state_dir.as_deref(),
+        Some(std::path::Path::new("/var/lib/hrdr-hub"))
+    );
     assert!(hub.allow_insecure_http);
     assert!(hub.validate().is_empty(), "{:?}", hub.validate());
 

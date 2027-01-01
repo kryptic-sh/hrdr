@@ -4,6 +4,7 @@
 
 mod auth;
 mod config;
+mod durable;
 mod http;
 mod http_util;
 mod lifecycle;
@@ -35,6 +36,7 @@ pub use config::{
     HubBuildVersion,
     HubHttpAuth,
     HubServerConfig,
+    default_hub_state_dir,
     derive_child_hub_session_id,
     derive_hub_session_id,
     generate_hub_bearer_token,

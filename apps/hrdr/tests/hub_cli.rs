@@ -51,6 +51,7 @@ mod unix {
             .env_remove("HRDR_HUB_LISTEN_ADDR")
             .env_remove("HRDR_HUB_HTTP_LISTEN_ADDR")
             .env_remove("HRDR_HUB_ADVERTISE_ADDR")
+            .env_remove("HRDR_HUB_STATE_DIR")
             .env_remove("RUST_LOG");
         command
     }

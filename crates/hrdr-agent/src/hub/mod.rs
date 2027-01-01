@@ -101,6 +101,7 @@ pub use server::{
     HubServerHandle,
     HubServerMetrics,
     HubSessionSummary,
+    default_hub_state_dir,
     derive_child_hub_session_id,
     generate_hub_bearer_token,
     parse_node_allow_entry,

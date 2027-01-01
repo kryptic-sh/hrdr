@@ -36,6 +36,10 @@ use super::config::{
     derive_child_hub_session_id,
     derive_hub_session_id,
 };
+use super::durable::{
+    HubDurableStore,
+    hub_event_record,
+};
 use super::node::NodeWriterControl;
 use super::store::{
     DeltaRuns,
@@ -176,6 +180,9 @@ pub(super) struct HubServerState {
     pub(super) max_connected_sessions: usize,
     pub(super) replay_capacity: usize,
     pub(super) replay_max_bytes: usize,
+    /// The durable per-node session store, when the hub runs with a state
+    /// directory (`--state-dir`); `None` keeps the hub memory-only.
+    pub(super) durable: Option<Arc<HubDurableStore>>,
     pub(super) build_version: HubBuildVersion,
     pub(super) metrics: HubServerMetricCounters,
     pub(super) active_connections: AtomicUsize,
@@ -408,6 +415,14 @@ impl HubServerState {
                 );
             }
         }
+        // The session's durable record follows the hub's: the snapshot is
+        // rewritten on every accepted registration, so a name or model change
+        // reaches the store with the registration that brought it.
+        if let Some(durable) = self.durable.as_ref()
+            && let Some(record) = sessions.get(&hub_session_id)
+        {
+            durable.record_session(node_fingerprint, &hub_session_id, &record.registration);
+        }
         Ok(hub_session_id)
     }
 
@@ -574,9 +589,21 @@ impl HubServerState {
             HubEvent::StatusUpdate { run_state, .. } => Some(*run_state),
             _ => None,
         };
+        // The event's durable copy: the record it stands for, stamped with the
+        // stream sequence this push assigns it. A turn's end writes no record of
+        // its own and is the boundary a buffered delta line lands at. A child
+        // session's durable history is open work (hub-tui-parity Slice 6).
+        let durable_record = hub_event_record(&event);
+        let turn_ended = matches!(event, HubEvent::TurnEnd { .. });
+        let durable = if target_hub_session_id == hub_session_id {
+            self.durable.as_ref()
+        } else {
+            None
+        };
         let target = sessions
             .get_mut(&target_hub_session_id)
             .expect("target checked above");
+        let seq = target.next_seq;
         if target.push_event(event, truncated, ts, &self.metrics) {
             if let Some(run_state) = updated_run_state {
                 target.registration.run_state = run_state;
@@ -587,6 +614,13 @@ impl HubServerState {
                     .fetch_add(1, Ordering::Relaxed);
             }
             self.metrics.events_accepted.fetch_add(1, Ordering::Relaxed);
+            if let Some(durable) = durable {
+                if let Some(record) = durable_record {
+                    durable.record_transcript(&target_hub_session_id, seq, ts, record);
+                } else if turn_ended {
+                    durable.flush_session(&target_hub_session_id);
+                }
+            }
         }
     }
 

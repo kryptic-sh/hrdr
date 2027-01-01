@@ -4,6 +4,7 @@ use std::fmt::{
     Write as _,
 };
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -20,6 +21,15 @@ pub const DEFAULT_HUB_LISTEN_ADDR: &str = "127.0.0.1:45850";
 
 /// Default TCP address for the hub HTTP/1.1 + SSE client API.
 pub const DEFAULT_HUB_HTTP_LISTEN_ADDR: &str = "127.0.0.1:45851";
+
+/// The default hub state directory: `$XDG_DATA_HOME/hrdr` (or
+/// `~/.local/share/hrdr`), the same root a local hrdr keeps its sessions under.
+/// `--state-dir` / `HRDR_HUB_STATE_DIR` / `[hub] state_dir` override it.
+pub fn default_hub_state_dir() -> PathBuf {
+    // The fallback must be absolute: a relative path would scatter session
+    // files into whatever directory the hub happened to be started in.
+    hjkl_xdg::data_dir("hrdr").unwrap_or_else(|_| std::env::temp_dir().join("hrdr"))
+}
 
 /// Default maximum number of recent [`HubEventEnvelope`]s retained per session
 /// for SSE catch-up replay. A run of consecutive streaming deltas takes one
@@ -195,6 +205,12 @@ pub struct HubServerConfig {
     /// Maximum serialized bytes retained per session for SSE replay. Must be at
     /// least `HUB_EVENT_MAX_BYTES`.
     pub replay_max_bytes: usize,
+    /// Durable hub state directory (`--state-dir` / `HRDR_HUB_STATE_DIR`): the
+    /// hub keeps each node's session records and transcripts in the shared
+    /// session format under `<state_dir>/nodes/<node-partition>/sessions`
+    /// ([`default_hub_state_dir`] is the CLI's default). `None` keeps the store
+    /// memory-only, as a hub with no state directory runs.
+    pub state_dir: Option<PathBuf>,
     /// Build identity stamped in [`HUB_BUILD_VERSION_HEADER`] on every HTTP
     /// response. Defaults to [`DEFAULT_HUB_BUILD_VERSION`].
     pub build_version: HubBuildVersion,
@@ -219,6 +235,7 @@ impl HubServerConfig {
             max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
             replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
             replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+            state_dir: None,
             build_version: HubBuildVersion::default(),
         }
     }

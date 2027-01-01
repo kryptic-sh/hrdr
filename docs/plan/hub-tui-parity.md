@@ -169,6 +169,19 @@ main transcript.
 
 The hub must retain transcripts when the PWA was closed and across hub restarts.
 
+**Landed (2027-01-02):** the state root and the write path. `--state-dir` /
+`$HRDR_HUB_STATE_DIR` / `[hub] state_dir` (default `$XDG_DATA_HOME/hrdr`,
+absolute and writable or refused) is wired through `HubServerConfig` and the
+CLI, and `hrdr hub` writes each node session's `SessionState` snapshot and
+append-only transcript into its node partition through `SessionStore::for_node`
+— the shared session format, one writer thread, a storage failure logged rather
+than stopping the live stream, owner-only dir and files on Unix. Documented and
+tested in `docs/hub.md` ("Durable store") and
+`crates/hrdr-agent/src/hub/server/tests/durable.rs`. **Remaining in this
+slice:** the retention numbers and their bounds, pruning with visible cleanup
+and metrics, and the hub-only `<state-dir>/hub/` state. Reading the store back
+is Slice 8.
+
 **Scope:** the node-partitioned format is owned by
 [transcript-core](transcript-core.md) Slice 5, and the store is built, with its
 behaviour and Done, in [agent-seam](agent-seam.md) slice 5.2. This slice keeps

@@ -360,8 +360,10 @@ Hub replay is **memory-only**: the hub retains the most recent `500` events and
 at most `8 MiB` of cached serialized JSON per session in its replay ring
 (evicting oldest events on either cap; a single event over the byte cap is not
 retained), and nodes keep a bounded `256`-event / `4 MiB` outbox for reconnect
-replay. There is no durable transcript or history endpoint, and a hub restart
-starts a new `stream_epoch` that resets clients with a full replay.
+replay. The hub also writes each node session's record and transcript under its
+state directory ([hub.md](hub.md#durable-store)), but no history endpoint serves
+them yet, and a hub restart starts a new `stream_epoch` that resets clients with
+a full replay.
 
 Remote command semantics:
 
@@ -512,10 +514,12 @@ with `503 hub is shutting down`, waits up to `DEFAULT_HUB_SHUTDOWN_GRACE` (`10`
 seconds) for active connections to drain, and logs a warning with the remaining
 count if the grace period expires. Set `TimeoutStopSec` above that grace so
 systemd waits for the shutdown. Hub state (registrations, replay ring, pending
-commands) is memory-only and does not survive restarts; persist the config
-directory for the install key at `$XDG_CONFIG_HOME/hrdr/install.key` (default
-`~/.config/hrdr/install.key`, mode `0600`), or pinned hub identities change
-across restarts.
+commands) is memory-only and does not survive restarts; the durable session copy
+is written under the state dir (`--state-dir`, default `$XDG_DATA_HOME/hrdr`,
+[hub.md](hub.md#durable-store)) and nothing reads it back yet. Persist the
+config directory for the install key at `$XDG_CONFIG_HOME/hrdr/install.key`
+(default `~/.config/hrdr/install.key`, mode `0600`), or pinned hub identities
+change across restarts.
 
 **Docker/container example.** Keep the install key on a volume, expose the node
 Noise TCP port, and pass the token through a read-only secret file rather than

@@ -129,6 +129,7 @@ use crate::messaging::peers::{
 mod auth;
 mod children;
 mod commands;
+mod durable;
 mod lifecycle;
 mod logs;
 mod pwa;
@@ -404,6 +405,7 @@ fn test_hub_state() -> HubServerState {
         max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
         replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
         replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+        durable: None,
         build_version: HubBuildVersion::default(),
         metrics: HubServerMetricCounters::default(),
         active_connections: AtomicUsize::new(0),

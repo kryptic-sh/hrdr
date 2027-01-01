@@ -149,11 +149,11 @@ harness.
   session switch or stream `Reset` clears.
 - **Folding a batch.** `CoreTranscript.foldHubEvents` folds a batch of hub
   events into a full view (each event as the durable record line it stands for)
-  for a history page or an offline cache. The hub still has neither — no
-  `--state-dir`, no history endpoint — so nothing calls it yet; the live stream
-  is `apply` per event. Loading the wire's canonical records instead of the
-  `HubEvent` projection is [transcript-core](plan/transcript-core.md) Slice 6's
-  second part.
+  for a history page or an offline cache. Neither exists yet — the hub writes
+  its durable copy but serves no history endpoint — so nothing calls it yet; the
+  live stream is `apply` per event. Loading the wire's canonical records instead
+  of the `HubEvent` projection is [transcript-core](plan/transcript-core.md)
+  Slice 6's second part.
 - **A transcript waits for the core.** The core loads alongside the UI, so a
   transcript event that arrives first waits until it is ready, and a core that
   cannot load renders no transcript at all: the banner is the whole answer, with
@@ -520,10 +520,10 @@ reconnecting client detects a restarted log and sends `Last-Event-ID`; event
 uploads carry their own producer epoch/sequence and a `truncated` flag when a
 field was bounded (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`), and child
 sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
-`ChildSyncComplete`. The hub is still memory-only for transcripts: no
-`--state-dir`, no history endpoint, and no durable store
-([hub-tui-parity](plan/hub-tui-parity.md) Slices 7–10; see
-[hub-durable-history.md](backlog/hub-durable-history.md)).
+`ChildSyncComplete`. The hub keeps a durable copy of what it holds under its
+state directory ([Durable store](#durable-store)); no endpoint serves that copy
+yet — the history API is [hub-tui-parity](plan/hub-tui-parity.md) Slice 8, and
+the remaining gaps are in [durable history](backlog/hub-durable-history.md).
 
 **A `Reset` is a transcript boundary.** A hub restart gives the session a new
 `stream_epoch`, and `plan_stream_catch_up`
@@ -549,11 +549,65 @@ rule, with no second deduplication map beside it. The page keeps one notice for
 the reset (`stream reset; replaying events …`), added after the clear, so a
 `Reset` that arrives again replaces it instead of adding to it, and a `Gap`
 notice belongs to the stream it was sent on and goes with it. What the ring no
-longer holds is gone from the page: until the durable store lands the ring is
-the only history the hub has. A reconnect the hub can serve from the cursor
-(`Last-Event-ID` inside the epoch) sends no `Reset` control frame — at most a
-`Gap` notice when the ring evicted the prefix — so nothing is cleared and the
-tail is appended to the transcript already on the page.
+longer holds is gone from the page: nothing reads the durable store back yet, so
+the ring is still the only history the hub serves. A reconnect the hub can serve
+from the cursor (`Last-Event-ID` inside the epoch) sends no `Reset` control
+frame — at most a `Gap` notice when the ring evicted the prefix — so nothing is
+cleared and the tail is appended to the transcript already on the page.
+
+## Durable store
+
+`hrdr hub` keeps a durable copy of what it holds — one session record and one
+transcript per node session — under its **state directory**:
+
+- `--state-dir <DIR>`, else `$HRDR_HUB_STATE_DIR`, else `[hub] state_dir`, else
+  the XDG data dir (`$XDG_DATA_HOME/hrdr`). The path must be absolute; a
+  relative one is refused, as is a directory the hub cannot write to. The CLI
+  resolves a dir always, so a plain `hrdr hub` has the store on; a
+  `HubServerConfig` built in code with `state_dir: None` stays memory-only.
+- **Layout.** The per-node partition of
+  [transcript-core](transcript-core.md#hub-state-directory):
+  `<state-dir>/nodes/<node-partition>/sessions/<cwd-slug>/<id>.json` (the
+  session record) and `<id>.jsonl` (the transcript). Nothing hub-only is written
+  there; hub-only state belongs under `<state-dir>/hub/` and is still open.
+- **The shared format, not a hub schema.** The session record is a
+  `SessionState` snapshot written through the session store, and the transcript
+  is the append-only `.jsonl` a local session has, so a TUI reader
+  (`Session::load_path`, `list_sessions_in`, `read_transcript`) reads the hub's
+  tree. The snapshot carries the name, working directory, model and the hub
+  session id in `hub_id`; the file stem is that id through `sanitize_name`,
+  which caps it at 48 characters, so `hub_id` is where the full id is read from.
+- **What is recorded.** A node's registration writes its snapshot (rewritten
+  from the registration that changed it). Each accepted event is appended as the
+  durable record it stands for: `user_message` → `steered`, `text_delta` →
+  `text`, `reasoning_delta` → `reasoning`, `tool_start`/`tool_output`/
+  `tool_end` → the tool records, `notice` → `notice` — the same split the PWA
+  maps (`HUB_RECORDS` in `web/hub/src/lib/transcript-core-view.js`). Run state,
+  ask prompts, turn markers and usage are session UI state and write no
+  transcript line; a turn's end is the boundary a buffered delta line lands at.
+  Each line is stamped with the hub's own stream sequence and time. Child
+  sessions are not persisted yet ([hub-tui-parity](plan/hub-tui-parity.md) Slice
+  6).
+- **Writes never block the stream.** Every write goes through one writer thread
+  (`crates/hrdr-agent/src/hub/server/durable.rs`): node and HTTP paths queue a
+  write, the thread performs it in acceptance order, and a storage failure is
+  logged as a warning and dropped rather than stopping live streaming — as is a
+  write that arrives while the queue is already at its cap
+  (`HUB_DURABLE_QUEUE_CAPACITY`). The queue drains and the open transcripts
+  flush when the server shuts down.
+- **Permissions.** The state dir the hub creates is owner-only (`0700` on Unix)
+  and the files it writes are `0600`, the shared writer's rule. An existing
+  state directory keeps the mode its owner gave it — a read-only one is refused,
+  not "fixed". On Windows no ACL is set: the guarantee there is the inherited
+  per-user ACL of the containing directory, as `hrdr_llm::owner_only_options`
+  documents.
+- **Not yet.** Nothing reads the store back: the history/state/list API is Slice
+  8, reading persisted sessions at startup without a node reconnecting is
+  [agent-seam](plan/agent-seam.md) slice 5.2, and retention bounds with the
+  hub-only `<state-dir>/hub/` state (epochs, cursors, child records, metrics)
+  are [hub-tui-parity](plan/hub-tui-parity.md) Slice 7's remainder. Two hubs
+  sharing one state directory is unsupported: the hub is the only writer under
+  its state directory.
 
 ## Hub identity, auth and commands
 
@@ -665,10 +719,12 @@ their own retry/cursor handling.
   cannot revoke or switch the hub-side identity (loopback header spoofing
   remains a deployment concern). Changing it waits on the hub's open remote-auth
   decision.
-- **No durable hub transcript store yet.** The hub keeps bounded in-memory
-  replay rings only; history pages, backfill, restart recovery and `--state-dir`
-  are open work in [hub-tui-parity](plan/hub-tui-parity.md) Slices 7–10 and the
-  [durable history item](backlog/hub-durable-history.md).
+- **No hub history endpoint yet.** The hub writes what it holds to its state dir
+  ([Durable store](#durable-store)) but nothing reads it back: the history/
+  state/list API, restart recovery and backfill are open work in
+  [hub-tui-parity](plan/hub-tui-parity.md) Slices 7–10 and the
+  [durable history item](backlog/hub-durable-history.md), so a reopened PWA
+  still sees only what the in-memory replay ring holds.
 - **Headless `hrdr run` sessions do not connect to the hub.** `hrdr run` stays
   ephemeral and unregistered; hub visibility comes from host processes running a
   hub node client ([agent-seam](plan/agent-seam.md)).

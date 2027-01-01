@@ -344,6 +344,7 @@ async fn hub_writer_write_failure_breaks_connection_and_fails_pending_ack() {
         max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
         replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
         replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+        durable: None,
         build_version: HubBuildVersion::default(),
         metrics: HubServerMetricCounters::default(),
         active_connections: AtomicUsize::new(0),

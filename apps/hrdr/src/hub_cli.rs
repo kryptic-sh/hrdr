@@ -2,6 +2,10 @@
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use anyhow::{
     Context,
@@ -18,6 +22,7 @@ use hrdr_agent::hub::{
     HubServer,
     HubServerConfig,
     HubServerHandle,
+    default_hub_state_dir,
     generate_hub_bearer_token,
     parse_hub_host_port,
     parse_node_allow_entry,
@@ -68,6 +73,12 @@ pub(crate) struct HubArgs {
     /// before binding sockets or resolving HTTP auth.
     #[arg(long = "print-node")]
     pub(crate) print_node: bool,
+
+    /// Directory the hub keeps its durable state under: each node's session
+    /// records and transcripts in the shared session format (default
+    /// `$XDG_DATA_HOME/hrdr`; `$HRDR_HUB_STATE_DIR`). Must be an absolute path.
+    #[arg(long = "state-dir", value_name = "DIR")]
+    pub(crate) state_dir: Option<String>,
 
     /// Bearer token required by HTTP/SSE clients (or $HRDR_HUB_TOKEN). When
     /// omitted without `--tailscale-auth`, a random 32-byte hex token is
@@ -286,6 +297,7 @@ fn format_startup_summary(
     auth_summary: &str,
     node_allow_count: usize,
     generated_token: Option<&str>,
+    state_dir: Option<&Path>,
 ) -> String {
     let mut summary = String::new();
     summary.push_str("hrdr hub listening:\n");
@@ -305,6 +317,9 @@ fn format_startup_summary(
     summary.push_str(&format!(
         "  allowed nodes:   {node_allow_count} pinned key(s)\n"
     ));
+    if let Some(dir) = state_dir {
+        summary.push_str(&format!("  state dir:       {}\n", dir.display()));
+    }
     summary.push('\n');
     summary.push_str("Add this to ~/.config/hrdr/config.toml on each hrdr node:\n");
     summary.push_str("[hub]\n");
@@ -405,6 +420,37 @@ fn parse_advertise_addr(raw: &str, label: &str) -> Result<AdvertiseAddr> {
     let (host, port) = parse_hub_host_port(raw)
         .map_err(|reason| anyhow::anyhow!("{label} is invalid; {reason}"))?;
     Ok(AdvertiseAddr { host, port })
+}
+
+/// The hub's durable state directory: `--state-dir`, `$HRDR_HUB_STATE_DIR`,
+/// `[hub] state_dir`, else [`default_hub_state_dir`]. It must be absolute: a
+/// relative one would put the hub's session files under whatever directory it
+/// was started in.
+fn resolve_state_dir(
+    args: &HubArgs,
+    env: Option<String>,
+    hub_config: &HubConfig,
+) -> Result<PathBuf> {
+    let (dir, label) = if let Some(raw) = args.state_dir.as_deref() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            bail!("--state-dir must not be empty");
+        }
+        (PathBuf::from(trimmed), "--state-dir")
+    } else if let Some(raw) = env.and_then(|raw| trimmed_non_empty(&raw)) {
+        (PathBuf::from(raw), "HRDR_HUB_STATE_DIR")
+    } else if let Some(dir) = hub_config.state_dir.as_deref() {
+        (dir.to_path_buf(), "hub.state_dir")
+    } else {
+        return Ok(default_hub_state_dir());
+    };
+    if !dir.is_absolute() {
+        bail!(
+            "{label} is invalid; expected an absolute path, got {:?}",
+            dir.display().to_string()
+        );
+    }
+    Ok(dir)
 }
 
 fn resolve_hub_options(
@@ -619,6 +665,11 @@ fn resolve_hub_options(
     let mut config = HubServerConfig::new(node_listen_addr, http_listen_addr, http_auth);
     config.build_version = hub_build_version()?;
     config.allow_insecure_http = allow_insecure_http;
+    config.state_dir = Some(resolve_state_dir(
+        args,
+        env_get("HRDR_HUB_STATE_DIR"),
+        hub_config,
+    )?);
     if args.allow_node.is_empty() {
         config.allow_peers(paired_peers);
     } else {
@@ -708,6 +759,7 @@ pub(crate) async fn run(args: HubArgs) -> Result<()> {
 
     let auth_summary = auth_summary(&resolved.config.http_auth, resolved.bearer_token_source);
     let node_allow_count = resolved.config.allowed_node_fingerprints.len();
+    let state_dir = resolved.config.state_dir.clone();
     let generated_token = match resolved.bearer_token_source {
         Some(BearerTokenSource::Generated) => resolved.generated_token.clone(),
         _ => None,
@@ -731,6 +783,7 @@ pub(crate) async fn run(args: HubArgs) -> Result<()> {
             &auth_summary,
             node_allow_count,
             generated_token.as_deref(),
+            state_dir.as_deref(),
         )
     );
     println!();
@@ -2105,6 +2158,120 @@ mod tests {
     }
 
     #[test]
+    fn hub_cli_resolves_state_dir_from_flag_env_config_and_default() {
+        let (peer, _) = paired_peer("paired");
+        let args = parse_hub(&[]).expect("parse bare hub");
+
+        // Flag over environment over `[hub] state_dir`.
+        let flag_args = parse_hub(&["--state-dir", "/var/lib/hrdr-hub"]).expect("parse state dir");
+        let resolved = super::resolve_hub_options(
+            &flag_args,
+            |k| match k {
+                "HRDR_HUB_STATE_DIR" => Some("/srv/env-state".to_string()),
+                _ => None,
+            },
+            std::slice::from_ref(&peer),
+            &hub_config_with_server_addrs(),
+        )
+        .expect("resolve flag state dir");
+        assert_eq!(
+            resolved.config.state_dir,
+            Some(PathBuf::from("/var/lib/hrdr-hub"))
+        );
+
+        let resolved = super::resolve_hub_options(
+            &args,
+            |k| match k {
+                "HRDR_HUB_STATE_DIR" => Some("  /srv/env-state  ".to_string()),
+                _ => None,
+            },
+            std::slice::from_ref(&peer),
+            &hub_config_with_server_addrs(),
+        )
+        .expect("resolve env state dir");
+        assert_eq!(
+            resolved.config.state_dir,
+            Some(PathBuf::from("/srv/env-state"))
+        );
+
+        let config = HubConfig {
+            state_dir: Some(PathBuf::from("/srv/config-state")),
+            ..hub_config_with_server_addrs()
+        };
+        let resolved =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &config)
+                .expect("resolve config state dir");
+        assert_eq!(
+            resolved.config.state_dir,
+            Some(PathBuf::from("/srv/config-state"))
+        );
+
+        // Nothing configured: the XDG data dir the local hrdr uses.
+        let resolved = resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer))
+            .expect("resolve default state dir");
+        assert_eq!(resolved.config.state_dir, Some(default_hub_state_dir()));
+        assert!(
+            resolved
+                .config
+                .state_dir
+                .as_deref()
+                .is_some_and(Path::is_absolute),
+            "the default state dir must be absolute"
+        );
+    }
+
+    #[test]
+    fn hub_cli_refuses_an_empty_or_relative_state_dir() {
+        let (peer, _) = paired_peer("paired");
+
+        let args = parse_hub(&["--state-dir", "   "]).expect("parse blank state dir");
+        let err = resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer))
+            .expect_err("an empty --state-dir is refused");
+        assert!(err.to_string().contains("--state-dir"), "{err}");
+
+        let args = parse_hub(&["--state-dir", "hub-state"]).expect("parse relative state dir");
+        let err = resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer))
+            .expect_err("a relative --state-dir is refused");
+        assert!(err.to_string().contains("absolute path"), "{err}");
+
+        let args = parse_hub(&[]).expect("parse bare hub");
+        let err = resolve_hub_options(
+            &args,
+            |k| match k {
+                "HRDR_HUB_STATE_DIR" => Some("state/in/home".to_string()),
+                _ => None,
+            },
+            std::slice::from_ref(&peer),
+        )
+        .expect_err("a relative HRDR_HUB_STATE_DIR is refused");
+        assert!(err.to_string().contains("HRDR_HUB_STATE_DIR"), "{err}");
+        assert!(err.to_string().contains("absolute path"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn startup_summary_prints_the_state_dir_when_given() {
+        let config = HubServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+            HubHttpAuth::Bearer("configured-token".to_string()),
+        );
+        let auth = auth_summary(&config.http_auth, Some(BearerTokenSource::Cli));
+        let handle = HubServer::start(InstallKey::generate(), config)
+            .await
+            .expect("start hub");
+        let (client_addr, _) = advertised_hub_addr(None, handle.node_addr());
+        let state_dir = Path::new("/var/lib/hrdr-hub");
+        let summary =
+            format_startup_summary(&handle, &client_addr, &auth, 1, None, Some(state_dir));
+        assert!(
+            summary.contains("  state dir:       /var/lib/hrdr-hub\n"),
+            "{summary}"
+        );
+        let without = format_startup_summary(&handle, &client_addr, &auth, 1, None, None);
+        assert!(!without.contains("state dir:"), "{without}");
+    }
+
+    #[test]
     fn hub_cli_stamps_the_build_version_on_hub_config() {
         let (peer, _) = paired_peer("paired");
         let args = parse_hub(&[]).expect("parse bare hub");
@@ -2153,7 +2320,7 @@ mod tests {
         assert!(warning.contains("HRDR_HUB_ADVERTISE_ADDR"), "{warning}");
         assert!(warning.contains("Tailscale MagicDNS"), "{warning}");
 
-        let summary = format_startup_summary(&handle, &client_addr, &auth, 1, None);
+        let summary = format_startup_summary(&handle, &client_addr, &auth, 1, None, None);
         let http = handle.http_addr();
         let hub_block = format!(
             "[hub]\naddr = \"{placeholder}\"\npublic_key = \"{}\"\nnoise_public_key = \"{}\"\nfingerprint = \"{}\"",
@@ -2196,7 +2363,7 @@ mod tests {
             "loopback bind must note local-only reachability"
         );
 
-        let without_token = format_startup_summary(&handle, &client_addr, &auth, 1, None);
+        let without_token = format_startup_summary(&handle, &client_addr, &auth, 1, None, None);
         assert!(!without_token.contains("generated-secret-token"));
         assert!(!without_token.contains("bearer token:"));
 
@@ -2206,6 +2373,7 @@ mod tests {
             &auth,
             1,
             Some("generated-secret-token"),
+            None,
         );
         assert!(with_token.contains(
             "  bearer token:    generated-secret-token\n                   (shown once; set HRDR_HUB_TOKEN or pass --token-file to keep it across restarts)\n"
@@ -2234,7 +2402,7 @@ mod tests {
         let expected_addr = format!("hub.tailnet.ts.net:{}", bind.port());
         assert_eq!(client_addr, expected_addr);
 
-        let summary = format_startup_summary(&handle, &client_addr, &auth, 1, None);
+        let summary = format_startup_summary(&handle, &client_addr, &auth, 1, None, None);
         assert!(
             summary.contains(&format!("  advertise addr:  {expected_addr}\n")),
             "{summary}"

@@ -24,6 +24,7 @@ use super::config::{
     HubHttpAuth,
     HubServerConfig,
 };
+use super::durable::HubDurableStore;
 use super::http::http_accept_loop;
 use super::node::node_accept_loop;
 use super::state::{
@@ -148,6 +149,14 @@ impl HubServer {
         let hub_noise_keypair = install_key.noise_keypair();
         let hub_noise_public_key_b64 = hub_noise_keypair.public_key_b64();
 
+        let durable = match config.state_dir.as_deref() {
+            Some(state_dir) => Some(Arc::new(
+                HubDurableStore::open(state_dir)
+                    .map_err(|err| io::Error::new(err.kind(), format!("hub state_dir: {err}")))?,
+            )),
+            None => None,
+        };
+
         let state = Arc::new(HubServerState {
             install_key,
             hub_noise_keypair,
@@ -157,6 +166,7 @@ impl HubServer {
             max_connected_sessions: config.max_connected_sessions,
             replay_capacity: config.replay_capacity,
             replay_max_bytes: config.replay_max_bytes,
+            durable,
             build_version: config.build_version,
             metrics: HubServerMetricCounters::default(),
             active_connections: AtomicUsize::new(0),

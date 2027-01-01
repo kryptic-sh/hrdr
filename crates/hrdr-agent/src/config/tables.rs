@@ -8,9 +8,9 @@ use super::*;
 /// One table serves both sides: a node reads the client keys (`addr`,
 /// `public_key`, `noise_public_key`, `fingerprint`, `auto_connect`) and
 /// `hrdr hub` reads the serving keys (`node_listen_addr`, `http_listen_addr`,
-/// `advertise_addr`, `token_file` and the auth switches). There is deliberately
-/// no token key: a bearer token is a secret and stays in `$HRDR_HUB_TOKEN` or a
-/// token file named by `token_file`.
+/// `advertise_addr`, `token_file`, `state_dir` and the auth switches). There is
+/// deliberately no token key: a bearer token is a secret and stays in
+/// `$HRDR_HUB_TOKEN` or a token file named by `token_file`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubConfig {
@@ -50,6 +50,11 @@ pub struct HubConfig {
     /// (`--token-file`). The token itself is never a config key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_file: Option<String>,
+    /// `hrdr hub`: durable state directory holding each node's session records
+    /// and transcripts (`--state-dir` / `$HRDR_HUB_STATE_DIR`; default
+    /// `$XDG_DATA_HOME/hrdr`). Must be an absolute path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<PathBuf>,
     /// `hrdr hub`: serve bearer-authenticated HTTP in cleartext on a
     /// non-loopback `http_listen_addr` (`--allow-insecure-http`). Default:
     /// `false`.
@@ -80,10 +85,10 @@ impl HubConfig {
     ///
     /// The client keys are required together as one set; the serving keys
     /// (`node_listen_addr`, `http_listen_addr`, `advertise_addr`, `token_file`,
-    /// `tailscale_user`) are each checked on their own, and a file that states
-    /// two contradictory auth settings is refused. Flags and the environment
-    /// are merged with these values later, so what the file leaves out may
-    /// still arrive from either.
+    /// `state_dir`, `tailscale_user`) are each checked on their own, and a file
+    /// that states two contradictory auth settings is refused. Flags and the
+    /// environment are merged with these values later, so what the file leaves
+    /// out may still arrive from either.
     pub fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
         let any_client_set = self.addr.is_some()
@@ -159,6 +164,14 @@ impl HubConfig {
             && raw.trim().is_empty()
         {
             errors.push("hub.token_file must not be empty".to_string());
+        }
+        if let Some(dir) = self.state_dir.as_deref()
+            && !dir.is_absolute()
+        {
+            errors.push(format!(
+                "hub.state_dir = {:?} is invalid; expected an absolute path",
+                dir.display().to_string()
+            ));
         }
         if let Some(raw) = self.tailscale_user.as_deref()
             && raw.trim().is_empty()

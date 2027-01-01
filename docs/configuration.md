@@ -307,6 +307,7 @@ node_listen_addr = "127.0.0.1:45850"   # Noise IK node listener; $HRDR_HUB_LISTE
 http_listen_addr = "127.0.0.1:45851"   # HTTP/1.1 + SSE API; $HRDR_HUB_HTTP_LISTEN_ADDR, --http-listen-addr
 advertise_addr = "hub.tailnet.ts.net:45850"  # $HRDR_HUB_ADVERTISE_ADDR, --advertise-addr
 token_file = "/etc/hrdr/hub-token"     # bearer token file; --token-file
+state_dir = "/var/lib/hrdr-hub"        # durable hub state; $HRDR_HUB_STATE_DIR, --state-dir (default: the XDG data dir)
 allow_insecure_http = false            # --allow-insecure-http / --no-allow-insecure-http
 tailscale_auth = false                 # --tailscale-auth / --no-tailscale-auth
 tailscale_user = "alice@example.com"   # requires tailscale_auth = true; --tailscale-user
@@ -321,7 +322,14 @@ two contradictory settings is refused at startup: `tailscale_user` or
 `allow_any_tailscale_user` without `tailscale_auth = true`,
 `allow_any_tailscale_user` with `tailscale_user`, `allow_insecure_http` or
 `token_file` with `tailscale_auth`, and a value that is not a socket address
-(`node_listen_addr`, `http_listen_addr`) or `HOST[:PORT]` (`advertise_addr`).
+(`node_listen_addr`, `http_listen_addr`), `HOST[:PORT]` (`advertise_addr`) or an
+absolute path (`state_dir`).
+
+`state_dir` is the root `hrdr hub` keeps its durable copy of each node's session
+records and transcripts under (`<state-dir>/nodes/<node-partition>/sessions`,
+[hub.md](hub.md#durable-store)). `hrdr hub` always resolves one — `--state-dir`,
+else `$HRDR_HUB_STATE_DIR`, else the key, else `$XDG_DATA_HOME/hrdr` — and
+refuses a relative or unwritable directory.
 
 There is deliberately no token key: the bearer token is a secret and stays in
 `$HRDR_HUB_TOKEN` or the file named by `token_file`. `$HRDR_HUB_TOKEN` outranks

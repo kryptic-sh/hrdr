@@ -617,6 +617,7 @@ fn superseded_connection_cannot_take_over_a_record_or_mutate_it() {
         max_connected_sessions: DEFAULT_HUB_MAX_CONNECTED_SESSIONS,
         replay_capacity: DEFAULT_HUB_REPLAY_CAPACITY,
         replay_max_bytes: DEFAULT_HUB_REPLAY_MAX_BYTES,
+        durable: None,
         build_version: HubBuildVersion::default(),
         metrics: HubServerMetricCounters::default(),
         active_connections: AtomicUsize::new(0),
