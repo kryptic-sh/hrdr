@@ -84,7 +84,7 @@ impl ChatPalette {
         let rgb = |c: hjkl_theme::Color| (c.r, c.g, c.b);
         let pal = |name: &str| t.palette.get(name).copied().map(rgb);
         // The syntect code-block background is the natural tool bg fallback.
-        let panel = crate::panel_bg_rgb();
+        let panel = crate::panel_bg_rgb(crate::HighlightTheme::Dark);
         Self {
             background: t.ui.background.map(rgb),
             // Tokyo Night calls this `cyan`; some palettes name it `teal`.

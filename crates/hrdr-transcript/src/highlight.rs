@@ -1,12 +1,13 @@
-//! Shared syntect resources for code highlighting. Fenced code blocks (and the
-//! tint on tool-output panels) resolve against one syntax set, theme, and panel
-//! background, loaded once here rather than per call site. The actual
-//! span→color rendering stays with the renderer (the TUI maps them onto
-//! ratatui `Line`s).
+//! Shared syntect code-block highlighting, used by every frontend: the TUI
+//! paints the spans natively and the hub PWA gets the same ones as JSON through
+//! `hrdr-transcript-wasm`. One syntax set and one theme set, loaded once here,
+//! so the frontends cannot drift.
 //!
-//! [`HighlightCache`] adds *incremental* highlighting for streaming blocks: a
-//! code block that only grows (tokens appending during a turn) re-highlights
-//! just its new lines instead of the whole block on every frame/update.
+//! A renderer asks for a fenced block's body as rows of coloured spans —
+//! [`highlight_code`] — or keeps a [`HighlightCache`] across frames while a
+//! block streams. Both take an info string (the language of the fence) and a
+//! [`HighlightTheme`]; neither knows how the spans are painted, so no frontend
+//! type is in the seam.
 
 use std::sync::OnceLock;
 
@@ -31,32 +32,94 @@ pub fn syntax_set() -> &'static SyntaxSet {
     SS.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
-/// The highlight theme (base16-ocean.dark, falling back to any bundled theme).
-pub fn syntect_theme() -> &'static Theme {
-    static TH: OnceLock<Theme> = OnceLock::new();
-    TH.get_or_init(|| {
-        let ts = ThemeSet::load_defaults();
-        ts.themes
-            .get("base16-ocean.dark")
-            .or_else(|| ts.themes.values().next())
-            .cloned()
-            .expect("syntect ships default themes")
-    })
+/// Which bundled syntect theme a block is coloured with. A selector, so a
+/// frontend names a mode rather than carrying a theme of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HighlightTheme {
+    /// `base16-ocean.dark`, the dark palette (the TUI's, and the hub's today).
+    #[default]
+    Dark,
+    /// `base16-ocean.light`, the light palette for a light-styled frontend.
+    Light,
 }
 
-/// Panel background RGB for code blocks and tool output: the syntect theme's
+impl HighlightTheme {
+    /// The name of the bundled syntect theme behind this selector.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "base16-ocean.dark",
+            Self::Light => "base16-ocean.light",
+        }
+    }
+
+    /// This selector's theme, deserialized once from the bundled theme set.
+    pub fn theme(self) -> &'static Theme {
+        static TS: OnceLock<ThemeSet> = OnceLock::new();
+        TS.get_or_init(ThemeSet::load_defaults)
+            .themes
+            .get(self.name())
+            .expect("syntect ships both base16-ocean themes")
+    }
+}
+
+/// Panel background RGB for code blocks and tool output: the theme's
 /// background with a dark fallback. Frontends convert to their color type.
-pub fn panel_bg_rgb() -> (u8, u8, u8) {
-    syntect_theme()
+pub fn panel_bg_rgb(theme: HighlightTheme) -> (u8, u8, u8) {
+    theme
+        .theme()
         .settings
         .background
         .map(|c| (c.r, c.g, c.b))
         .unwrap_or((30, 32, 40))
 }
 
-/// One highlighted line: `(style, text)` runs. Text keeps syntect's trailing
-/// newline (frontends trim as their renderer needs).
-pub type HlLine = Vec<(SyntectStyle, String)>;
+/// A 24-bit colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighlightColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl HighlightColor {
+    fn of(style: SyntectStyle) -> Self {
+        Self {
+            r: style.foreground.r,
+            g: style.foreground.g,
+            b: style.foreground.b,
+        }
+    }
+}
+
+/// One styled span of a highlighted line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightSpan {
+    /// The span's foreground colour.
+    pub fg: HighlightColor,
+    /// The span's text, exactly as syntect split it (keeps the trailing
+    /// newline; frontends trim it as their renderer needs).
+    pub text: String,
+}
+
+/// One highlighted line: its styled spans, in order.
+pub type HlLine = Vec<HighlightSpan>;
+
+/// Highlight a whole code block in one shot: `lang` is the fence's info string
+/// (an unknown or empty one falls back to plain text) and each row of spans
+/// belongs to one line of `content`, including an unterminated last line.
+/// Callers that highlight the same growing block on every frame want a
+/// [`HighlightCache`] instead.
+pub fn highlight_code(lang: &str, content: &str, theme: HighlightTheme) -> Vec<HlLine> {
+    HighlightCache::new(theme).highlight(lang, content)
+}
+
+/// One highlight-runner item as a [`HighlightSpan`].
+fn span((style, text): (SyntectStyle, &str)) -> HighlightSpan {
+    HighlightSpan {
+        fg: HighlightColor::of(style),
+        text: text.to_string(),
+    }
+}
 
 /// Highlighter state for one code block: everything needed to resume
 /// highlighting where the last call left off.
@@ -89,16 +152,11 @@ pub struct HighlightCache {
 /// In-progress + recently finished blocks kept per cache (per UI thread).
 const HL_CACHE_BLOCKS: usize = 64;
 
-impl Default for HighlightCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl HighlightCache {
-    pub fn new() -> Self {
+    /// A cache that colours blocks with `theme`.
+    pub fn new(theme: HighlightTheme) -> Self {
         Self {
-            highlighter: Highlighter::new(syntect_theme()),
+            highlighter: Highlighter::new(theme.theme()),
             blocks: Vec::new(),
             tick: 0,
         }
@@ -151,7 +209,7 @@ impl HighlightCache {
             let ops = block.parse.parse_line(line, ss).unwrap_or_default();
             let spans: HlLine =
                 HighlightIterator::new(&mut block.hstate, &ops, line, &self.highlighter)
-                    .map(|(st, t)| (st, t.to_string()))
+                    .map(span)
                     .collect();
             block.lines.push(spans);
         }
@@ -165,7 +223,7 @@ impl HighlightCache {
             let ops = parse.parse_line(partial, ss).unwrap_or_default();
             let spans: HlLine =
                 HighlightIterator::new(&mut hstate, &ops, partial, &self.highlighter)
-                    .map(|(st, t)| (st, t.to_string()))
+                    .map(span)
                     .collect();
             each(&spans);
         }
@@ -191,16 +249,28 @@ impl HighlightCache {
 mod tests {
     use super::*;
 
+    /// Rust source that no grammar's first-line match claims, so an absent or
+    /// unknown info string really does render plain.
+    const RUST: &str = "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n";
+
     fn text(lines: &[HlLine]) -> String {
         lines
             .iter()
-            .flat_map(|l| l.iter().map(|(_, t)| t.as_str()))
+            .flat_map(|l| l.iter().map(|s| s.text.as_str()))
             .collect()
+    }
+
+    fn colors(lines: &[HlLine]) -> Vec<HighlightColor> {
+        let mut out: Vec<HighlightColor> =
+            lines.iter().flat_map(|l| l.iter().map(|s| s.fg)).collect();
+        out.sort_by_key(|c| (c.r, c.g, c.b));
+        out.dedup();
+        out
     }
 
     #[test]
     fn incremental_matches_streaming_appends() {
-        let mut cache = HighlightCache::new();
+        let mut cache = HighlightCache::new(HighlightTheme::Dark);
         // Streamed in three appends, the last leaving a partial line.
         let a = "fn main() {\n";
         let b = "fn main() {\n    let x = 1;\n";
@@ -211,12 +281,63 @@ mod tests {
         assert_eq!(text(&inc), c);
         // A fresh cache highlighting the full content in one shot must agree
         // (styles and split) with the incremental path.
-        let full = HighlightCache::new().highlight("rust", c);
+        let full = highlight_code("rust", c, HighlightTheme::Dark);
         assert_eq!(inc.len(), full.len());
         for (li, fl) in inc.iter().zip(full.iter()) {
             assert_eq!(li, fl);
         }
         // Re-requesting identical content is a pure cache hit (same result).
         assert_eq!(cache.highlight("rust", c), inc);
+    }
+
+    #[test]
+    fn an_info_string_picks_its_grammar() {
+        let rust = highlight_code("rust", RUST, HighlightTheme::Dark);
+        let plain = highlight_code("", RUST, HighlightTheme::Dark);
+        assert_eq!(text(&rust), RUST);
+        assert_eq!(text(&plain), RUST);
+        // The grammar colours the keywords, the string and the function name;
+        // plain text keeps every span in the theme's foreground.
+        assert!(
+            colors(&rust).len() > 1,
+            "a rust block renders in one colour: {:?}",
+            colors(&rust)
+        );
+        assert_eq!(
+            colors(&plain).len(),
+            1,
+            "a block with no grammar is not plain: {:?}",
+            colors(&plain)
+        );
+        assert_ne!(colors(&rust), colors(&plain));
+    }
+
+    #[test]
+    fn an_unknown_or_absent_language_falls_back_to_plain() {
+        let absent = highlight_code("", RUST, HighlightTheme::Dark);
+        let unknown = highlight_code("not-a-real-language", RUST, HighlightTheme::Dark);
+        assert_eq!(unknown, absent);
+        assert_eq!(text(&unknown), RUST);
+    }
+
+    #[test]
+    fn the_theme_selector_picks_the_palette_for_the_mode() {
+        let dark = highlight_code("rust", RUST, HighlightTheme::Dark);
+        let light = highlight_code("rust", RUST, HighlightTheme::Light);
+        assert_eq!(text(&light), RUST);
+        // The same code differs in colour, not in text: the theme is applied.
+        assert_ne!(colors(&dark), colors(&light));
+        // base16-ocean.dark is a dark panel and base16-ocean.light a light one.
+        let (r, g, b) = panel_bg_rgb(HighlightTheme::Dark);
+        assert!(
+            r < 0x80 && g < 0x80 && b < 0x80,
+            "dark bg {r:#x}{g:#x}{b:#x}"
+        );
+        let (r, g, b) = panel_bg_rgb(HighlightTheme::Light);
+        assert!(
+            r > 0x80 && g > 0x80 && b > 0x80,
+            "light bg {r:#x}{g:#x}{b:#x}"
+        );
+        assert_eq!(HighlightTheme::default(), HighlightTheme::Dark);
     }
 }

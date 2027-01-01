@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hrdr-transcript.workspace = true
+hrdr-transcript = { workspace = true, features = ["highlight"] }
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true

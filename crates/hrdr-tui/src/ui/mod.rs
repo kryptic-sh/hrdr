@@ -52,6 +52,7 @@ use crate::theme::{
     lighten_block_bg,
 };
 use hrdr_app::ColorDepth;
+use hrdr_app::HighlightTheme;
 use hrdr_transcript::human_duration;
 
 mod assembly;
@@ -1063,7 +1064,8 @@ thread_local! {
     // Incremental syntect state: a streaming block's content grows every token,
     // so only pay for the new lines. (The rendered rows are cached per entry by
     // BLOCK_CACHE below.)
-    static INC_HL: RefCell<hrdr_app::HighlightCache> = RefCell::new(hrdr_app::HighlightCache::new());
+    static INC_HL: RefCell<hrdr_app::HighlightCache> =
+        RefCell::new(hrdr_app::HighlightCache::new(HighlightTheme::Dark));
 }
 
 /// Syntax-highlight `content` into unpadded lines on `bg` — the raw text, one
@@ -1078,14 +1080,14 @@ fn highlight_lines(lang: &str, content: &str, bg: Color) -> Vec<Line<'static>> {
         c.borrow_mut().highlight_each(lang, content, |ranges| {
             let spans: Vec<Span<'static>> = ranges
                 .iter()
-                .filter_map(|(style, piece)| {
-                    let piece = piece.trim_end_matches(['\n', '\r']);
+                .filter_map(|span| {
+                    let piece = span.text.trim_end_matches(['\n', '\r']);
                     if piece.is_empty() {
                         return None;
                     }
                     // Tab-indented source is the common case here, and a raw
                     // `\t` renders as nothing — see `expand_tabs`.
-                    let fg = Color::Rgb(style.foreground.r, style.foreground.g, style.foreground.b);
+                    let fg = Color::Rgb(span.fg.r, span.fg.g, span.fg.b);
                     Some(Span::styled(
                         expand_tabs(piece),
                         Style::default().fg(fg).bg(bg),

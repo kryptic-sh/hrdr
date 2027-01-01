@@ -442,6 +442,55 @@ fn out_of_range_times_fall_back_to_the_injected_time_and_keep_the_raw_stamp() {
 }
 
 #[test]
+fn highlight_returns_rows_of_styled_spans_and_falls_back_to_plain() {
+    let code = "fn main() {\n    let x = 1;\n}\n";
+
+    let rust = parse(&highlight_code_json("rust", code, "dark").expect("rust highlights"));
+    let lines = rust["lines"].as_array().expect("lines array");
+    let text: String = lines
+        .iter()
+        .flat_map(|line| line.as_array().expect("row of spans"))
+        .map(|span| span["text"].as_str().expect("span text"))
+        .collect();
+    assert_eq!(text, code, "highlighting keeps the block's text exactly");
+    let mut colors: Vec<&str> = lines
+        .iter()
+        .flat_map(|line| line.as_array().expect("row of spans"))
+        .map(|span| span["fg"].as_str().expect("span colour"))
+        .collect();
+    colors.sort_unstable();
+    colors.dedup();
+    assert!(
+        colors.len() > 1,
+        "a rust block renders in one colour: {colors:?}"
+    );
+    assert!(
+        colors.iter().all(|c| c.len() == 7 && c.starts_with('#')),
+        "every colour crosses as #rrggbb: {colors:?}"
+    );
+
+    let plain = highlight_code_json("", code, "dark").expect("plain text highlights");
+    assert_eq!(
+        highlight_code_json("not-a-language", code, "dark").expect("unknown language highlights"),
+        plain,
+        "an unknown info string renders exactly like an absent one"
+    );
+    let plain = parse(&plain);
+    let plain_colors: Vec<&str> = plain["lines"]
+        .as_array()
+        .expect("lines array")
+        .iter()
+        .flat_map(|line| line.as_array().expect("row of spans"))
+        .map(|span| span["fg"].as_str().expect("span colour"))
+        .collect();
+    assert!(
+        plain_colors.windows(2).all(|w| w[0] == w[1]),
+        "plain text is one colour: {plain_colors:?}"
+    );
+    assert_ne!(plain, rust);
+}
+
+#[test]
 fn the_wasm_transcript_type_round_trips_valid_json_on_native() {
     let mut transcript = Transcript::new();
     let patch = parse(
@@ -461,4 +510,22 @@ fn the_wasm_transcript_type_round_trips_valid_json_on_native() {
     );
     assert_eq!(view["entries"][0]["data"]["name"], "shell");
     assert_eq!(parse(&transcript.view().expect("view")), view);
+}
+
+#[test]
+fn the_wasm_highlight_export_maps_themes_and_refuses_unknown_ones() {
+    let code = "fn main() {}\n";
+    let dark = highlight_code("rust", code, "dark").expect("the exported function highlights");
+    let light = highlight_code("rust", code, "light").expect("the light theme highlights");
+    assert_ne!(dark, light, "the theme selector changes the colours");
+    assert_eq!(
+        parse(&light),
+        parse(&highlight_code_json("rust", code, "light").expect("same rows")),
+        "the export returns what the native path returns"
+    );
+
+    let err =
+        highlight_code_json(code, code, "solarized").expect_err("an unknown theme is refused");
+    assert!(matches!(err, BridgeError::Theme(_)), "{err:?}");
+    assert!(err.to_string().contains("unknown highlight theme"), "{err}");
 }

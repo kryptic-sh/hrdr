@@ -11,16 +11,22 @@
 //! - `fold(jsonl, fallback_time_ms)` folds a JSONL log into a fresh state and
 //!   returns the view;
 //! - `view()` returns the current view: the entries and the unified activity
-//!   sections.
+//!   sections;
+//! - `highlight_code(lang, code, theme)` highlights a fenced code block's body
+//!   through the core's shared highlighter and returns its rows of styled spans
+//!   (`{"lines":[[{"fg":"#rrggbb","text":"…"}]]}`); `lang` is the fence's info
+//!   string, an unknown or empty one rendering plain text, and `theme` is
+//!   `"dark"` or `"light"`.
 //!
-//! All transcript behaviour lives in `hrdr-transcript`; this crate only owns
-//! the state holder and the JSON edge. The bridge refuses, with an error
-//! thrown to JavaScript as an `Error` object: event JSON that does not parse
-//! as a stamped [`Event`], a `fallback_time_ms` that is not a safe integer or
-//! not a representable [`Timestamp`], and a JSON serialization failure (which
-//! cannot happen in practice: the view and patch types are plain data). Blank
-//! JSONL lines are ignored; non-empty lines that do not parse as a record are
-//! counted in the view's `skipped` instead. A parsed `at_ms` outside jiff's
+//! All transcript and highlighting behaviour lives in `hrdr-transcript`; this
+//! crate only owns the state holder, the theme-name mapping and the JSON edge.
+//! The bridge refuses, with an error thrown to JavaScript as an `Error` object:
+//! event JSON that does not parse as a stamped [`Event`], a `fallback_time_ms`
+//! that is not a safe integer or not a representable [`Timestamp`], a `theme`
+//! other than `"dark"`/`"light"`, and a JSON serialization failure (which cannot
+//! happen in practice: the view, patch and highlight types are plain data).
+//! Blank JSONL lines are ignored; non-empty lines that do not parse as a record
+//! are counted in the view's `skipped` instead. A parsed `at_ms` outside jiff's
 //! timestamp range is not refused: the entry keeps the raw value as
 //! `first_at_ms` and its `time` falls back to the injected time (the fallback
 //! time in `fold`, the Unix epoch in `apply`).
@@ -37,6 +43,8 @@ mod tests;
 
 use std::fmt;
 
+use hrdr_transcript::highlight;
+use hrdr_transcript::highlight::HighlightTheme;
 use hrdr_transcript::{
     ActivitySection,
     Entry,
@@ -50,15 +58,18 @@ use jiff::Timestamp;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
-/// Something the JSON boundary refused: unparseable event input or an invalid
-/// fallback time. Serialization failures are included for completeness; the
-/// view types are plain data and serialize only on an internal bug.
+/// Something the JSON boundary refused: unparseable event input, an invalid
+/// fallback time or an unknown highlight theme. Serialization failures are
+/// included for completeness; the view, patch and highlight types are plain
+/// data and serialize only on an internal bug.
 #[derive(Debug)]
 pub enum BridgeError {
     /// The event JSON was not a canonical [`Event`].
     EventJson(serde_json::Error),
     /// `fallback_time_ms` was not a representable timestamp.
     FallbackTime(String),
+    /// The highlight theme was neither `"dark"` nor `"light"`.
+    Theme(String),
     /// The view or patch could not be serialized.
     ViewJson(serde_json::Error),
 }
@@ -68,6 +79,10 @@ impl fmt::Display for BridgeError {
         match self {
             Self::EventJson(err) => write!(f, "invalid event JSON: {err}"),
             Self::FallbackTime(detail) => write!(f, "invalid fallback_time_ms: {detail}"),
+            Self::Theme(name) => write!(
+                f,
+                "unknown highlight theme {name:?}: expected \"dark\" or \"light\""
+            ),
             Self::ViewJson(err) => write!(f, "serializing transcript view failed: {err}"),
         }
     }
@@ -77,7 +92,7 @@ impl std::error::Error for BridgeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::EventJson(err) | Self::ViewJson(err) => Some(err),
-            Self::FallbackTime(_) => None,
+            Self::FallbackTime(_) | Self::Theme(_) => None,
         }
     }
 }
@@ -202,6 +217,56 @@ impl Transcript {
     pub fn view(&self) -> Result<String, JsError> {
         self.state.view().map_err(JsError::from)
     }
+}
+
+/// One highlighted span as the PWA reads it: the colour as a CSS hex triple and
+/// the span's text.
+#[derive(Serialize)]
+struct SpanJson<'a> {
+    fg: String,
+    text: &'a str,
+}
+
+/// A highlighted code block: one row of spans per line of the block.
+#[derive(Serialize)]
+struct HighlightJson<'a> {
+    lines: Vec<Vec<SpanJson<'a>>>,
+}
+
+/// The theme selector a JS caller passes: `"dark"` or `"light"`.
+fn theme_from_name(name: &str) -> Result<HighlightTheme, BridgeError> {
+    match name {
+        "dark" => Ok(HighlightTheme::Dark),
+        "light" => Ok(HighlightTheme::Light),
+        other => Err(BridgeError::Theme(other.to_string())),
+    }
+}
+
+/// Highlight a code block through the shared core and return its rows of styled
+/// spans as JSON: `{"lines":[[{"fg":"#rrggbb","text":"…"}]]}`.
+pub fn highlight_code_json(lang: &str, code: &str, theme: &str) -> Result<String, BridgeError> {
+    let theme = theme_from_name(theme)?;
+    let rows = highlight::highlight_code(lang, code, theme);
+    let lines: Vec<Vec<SpanJson<'_>>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|span| SpanJson {
+                    fg: format!("#{:02x}{:02x}{:02x}", span.fg.r, span.fg.g, span.fg.b),
+                    text: span.text.as_str(),
+                })
+                .collect()
+        })
+        .collect();
+    serde_json::to_string(&HighlightJson { lines }).map_err(BridgeError::ViewJson)
+}
+
+/// Highlight a fenced code block's body and return its rows of styled spans as
+/// JSON; `lang` is the fence's info string, `theme` is `"dark"` or `"light"`.
+/// Throws a JS `Error` for an unknown theme.
+#[wasm_bindgen]
+pub fn highlight_code(lang: &str, code: &str, theme: &str) -> Result<String, JsError> {
+    highlight_code_json(lang, code, theme).map_err(JsError::from)
 }
 
 /// Validate a JavaScript timestamp passed as `f64` into the millisecond value

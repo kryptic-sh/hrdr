@@ -26,10 +26,15 @@ export const RUST_TOOLCHAIN = "1.100.1";
 export const WASM_BINDGEN_VERSION = "0.2.131";
 export const WASM_TARGET = "wasm32-unknown-unknown";
 
-// Bounded artifact size: enough room for the core's entries, wrappers and
-// activity sections, tight enough to catch an accidental dependency or a lost
-// release profile. The measured size is reported by `scripts/check-wasm.mjs`.
-export const MAX_WASM_BYTES = 300 * 1024;
+// Bounded artifact size: enough room for the core's entries, wrappers, activity
+// sections and the shared code highlighter, tight enough to catch an accidental
+// dependency or a lost release profile. The measured size is reported by
+// `scripts/check-wasm.mjs`.
+//
+// The code highlighter (syntect, whose bundled syntax set is a compressed
+// grammar dump) is most of the module: it took the wasm from about 250 KB to
+// about 1.8 MB, so the ceiling covers it with headroom.
+export const MAX_WASM_BYTES = 2 * 1024 * 1024;
 export const MAX_GLUE_BYTES = 16 * 1024;
 
 function run(command, args, options = {}) {
