@@ -292,18 +292,27 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   refusal for a new completion without `evidence` also carries a corrected JSON
   call for the first offending item.
 - **`waits_on` takes any session id** (another todo, a running background
-  command or sub-agent): ids are unique across kinds, so `TodoItem` has one link
-  field, and the removed `waits_on_todo` is refused with an error naming
-  `waits_on`. The user's own `!command` cannot be waited on, since its end never
-  reaches the model. Zero in any spelling is no link, not a gone one: ids start
-  at 1, so `todo_create` ignores it and `todo_update` clears the link, as with
-  `null`. A link to an id that is gone — a finished task, a todo aged out or
-  cleared, a run from before a restart — is dropped with a note rather than
-  refusing the call — refusals over stale links were 4 of 9 rejected `todo`
+  command or watch, or a sub-agent): ids are unique across kinds, so `TodoItem`
+  has one link field, and the removed `waits_on_todo` is refused with an error
+  naming `waits_on`. The user's own `!command` cannot be waited on, since its
+  end never reaches the model. Zero in any spelling is no link, not a gone one:
+  ids start at 1, so `todo_create` ignores it and `todo_update` clears the link,
+  as with `null`. A link to an id that is gone — a finished task, a todo aged
+  out or cleared, a run from before a restart — is dropped with a note rather
+  than refusing the call — refusals over stale links were 4 of 9 rejected `todo`
   calls in one transcript. A finished item keeps no link.
 - **The turn-end nudge's deletion backstop went with the replace form.** It
   re-nudged a model whose reconciling call shrank the list; with no delete the
   shape it watched for cannot happen.
+- **The turn-end TODO nudge stays quiet while background work runs** (owner
+  decision 2027-01-01), the same gate the goal backstop has: a long gate in a
+  background `shell`, a watch or a sub-agent is a reason to end the turn and
+  wait, and its delivery wakes the agent to the list then. Open items that wait
+  on a running task or on another open todo are left out of the nudge either
+  way, and named separately in its "Waiting, not unfinished" block. The
+  idle-wait nudge is the exception: it is the one that still fires while
+  background work runs, so a stuck command cannot leave the model idle forever
+  (`idle_nudge_timeout_secs`).
 - **The evidence gate checks presence, not relevance** (deferred by the owner,
   2026-12-21). A completion's `evidence` such as "git log shows 3 commits"
   satisfies a claim it does not support; whether evidence answers its claim is a
@@ -553,8 +562,10 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   under, so no report arrives after the cancel.
 - **Two starts are at least `WATCH_REPEAT_MIN_INTERVAL` apart**; its doc says
   why.
-- **A TODO cannot wait on it.** `waits_on` a repeating watch is refused: the
-  watch does not finish by itself, so the item would stay blocked.
+- **A TODO can wait on it.** `waits_on` a repeating watch stands, and counts as
+  waiting: the watch's runs each report back, and each report names the items
+  waiting on its watch, so the agent is woken to them rather than left to find
+  them at the next turn end.
 - **What a run leaves in the background survives it.** As with any successful
   `shell` command, a child that a run started with its output redirected away
   goes on after the run. A repeating watch leaves one set per run, and
@@ -568,10 +579,10 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   working directory.
 - **One guardrail approval covers every run**: the question says so, and the
   option is "Allow every run" instead of "Allow once".
-- **A running watch counts as background work**, so the turn-end goal nudge
-  stays quiet for as long as a repeating watch listens. That is meant: a session
-  with a goal that waits for messages is rightly idle, and a nudge at every turn
-  end would push it to act without an event.
+- **A running watch counts as background work**, so both turn-end nudges — the
+  goal and the TODO list — stay quiet for as long as a repeating watch listens.
+  That is meant: a session with a goal that waits for messages is rightly idle,
+  and a nudge at every turn end would push it to act without an event.
 - **The idle nudge does not count it.** That nudge asks whether background work
   is stuck, and for a watch, running for hours says nothing about that. Beside
   other running work the note leaves the watch out, so it never suggests

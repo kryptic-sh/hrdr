@@ -408,10 +408,15 @@ impl Agent {
                 // A degraded high-context model sometimes ends its turn on a
                 // promise instead of doing the work — "I'll implement now",
                 // zero tool calls, TODO items left dangling, and no background
-                // sub-agent still doing that work. Give it exactly one chance
-                // per turn to either finish the list or explicitly defer it,
+                // work still doing that work. Give it exactly one chance per
+                // turn to either finish the list or explicitly defer it,
                 // instead of silently accepting the promise as done.
-                if !nudged_this_turn && !self.has_running_subagent() {
+                //
+                // Not while background work is running, for the reason the goal
+                // backstop below gives: a long gate in a background `shell` or a
+                // sub-agent is a reason to end the turn and wait for it, and its
+                // delivery wakes the agent to revisit the list then.
+                if !nudged_this_turn && !self.has_running_background_work() {
                     // An item linked to a still-running watch is waiting, not
                     // neglected: its watch's delivery wakes the agent to it.
                     let watches = self

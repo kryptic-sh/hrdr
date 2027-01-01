@@ -268,7 +268,13 @@ impl Agent {
                     .todos
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
-                id,
+                // A run's own row carries a fresh id; the items that wait name
+                // the watch whose row stays running, so name them on this run's
+                // report.
+                match kind {
+                    hrdr_tools::BackgroundKind::WatchRun { watch } => watch,
+                    _ => id,
+                },
             )
             .unwrap_or_default();
             let retention_note = if kind == hrdr_tools::BackgroundKind::Task {

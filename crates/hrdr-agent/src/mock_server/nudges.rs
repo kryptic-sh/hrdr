@@ -673,13 +673,124 @@ pub(super) fn todo_item(content: &str, status: &str, waits_on: Option<u64>) -> T
     }
 }
 
-/// A TODO item linked to a running watch is waiting, not neglected: the
-/// turn-end nudge leaves it out, and still names an unrelated unfinished item.
+/// While a watch runs, the turn-end nudge stays quiet — for an item linked to
+/// the watch and for an open item that links nothing: ending the turn to wait
+/// for background work is the right move, and the watch's report wakes the
+/// agent to the list. The idle-wait nudge is the one that still arms in that
+/// state, so a stuck command cannot leave the session idle forever.
 #[tokio::test]
-async fn agent_run_nudges_only_items_not_waiting_on_a_running_watch() {
+async fn agent_run_no_todo_nudge_while_a_watch_runs_and_the_idle_nudge_stays_armed() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "Waiting on CI."),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent
+        .background_tasks()
+        .lock()
+        .unwrap()
+        .push(running_watch(70));
+    *agent.todos().lock().unwrap() = vec![
+        todo_item("confirm the release published", "in_progress", Some(70)),
+        todo_item("write release notes", "pending", None),
+    ];
+    assert!(agent.has_running_background_work(), "the watch is running");
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("release it", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
+
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "no turn-end nudge while a watch runs"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("unfinished TODOs"))),
+        "no nudge Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+    assert!(
+        IdleNudgeSnapshot::from_state(
+            &agent.todos(),
+            &agent.goal(),
+            &agent.background_tasks(),
+            &agent.registry,
+        )
+        .is_some(),
+        "the idle-wait nudge stays armed while the watch runs"
+    );
+}
+
+/// The same gate for a running background `shell` command: an open item that
+/// links nothing is not nudged while the command runs, and the idle-wait nudge
+/// stays armed so a stuck command is still noticed.
+#[tokio::test]
+async fn agent_run_no_todo_nudge_while_a_background_shell_command_runs() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "The gate is still running."),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent
+        .background_tasks()
+        .lock()
+        .unwrap()
+        .push(background_shell(36, false));
+    *agent.todos().lock().unwrap() = vec![todo_item("write release notes", "pending", None)];
+    assert!(agent.has_running_background_work());
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("run the gate", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
+
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.origin == MessageOrigin::Nudge),
+        "no turn-end nudge while a background shell command runs"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("unfinished TODOs"))),
+        "no nudge Notice: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+    assert!(
+        IdleNudgeSnapshot::from_state(
+            &agent.todos(),
+            &agent.goal(),
+            &agent.background_tasks(),
+            &agent.registry,
+        )
+        .is_some(),
+        "the idle-wait nudge stays armed while the command runs"
+    );
+}
+
+/// Once the background command has finished, nothing is running, so the
+/// unfinished TODO is nudged again as usual.
+#[tokio::test]
+async fn agent_run_nudges_unfinished_todos_once_the_background_shell_command_finished() {
     let server = MockServer::start(vec![
         MockResp::Sse(vec![
-            text_chunk("c1", "Waiting on CI."),
+            text_chunk("c1", "The gate passed."),
             stop_chunk("c1"),
             "[DONE]".to_string(),
         ]),
@@ -696,69 +807,73 @@ async fn agent_run_nudges_only_items_not_waiting_on_a_running_watch() {
         .background_tasks()
         .lock()
         .unwrap()
-        .push(running_watch(70));
-    *agent.todos().lock().unwrap() = vec![
-        todo_item("confirm the release published", "in_progress", Some(70)),
-        todo_item("write release notes", "pending", None),
-    ];
+        .push(background_shell(36, true));
+    *agent.todos().lock().unwrap() = vec![todo_item("write release notes", "pending", None)];
+    assert!(!agent.has_running_background_work());
 
-    agent.run_input("release it", |_| {}).await.unwrap();
+    agent.run_input("check the gate", |_| {}).await.unwrap();
 
     let nudges: Vec<&ChatMessage> = agent
         .messages()
         .iter()
         .filter(|m| m.origin == MessageOrigin::Nudge)
         .collect();
-    assert_eq!(nudges.len(), 1, "{nudges:?}");
-    let body = nudges[0].content.as_deref().unwrap();
-    // The waiting item is listed in its own "Waiting, not unfinished" block,
-    // never among the unfinished items the nudge asks the model to close out.
-    let (unfinished, waiting) = body
-        .split_once("Waiting, not unfinished")
-        .unwrap_or((body, ""));
-    assert!(unfinished.contains("write release notes"), "{body}");
-    assert!(
-        !unfinished.contains("confirm the release published"),
-        "the item waiting on a running watch is not nudged: {body}"
-    );
-    assert!(
-        waiting.contains("confirm the release published"),
-        "the waiting item stays visible without being nudged: {body}"
-    );
+    assert_eq!(nudges.len(), 1, "exactly one TODO nudge: {nudges:?}");
+    let body = nudges[0].content.as_deref().unwrap_or_default();
+    assert!(body.contains("write release notes"), "{body}");
 }
 
-/// When every open item waits on a running watch the turn simply ends, so the
-/// agent can wait for the watch. Only one reply is queued: a nudge round would
-/// hang the request.
+/// A repeating watch's run reports on a row of its own, while the items that
+/// wait name the watch's row: the run's report still names them, so the agent
+/// reassesses them instead of leaving them parked.
 #[tokio::test]
-async fn agent_run_does_not_nudge_when_every_open_item_waits_on_a_running_watch() {
-    let server = MockServer::start(vec![MockResp::Sse(vec![
-        text_chunk("c1", "Waiting on CI."),
-        stop_chunk("c1"),
-        "[DONE]".to_string(),
-    ])])
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+async fn a_delivered_watch_run_names_the_items_waiting_on_its_watch() {
+    let mut agent = Agent::new(AgentConfig::default()).unwrap();
     agent
         .background_tasks()
         .lock()
         .unwrap()
-        .push(running_watch(71));
-    *agent.todos().lock().unwrap() = vec![todo_item(
-        "confirm the release published",
-        "in_progress",
-        Some(71),
-    )];
+        .push(hrdr_tools::BackgroundTask {
+            id: 81,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Watch,
+            repeat: Some(hrdr_tools::RepeatSpec::Command("listen".to_string())),
+            label: "watch: listen".to_string(),
+            ..Default::default()
+        });
+    agent
+        .background_tasks()
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 82,
+            kind: hrdr_tools::BackgroundKind::WatchRun { watch: 81 },
+            label: "watch #81 run 1: listen".to_string(),
+            done: true,
+            result: Some("a message arrived".to_string()),
+            finished_at: Some(std::time::SystemTime::now()),
+            ..Default::default()
+        });
+    *agent.todos().lock().unwrap() = vec![
+        todo_item("answer the message", "in_progress", Some(81)),
+        todo_item("unrelated", "pending", None),
+    ];
 
-    agent.run_input("release it", |_| {}).await.unwrap();
+    agent.drain_background(&mut |_| {}).await;
 
+    let delivered = agent
+        .messages()
+        .last()
+        .and_then(|m| m.content.as_deref())
+        .unwrap_or_default()
+        .to_string();
+    assert!(delivered.contains("a message arrived"), "{delivered}");
     assert!(
-        !agent
-            .messages()
-            .iter()
-            .any(|m| m.origin == MessageOrigin::Nudge)
+        delivered.contains("waiting on #81"),
+        "the run's report names the items waiting on its watch: {delivered}"
     );
+    assert!(delivered.contains("answer the message"), "{delivered}");
+    assert!(!delivered.contains("unrelated"), "{delivered}");
 }
 
 /// A link to a watch that has already ended blocks nothing: the item is nudged

@@ -34,7 +34,7 @@ use crate::{
 macro_rules! waits_on_description {
     () => {
         "The id of what this item cannot progress without: another todo, a running background \
-         `shell` command (not a repeating watch), or an `agent` sub-agent — `#N` from its own \
+         `shell` command or watch, or an `agent` sub-agent — `#N` from its own \
          output. While that todo is open or that task runs, ending your turn does not count the \
          item as left unfinished. Only for pending or in_progress items; no self-links and no \
          cycles. A link to a task that has already finished is dropped with a note."
@@ -307,11 +307,11 @@ enum Call {
 /// What a `waits_on` target can be besides a todo in the list, read before the
 /// todo list is locked so this never holds two of the context's locks at once.
 struct LinkTargets {
-    /// Background `shell` commands and `agent` sub-agents still running: the
-    /// tasks a todo can wait on.
+    /// Background `shell` commands, watches and `agent` sub-agents still
+    /// running: the tasks a todo can wait on.
     waitable: HashSet<u64>,
-    /// Live things a todo cannot wait on — detached tool calls — with what
-    /// each is, for the refusal.
+    /// Live things a todo cannot wait on — the user's own `!command` and
+    /// detached tool calls — with what each is, for the refusal.
     other: HashMap<u64, &'static str>,
     /// The highest id the session has given out.
     last_id: u64,
@@ -330,14 +330,10 @@ impl LinkTargets {
             if task_can_be_waited_on(task) {
                 waitable.insert(task.id);
             } else if !task.done && !task.cancelled {
-                let what = match task.kind {
-                    _ if task.user_command.is_some() => {
-                        "a command the user started (it does not report back to you)"
-                    }
-                    crate::BackgroundKind::Command => {
-                        "a repeating watch (it stays running, so wait on a one-shot watch)"
-                    }
-                    _ => "a running detached tool call",
+                let what = if task.user_command.is_some() {
+                    "a command the user started (it does not report back to you)"
+                } else {
+                    "a running detached tool call"
                 };
                 other.insert(task.id, what);
             }
@@ -762,20 +758,21 @@ fn unevidenced_completions(prior: &[TodoItem], next: &[TodoItem], call: Call) ->
 }
 
 /// Whether `task` is something a todo can wait on while it runs: a background
-/// `shell` command or an `agent` sub-agent, not yet finished or cancelled. A
-/// repeating watch is neither: it stays running, so the item would never unblock.
-/// Nor is the user's own `!command`, whose end never reaches the model.
+/// `shell` command, a watch — one-shot or repeating — or an `agent` sub-agent,
+/// not yet finished or cancelled. A repeating watch stays running, but each run
+/// reports back and wakes the agent to the item, so the link is a wait, not a
+/// lost cause. The user's own `!command` is not, since its end never reaches
+/// the model.
 fn task_can_be_waited_on(task: &crate::BackgroundTask) -> bool {
     matches!(
         task.kind,
         crate::BackgroundKind::Command | crate::BackgroundKind::Task
-    ) && task.repeat.is_none()
-        && task.user_command.is_none()
+    ) && task.user_command.is_none()
         && !task.done
         && !task.cancelled
 }
 
-/// Whether `item` is blocked on a background `shell` command or `agent`
+/// Whether `item` is blocked on a background `shell` command, watch or `agent`
 /// sub-agent that is still running. A link to a finished, cancelled, or
 /// unknown task is inert.
 pub fn waits_on_running_watch(item: &TodoItem, tasks: &[crate::BackgroundTask]) -> bool {
@@ -1641,10 +1638,11 @@ mod tests {
         assert_eq!(stored(&ctx)[0].waits_on, None);
     }
 
-    /// A repeating watch runs until it fails or is cancelled, so an item waiting on
-    /// it would read as blocked for good.
+    /// A repeating watch stays running, but each run reports back and wakes the
+    /// agent, so an item waiting on one is waiting, not neglected: the link
+    /// stands and counts as blocked.
     #[tokio::test]
-    async fn a_link_to_a_repeating_watch_is_refused_naming_the_one_shot_kind() {
+    async fn a_link_to_a_repeating_watch_stands_and_blocked_counts_it() {
         let ctx = ctx_with(vec![item(1, "answer the message", "pending")]);
         let watch = ctx.ids.next();
         let row = crate::BackgroundTask {
@@ -1652,15 +1650,15 @@ mod tests {
             ..task(watch, crate::BackgroundKind::Command, false)
         };
         ctx.background_tasks.lock().unwrap().push(row);
-        let err = update(&ctx, json!([{"id": 1, "waits_on": watch}]))
+        let out = update(&ctx, json!([{"id": 1, "waits_on": watch}]))
             .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("a repeating watch") && err.contains("one-shot watch"),
-            "{err}"
-        );
-        assert_eq!(stored(&ctx)[0].waits_on, None);
+            .unwrap_or_else(|e| panic!("link to watch #{watch}: {e:#}"));
+        assert!(!out.contains("dropped"), "{out}");
+        let todos = stored(&ctx);
+        assert_eq!(todos[0].waits_on, Some(watch), "{out}");
+        let tasks = ctx.background_tasks.lock().unwrap().clone();
+        assert!(waits_on_running_watch(&todos[0], &tasks));
+        assert!(todo_is_blocked(&todos[0], &tasks, &todos));
     }
 
     /// A finished item's old link is cleared before the loop check, so it
