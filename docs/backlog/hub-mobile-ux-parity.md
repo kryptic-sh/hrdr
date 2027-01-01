@@ -17,9 +17,9 @@ Also audit the TUI surface against the PWA and adapt features for web/mobile
 where they differ (composer, state, session/sub-agent navigation, slash
 commands, asks, attachments, etc.) instead of treating the TUI's keyboard-first
 layout as the target. The TUI-style collapsed summary lines for thinking, tool
-calls and file reads are tracked in
-[Group thinking and tool calls into transcript sections](thinking-tool-grouping.md),
-and per-tool visual renderers in
+calls and file reads landed in the PWA with
+[transcript-core](../plan/transcript-core.md) Slice 6 part 1, and per-tool
+visual renderers are tracked in
 [Custom hub renderers for every tool call](hub-tool-call-renderers.md).
 Coordinate with [hub-tui-parity](../plan/hub-tui-parity.md) Slices 10, 11, 14,
 15 and 17, and with the existing [hub page UX points](hub-page-ux-points.md)

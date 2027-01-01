@@ -12,9 +12,8 @@ Raised 2026-12-27. Proposed to the owner, not confirmed yet.
 
 Proposed: `⣾ Run the slow migration check · 34s`,
 `✗ blocked by guardrail: git reset --hard`, `✓ ran 2 commands (1 exited 3)`, and
-a key for the last group. Build it with
-[thinking-tool-grouping](thinking-tool-grouping.md), whose agreed wording has
-only counts.
+a key for the last group, whose agreed wording has only counts (the hub's side
+of it landed with [transcript-core](../plan/transcript-core.md) Slice 6 part 1).
 
 **Open, questions** (`draw_ask_modal` in `ui/modals.rs`, `ask_key` in
 `app/ask.rs`):

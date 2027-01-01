@@ -20,9 +20,9 @@ rather than dumping arguments/output as text.
   diff colors, expand/collapse rules) while adapting layout and touch targets
   for web/mobile; preserve error tails, bounded heights and escape/sanitization
   of all tool content.
-- Prefer structured tool metadata from the shared transcript model
-  ([thinking-tool-grouping](thinking-tool-grouping.md)) where available instead
-  of re-parsing prose in the PWA; keep pure presentation helpers testable.
+- Prefer structured tool metadata from the shared transcript view model
+  ([transcript-core](../plan/transcript-core.md)) where available instead of
+  re-parsing prose in the PWA; keep pure presentation helpers testable.
 - Tests: per-tool unit/component rendering tests (including todo diff
   removed/added/new states, long output truncation/expansion, errors, unknown
   tools) and Playwright coverage for the interactive expand/collapse and mobile
