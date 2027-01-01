@@ -49,6 +49,7 @@ impl App {
         self.registry
             .update(hrdr_agent::MAIN_KEY, |e| e.running = running);
         let prev_active = self.panes.active();
+        let prev_identity = self.active_model_ref();
 
         let mut fallback_target: Option<(hrdr_app::PaneId, hrdr_app::PaneView)> = None;
         if !prev_active.is_main() {
@@ -111,6 +112,12 @@ impl App {
         // so this only fires on the synchronous fallbacks.
         if self.follow_model_theme && self.panes.active() != prev_active {
             self.apply_focused_theme();
+        }
+        // The sync also refreshes the focused pane's model/provider from the
+        // registry — where the agent publishes its own chrome — so an identity
+        // change lands without a focus move.
+        if self.panes.active() == prev_active {
+            self.retheme_if_model_changed(&prev_identity);
         }
 
         let active = self.panes.active();
@@ -254,6 +261,7 @@ impl App {
         f: impl FnOnce(&mut hrdr_app::SessionState),
     ) {
         let key = id.key();
+        let before_identity = (id == self.panes.active()).then(|| self.active_model_ref());
         let Some(pane) = self.panes.pane_mut(id) else {
             return; // released while we were switching it
         };
@@ -278,6 +286,9 @@ impl App {
         // No entry: the pane is all there is to write to.
         if let Some(f) = f {
             f(state);
+        }
+        if let Some(before) = before_identity {
+            self.retheme_if_model_changed(&before);
         }
     }
 

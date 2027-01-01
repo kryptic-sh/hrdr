@@ -220,12 +220,12 @@ definition can move it.)
 
 `follow_model_theme` (boolean, default `false`; `$HRDR_FOLLOW_MODEL_THEME`,
 `--follow-model-theme` / `--no-follow-model-theme`) makes the theme follow the
-focused agent. It is decided at startup and again whenever focus changes — the
-main pane or a focused sub-agent pane — and nothing else: a `/model` switch or
-an auto-resume adoption re-themes on the next focus change, not on the spot. A
-manual `/theme <spec>` pick, or a picker pick, turns following off for the
-session and says so in a notice — a config reload does not turn it back on:
-explicit user intent wins over the automatic switch.
+focused agent. It is decided at startup, again whenever focus changes — the main
+pane or a focused sub-agent pane — and again whenever the focused agent's
+`provider://model` changes without one: a `/model` switch or an auto-resume
+adoption re-themes on the spot. A manual `/theme <spec>` pick, or a picker pick,
+turns following off for the session and says so in a notice — a config reload
+does not turn it back on: explicit user intent wins over the automatic switch.
 
 The theme comes from the first rule that matches the focused agent's
 `provider://model`:

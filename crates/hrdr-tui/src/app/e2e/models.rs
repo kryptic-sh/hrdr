@@ -1021,3 +1021,241 @@ async fn a_pick_with_following_off_does_not_block_a_later_follow() {
         "the focused claude agent's theme follows on the reload"
     );
 }
+
+/// With `follow_model_theme` on, a `/model` switch onto another provider's model
+/// re-themes on the spot: the focused agent's identity moved without a focus
+/// change, and the theme lands with the switch.
+#[tokio::test]
+async fn following_the_model_rethemes_on_a_model_switch() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        offline_zen,
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    assert_eq!(
+        h.app.theme.user,
+        theme_user(""),
+        "the configured theme at launch"
+    );
+
+    h.app
+        .apply_model_choice_for_test("zen", "kimi-k2", Some(200_000));
+    h.settle_switch().await;
+
+    assert_eq!(
+        h.app.active_model_ref().to_string(),
+        "zen://kimi-k2",
+        "the switch landed on the focused main pane"
+    );
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("opencode"),
+        "the switch itself re-themes — no focus change moved it"
+    );
+}
+
+/// With `follow_model_theme` on, adopting a session on auto-resume re-themes on
+/// the spot: the adopted session's identity is the focused agent's new identity,
+/// with no focus change to carry the theme.
+#[tokio::test]
+async fn following_the_model_rethemes_on_an_auto_resume_adoption() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        offline_zen,
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    let saved = hrdr_app::SessionState {
+        name: "resumed".into(),
+        cwd: h.app.current_cwd(),
+        model: "zen://kimi-k2".parse().unwrap(),
+        base_url: OFFLINE_ENDPOINT.to_string(),
+        messages: vec![hrdr_agent::Message::user("earlier")],
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(200_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    h.app.auto_resume_state(saved, "resumed".to_string());
+
+    assert_eq!(
+        h.app.active_model_ref().to_string(),
+        "zen://kimi-k2",
+        "the adopted session's identity is on the focused pane"
+    );
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("opencode"),
+        "the adoption itself re-themes — no focus change moved it"
+    );
+
+    h.settle_switch().await;
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("opencode"),
+        "the adoption's switch landing keeps the theme"
+    );
+}
+
+/// With `follow_model_theme` off, neither a `/model` switch nor an auto-resume
+/// adoption re-themes: a live `/theme` preview — a theme deliberately different
+/// from the configured one — stays on screen through both.
+#[tokio::test]
+async fn following_off_rethemes_neither_on_a_switch_nor_on_an_adoption() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        offline_zen,
+        |_| {},
+    )
+    .await;
+    assert!(!h.app.follow_model_theme, "off by default");
+    h.submit("/theme").await;
+    h.type_str("dracula");
+    let preview = h.app.theme.user;
+    assert_ne!(
+        preview,
+        theme_user(""),
+        "the preview differs from the configured theme"
+    );
+
+    h.app
+        .apply_model_choice_for_test("zen", "kimi-k2", Some(200_000));
+    h.settle_switch().await;
+    assert_eq!(
+        h.app.theme.user, preview,
+        "a /model switch with following off leaves the theme alone"
+    );
+
+    let saved = hrdr_app::SessionState {
+        name: "adopted".into(),
+        cwd: h.app.current_cwd(),
+        model: "zen://other-model".parse().unwrap(),
+        base_url: OFFLINE_ENDPOINT.to_string(),
+        usage: hrdr_app::SessionUsage {
+            context_window: Some(200_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    h.app.auto_resume_state(saved, "adopted".to_string());
+    assert_eq!(
+        h.app.theme.user, preview,
+        "an adoption with following off leaves the theme alone"
+    );
+    h.settle_switch().await;
+    assert_eq!(
+        h.app.theme.user, preview,
+        "and so does the adoption's switch landing"
+    );
+}
+
+/// An identity-unchanged chrome update — the same model written again, a
+/// context window, or a usage count moving in the registry — re-themes nothing:
+/// a live `/theme` preview stays on screen.
+#[tokio::test]
+async fn an_unchanged_model_identity_rethemes_nothing() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("claude"),
+        "following the claude agent"
+    );
+    // A live preview stands in for any theme that is not what following would
+    // pick: re-applying the focused theme would overwrite it.
+    h.submit("/theme").await;
+    h.type_str("dracula");
+    let preview = h.app.theme.user;
+    assert_ne!(
+        preview,
+        theme_user("claude"),
+        "the preview differs from the followed theme"
+    );
+
+    // The same identity written again.
+    h.app
+        .set_active_model_ref("claude://claude-sonnet-4".parse().unwrap());
+    assert_eq!(
+        h.app.theme.user, preview,
+        "the same model re-written is no identity change"
+    );
+    // An unrelated chrome field, and a usage count the pane sync carries into
+    // the focused pane.
+    h.app.set_active_context_window(Some(4321));
+    h.app.registry.update(1, |e| e.usage.tokens_in += 7);
+    h.app.sync_panes();
+    assert_eq!(
+        h.app.theme.user, preview,
+        "unrelated field changes move no theme"
+    );
+}
+
+/// The pane sync carries an agent-published identity change into the focused
+/// pane (`Agent::publish_chrome` writes the registry; the next sync refreshes
+/// the pane from it): with following on, the theme moves with it, no focus
+/// change needed.
+#[tokio::test]
+async fn following_the_model_rethemes_when_the_sync_brings_a_new_identity() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("claude"),
+        "following the focused claude agent"
+    );
+
+    h.app.registry.update(1, |e| {
+        e.model = "kimi-k2".to_string();
+        e.provider = Some("zen".to_string());
+    });
+    h.app.sync_panes();
+
+    assert_eq!(
+        h.app.active_model_ref().to_string(),
+        "zen://kimi-k2",
+        "the sync brought the new identity onto the focused pane"
+    );
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("opencode"),
+        "the synced identity re-themes without a focus change"
+    );
+}

@@ -1354,6 +1354,7 @@ impl super::App {
         preserve_model: bool,
         new_cwd: Option<std::path::PathBuf>,
     ) {
+        let before_identity = self.active_model_ref();
         self.detach_main_session();
         // Not saved to the session being left: its open-lock is released already.
         self.drop_turn_retry();
@@ -1652,6 +1653,9 @@ impl super::App {
             }
         }
         self.attach_main_session();
+        // The adopted session's identity is on the main pane now: following the
+        // model re-themes on the spot rather than waiting for a focus change.
+        self.retheme_if_model_changed(&before_identity);
     }
 
     /// Re-derive the window of a resumed session that kept the agent's identity,

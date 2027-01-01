@@ -215,10 +215,11 @@ max_ask_options = 5    # default ($HRDR_MAX_ASK_OPTIONS); clamped to 2..=9
 
 `follow_model_theme` (boolean, default `false`; `$HRDR_FOLLOW_MODEL_THEME`,
 `--follow-model-theme` / `--no-follow-model-theme`) makes the TUI theme follow
-the focused agent's model: the theme is decided at startup and again on every
-focus change, and a manual `/theme <spec>` pick turns following off for the
-session — a config reload keeps it off. The `[model_themes]` table overrides the
-provider default:
+the focused agent's model: the theme is decided at startup, on every focus
+change, and whenever the focused agent's `provider://model` changes without one
+— a `/model` switch or an auto-resume adoption re-themes on the spot. A manual
+`/theme <spec>` pick turns following off for the session — a config reload keeps
+it off. The `[model_themes]` table overrides the provider default:
 
 ```toml
 follow_model_theme = true

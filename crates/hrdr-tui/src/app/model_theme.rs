@@ -34,12 +34,24 @@ impl App {
     }
 
     /// Make the theme [`Self::focused_theme_spec`] selects. Every path that
-    /// re-decides the theme — startup, a focus change, a config reload — goes
-    /// through here, so the transcript cache is dropped in one place.
+    /// re-decides the theme — startup, a focus change, a focused identity change,
+    /// a config reload — goes through here, so the transcript cache is dropped in
+    /// one place.
     pub(crate) fn apply_focused_theme(&mut self) {
         self.theme =
             crate::theme::Theme::load(self.focused_theme_spec().as_deref(), self.color_depth);
         crate::ui::clear_transcript_cache();
+    }
+
+    /// Re-make the theme when the focused agent's `provider://model` identity
+    /// moved from `before` without a focus change — a `/model` switch, an adopted
+    /// session, or the agent publishing its own chrome into the registry. An
+    /// unchanged identity, and a session with following off, leave the theme (and
+    /// the transcript cache) alone.
+    pub(crate) fn retheme_if_model_changed(&mut self, before: &hrdr_agent::ModelRef) {
+        if self.follow_model_theme && self.active_model_ref() != *before {
+            self.apply_focused_theme();
+        }
     }
 
     /// A manual `/theme` pick is explicit user intent: stop following the
