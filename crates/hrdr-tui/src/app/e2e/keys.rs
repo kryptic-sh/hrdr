@@ -214,6 +214,128 @@ async fn input_indicator_reports_stash_and_history() {
     );
 }
 
+/// The session name is drawn right-aligned on the input pane's top padding row,
+/// inside the content band: its right edge sits `BLOCK_PAD_X` columns off the
+/// row's right edge. Both layout styles keep that row, and an unnamed session
+/// leaves the right side empty.
+#[tokio::test]
+async fn the_input_pad_row_shows_the_session_name_on_the_right() {
+    let mut h = Harness::new(vec![]).await;
+    for style in [
+        crate::app::LayoutStyle::Comfy,
+        crate::app::LayoutStyle::Compact,
+    ] {
+        h.app.layout = style;
+        h.app.state_mut().name = "release checks".into();
+        let screen = h.render();
+        let row = screen
+            .lines()
+            .nth(h.app.input_rect.y as usize)
+            .expect("the input pane's pad row is on screen")
+            .to_string();
+        assert_eq!(
+            trailing_blanks(&row),
+            ui::BLOCK_PAD_X,
+            "{style:?}: the name ends at the content band's right edge: {row:?}"
+        );
+        assert!(
+            row.trim_end().ends_with("release checks"),
+            "{style:?}: the name sits at the right end of the pad row: {row:?}"
+        );
+    }
+
+    h.app.state_mut().name = String::new();
+    let screen = h.render();
+    let row = screen
+        .lines()
+        .nth(h.app.input_rect.y as usize)
+        .expect("the input pane's pad row is on screen");
+    assert!(
+        without_bar(row).is_empty(),
+        "an unnamed session draws nothing on the right: {row:?}"
+    );
+}
+
+/// The left status bits and the right session name share the one padding row:
+/// the bits keep the columns they ask for and the name stays right-aligned
+/// after them, with at least one blank column between the two.
+#[tokio::test]
+async fn the_pad_row_shares_its_row_between_the_bits_and_the_name() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.state_mut().name = "release checks".into();
+    h.type_str("first thought");
+    h.ctrl('s');
+    h.type_str("second thought");
+    h.ctrl('s');
+
+    let screen = h.render();
+    let row = screen
+        .lines()
+        .nth(h.app.input_rect.y as usize)
+        .expect("the input pane's pad row is on screen")
+        .to_string();
+    let bits = "2 drafts stashed";
+    assert!(row.contains(bits), "both stashes are reported: {row:?}");
+    assert!(
+        row.trim_end().ends_with("release checks"),
+        "and the name still ends at the right edge: {row:?}"
+    );
+    let chars: Vec<char> = row.chars().collect();
+    let bits_at = chars
+        .windows(bits.chars().count())
+        .position(|w| w.iter().collect::<String>() == bits)
+        .expect("the bits are drawn");
+    let name_at = chars.len() - ui::BLOCK_PAD_X - "release checks".len();
+    assert!(
+        name_at > bits_at + bits.len(),
+        "a blank column separates the bits from the name: {row:?}"
+    );
+}
+
+/// A narrow pane keeps the left bits whole and shortens the name with `…` to
+/// the columns they leave, still right-aligned in the content band.
+#[tokio::test]
+async fn a_narrow_pad_row_truncates_the_name_not_the_bits() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.state_mut().name = "a-very-long-session-name".into();
+    h.type_str("first thought");
+    h.ctrl('s');
+    h.type_str("second thought");
+    h.ctrl('s');
+
+    // 30 columns: content band 26, the bits' 16 plus one blank column leave the
+    // name 9.
+    let screen = h.render_w(30);
+    let row = screen
+        .lines()
+        .nth(h.app.input_rect.y as usize)
+        .expect("the input pane's pad row is on screen")
+        .to_string();
+    assert_eq!(row.chars().count(), 30, "the whole row: {row:?}");
+    assert!(
+        row.contains("2 drafts stashed"),
+        "the bits stay whole: {row:?}"
+    );
+    assert!(
+        row.contains("a-very-l…"),
+        "the name is cut to what is left: {row:?}"
+    );
+    assert!(
+        !row.contains("a-very-long-session-name"),
+        "the full name does not fit: {row:?}"
+    );
+    assert_eq!(
+        trailing_blanks(&row),
+        ui::BLOCK_PAD_X,
+        "the shortened name is still right-aligned: {row:?}"
+    );
+}
+
+/// Columns of blank cells after a painted row's last non-blank cell.
+fn trailing_blanks(row: &str) -> usize {
+    row.chars().rev().take_while(|c| *c == ' ').count()
+}
+
 /// A recalled multi-line entry does not trap the arrows: Up/Down keep walking
 /// history while a multi-line item is loaded, instead of moving the cursor a
 /// line inside it (the old `!contains('\n')` gate stranded the user on the

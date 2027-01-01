@@ -21,6 +21,13 @@ anchored above the token being completed. After a command name + space the popup
 completes the **argument** too — enum values (`/thinking on`, `/verbose on`),
 theme names, session ids for `/resume`, and a command's declared `args:` values.
 
+The input box's top padding row is a status line for the box: the attachments,
+stashed drafts (`Ctrl+S`) and the history position (`Up`/`Down`) sit on its left
+joined with `·`, and the session's name is right-aligned on the same row. A
+narrow pane shortens the name with `…` to the room the bits leave it — the name
+gives way first, and the bits clip at the band's edge only when they alone
+overflow — and an unnamed session leaves the right side empty.
+
 ## Agent list
 
 Once a sub-agent is delegated, the panel below the last message lists the

@@ -923,7 +923,8 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
 
     // The pane's top padding row doubles as a status line: while drafts are
     // stashed (Ctrl+S) or history is being browsed (Up/Down), it says so here
-    // instead of staying blank. Nothing to report — the row stays empty.
+    // instead of staying blank, and the session name sits on the right of the
+    // same row. Nothing to report — the row carries only the name.
     let mut bits: Vec<String> = Vec::new();
     // What the message is carrying beside its text — the only place a pasted
     // image is visible before it is sent, since it has no path in the box.
@@ -942,20 +943,19 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
     if let Some((selected, total)) = app.history.browsing() {
         bits.push(format!("history {selected}/{total}"));
     }
-    if !bits.is_empty() {
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                bits.join(" · "),
-                Style::default().fg(app.theme.muted).bg(app.theme.user_bg),
-            ))),
-            Rect {
-                x: area.x + INPUT_PAD_X as u16,
-                y: area.y,
-                width: area.width.saturating_sub(INPUT_PAD_X as u16),
-                height: 1,
-            },
-        );
-    }
+    // The row's content band is the editor's own: the same horizontal padding
+    // either side, so the name mirrors the bits on the left.
+    draw_input_pad_row(
+        f,
+        app,
+        Rect {
+            x: inner.x,
+            y: area.y,
+            width: inner.width,
+            height: 1,
+        },
+        &bits,
+    );
 
     // The banners all share the one row above the pane; a pending confirmation
     // takes it when more than one would apply. Only the scroll buttons are
@@ -1001,6 +1001,56 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
     };
     app.end_button = end;
     app.home_button = home;
+}
+
+/// Draw the input pane's top padding row across `band`: the status `bits` from
+/// the left and the session name right-aligned on the same row.
+///
+/// The bits keep the columns they ask for. The name takes what remains after one
+/// blank column between them, so a narrow pane shortens the name with `…`
+/// instead of the bits; a band the bits already fill leaves no room and the name
+/// is not drawn. No bits leaves the name the whole band, and an unnamed session
+/// draws nothing on the right.
+fn draw_input_pad_row(f: &mut Frame, app: &App, band: Rect, bits: &[String]) {
+    let style = Style::default().fg(app.theme.muted).bg(app.theme.user_bg);
+    let left = bits.join(" · ");
+    let bits_w = UnicodeWidthStr::width(left.as_str());
+    if !left.is_empty() {
+        f.render_widget(Paragraph::new(Line::from(Span::styled(left, style))), band);
+    }
+    let Some((rect, name)) = pad_row_name(band, bits_w, &app.state().name) else {
+        return;
+    };
+    f.render_widget(Paragraph::new(Line::from(Span::styled(name, style))), rect);
+}
+
+/// The session name's rect inside the pad row's `band` and the text to draw
+/// there, given the columns `bits_w` the left-hand status bits take.
+///
+/// `None` for an unnamed session, and when the bits plus their trailing blank
+/// column leave the name no columns at all.
+fn pad_row_name(band: Rect, bits_w: usize, name: &str) -> Option<(Rect, String)> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let band_w = band.width as usize;
+    let gap = usize::from(bits_w > 0);
+    let budget = band_w
+        .saturating_sub(bits_w.min(band_w))
+        .saturating_sub(gap);
+    if budget == 0 {
+        return None;
+    }
+    let name = modals::truncate_columns(name, budget);
+    let width = UnicodeWidthStr::width(name.as_str()) as u16;
+    let rect = Rect {
+        x: band.x + (band.width - width),
+        y: band.y,
+        width,
+        height: 1,
+    };
+    Some((rect, name))
 }
 
 /// What a pending double-press confirmation should tell the user, if one is

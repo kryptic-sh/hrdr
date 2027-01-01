@@ -92,6 +92,19 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   block rows and the header's remembered height. `statusline_padded` stays its
   own setting, not tied to `layout`, and the input pane keeps its own padded
   chrome.
+- **The session name sits on the right of the input box's top padding row**
+  (owner, 2027-01-01). That row doubles as a status line for the box: the
+  attachment, stashed-draft and history-position bits joined with `·` from the
+  left, and the session's name right-aligned on the same row. Both sides share
+  the editor's content band — the pane less the two-column padding either side —
+  and the draw is `draw_input_pad_row` in `ui/mod.rs`, with the placement in
+  `pad_row_name`. The left bits keep the columns they ask for; the name takes
+  what remains after one blank column and is truncated with `…` when that is too
+  narrow, so the name gives way first; the bits clip at the band's edge when
+  they alone overflow, as before. A band the bits already fill drops the name,
+  no bits leaves the name the whole band, and an unnamed session draws nothing
+  on the right. The row's geometry is the same in both layout styles (the input
+  pane keeps its own padded chrome).
 - **Jail is said out loud** (owner, 2026-12-27): when the effective sandbox mode
   is [`jail`](sandbox.md#what-jail-does), the session header carries
   `sandbox  jail (read-only, no shell)` beside the other detail rows, `/status`

@@ -1119,3 +1119,117 @@ mod scrollbar_tests {
         );
     }
 }
+
+/// Where the session name lands on the input pane's top padding row.
+#[cfg(test)]
+mod pad_row_name_tests {
+    use super::{
+        Rect,
+        pad_row_name,
+    };
+
+    fn band_of(width: u16) -> Rect {
+        Rect {
+            x: 2,
+            y: 7,
+            width,
+            height: 1,
+        }
+    }
+
+    /// With no bits on the left the name owns the band and hangs off its right
+    /// edge: its right edge is the band's, and the row is the top padding row.
+    #[test]
+    fn a_bare_name_sits_at_the_band_right_edge() {
+        let band = band_of(36);
+        let (rect, text) = pad_row_name(band, 0, "release checks").expect("the name fits");
+        assert_eq!(text, "release checks");
+        assert_eq!(rect.y, 7, "on the padding row");
+        assert_eq!(rect.height, 1);
+        assert_eq!(rect.width, 14);
+        assert_eq!(
+            rect.x + rect.width,
+            band.x + band.width,
+            "right edge flush with the band"
+        );
+        assert_eq!(rect.x, 24);
+    }
+
+    /// With bits on the left the name keeps its own width and stays right of
+    /// them, with at least one blank column between the two.
+    #[test]
+    fn left_bits_keep_their_columns_and_the_name_takes_the_rest() {
+        let band = band_of(36);
+        let bits_w = 15; // as wide as "1 draft stashed"
+        let (rect, text) = pad_row_name(band, bits_w, "release checks").expect("the name fits");
+        assert_eq!(text, "release checks");
+        assert_eq!(rect.x, 24, "still flush with the band's right edge");
+        assert!(
+            rect.x > band.x + bits_w as u16,
+            "a blank column separates the bits from the name: {rect:?}"
+        );
+    }
+
+    /// A narrow band shortens the name with `…` to the columns the bits leave
+    /// it, never the bits: the name is cut to exactly the remaining budget and
+    /// still ends at the band's right edge.
+    #[test]
+    fn a_narrow_band_truncates_the_name_to_what_the_bits_leave() {
+        let band = band_of(20);
+        let bits_w = 15; // 15 + 1 gap + 4 = 20
+        let (rect, text) = pad_row_name(band, bits_w, "release checks").expect("4 columns left");
+        assert_eq!(text, "rel…");
+        assert_eq!(rect.width, 4);
+        assert_eq!(rect.x, band.x + 16);
+        assert_eq!(rect.x + rect.width, band.x + band.width);
+    }
+
+    /// The bits plus their blank column are the name's whole budget: at zero
+    /// columns nothing is drawn, and one column buys just the ellipsis.
+    #[test]
+    fn a_name_with_no_columns_left_is_not_drawn() {
+        let band = band_of(16);
+        let bits_w = 15; // 15 + 1 gap fills the band
+        assert_eq!(pad_row_name(band, bits_w, "release checks"), None);
+        assert_eq!(
+            pad_row_name(band_of(1), 1, "release checks"),
+            None,
+            "bits wider than the band leave nothing either"
+        );
+        let (rect, text) = pad_row_name(band_of(17), bits_w, "release checks").expect("one column");
+        assert_eq!(text, "…");
+        assert_eq!(rect.x, band.x + 16);
+    }
+
+    /// An unnamed — or blank-named — session draws nothing on the right.
+    #[test]
+    fn an_unnamed_session_draws_no_name() {
+        assert_eq!(pad_row_name(band_of(36), 0, ""), None);
+        assert_eq!(
+            pad_row_name(band_of(36), 0, "   "),
+            None,
+            "blank is unnamed too"
+        );
+        assert_eq!(
+            pad_row_name(band_of(36), 15, ""),
+            None,
+            "bits alone draw no name"
+        );
+    }
+
+    /// A name wider than its columns is cut by display width, not char count:
+    /// the ellipsis stays inside the band and a wide glyph costs two columns.
+    #[test]
+    fn a_long_name_is_truncated_to_the_band_by_display_width() {
+        let band = band_of(10);
+        let (rect, text) = pad_row_name(band, 0, "release-checks-and-more").expect("truncated");
+        assert_eq!(text, "release-c…");
+        assert_eq!(rect.x, band.x, "fills the band");
+        assert_eq!(rect.width, 10);
+
+        let (rect, text) = pad_row_name(band, 0, "セッション名テスト").expect("truncated");
+        assert_eq!(text, "セッショ…", "four wide glyphs plus the ellipsis");
+        assert_eq!(rect.width, 9);
+        assert_eq!(rect.x, band.x + 1, "still right-aligned in the band");
+    }
+}
