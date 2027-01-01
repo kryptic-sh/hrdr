@@ -12,6 +12,7 @@ goes into the work queue or its area section at the right priority position.
 ## Next
 
 - [Rate limits hit by bursts of parallel sub-agent requests](rate-limit-pacing-across-provider-requests.md)
+- [`ask` blocks the turn; questions should be non-blocking and queued](non-blocking-ask-queue.md)
 - [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
 - [The turn-end TODO nudge fires while background commands are still running](todo-nudge-ignores-background-work.md)
 - [A `--yolo` session shows nothing about its sandbox on the hudr-style bar](statusline-yolo-badge-missing.md)
