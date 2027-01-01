@@ -94,6 +94,30 @@ harness.
   page's transient state. `edit` and `replace` calls break a section and render
   in full, and the summary counts only settled work, so it is empty until a
   member finishes and never animates.
+- **A card per tool.** A tool entry draws through its own renderer, not one
+  generic card: `src/lib/tools/view.js` maps `{ name, args, result, done, ok }`
+  — the whole of what the core's `EntryKind::Tool` gives the page
+  (`toolRenderFields` in `src/lib/transcript-core-view.js`) — onto a card
+  family, and a pure per-family parser beside it turns the tool's own arg and
+  result text into the card's detail (`shell`, `read`/`write`, `edit`/`replace`
+  diff and `[lsp]` diagnostics, `grep`/`find` matches, `ls`/`tree`, `git` status
+  and log, the todo list diff, the goal tools' state, `agent`, `fetch`/`search`
+  outside the untrusted envelope, `memory_*`, `ask`, and the generic key/value
+  card for any other tool). A call whose args are not the JSON object its family
+  reads — bare string args, an ACP title — falls back rather than drawing an
+  empty card: `shell` reads the string as its command, and every other family
+  hands the call to the generic card. `todo_list`, `todo_create` and
+  `todo_update` render as a visual list diff against the call's own args: items
+  the call added carry a `NEW` badge, cancelled ones are struck through with a
+  `−` marker, items a `todo_update` named show what changed
+  (`status → completed`, `reworded`, its link), and the rest stay plain. Every
+  card keeps the TUI's information — headline, ok/running/error badge, the last
+  lines of a failure in the header, bounded output behind a show-more control,
+  colour-classified diff lines — with the phone's 44px header and control
+  targets and 12px text floor. Content stays escaped text: a link is drawn only
+  through `safeUrl`, which accepts an absolute `http(s)` URL and refuses
+  everything else, and an arg row is clipped to one line rather than dumping raw
+  JSON.
 - **What stays bespoke.** Markdown parsing, sanitization and cache, scroll
   windowing and retention, scroll anchoring, the turn dividers, usage pills, ask
   cards, the `transcript-notice` item, the queued-prompt marker, the sent-prompt
