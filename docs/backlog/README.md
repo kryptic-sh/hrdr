@@ -15,7 +15,6 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
-- [The input wrap model and the cursor column disagree about tabs](input-wrap-tab-width-mismatch.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
@@ -177,6 +176,7 @@ TUI front-end/UI polish mixed in.
 - [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
 - [TUI output that could read better: a polish pass over the formatters](tui-output-polish-pass.md)
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
+- [A combining mark counts one cell in the vim wrap model and zero in its cursor math](combining-mark-wrap-width-mismatch.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
 - [The end of a compaction can show up in the next session](compaction-end-after-new.md)
 - [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)

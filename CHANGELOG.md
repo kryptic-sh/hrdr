@@ -125,6 +125,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The input box counts a tab as one cell throughout: the wrap model, the painted
+  row and the cursor column agree, so a pasted, recalled or `$EDITOR`-loaded
+  tab-bearing line no longer puts a normal-mode cursor on the wrong row or grows
+  the box, and the plain engine paints the tab's cell rather than a raw tab
+  (`crates/hrdr-editor`).
 - Legacy sub-agent transcripts written before `ts` existed are now aged by their
   sibling snapshot's `updated` time (falling back to their own mtime), so the
   retention sweep compresses and purges them like the rest instead of skipping
