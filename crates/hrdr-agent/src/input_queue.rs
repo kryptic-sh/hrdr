@@ -22,6 +22,24 @@ use crate::{
     Steer,
 };
 
+/// When a slash command runs relative to the work in flight: at once, or after
+/// it, in submission order.
+///
+/// Every registered command carries one of these beside its definition
+/// (`SLASH_COMMANDS` in `hrdr-app`, checked by a test that walks the registry).
+/// The rule is the owner's (2026-12-18): a command that interacts with the
+/// model or the transcript goes through the input queue like a message; one
+/// that acts on settings or the frontend itself runs immediately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandTiming {
+    /// Acts on a setting or the frontend itself: runs at once, busy or not.
+    Instant,
+    /// Interacts with the model or the transcript: goes through the input queue
+    /// and runs in submission order once the work ahead of it has finished
+    /// ([`crate::QueuedCommand`]).
+    Queued,
+}
+
 /// What [`InputQueue::submit`] says to do with a message it has taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admitted {

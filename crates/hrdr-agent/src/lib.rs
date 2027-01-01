@@ -145,6 +145,7 @@ pub use provider_catalog::{
 mod input_queue;
 pub use input_queue::{
     Admitted,
+    CommandTiming,
     Due,
     InputQueue,
     InputRefused,

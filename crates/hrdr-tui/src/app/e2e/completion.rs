@@ -238,7 +238,7 @@ async fn enter_never_rewrites_a_fully_typed_name() {
         "/todos",
         "/todottl",
     ];
-    let registry = hrdr_app::SLASH_COMMANDS.iter().map(|(name, _)| *name);
+    let registry = hrdr_app::SLASH_COMMANDS.iter().map(|c| c.name);
     for name in registry.chain(once_unknown) {
         let mut h = Harness::new(vec![]).await;
         h.type_str(name);

@@ -113,13 +113,14 @@ pub fn slash_completions(input: &str) -> Vec<(&'static str, &'static str)> {
     if query.is_empty() {
         return SLASH_COMMANDS
             .iter()
-            .copied()
-            .filter(|(n, _)| !is_alias(n))
+            .filter(|c| !is_alias(c.name))
+            .map(|c| (c.name, c.description))
             .collect();
     }
     let q = query.to_ascii_lowercase();
     let mut scored: Vec<(u8, (&'static str, &'static str))> = Vec::new();
-    for &(name, desc) in SLASH_COMMANDS {
+    for c in SLASH_COMMANDS {
+        let (name, desc) = (c.name, c.description);
         if is_alias(name) {
             continue;
         }
@@ -135,9 +136,9 @@ pub fn slash_completions(input: &str) -> Vec<(&'static str, &'static str)> {
         // resolve to it).
         let alias_rank = SLASH_COMMANDS
             .iter()
-            .filter(|(a, _)| is_alias(a) && resolve_alias(a.trim_start_matches('/')) == nl)
-            .filter_map(|(a, _)| {
-                let al = a.trim_start_matches('/').to_ascii_lowercase();
+            .filter(|c| is_alias(c.name) && resolve_alias(c.name.trim_start_matches('/')) == nl)
+            .filter_map(|c| {
+                let al = c.name.trim_start_matches('/').to_ascii_lowercase();
                 if al.starts_with(&q) {
                     Some(1)
                 } else if al.contains(&q) {
@@ -414,7 +415,7 @@ mod tests {
         assert!(names("/help ").is_empty());
         assert!(names("hello").is_empty());
         // Bare slash returns every canonical command — alias rows are hidden.
-        let canonical = SLASH_COMMANDS.iter().filter(|(n, _)| !is_alias(n)).count();
+        let canonical = SLASH_COMMANDS.iter().filter(|c| !is_alias(c.name)).count();
         assert_eq!(names("/").len(), canonical);
         assert!(canonical < SLASH_COMMANDS.len(), "aliases exist to hide");
     }

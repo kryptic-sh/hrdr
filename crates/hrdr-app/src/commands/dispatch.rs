@@ -2023,14 +2023,15 @@ mod tests {
                 "/remote-control",
             ];
 
-            for (name, _) in crate::SLASH_COMMANDS {
-                if *name == "/statusbar" {
+            for command in crate::SLASH_COMMANDS {
+                let name = command.name;
+                if name == "/statusbar" {
                     assert!(
                         CONFIG_LOCK.try_lock().is_err(),
                         "config-writing commands must hold CONFIG_LOCK"
                     );
                 }
-                if HANDLED_ABOVE_DISPATCH.contains(name) {
+                if HANDLED_ABOVE_DISPATCH.contains(&name) {
                     assert!(
                         !dispatch(&mut host, name),
                         "{name} is handled above dispatch — a dispatch arm would claim it"

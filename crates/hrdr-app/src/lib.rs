@@ -75,6 +75,7 @@ pub use hrdr_agent::hub;
 pub use hrdr_agent::{
     BackfillSpec,
     ChildTranscriptDir,
+    CommandTiming,
     DEFAULT_TAIL_RESUME_TURNS,
     MAX_SESSION_FILE_BYTES,
     OpenError,
@@ -171,78 +172,131 @@ pub use themes::*;
 pub use transcript::*;
 pub use util::*;
 
-/// The slash commands, as `(name, one-line description)`. Frontends render this
-/// however they like (a completion popup, a `/` menu, a help screen).
-pub const SLASH_COMMANDS: &[(&str, &str)] = &[
-    ("/new", "start a fresh conversation (optional name)"),
-    ("/compact", "summarize the conversation to reclaim context"),
-    ("/resume", "resume a session (picker, or id/name)"),
-    ("/rename", "rename the current session"),
-    ("/model", "browse & switch model/provider (picker)"),
-    ("/mode", "list or switch ACP session mode"),
-    ("/acp", "forward a slash command to the active ACP provider"),
-    ("/login", "set up a provider + API key (wizard)"),
-    ("/theme", "switch theme (picker, name/path, reset)"),
-    ("/cwd", "show or change working directory"),
-    ("/tools", "list available tools"),
-    ("/commands", "list custom :commands (prompt templates)"),
-    ("/prompt", "show the rendered system prompt"),
-    ("/guardrails", "list active shell guardrails"),
-    (
+/// One registered slash command: what it is called, the one-line description a
+/// frontend lists, and its [`CommandTiming`].
+///
+/// The timing is recorded beside the command's definition — this table is the
+/// registry every frontend renders — so a new command cannot be added without
+/// one, and `every_registered_command_carries_its_timing` walks the table to
+/// keep it true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlashCommand {
+    /// The command as typed, leading `/` included.
+    pub name: &'static str,
+    /// The one-line description a completion popup or `/help` shows.
+    pub description: &'static str,
+    /// Whether it runs at once or through the input queue.
+    pub timing: CommandTiming,
+}
+
+impl SlashCommand {
+    /// A command that acts on a setting or the frontend itself
+    /// ([`CommandTiming::Instant`]).
+    const fn instant(name: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            description,
+            timing: CommandTiming::Instant,
+        }
+    }
+
+    /// A command that interacts with the model or the transcript
+    /// ([`CommandTiming::Queued`]).
+    const fn queued(name: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            description,
+            timing: CommandTiming::Queued,
+        }
+    }
+}
+
+/// The slash commands, as `(name, one-line description, timing)`. Frontends
+/// render this however they like (a completion popup, a `/` menu, a help
+/// screen).
+pub const SLASH_COMMANDS: &[SlashCommand] = &[
+    SlashCommand::queued("/new", "start a fresh conversation (optional name)"),
+    SlashCommand::queued("/compact", "summarize the conversation to reclaim context"),
+    SlashCommand::queued("/resume", "resume a session (picker, or id/name)"),
+    SlashCommand::queued("/rename", "rename the current session"),
+    // The picker's list opens at once; the switch it chooses is the model work,
+    // so the command is queued (owner, 2026-12-18).
+    SlashCommand::queued("/model", "browse & switch model/provider (picker)"),
+    SlashCommand::queued("/mode", "list or switch ACP session mode"),
+    SlashCommand::queued("/acp", "forward a slash command to the active ACP provider"),
+    SlashCommand::instant("/login", "set up a provider + API key (wizard)"),
+    SlashCommand::instant("/theme", "switch theme (picker, name/path, reset)"),
+    SlashCommand::queued("/cwd", "show or change working directory"),
+    SlashCommand::instant("/tools", "list available tools"),
+    SlashCommand::instant("/commands", "list custom :commands (prompt templates)"),
+    SlashCommand::instant("/prompt", "show the rendered system prompt"),
+    SlashCommand::instant("/guardrails", "list active shell guardrails"),
+    SlashCommand::instant(
         "/verbose",
         "expand every tool's output (on|off; bare toggles)",
     ),
-    (
+    SlashCommand::instant(
         "/thinking",
         "show model reasoning blocks (on|off; bare toggles)",
     ),
-    ("/init", "analyze the project and write an AGENTS.md"),
-    ("/grill-me", "interview me on a plan or design ([topic])"),
-    ("/goal", "set a goal (bare shows; pause, resume, clear)"),
-    ("/statusbar", "set status bar (none|truncate|wrap)"),
-    ("/background", "list background commands, or one's output"),
-    ("/errors", "recent warnings and errors (alias /log)"),
-    ("/todo-ttl", "turns a finished todo stays shown"),
-    ("/reload", "reload AGENTS.md + config"),
-    ("/temp", "show or set temperature"),
-    ("/effort", "reasoning effort (picker)"),
-    ("/status", "session info"),
-    (
+    SlashCommand::queued("/init", "analyze the project and write an AGENTS.md"),
+    SlashCommand::queued("/grill-me", "interview me on a plan or design ([topic])"),
+    SlashCommand::queued("/goal", "set a goal (bare shows; pause, resume, clear)"),
+    SlashCommand::instant("/statusbar", "set status bar (none|truncate|wrap)"),
+    SlashCommand::instant("/background", "list background commands, or one's output"),
+    SlashCommand::instant("/errors", "recent warnings and errors (alias /log)"),
+    SlashCommand::instant("/todo-ttl", "turns a finished todo stays shown"),
+    SlashCommand::instant("/reload", "reload AGENTS.md + config"),
+    SlashCommand::instant("/temp", "show or set temperature"),
+    SlashCommand::instant("/effort", "reasoning effort (picker)"),
+    SlashCommand::instant("/status", "session info"),
+    SlashCommand::instant(
         "/remote-control",
         "connect to remote-control hub (on|off|status)",
     ),
-    (
+    SlashCommand::instant(
         "/usage",
         "session & provider usage, quotas, and balances (alias /cost)",
     ),
-    ("/doctor", "check health: endpoint, deps, config"),
-    ("/find", "jump to text (or 'clear' to drop search)"),
-    ("/next", "jump to next /find match"),
-    ("/prev", "jump to previous /find match"),
-    ("/export", "write transcript to a file ([--json] [file])"),
-    ("/paste", "paste clipboard (file path → attach)"),
-    ("/help", "list commands"),
-    ("/exit", "quit"),
+    SlashCommand::instant("/doctor", "check health: endpoint, deps, config"),
+    SlashCommand::instant("/find", "jump to text (or 'clear' to drop search)"),
+    SlashCommand::instant("/next", "jump to next /find match"),
+    SlashCommand::instant("/prev", "jump to previous /find match"),
+    SlashCommand::queued("/export", "write transcript to a file ([--json] [file])"),
+    SlashCommand::instant("/paste", "paste clipboard (file path → attach)"),
+    SlashCommand::instant("/help", "list commands"),
+    SlashCommand::instant("/exit", "quit"),
     // Aliases for users switching from other agents (resolved by resolve_alias).
-    ("/clear", "alias of /new (optional name)"),
-    ("/reset", "alias of /new"),
-    ("/cd", "alias of /cwd"),
-    ("/info", "alias of /status"),
-    ("/continue", "alias of /resume"),
-    ("/sessions", "alias of /resume"),
-    ("/summarize", "alias of /compact"),
-    ("/cost", "alias of /usage"),
-    ("/health", "alias of /doctor"),
-    ("/log", "alias of /errors"),
-    ("/load", "alias of /resume"),
-    ("/search", "alias of /find"),
-    ("/previous", "alias of /prev"),
-    ("/system", "alias of /prompt"),
-    ("/rails", "alias of /guardrails"),
-    ("/temperature", "alias of /temp"),
-    ("/todos", "alias of /todo-ttl"),
-    ("/todottl", "alias of /todo-ttl"),
+    SlashCommand::queued("/clear", "alias of /new (optional name)"),
+    SlashCommand::queued("/reset", "alias of /new"),
+    SlashCommand::queued("/cd", "alias of /cwd"),
+    SlashCommand::instant("/info", "alias of /status"),
+    SlashCommand::queued("/continue", "alias of /resume"),
+    SlashCommand::queued("/sessions", "alias of /resume"),
+    SlashCommand::queued("/summarize", "alias of /compact"),
+    SlashCommand::instant("/cost", "alias of /usage"),
+    SlashCommand::instant("/health", "alias of /doctor"),
+    SlashCommand::instant("/log", "alias of /errors"),
+    SlashCommand::queued("/load", "alias of /resume"),
+    SlashCommand::instant("/search", "alias of /find"),
+    SlashCommand::instant("/previous", "alias of /prev"),
+    SlashCommand::instant("/system", "alias of /prompt"),
+    SlashCommand::instant("/rails", "alias of /guardrails"),
+    SlashCommand::instant("/temperature", "alias of /temp"),
+    SlashCommand::instant("/todos", "alias of /todo-ttl"),
+    SlashCommand::instant("/todottl", "alias of /todo-ttl"),
 ];
+
+/// When a registered command runs relative to the work in flight, resolved
+/// through [`resolve_alias`] so an alias answers as its canonical command does.
+/// `None` for a name the registry does not know.
+pub fn command_timing(cmd: &str) -> Option<CommandTiming> {
+    let canonical = format!("/{}", resolve_alias(cmd.trim().trim_start_matches('/')));
+    SLASH_COMMANDS
+        .iter()
+        .find(|c| c.name == canonical)
+        .map(|c| c.timing)
+}
 
 /// Commands grouped by theme, for a readable help listing.
 pub const HELP_GROUPS: &[(&str, &[&str])] = &[
@@ -307,7 +361,7 @@ pub fn is_known_command(cmd: &str) -> bool {
         .get_or_init(|| {
             SLASH_COMMANDS
                 .iter()
-                .map(|(n, _)| resolve_alias(n.trim_start_matches('/')))
+                .map(|c| resolve_alias(c.name.trim_start_matches('/')))
                 .collect()
         })
         .contains(&c)
@@ -364,8 +418,8 @@ pub fn help_body_for(show: impl Fn(&str) -> bool) -> String {
     let desc = |name: &str| {
         SLASH_COMMANDS
             .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, d)| *d)
+            .find(|c| c.name == name)
+            .map(|c| c.description)
             .unwrap_or("")
     };
     // Column width from the longest command so long names (`/timestamps`)
@@ -508,10 +562,76 @@ mod tests {
         for (_, names) in HELP_GROUPS {
             for name in *names {
                 assert!(
-                    SLASH_COMMANDS.iter().any(|(n, _)| n == name),
+                    SLASH_COMMANDS.iter().any(|c| c.name == *name),
                     "help group references unknown command {name}"
                 );
             }
         }
+    }
+
+    /// Every registered command carries its timing, and so does every command a
+    /// help group lists: the table is the registry, and a name only in a group
+    /// would never be classified at all.
+    #[test]
+    fn every_registered_command_carries_its_timing() {
+        for command in SLASH_COMMANDS {
+            assert!(
+                command.name.starts_with('/') && command.name.len() > 1,
+                "not a slash command name: {:?}",
+                command.name
+            );
+            assert!(
+                !command.description.trim().is_empty(),
+                "{} has no description",
+                command.name
+            );
+            assert_eq!(
+                command_timing(command.name),
+                Some(command.timing),
+                "{} does not resolve back to its own timing",
+                command.name
+            );
+        }
+        for (group, names) in HELP_GROUPS {
+            for name in *names {
+                assert!(
+                    command_timing(name).is_some(),
+                    "{group} lists {name}, which carries no timing"
+                );
+            }
+        }
+        // A name is registered once, so its timing has one home.
+        let mut seen = std::collections::HashSet::new();
+        for command in SLASH_COMMANDS {
+            assert!(seen.insert(command.name), "{} twice", command.name);
+        }
+    }
+
+    /// An alias runs when its canonical command does: `/cost` is instant because
+    /// `/usage` is, and `/clear` is queued because `/new` is.
+    #[test]
+    fn an_alias_carries_its_canonical_commands_timing() {
+        for command in SLASH_COMMANDS {
+            let canonical = format!("/{}", resolve_alias(command.name.trim_start_matches('/')));
+            assert_eq!(
+                Some(command.timing),
+                command_timing(&canonical),
+                "{} and {canonical} disagree",
+                command.name
+            );
+        }
+    }
+
+    /// The owner's examples (2026-12-18): `/usage` and `/cost` are instant, and
+    /// `/model` is queued — the picker's list opens at once, the switch it
+    /// chooses is the model work and waits its turn.
+    #[test]
+    fn the_owners_examples_classify_as_decided() {
+        assert_eq!(command_timing("/usage"), Some(CommandTiming::Instant));
+        assert_eq!(command_timing("/cost"), Some(CommandTiming::Instant));
+        assert_eq!(command_timing("/model"), Some(CommandTiming::Queued));
+        assert_eq!(command_timing("/compact"), Some(CommandTiming::Queued));
+        assert_eq!(command_timing("/help"), Some(CommandTiming::Instant));
+        assert_eq!(command_timing("/frobnicate"), None, "not a command at all");
     }
 }
