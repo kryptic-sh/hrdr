@@ -1360,10 +1360,10 @@ fn admit_envelope(
     peer_identity: PeerIdentity,
     recipient: AgentId,
 ) -> SendStatus {
-    // Only a session's main agent is addressable over a transport; a
-    // sub-agent is reached only through its own session's in-process seam.
-    // Refusing before the attachment assembler keeps `task#<id>` targets from
-    // touching either mailboxes or attachment storage.
+    // Only a session's main agent is addressable over a transport; a sub-agent
+    // is reached only through its own session's in-process seam. The delivery's
+    // own refusal is the router's; refusing here as well, before the attachment
+    // assembler, keeps a `task#<id>` target from touching attachment storage.
     if recipient != AgentId::Main {
         return SendStatus::Unauthorized;
     }
@@ -1371,43 +1371,38 @@ fn admit_envelope(
     // Admission, deduplication and main-mailbox delivery are decided under the
     // same lock, so a close either sees this message queued or refuses it here,
     // and concurrent resends of the same `request_id` cannot double-deliver.
-    {
-        let mut state = shared.state.lock().unwrap();
-        if !state.open {
-            return SendStatus::Unavailable;
-        }
-        if state.dedupe.contains(&envelope.request_id, now) {
-            return SendStatus::Accepted;
-        }
-        if !envelope.attachments.is_empty() {
-            return match state
-                .assembler
-                .begin_transfer(&envelope, verified, peer_identity, now)
-            {
-                Ok(()) => SendStatus::AwaitingAttachments,
-                Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
-                Err(_) => SendStatus::Unauthorized,
-            };
-        }
-        if recipient == AgentId::Main {
-            let request_id = envelope.request_id;
-            let message = PeerMessage {
-                sender: peer_identity,
-                body: envelope.body,
-                content_type: envelope.content_type,
-                attachments: Vec::new(),
-            };
-            let status = crate::router::deliver_received(&shared.mailbox, message);
-            if status == SendStatus::Accepted {
-                state.dedupe.record(request_id, now);
-                // The frontend's idle loop wakes on `arrival`; the
-                // mailbox's own notify is for a waiter on `recv`.
-                shared.notify.notify_one();
-            }
-            return status;
-        }
+    let mut state = shared.state.lock().unwrap();
+    if !state.open {
+        return SendStatus::Unavailable;
     }
-    SendStatus::Unauthorized
+    if state.dedupe.contains(&envelope.request_id, now) {
+        return SendStatus::Accepted;
+    }
+    if !envelope.attachments.is_empty() {
+        return match state
+            .assembler
+            .begin_transfer(&envelope, verified, peer_identity, now)
+        {
+            Ok(()) => SendStatus::AwaitingAttachments,
+            Err(AttachmentError::TransferCapacityExceeded) => SendStatus::QueueFull,
+            Err(_) => SendStatus::Unauthorized,
+        };
+    }
+    let request_id = envelope.request_id;
+    let message = PeerMessage {
+        sender: peer_identity,
+        body: envelope.body,
+        content_type: envelope.content_type,
+        attachments: Vec::new(),
+    };
+    let status = crate::router::deliver_received(&shared.mailbox, recipient, message);
+    if status == SendStatus::Accepted {
+        state.dedupe.record(request_id, now);
+        // The frontend's idle loop wakes on `arrival`; the
+        // mailbox's own notify is for a waiter on `recv`.
+        shared.notify.notify_one();
+    }
+    status
 }
 
 fn admit_chunk(
@@ -1428,11 +1423,13 @@ fn admit_chunk(
         Ok(Some((recipient_agent, message))) => {
             let persisted_paths: Vec<PathBuf> =
                 message.attachments.iter().map(|a| a.path.clone()).collect();
-            if recipient_agent != "main" {
-                attachments::cleanup_persisted_attachments(&persisted_paths);
-                return SendStatus::Unauthorized;
-            }
-            let status = crate::router::deliver_received(&shared.mailbox, message);
+            let status = match AgentId::parse(&recipient_agent) {
+                Some(recipient) => {
+                    crate::router::deliver_received(&shared.mailbox, recipient, message)
+                }
+                // A wire recipient that names no agent id reaches nobody.
+                None => SendStatus::Unauthorized,
+            };
             if status == SendStatus::Accepted {
                 state.dedupe.record(chunk.request_id.clone(), now);
                 shared.notify.notify_one();

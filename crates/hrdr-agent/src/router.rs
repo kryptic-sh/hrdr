@@ -22,8 +22,8 @@
 //! network transport for a paired remote peer.
 //!
 //! Inbound uses the same front: a transport's receive path (local IPC and the
-//! network listener) hands the verified peer message to `send` for
-//! [`Destination::Agent(AgentId::Main)`](Destination::Agent) over the mailbox it
+//! network listener) hands the verified peer message and the wire recipient to
+//! `send` for [`Destination::Agent`](Destination::Agent) over the mailbox it
 //! delivers onto ([`MessageRouter::inbox`]). That front holds a mailbox and no
 //! registry, so nothing else is addressable through it.
 //!
@@ -163,8 +163,8 @@ pub struct Message {
     /// ([`Refused::MismatchedAttachments`]).
     pub frames: Vec<OutgoingAttachment>,
     /// The wire content type of a received peer message, as the transport
-    /// named it. A message this session builds carries none, and the route
-    /// stamps [`crate::messaging::DEFAULT_CONTENT_TYPE`].
+    /// named it. A message this session builds carries none, and the in-session
+    /// peer route stamps [`crate::messaging::DEFAULT_CONTENT_TYPE`].
     pub content_type: Option<String>,
     /// The attachment paths assembled for a received peer message. An
     /// in-session sender carries its attachments on the [`Steer`] instead, and
@@ -485,19 +485,21 @@ fn deliver_to_inbox(mailbox: &Mailbox, to: AgentId, msg: Message) -> Result<Send
     Ok(mailbox.send(peer_envelope(msg)))
 }
 
-/// Queue a verified peer message that a transport received for the session's
-/// own agent, through the router's inbound front over `mailbox` — the queue
-/// that agent reads.
+/// Queue a verified peer message that a transport received for `recipient`,
+/// through the router's inbound front over `mailbox` — the queue the session's
+/// own agent reads.
 ///
-/// [`SendStatus::Unauthorized`] is what a receive path sends a peer for a
-/// target or an origin it may not deliver to, which is the only refusal this
-/// front answers a transport's message.
-pub(crate) fn deliver_received(mailbox: &Arc<Mailbox>, message: PeerMessage) -> SendStatus {
+/// The front owns the recipient's refusal: a transport reaches the session's
+/// own agent and no other, and anything else is answered
+/// [`SendStatus::Unauthorized`], which is what a receive path sends a peer for
+/// a target it may not deliver to.
+pub(crate) fn deliver_received(
+    mailbox: &Arc<Mailbox>,
+    recipient: AgentId,
+    message: PeerMessage,
+) -> SendStatus {
     MessageRouter::inbox(mailbox)
-        .send(
-            Destination::Agent(AgentId::Main),
-            Message::received(message),
-        )
+        .send(Destination::Agent(recipient), Message::received(message))
         .map_or(SendStatus::Unauthorized, Receipt::delivered)
 }
 
@@ -1799,6 +1801,35 @@ mod tests {
             queued.content_type.as_deref(),
             Some(crate::messaging::CONTENT_TYPE_SESSION_RENAME)
         );
+    }
+
+    #[test]
+    fn a_received_peer_message_reaches_the_session_agent_only() {
+        // The call shape both receive paths use: the wire recipient is the
+        // router's to judge, and only the session's own agent takes a peer
+        // message a transport received.
+        let mailbox = Mailbox::new();
+        let sender = remote_sender("elsewhere");
+        assert_eq!(
+            deliver_received(
+                &mailbox,
+                AgentId::Task(7),
+                received_peer(sender.clone(), "for a sub-agent"),
+            ),
+            SendStatus::Unauthorized
+        );
+        assert!(mailbox.is_empty(), "nothing reached the mailbox");
+
+        assert_eq!(
+            deliver_received(
+                &mailbox,
+                AgentId::Main,
+                received_peer(sender, "for the session"),
+            ),
+            SendStatus::Accepted
+        );
+        let queued = mailbox.try_recv().expect("queued on the session's mailbox");
+        assert_eq!(queued.body.sent, "for the session");
     }
 
     #[test]

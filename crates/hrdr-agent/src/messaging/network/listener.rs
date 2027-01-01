@@ -552,7 +552,8 @@ async fn handle_connection(
                 if recipient != AgentId::Main {
                     // Cross-session targets are other main agents only: a
                     // sub-agent of another session is refused before any
-                    // mailbox or attachment transfer touches it.
+                    // mailbox or attachment transfer touches it. The delivery's
+                    // own refusal is the router's (`deliver_received`).
                     SendStatus::Unauthorized
                 } else {
                     let target_mailbox = local_messaging
@@ -587,7 +588,7 @@ async fn handle_connection(
                             content_type: envelope.content_type,
                             attachments: Vec::new(),
                         };
-                        let status = deliver_received(&target_mailbox, message);
+                        let status = deliver_received(&target_mailbox, recipient, message);
                         if status == SendStatus::Accepted {
                             state.dedupe.record(request_id, now);
                             shared.notify.notify_one();
@@ -740,22 +741,23 @@ async fn handle_connection(
                             Ok(Some((recipient_agent, message))) => {
                                 let persisted_paths: Vec<PathBuf> =
                                     message.attachments.iter().map(|a| a.path.clone()).collect();
-                                if recipient_agent == "main" {
-                                    let status = deliver_received(&target_mailbox, message);
-                                    if status == SendStatus::Accepted {
-                                        state.dedupe.record(request_id.clone(), now);
-                                        shared.notify.notify_one();
-                                        if let Some(local) = &local_messaging {
-                                            local.notify_arrival();
-                                        }
-                                    } else {
-                                        cleanup_persisted_attachments(&persisted_paths);
+                                let status = match AgentId::parse(&recipient_agent) {
+                                    Some(recipient) => {
+                                        deliver_received(&target_mailbox, recipient, message)
                                     }
-                                    status
+                                    // A wire recipient that names no agent id reaches nobody.
+                                    None => SendStatus::Unauthorized,
+                                };
+                                if status == SendStatus::Accepted {
+                                    state.dedupe.record(request_id.clone(), now);
+                                    shared.notify.notify_one();
+                                    if let Some(local) = &local_messaging {
+                                        local.notify_arrival();
+                                    }
                                 } else {
                                     cleanup_persisted_attachments(&persisted_paths);
-                                    SendStatus::Unauthorized
                                 }
+                                status
                             }
                             Err(_) => SendStatus::Unauthorized,
                         }

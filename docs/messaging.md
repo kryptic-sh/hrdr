@@ -520,15 +520,17 @@ Inbound peer messages use the same call. The two transports' receive paths —
 `admit_envelope` and `admit_chunk` in `crates/hrdr-agent/src/messaging/mod.rs`,
 and the network listener's `Message` and `AttachmentChunk` arms in
 `crates/hrdr-agent/src/messaging/network/listener.rs` — hand the verified
-message to `router::deliver_received`, which is
-`send(Destination::Agent(AgentId::Main), Message::received(..))` over the
-mailbox that transport delivers onto (`MessageRouter::inbox`). That front holds
-a mailbox and no registry — the runtime that admits a peer message has none — so
+message and the wire recipient to `router::deliver_received`, which is
+`send(Destination::Agent(recipient), Message::received(..))` over the mailbox
+that transport delivers onto (`MessageRouter::inbox`). That front holds a
+mailbox and no registry — the runtime that admits a peer message has none — so
 the session's own agent with a verified peer origin is the only route through
-it; anything else is `Refused::Unregistered`, which the receive path answers to
-its peer as `Unauthorized`. No body rule applies on that front, and none may: a
-control message carries no body, and the sending router applied the rule to what
-it sent.
+it: a prompt or another `AgentId` is `Refused::Unregistered`, and prepared
+`frames` are `Refused::MismatchedAttachments`. `deliver_received` answers either
+refusal as `Unauthorized`, which is what a receive path sends a peer for a
+target it may not deliver to. No body rule applies on that front, and none may:
+a control message carries no body, and the sending router applied the rule to
+what it sent.
 
 ### In-session: the router
 

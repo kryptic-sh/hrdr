@@ -135,23 +135,23 @@ records the built shape.
    `send(Destination::Agent(Main), ..)`, which then reserves the turn the way
    `InputQueue` does. **Done in part** (2027-01-02): the transport inbound paths
    are through the router — `admit_envelope` and `admit_chunk` (local IPC) and
-   the network listener's `Message` and `AttachmentChunk` arms all deliver
-   through `router::deliver_received`, which is
-   `send(Destination::Agent(AgentId::Main), Message::received(..))` over the
+   the network listener's `Message` and `AttachmentChunk` arms all hand the
+   verified message and the wire recipient to `router::deliver_received`, which
+   is `send(Destination::Agent(recipient), Message::received(..))` over the
    mailbox the transport delivers onto (`MessageRouter::inbox`, a front that
-   holds a mailbox and no registry because a transport runtime has none), and
-   `Message` carries a received peer message's wire `content_type` and
-   `peer_attachments` so nothing the wire named is dropped on the way. **Still
-   open:** the in-session admission half — the host submit
-   (`SessionHost::submit`, `registry.submit_and_reserve`), TUI input and hub
-   prompts still enter the mailbox through the input queue rather than through
-   `send(Destination::Agent(..), ..)`. That needs the in-session receipt to
-   carry admission and the turn reservation `InputQueue` does, which is a design
-   change of its own, so it is the rest of this slice rather than part of the
-   committed one. Done means: a cross-session message and a peer message reach
-   the agent only through `MessageRouter::send`, the host submit goes through it
-   too, neither path calls a transport directly, and the existing inbound tests
-   stay green.
+   holds a mailbox and no registry because a transport runtime has none, and
+   that owns the recipient's refusal), and `Message` carries a received peer
+   message's wire `content_type` and `peer_attachments` so nothing the wire
+   named is dropped on the way. **Still open:** the in-session admission half —
+   the host submit (`SessionHost::submit`, `registry.submit_and_reserve`), TUI
+   input and hub prompts still enter the mailbox through the input queue rather
+   than through `send(Destination::Agent(..), ..)`. That needs the in-session
+   receipt to carry admission and the turn reservation `InputQueue` does, which
+   is a design change of its own, so it is the rest of this slice rather than
+   part of the committed one. Done means: a cross-session message and a peer
+   message reach the agent only through `MessageRouter::send`, the host submit
+   goes through it too, neither path calls a transport directly, and the
+   existing inbound tests stay green.
 3. **Attachments on in-session messages.** A sub-agent's `session_message` (and
    later `agent_message`) accepts `attachments`; `relay_subagent_to_main` and
    `relay_sibling_dm` carry them; the recipient model's media check and the
