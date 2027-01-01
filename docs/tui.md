@@ -451,9 +451,12 @@ alone.
   row wears the block's blank row above and below it. The snug default sits the
   row flush against the input box and the screen's bottom, keeping the block's
   left/right padding (`render_block_flush` in `ui/block.rs`); the padded style
-  keeps the two blank rows and the transcript viewport gives them up. The style
-  applies to all three renderers, and the clickable `bg N` row offset follows
-  the padding (`statusline_pad_rows` in `crates/hrdr-tui/src/ui/status.rs`).
+  keeps the two blank rows and the transcript viewport gives them up — the
+  transcript is bottom-anchored, so an overflowing conversation scrolls its
+  oldest rows off the top, keeping its newest row visible, rather than clipping
+  its newest rows. The style applies to all three renderers, and the clickable
+  `bg N` row offset follows the padding (`statusline_pad_rows` in
+  `crates/hrdr-tui/src/ui/status.rs`).
 - **hudr remains the status-row default.** hrdr depends on `hudr` with
   `default-features = false`, builds a typed `HudInput` for the in-process path,
   and keeps hrdr's own `[hudr]` table as raw TOML layered over hudr's config by

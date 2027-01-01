@@ -406,53 +406,86 @@ async fn a_hidden_bar_runs_no_command_and_re_showing_it_asks_again() {
     assert_eq!(runs(), 2, "re-showing the bar re-runs the command");
 }
 
+/// A one-conversation harness for the two status-row geometry tests: the same
+/// session drawn snug or padded, so the two frames differ only in the style.
+///
+/// Everything the frame names about the session is pinned, so neither the
+/// header's `cwd` line nor the native bar's sections depend on the length of the
+/// machine's temp dir: the display cwd is short and the session has a name of
+/// its own. Toasts are dropped, because a machine whose temp dir is long enough
+/// that the session cannot be saved raises a warning that is painted over the
+/// status row — transient chrome this geometry is not about.
+async fn geometry_harness(padded: bool) -> Harness {
+    /// Short enough never to wrap the header at the harness's width.
+    const DISPLAY_CWD: &str = "~/projects/hrdr";
+    let mut h = Harness::build_with_ui(
+        vec![MockReply::Text("hello world".to_string())],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| {
+            ui.statusbar_renderer = Some("native".to_string());
+            ui.statusline_padded = padded;
+        },
+    )
+    .await;
+    h.app.dir = DISPLAY_CWD.to_string();
+    h.app.state_mut().name = "geometry".to_string();
+    h.submit("ping one").await;
+    h.app.toasts = hjkl_holler::HollerBus::new();
+    h
+}
+
+/// The screen row the built-in bar paints its content on: the last row carrying
+/// the model section.
+fn status_row_index(rows: &[String]) -> usize {
+    rows.iter()
+        .rposition(|row| row.contains("test-model"))
+        .expect("the native bar is drawn")
+}
+
+/// The screen row of the input box's own bottom row — the last row of its `┃`
+/// chrome, below any transcript row wearing the same bar.
+fn input_bottom_row(rows: &[String]) -> usize {
+    rows.iter()
+        .rposition(|row| row.starts_with(ui::BORDER_BAR))
+        .expect("the input box is drawn")
+}
+
 /// The status row is snug by default: it paints on the screen's last row, with
 /// no blank row below it and none between it and the input box, while keeping
 /// the block's usual left/right padding. `statusline_padded = true` takes the
 /// blank row above and below it back — two rows the transcript viewport gives
 /// up, so the padded bar draws one row higher, the input box above it moves up
 /// two rows, and the transcript's own lines stay on the rows they were on.
+///
+/// That last claim holds while the conversation fits the SMALLER — padded —
+/// viewport: the transcript is bottom-anchored, so a conversation that overflows
+/// it loses its oldest rows instead (see
+/// `a_conversation_taller_than_the_padded_viewport_pins_its_newest_row`). The
+/// screen is therefore rendered tall enough to leave room either way, because a
+/// machine with a long temp dir wraps the header's `cwd` line and so makes the
+/// header block a row taller.
 #[tokio::test]
 async fn the_status_row_is_flush_against_the_input_box_unless_padded() {
     let _data_home = isolated_data_home();
+    /// Rows both frames are rendered at: enough that the conversation stays
+    /// shorter than the padded viewport however the header wraps.
+    const SCREEN_ROWS: u16 = 40;
 
-    async fn harness(padded: bool) -> Harness {
-        let mut h = Harness::build_with_ui(
-            vec![MockReply::Text("hello world".to_string())],
-            50,
-            hrdr_tools::SandboxMode::None,
-            false,
-            |_| {},
-            |ui| {
-                ui.statusbar_renderer = Some("native".to_string());
-                ui.statusline_padded = padded;
-            },
-        )
-        .await;
-        h.submit("ping one").await;
-        h
-    }
-
-    let mut snug = harness(false).await;
-    let mut padded = harness(true).await;
-    let snug_frame = snug.frame();
-    let padded_frame = padded.frame();
-    let snug_screen = buffer_to_string(&snug_frame);
-    let padded_screen = buffer_to_string(&padded_frame);
+    let mut snug = geometry_harness(false).await;
+    let mut padded = geometry_harness(true).await;
+    let snug_screen = snug.render_h(SCREEN_ROWS);
+    let padded_screen = padded.render_h(SCREEN_ROWS);
     let rows_of = |screen: &str| -> Vec<String> { screen.lines().map(str::to_string).collect() };
     let snug_rows = rows_of(&snug_screen);
     let padded_rows = rows_of(&padded_screen);
     let height = snug_rows.len();
     assert_eq!(padded_rows.len(), height, "same terminal in both frames");
 
-    // The native bar's own row: the last row carrying the model section.
-    let status_row_of = |rows: &[String]| -> usize {
-        rows.iter()
-            .rposition(|row| row.contains("test-model"))
-            .expect("the native bar is drawn")
-    };
-    let snug_row = status_row_of(&snug_rows);
-    let padded_row = status_row_of(&padded_rows);
+    let snug_row = status_row_index(&snug_rows);
+    let padded_row = status_row_index(&padded_rows);
     assert_eq!(
         snug_row,
         height - 1,
@@ -486,17 +519,10 @@ async fn the_status_row_is_flush_against_the_input_box_unless_padded() {
             "{style}: the block's left padding: {row:?}"
         );
     }
-    // The two harnesses run in different temporary directories, so their bars
-    // name different ones: scrub the cwd's own name to compare the rest.
-    let cwd_name = |dir: &str| -> String {
-        std::path::Path::new(dir)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
+    // The two frames carry the same session name, cwd, counts and model, so the
+    // bar's own row is the same in both.
     assert_eq!(
-        snug_rows[snug_row].replace(&cwd_name(&snug.app.dir), "<cwd>"),
-        padded_rows[padded_row].replace(&cwd_name(&padded.app.dir), "<cwd>"),
+        snug_rows[snug_row], padded_rows[padded_row],
         "the padded style adds blank rows, not padding of its own"
     );
     // The area the frame reserved matches what the style paints: the one row
@@ -538,15 +564,19 @@ async fn the_status_row_is_flush_against_the_input_box_unless_padded() {
         "padded: its top padding row between the input box and the bar:\n{padded_screen}"
     );
 
+    // The premise the row comparison below rests on: the conversation fits the
+    // smaller, padded viewport, so both frames draw it from their top. A wrapped
+    // header — a long temp dir on the machine — is what would push it over.
+    assert_eq!(
+        (snug.app.max_scroll, padded.app.max_scroll),
+        (0, 0),
+        "the conversation fits both viewports, so neither scrolls it:\nsnug:\n{snug_screen}\npadded:\n{padded_screen}"
+    );
+
     // The transcript's own rows are untouched — the same lines on the same rows
     // in both frames (a conversation shorter than the viewport draws from its
     // top) — while the input box and the bar below it move up by the two rows
     // the padded style reserves, which the transcript area takes.
-    let input_bottom = |rows: &[String]| -> usize {
-        rows.iter()
-            .rposition(|row| row.starts_with(ui::BORDER_BAR))
-            .expect("the input box is drawn")
-    };
     for needle in ["ping one", "hello world"] {
         let snug_line = line_index_of(&snug_screen, needle)
             .unwrap_or_else(|| panic!("{needle:?} is on screen snug:\n{snug_screen}"));
@@ -554,18 +584,94 @@ async fn the_status_row_is_flush_against_the_input_box_unless_padded() {
             .unwrap_or_else(|| panic!("{needle:?} is on screen padded:\n{padded_screen}"));
         assert_eq!(
             snug_line, padded_line,
-            "{needle:?} sits on the same row in both styles"
+            "{needle:?} sits on the same row in both styles\nsnug:\n{snug_screen}\npadded:\n{padded_screen}"
         );
     }
     assert_eq!(
-        input_bottom(&padded_rows),
-        input_bottom(&snug_rows) - 2,
+        input_bottom_row(&padded_rows),
+        input_bottom_row(&snug_rows) - 2,
         "padded: the input box above the taller status block moves up two rows"
     );
     assert_eq!(
         snug.app.transcript_height,
         padded.app.transcript_height + 2,
         "snug gives the transcript exactly the two rows the padded style takes"
+    );
+}
+
+/// A conversation that overflows the padded viewport is pinned to its newest
+/// row rather than its oldest: `scroll_offset == 0` follows the bottom, so the
+/// two rows the padded style takes scroll the transcript's first row off its top
+/// and the conversation's lines sit one row higher than in the snug frame, which
+/// still fits it. Nothing about the chrome moves: the status row stays flush
+/// snug and padded in the padded style.
+///
+/// The header is wrapped by a `cwd` this test sets itself — long enough to wrap
+/// at the harness's width — so the geometry does not depend on the ambient temp
+/// dir being a long path, as it is on macOS and Windows CI.
+#[tokio::test]
+async fn a_conversation_taller_than_the_padded_viewport_pins_its_newest_row() {
+    let _data_home = isolated_data_home();
+    /// Long enough that the header's `cwd` line wraps, adding the row that puts
+    /// the conversation one row over the padded viewport.
+    const LONG_CWD: &str =
+        "/home/runner/work/a-rather-long-checkout-name-like-the-ones-on-ci/worktree";
+
+    let mut snug = geometry_harness(false).await;
+    let mut padded = geometry_harness(true).await;
+    for h in [&mut snug, &mut padded] {
+        h.app.dir = LONG_CWD.to_string();
+    }
+    let snug_screen = snug.render();
+    let padded_screen = padded.render();
+    let rows_of = |screen: &str| -> Vec<String> { screen.lines().map(str::to_string).collect() };
+    let snug_rows = rows_of(&snug_screen);
+    let padded_rows = rows_of(&padded_screen);
+    let height = snug_rows.len();
+    assert_eq!(padded_rows.len(), height, "same terminal in both frames");
+
+    assert_eq!(
+        snug.app.max_scroll, 0,
+        "the snug viewport still holds the conversation, so it draws from its top:\n{snug_screen}"
+    );
+    assert_eq!(
+        padded.app.max_scroll, 1,
+        "the padded viewport is one row short of it, so it scrolls the top row off:\n{padded_screen}"
+    );
+    for needle in ["ping one", "hello world"] {
+        let snug_line = line_index_of(&snug_screen, needle)
+            .unwrap_or_else(|| panic!("{needle:?} is on screen snug:\n{snug_screen}"));
+        let padded_line = line_index_of(&padded_screen, needle)
+            .unwrap_or_else(|| panic!("{needle:?} is on screen padded:\n{padded_screen}"));
+        assert_eq!(
+            snug_line,
+            padded_line + 1,
+            "{needle:?} sits one row higher in the padded frame, which pins its bottom\nsnug:\n{snug_screen}\npadded:\n{padded_screen}"
+        );
+    }
+
+    // The chrome the padding decides does not move with the scroll: snug on the
+    // screen's last row flush against the input box, padded one row up with its
+    // two blank rows.
+    assert_eq!(
+        status_row_index(&snug_rows),
+        height - 1,
+        "snug: the status row is the screen's last row:\n{snug_screen}"
+    );
+    assert_eq!(
+        input_bottom_row(&snug_rows),
+        height - 2,
+        "snug: the input box's bottom row is directly above the bar:\n{snug_screen}"
+    );
+    assert_eq!(
+        status_row_index(&padded_rows),
+        height - 2,
+        "padded: one row up, its bottom padding row below it:\n{padded_screen}"
+    );
+    assert_eq!(
+        input_bottom_row(&padded_rows),
+        height - 4,
+        "padded: the input box above the bar's top padding row:\n{padded_screen}"
     );
 }
 
