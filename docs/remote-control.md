@@ -70,14 +70,16 @@ trims outer whitespace, rejects empty values and internal whitespace or control
 characters, and prints a warning because the value is exposed in process
 listings and shell history; prefer `--token-file` or `HRDR_HUB_TOKEN`. An
 explicit empty or whitespace-only `--token` is an error rather than falling back
-to `$HRDR_HUB_TOKEN` or a generated token. `--token-file` (and
-`[hub] token_file`) trims outer whitespace, rejects an empty path or empty file
-and internal whitespace or control characters, conflicts with `--token` and
-`--tailscale-auth`, and warns on Unix when group or other permission bits are
-set so other users could read the token; keep it owner-only (mode `0600`).
-`$HRDR_HUB_TOKEN` trims outer whitespace, treats an empty value as unset, and
-rejects internal whitespace or control characters. Startup summaries and
-warnings name only the token source, never the configured token value.
+to `$HRDR_HUB_TOKEN` or a generated token. `--token-file` trims outer
+whitespace, rejects an empty path or empty file and internal whitespace or
+control characters, conflicts with `--token` and `--tailscale-auth`, and warns
+on Unix when group or other permission bits are set so other users could read
+the token; keep it owner-only (mode `0600`). `[hub] token_file` is read the same
+way, is overridden by `--token`/`--token-file`/`$HRDR_HUB_TOKEN`, and conflicts
+with tailscale auth. `$HRDR_HUB_TOKEN` trims outer whitespace, treats an empty
+value as unset, and rejects internal whitespace or control characters. Startup
+summaries and warnings name only the token source, never the configured token
+value.
 
 Tailscale header auth is loopback-only and requires an explicit user policy:
 `--tailscale-auth` (or `[hub] tailscale_auth = true`) must be paired with

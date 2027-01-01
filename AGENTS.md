@@ -636,12 +636,14 @@ nit.
   `ctx_used` and `context_window` are tokens), and hudr's compatibility shapes
   nested beside the flat ones (`cost`, `vim`, `subagents`, `quota`).
 - **Legacy names:** hrdr is pre-1.0 with no back-compat, so an old name is
-  refused as the unknown key or flag it now is. Two legacy spellings are
+  refused as the unknown key or flag it now is. Three legacy spellings are
   exceptions and stay: `[lsp] enabled` / `$HRDR_LSP` is still accepted
   (`legacy_lsp_mode` in `crates/hrdr-agent/src/config/tables.rs`, `HRDR_LSP` in
-  `crates/hrdr-agent/src/config/env.rs`), and the old fractional `auto_compact`
+  `crates/hrdr-agent/src/config/env.rs`), the old fractional `auto_compact`
   spelling still works in config and CLI (`de_bool_or_num`,
-  `parse_toggle_or_num`).
+  `parse_toggle_or_num`), and `$HRDR_HUB_LISTEN_ADDR` predates the
+  `[hub] node_listen_addr` key and keeps its older name
+  (`apps/hrdr/src/hub_cli.rs`).
 
 ### Where lessons go
 

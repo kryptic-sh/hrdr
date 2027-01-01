@@ -570,6 +570,10 @@ fn resolve_hub_options(
                 "bearer auth on a non-loopback --http-listen-addr (hub.http_listen_addr) address ({http_listen_addr}) requires a loopback listener behind a TLS reverse proxy, or explicit --allow-insecure-http (hub.allow_insecure_http)"
             );
         }
+        // A malformed value is refused only when this layer is the one that
+        // supplies the token: a flag outranks it and ignores it, as every other
+        // key does.
+        let env_token = env_get("HRDR_HUB_TOKEN").and_then(|raw| trimmed_non_empty(&raw));
         let explicit_token = if let Some(raw) = args.token.as_deref() {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -586,15 +590,11 @@ fn resolve_hub_options(
             let (token, warning) = read_token_file(raw_path, "--token-file")?;
             token_file_warning = warning;
             Some((token, BearerTokenSource::File))
-        } else if let Some(raw) = env_get("HRDR_HUB_TOKEN") {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else if has_whitespace_or_control(trimmed) {
+        } else if let Some(token) = env_token {
+            if has_whitespace_or_control(&token) {
                 bail!("HRDR_HUB_TOKEN must not contain whitespace or control characters");
-            } else {
-                Some((trimmed.to_string(), BearerTokenSource::Env))
             }
+            Some((token, BearerTokenSource::Env))
         } else if let Some(raw_path) = config_token_file {
             let (token, warning) = read_token_file(&raw_path, "hub.token_file")?;
             token_file_warning = warning;
@@ -1336,7 +1336,26 @@ mod tests {
             HubHttpAuth::Bearer("env-token".to_string())
         );
 
-        // --token-file outranks both.
+        // A blank HRDR_HUB_TOKEN is unset, so the config file's token_file is
+        // still used (systemd and docker often pass the variable empty).
+        let resolved = super::resolve_hub_options(
+            &args,
+            |k| (k == "HRDR_HUB_TOKEN").then(|| "   ".to_string()),
+            std::slice::from_ref(&peer),
+            &config,
+        )
+        .expect("blank env token is unset and falls to the config token file");
+        assert_eq!(
+            resolved.bearer_token_source,
+            Some(BearerTokenSource::ConfigFile)
+        );
+        assert_eq!(
+            resolved.config.http_auth,
+            HubHttpAuth::Bearer("config-file-token".to_string())
+        );
+
+        // --token-file outranks both, and a malformed env token is ignored when
+        // a flag is the layer that supplies the token.
         let flag_path = dir.path().join("flag-token");
         std::fs::write(&flag_path, "flag-token\n").unwrap();
         let args = parse_hub(&["--token-file", flag_path.to_str().unwrap()])
@@ -1344,10 +1363,18 @@ mod tests {
         let resolved = super::resolve_hub_options(
             &args,
             |k| (k == "HRDR_HUB_TOKEN").then(|| "env-token".to_string()),
-            &[peer],
+            std::slice::from_ref(&peer),
             &config,
         )
         .expect("resolve flag token file over env and config");
+        assert_eq!(resolved.bearer_token_source, Some(BearerTokenSource::File));
+        let resolved = super::resolve_hub_options(
+            &args,
+            |k| (k == "HRDR_HUB_TOKEN").then(|| "bad token".to_string()),
+            std::slice::from_ref(&peer),
+            &config,
+        )
+        .expect("a flag token ignores a malformed env token");
         assert_eq!(resolved.bearer_token_source, Some(BearerTokenSource::File));
         assert_eq!(
             resolved.config.http_auth,
@@ -1416,6 +1443,17 @@ mod tests {
             err.to_string().contains("hub.allow_any_tailscale_user"),
             "{err}"
         );
+
+        // --no-allow-any-tailscale-user turns the config's any-user opt-in
+        // off, leaving tailscale auth with neither a login nor the opt-in.
+        let args =
+            parse_hub(&["--no-allow-any-tailscale-user"]).expect("parse negative any-user flag");
+        let err =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &any_user)
+                .expect_err("negated any-user opt-in leaves tailscale auth without a policy");
+        let message = err.to_string();
+        assert!(message.contains("--tailscale-user"), "{message}");
+        assert!(message.contains("--allow-any-tailscale-user"), "{message}");
 
         // The cleartext opt-in comes from [hub], and its --no- flag turns it
         // off (which then refuses the non-loopback bearer listener).
