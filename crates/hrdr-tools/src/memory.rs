@@ -34,11 +34,15 @@
 //!
 //! **`MEMORY.md` is a generated pointer index**, never written by the model:
 //! every mutation rebuilds it from the memory files, and a load derives it from
-//! them too, so it cannot drift from the files. It groups one-line pointers by
-//! type — this is the map loaded at session start; the memories themselves stay
-//! in their files until viewed or searched. A hand edit to the index is not
-//! lost in silence: a line naming a memory file that still exists is kept as
-//! written, until the memory itself is rewritten through the tools.
+//! them too. A pointer is derived from its memory's frontmatter when the index
+//! holds none for it; a line the index already holds for a memory that exists
+//! is kept verbatim, which is how a hand edit to the index survives — and why
+//! a hand edit to a memory *file* reaches the index only once that memory is
+//! rewritten through the memory tools. Lines naming nothing that exists (prose,
+//! headings, a pointer to a deleted file) are dropped when the index is
+//! rendered. It groups one-line pointers by type — this is the map loaded at
+//! session start; the memories themselves stay in their files until viewed or
+//! searched.
 //!
 //! Frontmatter is strict YAML, parsed and emitted with `serde-saphyr`, so a
 //! `description` holding a `: `, a quote or a newline survives the round trip.
@@ -47,11 +51,11 @@
 //! `memory_view` and `memory_edit` fail with the file name and the parser's own
 //! line/column, `memory_write` still replaces the file (preserving the
 //! unparsable original as a `.bak`), and `load_memories` skips it while
-//! reporting the skip in the index, in `memory_search`, and in the scope
-//! listing. A file with **no** frontmatter (legacy Claude Code / OKF notes) is
-//! a different, supported input, not malformed YAML: it is read as
-//! `type: reference`, with `description` inferred from its first non-empty line, so it
-//! still lists and searches.
+//! reporting the skip in the index and in `memory_search`. A file with **no**
+//! frontmatter (legacy Claude Code / OKF notes) is a different, supported
+//! input, not malformed YAML: it is read as `type: reference`, with
+//! `description` inferred from its first non-empty line, so it still lists and
+//! searches.
 //!
 //! A `description` may therefore contain newlines. The stored value keeps them;
 //! every line-oriented renderer (the `MEMORY.md` index, `memory_search`, recall
@@ -1273,14 +1277,14 @@ const INDEX_HEADER: &str =
 /// grouped by type (user, feedback, project, reference), sorted by name within
 /// each group.
 ///
-/// The pointers come from the memory files' frontmatter, which is why the index
-/// cannot drift from them. The existing index file is read for one thing only:
-/// a line a hand edit wrote for a memory that still exists is kept verbatim —
-/// a better title, a note beside it — instead of being re-derived. A line
-/// naming a file that is gone is dropped, and a memory the index never listed
-/// gets its derived line. `regenerate` names the stems a write just rewrote:
-/// their lines are rebuilt from the fresh frontmatter, since the index is
-/// regenerated after every mutation.
+/// The pointers are derived from the memory files' frontmatter, and the index
+/// file is read for one thing only: a line it already holds for a memory that
+/// still exists is kept verbatim — a better title, a note beside it — instead
+/// of being re-derived. So a line naming a file that is gone is dropped, a
+/// memory the index never listed gets its derived line, and a memory whose
+/// frontmatter changed by hand keeps its old line until it is rewritten
+/// through the memory tools: `regenerate` names the stems this call's mutation
+/// rewrote, and their lines are rebuilt from the fresh frontmatter.
 fn render_index(root: &Path, store: &Store, regenerate: &[&str]) -> String {
     let kept = kept_pointer_lines(root, store);
     let mut out = String::from(INDEX_HEADER);
@@ -1325,19 +1329,24 @@ fn render_index(root: &Path, store: &Store, regenerate: &[&str]) -> String {
     out
 }
 
-/// The index file a store already holds: `MEMORY.md` (the file hrdr writes),
-/// else `index.md` (an OKF bundle's hand-written index, which hrdr reads and
-/// never rewrites).
-fn existing_index_text(root: &Path) -> Option<String> {
+/// The index file a store already holds, in preference order: `MEMORY.md` (the
+/// file hrdr writes) then `index.md` (an OKF bundle's own index). `None` when
+/// the store has neither.
+pub fn index_file(root: &Path) -> Option<PathBuf> {
     ["MEMORY.md", "index.md"]
         .iter()
         .map(|name| root.join(name))
-        .find_map(|path| std::fs::read_to_string(path).ok())
+        .find(|path| path.is_file())
+}
+
+/// The text of the index file a store holds, if any.
+fn existing_index_text(root: &Path) -> Option<String> {
+    index_file(root).and_then(|path| std::fs::read_to_string(path).ok())
 }
 
 /// The pointer lines an existing index already holds for memories that still
-/// exist, by file stem — read for [`render_index`] so a hand edit to an index
-/// line is not lost in silence.
+/// exist, by file stem — read for [`render_index`] so a line of the index is
+/// kept verbatim while its memory exists.
 fn kept_pointer_lines(root: &Path, store: &Store) -> HashMap<String, String> {
     let Some(text) = existing_index_text(root) else {
         return HashMap::new();
@@ -1368,7 +1377,7 @@ fn named_memory_stem<'a>(line: &'a str, memories: &[(String, Arc<Memory>)]) -> O
         .find(|stem| memories.iter().any(|(held, _)| held == stem))
 }
 
-/// The index a session reads for `root`, regenerated from the memory files:
+/// The index a session reads for `root`, derived from the memory files:
 /// [`render_index`] with nothing being rewritten right now. `None` when the
 /// store holds no memory file at all, so a hand-authored index (an OKF
 /// `index.md`, a `MEMORY.md` with no topic files beside it) stands as written.
@@ -1386,14 +1395,20 @@ fn derived_index_text(root: &Path) -> Option<String> {
 /// when the store holds no memory file to derive one from (a hand-authored
 /// index then stands as written).
 ///
+/// A store indexed by an OKF bundle's own `index.md` — no `MEMORY.md` beside
+/// it — is left alone: a read never creates `MEMORY.md` over someone else's
+/// index, which would shadow it from the next look onwards. The first write
+/// through the memory tools does create it.
+///
 /// The write is best-effort on purpose: the derived index is what the caller
 /// gets either way, and a read-only store — a jailed agent, a read-only mount —
 /// must not fail a session start to save a file it could not write.
 pub fn load_index(root: &Path) -> Option<String> {
     let text = derived_index_text(root)?;
     let index = root.join("MEMORY.md");
-    if std::fs::read_to_string(&index).ok().as_deref() != Some(text.as_str()) {
-        let _ = std::fs::write(&index, &text);
+    let indexed_by_okf = index_file(root).is_some_and(|file| file != index);
+    if !indexed_by_okf && std::fs::read_to_string(&index).ok().as_deref() != Some(text.as_str()) {
+        let _ = hrdr_llm::write_atomic(&index, text.as_bytes());
     }
     Some(text)
 }
@@ -1411,7 +1426,9 @@ fn rebuild_index(root: &Path, regenerate: &[&str]) -> Result<()> {
     let store = load_memories(root);
     let out = render_index(root, &store, regenerate);
     std::fs::create_dir_all(root)?;
-    std::fs::write(root.join("MEMORY.md"), out)?;
+    // Written through the temp-and-rename writer, never truncated in place: a
+    // session loading the index mid-write must not see an empty or half file.
+    hrdr_llm::write_atomic(&root.join("MEMORY.md"), out.as_bytes())?;
     Ok(())
 }
 

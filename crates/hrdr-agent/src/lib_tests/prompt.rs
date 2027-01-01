@@ -648,6 +648,10 @@ fn compaction_refreshes_the_memory_index() {
 
     let mut agent = Agent::new(AgentConfig {
         cwd: dir.path().to_path_buf(),
+        // Pin the store: `memory` defaults to on, and `Agent::new` gathers it,
+        // so without this the construction path resolves the default memory
+        // directory instead of this tempdir.
+        memory_dir: Some(dir.path().join("memory")),
         ..Default::default()
     })
     .unwrap();
@@ -689,6 +693,9 @@ fn the_prompt_index_is_derived_from_the_memory_files() {
 
     let mut agent = Agent::new(AgentConfig {
         cwd: dir.path().to_path_buf(),
+        // The construction path gathers memory too: keep it inside this
+        // tempdir rather than resolving the default memory directory.
+        memory_dir: Some(dir.path().join("memory")),
         ..Default::default()
     })
     .unwrap();

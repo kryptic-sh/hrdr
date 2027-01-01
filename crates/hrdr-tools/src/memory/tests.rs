@@ -916,6 +916,117 @@ async fn a_store_with_no_index_derives_one_from_a_frontmatterless_file() {
     );
 }
 
+/// The index is not re-derived from a memory file that changed by hand: the
+/// line the index already holds for a memory that exists is kept verbatim, so a
+/// hand edit to a description reaches the index only once that memory is
+/// rewritten through the memory tools. (Native `edit` on a memory file makes
+/// that the ordinary path, which is why the rule is pinned here.)
+#[tokio::test]
+async fn a_hand_edited_description_reaches_the_index_only_after_a_tool_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_with_memory(dir.path());
+    let proj = dir.path().join("project");
+
+    MemoryWriteTool
+        .execute(
+            json!({"name": "deploy", "description": "old description", "body": "step one"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let file = proj.join("deploy.md");
+    let raw = std::fs::read_to_string(&file).unwrap();
+    let hand = raw.replace("old description", "hand-edited description");
+    assert_ne!(hand, raw);
+    std::fs::write(&file, hand).unwrap();
+
+    let view = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
+    assert!(view.contains("old description"), "{view}");
+    assert!(!view.contains("hand-edited description"), "{view}");
+
+    MemoryEditTool
+        .execute(json!({"name": "deploy", "body": "step two"}), &ctx)
+        .await
+        .unwrap();
+    let view = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
+    assert!(view.contains("hand-edited description"), "{view}");
+    assert!(!view.contains("old description"), "{view}");
+    let on_disk = std::fs::read_to_string(proj.join("MEMORY.md")).unwrap();
+    assert!(on_disk.contains("hand-edited description"), "{on_disk}");
+}
+
+/// A store indexed by an OKF bundle's own `index.md` is not given a `MEMORY.md`
+/// by a load — that would shadow the index its author keeps — though the
+/// derived index is still what a reader sees.
+#[test]
+fn load_index_leaves_an_okf_index_without_a_memory_md() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("index.md"),
+        "# Index\n\n- project notes: how to deploy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("deploy.md"),
+        "---\nname: deploy\ndescription: how to deploy\ntype: project\n---\n\nbody\n",
+    )
+    .unwrap();
+
+    let text = load_index(&root).expect("a store with a memory file has an index");
+    assert!(
+        text.contains("- [deploy](deploy.md) — how to deploy"),
+        "{text}"
+    );
+    assert!(
+        !root.join("MEMORY.md").exists(),
+        "a load must not shadow the OKF index"
+    );
+    // What a reader sees without writing is the same derived index.
+    assert_eq!(derived_index_text(&root).as_deref(), Some(text.as_str()));
+}
+
+/// A backslash-named stem (legal on Unix) still gets its pointer: the index's
+/// kept-line scan tokenises that name apart, so the pointer is derived from the
+/// file rather than matched.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backslash_named_stem_is_derived_in_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_with_memory(dir.path());
+    let proj = dir.path().join("project");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join(r"literal\name.md"),
+        "notes with C:\\mixed/slashes\n",
+    )
+    .unwrap();
+
+    let view = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
+    assert!(
+        view.contains(r"- [literal\name](literal\name.md) — notes with C:\mixed/slashes"),
+        "{view}"
+    );
+}
+
+/// The index file a store holds: `MEMORY.md` first, an OKF `index.md` second,
+/// and nothing when the store has neither — the path a reader is pointed at is
+/// then never one that does not exist.
+#[test]
+fn index_file_prefers_memory_md_then_index_md() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    std::fs::create_dir_all(&root).unwrap();
+    assert_eq!(index_file(&root), None);
+    let okf = root.join("index.md");
+    std::fs::write(&okf, "# Index\n").unwrap();
+    assert_eq!(index_file(&root), Some(okf.clone()));
+    let memory_md = root.join("MEMORY.md");
+    std::fs::write(&memory_md, "# Memory\n").unwrap();
+    assert_eq!(index_file(&root), Some(memory_md));
+}
+
 #[tokio::test]
 async fn rejects_path_traversal() {
     let dir = tempfile::tempdir().unwrap();

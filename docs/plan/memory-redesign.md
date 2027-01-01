@@ -49,10 +49,14 @@ human-editable, as today.
    `origin` (session id). Files without frontmatter still load (today's
    Claude-Code-copied stores load unchanged).
 4. **A derived index.** `MEMORY.md` stays the human-facing list and the injected
-   one, but the harness regenerates it from the topic files' frontmatter at load
-   and after every write, so the index cannot drift from the files. A hand edit
-   to the index is not lost silently: the next regeneration keeps any line
-   naming a file that exists.
+   one, but the harness renders it from the topic files' frontmatter at load and
+   after every write: a memory the index does not list gets its line and a
+   pointer to a file that is gone is dropped. A line the index already holds for
+   a memory that exists is kept verbatim, so a hand edit to the index is not
+   lost — and, as a consequence, a hand edit to a memory file's own frontmatter
+   shows in the index only once that memory is rewritten through the memory
+   tools (Slice 2's native edit path makes that rewrite the thing the harness
+   does after an edit).
 5. **Write-time guards**, in the create tool and in a post-write check for the
    file tools on a memory root: keep the stored `type` when a rewrite omits it;
    warn when the new text scores high against an existing memory; error when the
@@ -84,14 +88,19 @@ loudly).
   in [memory.md](../memory.md)): `paths:`/`modified`/`origin` in frontmatter
   with the `metadata:` read fallback, the harness stamping `modified` and
   `origin` on write, and the index rendered from the files at load (rewritten
-  when it drifted) and after every write, keeping a hand-written line for a
-  memory that exists. `paths:` has no reader yet — the scoped injection is Slice
-  4 — and a missing `modified` still falls back to nothing rather than the
+  when it drifted) and after every write, keeping a line the index already holds
+  for a memory that exists. `paths:` has no reader yet — the scoped injection is
+  Slice 4 — and a missing `modified` still falls back to nothing rather than the
   file's mtime.
 - **Slice 2 — Native edit path.** Memory roots reachable by `read`/`write`/
   `edit` (and confined there) from any cwd; sandbox and jail rules for the
   roots; the create tool with metadata; retire `memory_view`/`memory_edit`/
-  `memory_delete` wrappers and update the prompt and tool docs.
+  `memory_delete` wrappers and update the prompt and tool docs. **Must also:**
+  with native `edit` the ordinary way a memory changes, a hand edit to a memory
+  file's frontmatter no longer reaches the index (Slice 1 keeps the index line
+  it already holds for a memory until that memory is rewritten through the
+  tools), so the post-write check on a memory root has to re-derive that
+  memory's pointer.
 - **Slice 3 — Write-time guards.** Type preservation, duplicate warning (reusing
   search scoring), index-cap error, scope-miss hint, secret refusal, each with a
   test.
@@ -102,6 +111,7 @@ loudly).
   suggest-only audit and the `/memory` review path.
 
 **Done when** a memory can be created, edited with a targeted diff and deleted
-using the ordinary file tools, the index never drifts from the files, an old
-store loads unchanged, and the guards in Slice 3 reject the failure modes the
-2027-01-02 session review found.
+using the ordinary file tools, the index lists every memory file under the right
+type and keeps a hand-edited line (re-derived for the memory a write touched, so
+an edit's new description shows at once), an old store loads unchanged, and the
+guards in Slice 3 reject the failure modes the 2027-01-02 session review found.

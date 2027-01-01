@@ -18,19 +18,6 @@ pub(super) fn persona_section(persona: Option<&str>) -> String {
 const MEMORY_INDEX_MAX_LINES: usize = 200;
 const MEMORY_INDEX_MAX_BYTES: usize = 25_600;
 
-/// Recognized index filenames, in preference order: `MEMORY.md` (Claude Code
-/// style, and hrdr's default) then `index.md` (OKF style). Supporting both means
-/// memory copied from either ecosystem loads without renaming.
-const MEMORY_INDEX_NAMES: &[&str] = &["MEMORY.md", "index.md"];
-
-/// The existing index file in `root` (first recognized name that's a file).
-fn memory_index_file(root: &std::path::Path) -> Option<PathBuf> {
-    MEMORY_INDEX_NAMES
-        .iter()
-        .map(|n| root.join(n))
-        .find(|p| p.is_file())
-}
-
 /// Storage roots for agent memory: `(project, global)` — project scoped by cwd,
 /// global shared across projects, beneath `override_base` (from `memory_dir`
 /// config) or the default `<XDG data>/memory`. `None` when neither resolves.
@@ -48,19 +35,25 @@ pub(super) fn memory_dirs(
 }
 
 /// Read a scope's memory index, bounded to the prompt budget. Returns the
-/// resolved file path + bounded text; `None` when there's no index or it's
-/// empty.
+/// index's own file (when there is one on disk) plus its bounded text; `None`
+/// when there's no index or it's empty.
 ///
-/// The text is the index regenerated from the memory files at load (see
+/// The text is the index derived from the memory files at load (see
 /// `hrdr_tools::memory::load_index`), so a `MEMORY.md` that drifted from the
 /// files cannot reach the prompt; a store with no memory files beside its index
 /// — a hand-authored one — is read as written.
-fn read_memory_index(root: &std::path::Path, unix_style_paths: bool) -> Option<(PathBuf, String)> {
+fn read_memory_index(
+    root: &std::path::Path,
+    unix_style_paths: bool,
+) -> Option<(Option<PathBuf>, String)> {
     let derived = hrdr_tools::memory::load_index(root);
-    let file = memory_index_file(root).unwrap_or_else(|| root.join("MEMORY.md"));
+    // Only a file that is really there is named: in a store that could not be
+    // written (read-only, no index file yet) the derived index is still worth
+    // injecting, but pointing the reader at a path that does not exist is not.
+    let file = hrdr_tools::memory::index_file(root);
     let text = match derived {
         Some(text) => text,
-        None => std::fs::read_to_string(&file).ok()?,
+        None => std::fs::read_to_string(file.as_ref()?).ok()?,
     };
     let text = text.trim();
     if text.is_empty() {
@@ -77,10 +70,13 @@ fn read_memory_index(root: &std::path::Path, unix_style_paths: bool) -> Option<(
         out.push_str(line);
         out.push('\n');
     }
-    out.push_str(&format!(
-        "… (truncated — read the full index at {})",
-        hrdr_tools::display_path(&file, unix_style_paths)
-    ));
+    out.push_str(&match &file {
+        Some(file) => format!(
+            "… (truncated — read the full index at {})",
+            hrdr_tools::display_path(file, unix_style_paths)
+        ),
+        None => "… (truncated — the memory files hold the rest)".to_string(),
+    });
     Some((file, out))
 }
 
@@ -111,21 +107,19 @@ pub(super) fn gather_memory(
     global: &std::path::Path,
     unix_style_paths: bool,
 ) -> MemoryIndex {
+    let section = |(file, content): (Option<PathBuf>, String)| match file {
+        Some(file) => format!(
+            "## {}\n\n{content}",
+            hrdr_tools::display_path(&file, unix_style_paths)
+        ),
+        // No index file on disk to name (a store that could not be written):
+        // the derived index still carries the pointers, without a header
+        // pointing at a file that is not there.
+        None => content,
+    };
     MemoryIndex {
-        global: read_memory_index(global, unix_style_paths).map(|(path, content)| {
-            format!(
-                "## {}\n\n{}",
-                hrdr_tools::display_path(&path, unix_style_paths),
-                content
-            )
-        }),
-        project: read_memory_index(project, unix_style_paths).map(|(path, content)| {
-            format!(
-                "## {}\n\n{}",
-                hrdr_tools::display_path(&path, unix_style_paths),
-                content
-            )
-        }),
+        global: read_memory_index(global, unix_style_paths).map(section),
+        project: read_memory_index(project, unix_style_paths).map(section),
     }
 }
 
@@ -594,7 +588,7 @@ mod tests {
             for style in [false, true] {
                 let label = hrdr_tools::display_path(&file, style);
                 let (raw_path, content) = read_memory_index(&root, style).unwrap();
-                assert_eq!(raw_path, file);
+                assert_eq!(raw_path.as_deref(), Some(file.as_path()));
                 let expected = if text.lines().count() > MEMORY_INDEX_MAX_LINES {
                     format!(
                         "{}… (truncated — read the full index at {label})",

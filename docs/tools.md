@@ -252,19 +252,24 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   first non-empty line. Strictness applies only to a block that claims to be
   YAML and is not.
 - **The index is derived, not stored state.** `MEMORY.md` is rendered from the
-  topic files at load and after every write (`render_index`), so it cannot drift
-  from them. A line the existing index holds for a memory is kept verbatim
-  unless that memory is the one just rewritten (`regenerate`): that is how a
-  hand edit survives, and why an edited memory's own pointer is re-derived. A
-  load rewrites `MEMORY.md` only when it differs, best-effort, and `memory_view`
-  never writes (it is a read-only tool). A store with no memory files beside its
-  index — a hand-authored one — is read as written.
+  topic files at load and after every write (`render_index`), written through
+  the temp-and-rename writer so a concurrent reader never sees a half file. A
+  line the existing index holds for a memory is kept verbatim unless that memory
+  is the one just rewritten (`regenerate`): that is how a hand edit to the index
+  survives, and why a hand edit to a memory file's frontmatter reaches the index
+  only after that memory is rewritten through the memory tools. Lines naming no
+  existing memory (prose, headings, a dead pointer) are dropped when the index
+  is rendered. A load rewrites `MEMORY.md` only when it differs, best-effort,
+  never creates it over an OKF store's own `index.md`, and `memory_view` never
+  writes (it is a read-only tool). A store with no memory files beside its index
+  — a hand-authored one — is read as written.
 - **Frontmatter metadata reads from `metadata:` too.** `type`, `modified` and
   `origin` (Claude Code's `originSessionId`) fall back to a nested `metadata:`
   mapping, so a store copied from Claude Code loads with the type and stamps it
   carries; hrdr writes them at the top level. `modified` is an RFC 3339 stamp
   the harness sets on every write, and `origin` is the writing session's id
-  (`ToolContext::session_id`), set on creation and kept by later edits.
+  (`ToolContext::session_id`), set on creation and kept by later edits (an edit
+  fills it in for a file that arrived without one).
 - **`recall` says nothing about skipped files**, by decision — it is injected
   into every turn and is not a place to spend tokens on maintenance chatter. The
   skip is reported in the `MEMORY.md` index and `memory_search`, both of which a
