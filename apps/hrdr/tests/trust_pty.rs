@@ -389,6 +389,47 @@ fn walking_up_to_trust_and_confirming_records_the_directory() {
     );
 }
 
+/// A row's own letter answers with no walking: `t` opens the confirmation and
+/// `y` confirms it, and `u` declines straight away, recording nothing and
+/// opening the session jailed.
+#[test]
+fn a_rows_letter_answers_without_walking_the_list() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    let trusted = ask(&["t", "y"]);
+    assert_eq!(
+        trusted.store,
+        Some(format!("{}\n", trusted.project_key)),
+        "`t` then `y` records the directory: {}",
+        trusted.screen
+    );
+    // `u` answers the question itself: the session opens, with no Enter in
+    // between and nothing recorded.
+    let declined = run_with(
+        "http://127.0.0.1:1/v1",
+        &[
+            Step::Keys {
+                show: "hasnotbeenopened",
+                keys: &["u"],
+            },
+            Step::Keys {
+                show: "hrdrready",
+                keys: &[],
+            },
+        ],
+        "",
+        &[],
+        &[],
+        &[],
+    );
+    assert!(
+        declined.store.is_none(),
+        "`u` records nothing: {:?}",
+        declined.store
+    );
+}
+
 /// `--trust` skips the question, opens the session, and leaves the store
 /// untouched.
 #[test]

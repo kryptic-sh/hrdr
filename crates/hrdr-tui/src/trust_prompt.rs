@@ -73,30 +73,57 @@ const MARGIN: u16 = 2;
 /// Columns between an option's label and its description.
 const LABEL_GAP: usize = 3;
 
+/// One option on a prompt's menu: the letter that picks it, its label, and the
+/// blurb beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Item {
+    /// The letter that chooses this row without walking to it.
+    key: char,
+    label: &'static str,
+    blurb: &'static str,
+}
+
 /// The question's options, in order. Cancel is last, and is the default.
 /// In a session whose sandbox is already `jail`, trust changes nothing about
 /// this session — no instructions are loaded and the tool set stays jailed — so
 /// the blurbs say only what it records for later sessions.
-fn ask_items(session_jail: bool) -> [(&'static str, &'static str); 3] {
+fn ask_items(session_jail: bool) -> [Item; 3] {
     let trust_blurb = if session_jail {
         "record this directory for future sessions (this session stays jailed)"
     } else {
         "load this directory's instructions, full tool set"
     };
     [
-        ("trust", trust_blurb),
-        (
-            "untrusted",
-            "open jailed: read the tree, run nothing from it",
-        ),
-        ("cancel", "quit without opening"),
+        Item {
+            key: 't',
+            label: "trust",
+            blurb: trust_blurb,
+        },
+        Item {
+            key: 'u',
+            label: "untrusted",
+            blurb: "open jailed: read the tree, run nothing from it",
+        },
+        Item {
+            key: 'c',
+            label: "cancel",
+            blurb: "quit without opening",
+        },
     ]
 }
 
 /// The confirmation's options. "No" is last, and is the default.
-const CONFIRM: &[(&str, &str)] = &[
-    ("yes, I'm sure", "remember this directory as trusted"),
-    ("no, go back", "return to the previous question"),
+const CONFIRM: &[Item] = &[
+    Item {
+        key: 'y',
+        label: "yes, I'm sure",
+        blurb: "remember this directory as trusted",
+    },
+    Item {
+        key: 'n',
+        label: "no, go back",
+        blurb: "return to the previous question",
+    },
 ];
 
 /// Ask whether `cwd` may steer this session, on the terminal, before any session
@@ -206,8 +233,8 @@ fn trust_header(
     } else {
         for line in [
             "Its AGENTS.md and command files are instructions that reach the model,",
-            "and its code is what any command you approve will run. Trust it only",
-            "if you know where it came from.",
+            "and the agent runs commands in this directory without asking first.",
+            "Trust it only if you know where it came from.",
         ] {
             lines.push(Line::styled(line, Style::default().fg(theme.muted)));
         }
@@ -301,7 +328,7 @@ fn menu(
     logo: &str,
     theme: &Theme,
     head: &[Line<'static>],
-    items: &[(&str, &str)],
+    items: &[Item],
     default: usize,
     glyphs: hrdr_app::Glyphs,
     depth: hrdr_app::ColorDepth,
@@ -309,13 +336,13 @@ fn menu(
     let mut sel = default;
     let anchor = Instant::now();
     // Measured from the labels, so adding an option cannot leave the list ragged.
-    let label_w = items.iter().map(|(l, _)| l.chars().count()).max()? + LABEL_GAP;
+    let label_w = items.iter().map(|i| i.label.chars().count()).max()? + LABEL_GAP;
 
     loop {
         let mut lines = crate::ui::splash_lines(logo, theme, anchor);
         lines.push(Line::raw(""));
         lines.extend(head.iter().cloned());
-        for (i, (label, blurb)) in items.iter().enumerate() {
+        for (i, item) in items.iter().enumerate() {
             let selected = i == sel;
             // Caret AND bold AND colour: the selection has to survive a terminal
             // with no truecolour and a theme that left the role unset, and the
@@ -328,13 +355,14 @@ fn menu(
             };
             lines.push(Line::from(vec![
                 Span::styled(marker.to_string(), label_style),
-                Span::styled(format!("{label:label_w$}"), label_style),
-                Span::styled(blurb.to_string(), Style::default().fg(theme.muted)),
+                Span::styled(format!("{}) ", item.key), label_style),
+                Span::styled(format!("{:label_w$}", item.label), label_style),
+                Span::styled(item.blurb.to_string(), Style::default().fg(theme.muted)),
             ]));
         }
         lines.push(Line::raw(""));
         lines.push(Line::styled(
-            "↑/↓ or j/k to move · enter to choose · esc cancels",
+            "↑/↓ or j/k to move · enter or a row's letter to choose · esc cancels",
             Style::default().fg(theme.muted),
         ));
 
@@ -367,24 +395,56 @@ fn menu(
             Ok(true) => match event::read() {
                 // `Release` and `Repeat` arrive too on terminals with keyboard
                 // enhancement; acting on both edges would move two rows per press.
-                Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match (k.code, k.modifiers) {
-                    (KeyCode::Char('c'), KeyModifiers::CONTROL) => return None,
-                    (KeyCode::Up, _) | (KeyCode::Char('k'), _) => {
-                        sel = sel.checked_sub(1).unwrap_or(items.len() - 1);
+                Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
+                    match menu_key(k.code, k.modifiers, items, sel) {
+                        MenuKey::Up => sel = sel.checked_sub(1).unwrap_or(items.len() - 1),
+                        MenuKey::Down => sel = (sel + 1) % items.len(),
+                        MenuKey::Pick(i) => return Some(i),
+                        MenuKey::Cancel => return None,
+                        MenuKey::Ignore => {}
                     }
-                    (KeyCode::Down, _) | (KeyCode::Char('j'), _) => {
-                        sel = (sel + 1) % items.len();
-                    }
-                    (KeyCode::Enter, _) => return Some(sel),
-                    (KeyCode::Esc, _) | (KeyCode::Char('q'), _) => return None,
-                    _ => {}
-                },
+                }
                 Ok(_) => {}
                 Err(_) => return None,
             },
             Ok(false) => {}
             Err(_) => return None,
         }
+    }
+}
+
+/// What one key press does in a menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuKey {
+    /// Highlight the row above, wrapping to the last.
+    Up,
+    /// Highlight the row below, wrapping to the first.
+    Down,
+    /// Choose the row at this index.
+    Pick(usize),
+    /// Answer nothing.
+    Cancel,
+    /// No meaning here.
+    Ignore,
+}
+
+/// The action `code` has in a menu of `items`: the arrows and `j`/`k` move,
+/// `Enter` chooses the highlighted row, `Esc`, `q` and Ctrl-C cancel, and a
+/// row's own letter chooses it without walking there.
+fn menu_key(code: KeyCode, modifiers: KeyModifiers, items: &[Item], sel: usize) -> MenuKey {
+    if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
+        return MenuKey::Cancel;
+    }
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => MenuKey::Up,
+        KeyCode::Down | KeyCode::Char('j') => MenuKey::Down,
+        KeyCode::Enter => MenuKey::Pick(sel),
+        KeyCode::Esc | KeyCode::Char('q') => MenuKey::Cancel,
+        KeyCode::Char(c) => items
+            .iter()
+            .position(|item| item.key == c)
+            .map_or(MenuKey::Ignore, MenuKey::Pick),
+        _ => MenuKey::Ignore,
     }
 }
 
@@ -427,9 +487,9 @@ mod tests {
     fn a_jailed_trust_prompt_says_the_session_stays_jailed() {
         let items = ask_items(true);
         assert!(
-            !items[0].1.contains("full tool set")
-                && items[0].1.contains("stays jailed")
-                && items[0].1.contains("record"),
+            !items[0].blurb.contains("full tool set")
+                && items[0].blurb.contains("stays jailed")
+                && items[0].blurb.contains("record"),
             "jailed trust blurb records only: {:?}",
             items[0]
         );
@@ -468,5 +528,83 @@ mod tests {
                 && !jailed_confirm.contains("future session here"),
             "the jailed confirmation does not promise future sessions load it: {jailed_confirm}"
         );
+    }
+
+    /// Commands run without asking: the header says so, and does not put an
+    /// approval step in front of a trust decision that has none.
+    #[test]
+    fn the_header_says_commands_run_without_asking() {
+        let open = trust_header(Path::new("/plain/dir"), &Theme::default(), true, false)
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            open.contains("runs commands in this directory without asking"),
+            "the header says commands run unasked: {open}"
+        );
+        assert!(
+            !open.contains("approve"),
+            "nothing is approved per command: {open}"
+        );
+    }
+
+    /// Each row's letter chooses it without walking there, and the arrows, `j`/
+    /// `k`, `Enter`, `Esc`, `q` and Ctrl-C keep the meanings they had.
+    #[test]
+    fn a_rows_letter_chooses_it_and_the_other_keys_keep_theirs() {
+        let ask = ask_items(false);
+        let none = KeyModifiers::NONE;
+        for (key, picked) in [('t', 0), ('u', 1), ('c', 2)] {
+            assert_eq!(
+                menu_key(KeyCode::Char(key), none, &ask, 2),
+                MenuKey::Pick(picked),
+                "`{key}` picks row {picked} wherever the highlight is"
+            );
+        }
+        for (key, picked) in [('y', 0), ('n', 1)] {
+            assert_eq!(
+                menu_key(KeyCode::Char(key), none, CONFIRM, 1),
+                MenuKey::Pick(picked),
+                "`{key}` picks confirm row {picked}"
+            );
+        }
+        assert_eq!(menu_key(KeyCode::Up, none, &ask, 0), MenuKey::Up);
+        assert_eq!(menu_key(KeyCode::Char('k'), none, &ask, 0), MenuKey::Up);
+        assert_eq!(menu_key(KeyCode::Down, none, &ask, 2), MenuKey::Down);
+        assert_eq!(menu_key(KeyCode::Char('j'), none, &ask, 2), MenuKey::Down);
+        assert_eq!(menu_key(KeyCode::Enter, none, &ask, 1), MenuKey::Pick(1));
+        for (code, modifiers) in [
+            (KeyCode::Esc, none),
+            (KeyCode::Char('q'), none),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            assert_eq!(
+                menu_key(code, modifiers, CONFIRM, 0),
+                MenuKey::Cancel,
+                "{code:?} cancels on either menu"
+            );
+        }
+        assert_eq!(
+            menu_key(KeyCode::Char('z'), none, &ask, 0),
+            MenuKey::Ignore,
+            "a letter no row carries does nothing"
+        );
+    }
+
+    /// No two rows of a menu answer to the same letter, so no option can be
+    /// shadowed by one beside it.
+    #[test]
+    fn every_rows_letter_is_its_own() {
+        for menu in [&ask_items(false)[..], &ask_items(true)[..], CONFIRM] {
+            for (i, item) in menu.iter().enumerate() {
+                assert!(
+                    menu.iter().skip(i + 1).all(|other| other.key != item.key),
+                    "`{}` repeats on {:?}",
+                    item.key,
+                    menu.iter().map(|i| i.key).collect::<Vec<_>>()
+                );
+            }
+        }
     }
 }
