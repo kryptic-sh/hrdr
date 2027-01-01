@@ -15,6 +15,7 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [The todo tools allow only one `in_progress` item](todo-tools-allow-one-in-progress.md)
 - [Make the hub PWA work well on a phone](hub-mobile-ux.md)
 - [TUI layout style: comfy and compact](tui-layout-style-comfy-compact.md)
 - [Colour schemes modelled on the big AI harnesses, and following the focused model](harness-themes.md)
