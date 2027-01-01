@@ -11,7 +11,16 @@ use hrdr_transcript::{
 /// most descriptive to the barest. `working_line` takes the first that
 /// fits, so the row loses its description before it loses what the turn is
 /// doing.
-pub(super) fn working_phrases(app: &App, pane: &hrdr_agent::Pane) -> Vec<String> {
+pub(super) fn working_phrases(
+    app: &App,
+    pane: &hrdr_agent::Pane,
+    now: std::time::Instant,
+) -> Vec<String> {
+    // A wait the agent is sitting through is what the turn is doing: the row
+    // counts the retry down instead of claiming to wait for the model.
+    if let Some((line, wait)) = retry_phrases(pane, now) {
+        return vec![line, wait];
+    }
     let turn = &pane.turn;
     if turn.tools_running > 0 {
         let newest = running_tool(&pane.state().transcript);
@@ -29,6 +38,24 @@ pub(super) fn working_phrases(app: &App, pane: &hrdr_agent::Pane) -> Vec<String>
         return vec!["thinking…".to_string()];
     }
     vec!["writing…".to_string()]
+}
+
+/// The retry `pane` is waiting out at `now`, as the line to show and the wait
+/// alone for a row too narrow for the cause. `None` when the pane has no retry,
+/// or when the announced wait has run out: the next attempt is on its way, so
+/// the row goes back to saying what the turn is doing.
+pub(super) fn retry_phrases(
+    pane: &hrdr_agent::Pane,
+    now: std::time::Instant,
+) -> Option<(String, String)> {
+    let wait = pane.retry.as_ref()?;
+    let remaining = wait.remaining(now);
+    (!remaining.is_zero()).then(|| {
+        (
+            wait.notice.countdown(remaining),
+            wait.notice.wait_label(remaining),
+        )
+    })
 }
 
 /// The newest running tool call's name and arguments: the last still-open

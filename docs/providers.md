@@ -36,19 +36,30 @@ vendor-doc facts.
   wiring must be checked against the other two (same cross-cutting invariant as
   above). Both timers produce typed `ChatErrorKind::Timeout` (`status: None`),
   which `retry::is_transient` retries and `is_context_overflow` never treats as
-  overflow. Retry notices label it `stream timeout` (connect) or
+  overflow. Retry lines label it `stream timeout` (connect) or
   `stream interrupted` (drain).
 - **Cancellation and retry budget.** `tokio::time::timeout` is drop-safe and no
   background timer task is spawned, so cancelling a turn (aborting its task, or
   dropping `run_input`'s future) drops the timer and socket promptly. Worst-case
   connect-phase wall time is roughly `HRDR_RETRY_ATTEMPTS` × TTFB timeout plus
   backoff — bound `HRDR_RETRY_ATTEMPTS` if an endpoint needs a tighter ceiling.
+- **A retry is announced as a live wait, not a notice row.**
+  `RetryBudget::retry` reports each attempt once, before it sleeps, and the turn
+  loop turns that into `AgentEvent::Retry(RetryNotice)` — the cause, the whole
+  wait, and the attempt number, all from `hrdr_agent::retry_notice`. One wording
+  every frontend reads: the TUI counts the wait down on the pane's working row
+  (its working-row notes in [tui.md](tui.md)), while `hrdr run` and the hub
+  print the same line once with the whole wait (`RetryNotice::message`, which
+  the hub's `Notice` wire event still carries unchanged). It adds no transcript
+  row, so nothing on screen shows a stale number, and a retry the budget refuses
+  (non-transient, or spent) ends the turn with its failure as before.
 - **Mid-stream retries after visible text stay.** A timeout (or drop) after
   partial text or reasoning was emitted still retries within the shared round
-  budget, separated by the `stream interrupted` notice (pinned by
-  `a_mid_stream_retry_keeps_the_partial_and_the_reply_apart` and
-  `a_mid_stream_idle_timeout_is_retried`). A "never retry after visible output"
-  rule was deliberately not folded in here.
+  budget, and the retry's own event closes the cut-off reply block
+  (`hrdr_transcript::close_open_text`), so the restreamed reply is a block of
+  its own (pinned by `a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
+  and `a_mid_stream_idle_timeout_is_retried`). A "never retry after visible
+  output" rule was deliberately not folded in here.
 
 ## Wrap-up round wire shape (`--max-steps`)
 

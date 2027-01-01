@@ -112,8 +112,8 @@ Scalars also honor `$HRDR_MAX_TOKENS` / `$HRDR_TOP_P` / `$HRDR_SEED` /
 `$HRDR_STREAM_USAGE` / `$HRDR_PROMPT_CACHE_TTL` / `$HRDR_REQUEST_TIMEOUT` /
 `$HRDR_STREAM_TTFB_TIMEOUT_SECS` / `$HRDR_STREAM_IDLE_TIMEOUT_SECS` /
 `$HRDR_MAX_ATTACHMENT_BYTES`. A stream timeout is retryable (reported as a
-`stream timeout` retry notice on connect, or `stream interrupted` mid-stream);
-set `0` to disable either stream timer.
+`stream timeout` retry line on connect, or `stream interrupted` mid-stream); set
+`0` to disable either stream timer.
 
 `max_attachment_bytes` is measured on the **base64** payload the providers count
 (~4/3 the size of the file on disk), and a request carrying more than that in

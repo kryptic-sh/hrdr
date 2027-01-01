@@ -870,6 +870,86 @@ mod working_line_tests {
         );
     }
 
+    /// A retry the agent is sitting through is what the row says: it counts the
+    /// wait down from what the agent announced, shows what is left rather than
+    /// the delay it began with, and goes back to the turn's own phase once the
+    /// attempt's reply lands.
+    #[test]
+    fn a_retrying_row_counts_the_wait_down_and_clears_when_the_attempt_lands() {
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::Retry(hrdr_agent::RetryNotice {
+                cause: "rate limited (HTTP 429)".to_string(),
+                delay: std::time::Duration::from_secs(31),
+                attempt: 2,
+                max_attempts: 10,
+            }),
+        );
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "rate limited (HTTP 429) — retrying in 31s (attempt 2/10) · 6s · Esc Esc to stop",
+            "the whole announced wait, before any of it has run"
+        );
+
+        // Nineteen seconds into the wait: the row shows the 12s left, not the
+        // 31s the retry was announced with.
+        let wait = app
+            .panes
+            .main_mut()
+            .retry
+            .as_mut()
+            .expect("the announced wait is the pane's");
+        wait.started -= std::time::Duration::from_secs(19);
+        assert_ladder(
+            &app,
+            &[
+                (
+                    120,
+                    "rate limited (HTTP 429) — retrying in 12s (attempt 2/10) · 6s · Esc Esc to stop",
+                ),
+                (
+                    82,
+                    "rate limited (HTTP 429) — retrying in 12s (attempt 2/10) · 6s · Esc Esc to stop",
+                ),
+                (
+                    81,
+                    "rate limited (HTTP 429) — retrying in 12s (attempt 2/10) · 6s",
+                ),
+                (
+                    64,
+                    "rate limited (HTTP 429) — retrying in 12s (attempt 2/10) · 6s",
+                ),
+                (63, "retrying in 12s (attempt 2/10) · 6s"),
+                (39, "retrying in 12s (attempt 2/10) · 6s"),
+            ],
+        );
+
+        // A wait that has run out leaves the row to the attempt it announced.
+        app.panes
+            .main_mut()
+            .retry
+            .as_mut()
+            .expect("the announced wait is the pane's")
+            .started -= std::time::Duration::from_secs(31);
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "waiting for test-model… · 6s · Esc Esc to stop",
+            "the retry is over, so the row is the turn's again"
+        );
+
+        // And the attempt's own reply ends the wait for good.
+        record(&mut app, hrdr_agent::AgentEvent::Text("the answer".into()));
+        assert!(
+            app.panes.main().retry.is_none(),
+            "the reply cleared the wait"
+        );
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "writing… · 6s · Esc Esc to stop"
+        );
+    }
+
     /// A streamed round reads `writing…`, and `thinking…` while its thought is
     /// still open — the transcript's open thought block is what tells the two
     /// apart, since reasoning and reply text arrive as the same kind of delta.

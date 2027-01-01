@@ -1,7 +1,10 @@
 use super::assembly::separator;
 use super::modals::truncate_columns;
 use super::pulse::loader_pulse;
-use super::working_line::working_phrases;
+use super::working_line::{
+    retry_phrases,
+    working_phrases,
+};
 use super::*;
 
 use hrdr_app::relative_time;
@@ -624,6 +627,10 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
         } else {
             "inferring"
         };
+        // A retry being waited out is the round's state: the stats row carries
+        // the countdown where it would otherwise claim the model is working.
+        let phase = retry_phrases(pane, std::time::Instant::now())
+            .map_or_else(|| phase.to_string(), |(line, _)| line);
         vec![
             format!(" {frame} {phase}"),
             ctx,
@@ -685,7 +692,7 @@ fn working_line(app: &App, pane: &hrdr_agent::Pane, width: u16) -> String {
     let wall = working_wall(pane);
     let frame = spinner_frame(wall);
     let time = human_duration(wall.as_millis() as u64);
-    let rows: Vec<String> = working_phrases(app, pane)
+    let rows: Vec<String> = working_phrases(app, pane, std::time::Instant::now())
         .into_iter()
         .map(|phrase| format!(" {frame} {phrase} · {time}"))
         .collect();

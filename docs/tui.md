@@ -379,10 +379,19 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   phrase. The row truncates rather than wraps, so the layout does not move
   between phases. `thinking…` needs no new provider signal: it is the open
   thought block at the tail of the transcript, which no delta alone can tell
-  apart from reply text. With `/verbose` the statistics rows stay as they are
-  while the model works; the short row covers the tool phase there too, and
-  compaction's row is unchanged. The redraw ticker runs while the row shows and
-  stops when the turn does.
+  apart from reply text. **A retry the agent is waiting out takes the row**
+  (owner, 2027-01-01):
+  `spinner rate limited (HTTP 429) — retrying in 12s (attempt 2/10) · 6s · Esc Esc to stop`,
+  counting the announced wait down on the same wall clock
+  (`hrdr_agent::RetryWait::remaining`), its ladder the line then the wait alone
+  (`retrying in 12s (attempt 2/10)`). The wait is live state on the pane, not a
+  transcript row: the seconds move, the row goes back to the turn's own phase
+  when the announced wait runs out or the attempt's first event lands, and a
+  spent budget is announced by the turn's failure as before. With `/verbose` the
+  retry line leads the statistics row; otherwise the statistics rows stay as
+  they are while the model works, the short row covers the tool phase there too,
+  and compaction's row is unchanged. The redraw ticker runs while the row shows
+  and stops when the turn does.
 
   **The loader row's colour pulses** (owner, 2026-12-30): a highlight band
   travels across the row's text, one step per `SPINNER_FRAME_MS` frame on the
@@ -495,14 +504,20 @@ stream that fails after emitting some output and is then retried — by
 drain-time `context_length_exceeded`, or by `drop_unsupported_param` —
 re-streams the model's reply from the start, and the frontend has no signal to
 discard the first partial. It is not doubled into one block: every retry path
-emits a `Notice` first (the drain retry's "stream interrupted — retrying", the
-overflow's compaction notices, the dropped parameter's queued notice), and
+puts a boundary between the partial and the restreamed text, and
 `transcript::apply_event` starts the restreamed text as a new assistant entry
-after it. So the user sees the partial, the notice, then the whole reply; the
-history the model sees holds only the reply. Pinned for the drain retry by
+after it. The overflow and the dropped parameter add a `Notice` row (the
+compaction notice, the queued notice); the budget's retry adds none — it is the
+live wait the working row counts down — and instead
+`hrdr_transcript::close_open_text` closes the partial's reply block, which is
+the same boundary without a row. So the user sees the partial, then the whole
+reply; the history the model sees holds only the reply. Pinned for the drain
+retry by
 `mock_server::retries::a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
-(mutation-checked 2026-10-19: without the notice the two run together as "Half
-an ansThe whole answer"), and for the overflow by
+(mutation-checked 2026-10-19 without a boundary: the two run together as "Half
+an ansThe whole answer"; mutation-checked 2027-01-01 for the close: dropping
+`!entry.closed` in the reducer's text arm makes them run together again), and
+for the overflow by
 `a_mid_stream_overflow_keeps_the_partial_and_the_reply_apart` (2026-10-20:
 without its two notices the same run-together). The dropped parameter's path is
 by reading — a parameter is refused at connect, before any text. Hiding the
