@@ -216,13 +216,31 @@ The durable contract every writer of session files has to match
   `named_by_user`, `read_only`, `jailed`, `profile`, `model`, `base_url`, `cwd`,
   `messages` through `persisted_messages`, `todos`, `goal`, `usage`,
   `turn_in_progress`, `failed_turn`, `active_background_tasks`,
-  `clean_shutdown`, `continuation`, `subagent_runs`, `last_id`, `acp_session`).
-  A file written before cron was removed still carries a `crons` list: it loads,
-  the list is ignored, and the next save writes no `crons` key. A file from
-  before `last_id` was saved no longer reserves its old cron ids; nothing refers
-  to them any more. `SessionState.transcript` is never serialized
+  `clean_shutdown`, `continuation`, `subagent_runs`, `pending_asks`, `last_id`,
+  `acp_session`). A file written before cron was removed still carries a `crons`
+  list: it loads, the list is ignored, and the next save writes no `crons` key.
+  A file from before `last_id` was saved no longer reserves its old cron ids;
+  nothing refers to them any more. `SessionState.transcript` is never serialized
   (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed
   bytes included.
+- **A queued question outlives the process that asked it** (2027-01-02). An
+  `ask` question the user has not answered is saved as `pending_asks`
+  (`PersistedAsk`: `id`, `question`, and `options` omitted when empty), on
+  whichever side writes the file: a host sets it from its open ask queue on
+  every save (the final one before `close` settles the asks, so a question still
+  open at shutdown is in the file), and the TUI sets it from the queue it
+  mirrors for its attached host. The key is omitted when no question is open. A
+  resume puts each one back in the host's ask queue at the id the model was told
+  and announces it on the event log like a fresh `Ask`, so a client attaching
+  after the resume shows the question and the user's answer still reaches the
+  agent as a message naming it. The id counts toward
+  `SessionState::highest_persisted_id`, so a resumed session mints no question
+  above one carried over. `PendingAsk::persisted` is the one rule for what is
+  saved, and both writers use it: a blocking ask (a guardrail approval, a
+  provider permission) belongs to the tool call that asked it and is never
+  saved, and neither is a delegated agent's ask — no sub-agent has the `ask`
+  tool. A file written before the key existed carries no `pending_asks` and
+  restores none.
 - **`failed_turn` tells a watcher outside that a session is stuck.** From the
   hub or the status line a session whose turns fail looks idle. The TUI writes
   the field with the turn-end save whenever a turn failed, whatever the reason:

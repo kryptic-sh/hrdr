@@ -80,6 +80,7 @@ pub use state::{
     LAST_LOG_MAX_CHARS,
     LegacyRunPaths,
     PersistedAcpSession,
+    PersistedAsk,
     PersistedBackgroundTask,
     PersistedSubagentRun,
     RESTART_TOOL_RESULT,

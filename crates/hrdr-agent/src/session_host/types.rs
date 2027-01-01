@@ -168,6 +168,38 @@ pub struct PendingAsk {
     pub options: Vec<String>,
 }
 
+impl PendingAsk {
+    /// This ask as the session file saves it, or `None` when no resume could
+    /// restore it.
+    ///
+    /// Only a queued question to the main agent outlives the process: its tool
+    /// call returned when it was asked, so its answer still reaches the agent
+    /// as a message. A blocking ask (a guardrail approval, a provider
+    /// permission) belongs to the tool call that asked it, and a delegated
+    /// agent is never asked a question.
+    pub fn persisted(&self) -> Option<crate::PersistedAsk> {
+        (self.agent == AgentRef::Main && !self.kind.is_blocking()).then(|| crate::PersistedAsk {
+            id: self.id.get(),
+            question: self.question.clone(),
+            options: self.options.clone(),
+        })
+    }
+}
+
+impl From<&crate::PersistedAsk> for PendingAsk {
+    /// The ask a saved question restores: a queued question to the main agent,
+    /// at the id the model was told.
+    fn from(persisted: &crate::PersistedAsk) -> Self {
+        Self {
+            id: AskId::new(persisted.id),
+            agent: AgentRef::Main,
+            kind: AskKind::Question,
+            question: persisted.question.clone(),
+            options: persisted.options.clone(),
+        }
+    }
+}
+
 /// Read-only inputs a frontend needs to prepare an outgoing prompt for the
 /// session's main agent.
 #[derive(Clone)]

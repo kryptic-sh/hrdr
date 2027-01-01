@@ -786,6 +786,10 @@ fn old_session_state_without_profile_still_loads() {
         serde_json::from_str(r#"{"model":"local://test-model","cwd":"/tmp/x"}"#)
             .expect("old state loads");
     assert_eq!(state.profile, None);
+    assert!(
+        state.pending_asks.is_empty(),
+        "a file with no pending_asks key restores no question"
+    );
 }
 
 #[test]
@@ -1400,6 +1404,214 @@ fn resumed_session_report_falls_back_to_its_saved_transcript() {
                 "a freshly resumed session reports its saved final text"
             );
             resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+fn interactive_service(cfg: AgentConfig) -> SessionService {
+    crate::trust::trust_for_process(&cfg.cwd);
+    SessionService::new(SessionServiceConfig {
+        config: cfg,
+        trust: TrustMode::Trusted,
+        ask_policy: AskPolicy::Interactive,
+    })
+}
+
+/// A queued question is saved with the session and comes back into the queue
+/// at the next resume, where answering it still reaches the agent that asked.
+#[test]
+fn a_queued_question_survives_close_and_resume() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let seen = std::sync::Arc::clone(&bodies);
+            let server = MockServer::start_with_body_hook(
+                vec![text_sse("c1", "first reply"), text_sse("c2", "noted")],
+                move |_, body| {
+                    seen.lock().unwrap().push(body.to_string());
+                },
+            )
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let first = interactive_service(cfg.clone());
+            let handle = first
+                .start(saved_spec(dir.path(), Some("asks"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            submit(&handle, "hello").await;
+            wait_idle(&handle).await;
+
+            let ask_id = handle
+                .inner
+                .ask
+                .queue()
+                .send(hrdr_tools::AskRequest::new(
+                    hrdr_tools::AskKind::Question,
+                    "Which DB?".to_string(),
+                    vec!["SQLite".to_string(), "Postgres".to_string()],
+                    None,
+                ))
+                .expect("the question is queued");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while handle.snapshot().pending_asks.is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the queued question reached the host"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            handle.close().await.expect("close succeeds");
+
+            let file = crate::session_file_path(&dir.path().display().to_string(), id.as_str());
+            let saved = crate::Session::load_path(&file, true).expect("saved file loads");
+            assert_eq!(
+                saved.state.pending_asks,
+                vec![crate::PersistedAsk {
+                    id: ask_id,
+                    question: "Which DB?".to_string(),
+                    options: vec!["SQLite".to_string(), "Postgres".to_string()],
+                }],
+                "closing the host saves the question the user has not answered"
+            );
+
+            let second = interactive_service(cfg);
+            let resumed = second
+                .resume(&id, dir.path(), ResumeOptions::default())
+                .await
+                .expect("resume succeeds");
+            let restored = resumed.snapshot().pending_asks;
+            assert_eq!(
+                restored.len(),
+                1,
+                "the open question is back in the queue: {restored:?}"
+            );
+            assert_eq!(restored[0].id, AskId::new(ask_id));
+            assert_eq!(restored[0].agent, AgentRef::Main);
+            assert_eq!(restored[0].kind, AskKind::Question);
+            assert_eq!(restored[0].question, "Which DB?");
+            assert_eq!(
+                restored[0].options,
+                vec!["SQLite".to_string(), "Postgres".to_string()]
+            );
+            let page = resumed
+                .wait(EventCursor::new(0), Duration::from_millis(100))
+                .await
+                .expect("the resumed host serves its event log");
+            assert!(
+                page.events.iter().any(|event| matches!(
+                    &event.body,
+                    SessionEventBody::Ask { ask }
+                        if ask.id == AskId::new(ask_id) && ask.question == "Which DB?"
+                )),
+                "the restored question is announced to a client that attaches: {:?}",
+                page.events
+            );
+
+            let ack = resumed
+                .command(SessionCommand::Answer {
+                    id: AskId::new(ask_id),
+                    reply: AskReply::Chosen {
+                        option: 2,
+                        text: "Postgres".to_string(),
+                    },
+                })
+                .await
+                .expect("the answer reaches the resumed host");
+            assert_eq!(ack, CommandAck::Answered);
+            assert!(
+                resumed.snapshot().pending_asks.is_empty(),
+                "answering the restored question closes it"
+            );
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let joined = bodies.lock().unwrap().join("\n---\n");
+                if joined.contains(&format!("the user answered question#{ask_id}")) {
+                    assert!(
+                        joined.contains("Which DB?") && joined.contains("option 2 of 2"),
+                        "the answer names the restored question: {joined}"
+                    );
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the answer never reached the model: {joined}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+/// Only a queued question is a restorable ask: a blocking approval belongs to
+/// a tool call that does not outlive the process, so the session file never
+/// carries one even when it was open at the save.
+#[test]
+fn only_an_open_question_is_saved_with_the_session() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server =
+                MockServer::start_with_body_hook(vec![text_sse("c1", "first reply")], |_, _| {})
+                    .await;
+            let dir = tempfile::tempdir().unwrap();
+            let service = interactive_service(config_for(server.base_url(), dir.path()));
+            let handle = service
+                .start(saved_spec(dir.path(), Some("approvals"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            submit(&handle, "hello").await;
+            wait_idle(&handle).await;
+            let (approval_reply, _reply) = tokio::sync::oneshot::channel();
+            let approval = handle
+                .inner
+                .ask
+                .queue()
+                .send(hrdr_tools::AskRequest::new(
+                    hrdr_tools::AskKind::Guardrail {
+                        command: "rm -rf build".to_string(),
+                        reason: "destructive".to_string(),
+                        repeat: false,
+                    },
+                    "Run it?".to_string(),
+                    vec!["Yes".to_string(), "No".to_string()],
+                    Some(approval_reply),
+                ))
+                .expect("the approval is queued");
+            let question = handle
+                .inner
+                .ask
+                .queue()
+                .send(hrdr_tools::AskRequest::new(
+                    hrdr_tools::AskKind::Question,
+                    "Which DB?".to_string(),
+                    vec!["SQLite".to_string()],
+                    None,
+                ))
+                .expect("the question is queued");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while handle.snapshot().pending_asks.len() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "both asks reached the host"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            handle.close().await.expect("close succeeds");
+
+            let file = crate::session_file_path(&dir.path().display().to_string(), id.as_str());
+            let saved = crate::Session::load_path(&file, true).expect("saved file loads");
+            assert_eq!(
+                saved.state.pending_asks,
+                vec![crate::PersistedAsk {
+                    id: question,
+                    question: "Which DB?".to_string(),
+                    options: vec!["SQLite".to_string()],
+                }],
+                "only the queued question is saved; approval {approval} stays out"
+            );
         });
     });
 }

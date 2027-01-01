@@ -1333,3 +1333,71 @@ async fn hub_ask_lifecycle_publishes_waiting_ask_running_and_idle_states() {
         "the question is still open after the turn was cancelled"
     );
 }
+
+/// A queued question nobody answered is saved with the session, and resuming
+/// that session brings it back: the page shows it again, and answering it still
+/// reaches the agent that asked.
+#[tokio::test]
+async fn an_unanswered_question_comes_back_on_resume() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![
+        ask_call("Which DB?", &["SQLite", "Postgres"]),
+        MockReply::Text("carrying on".to_string()),
+        MockReply::Text("noted".to_string()),
+    ])
+    .await;
+    h.submit("go").await;
+    await_queued(&mut h, 1).await;
+    let asked = h
+        .app
+        .pending_asks
+        .lock()
+        .unwrap()
+        .front()
+        .cloned()
+        .expect("the question waits in the queue");
+    h.save_drain().await;
+    let id = h
+        .app
+        .state()
+        .id
+        .clone()
+        .expect("the turn's autosave assigned a session id");
+    let saved = hrdr_app::Session::load(&h.app.current_cwd(), &id, true).expect("session file");
+    assert_eq!(
+        saved.state.pending_asks,
+        vec![hrdr_agent::PersistedAsk {
+            id: asked.id.get(),
+            question: "Which DB?".to_string(),
+            options: vec!["SQLite".to_string(), "Postgres".to_string()],
+        }],
+        "the unanswered question is saved with the session"
+    );
+
+    h.app.apply_session(id, saved);
+    h.await_ask().await;
+    assert_eq!(
+        h.app.pending_asks.lock().unwrap().len(),
+        1,
+        "the restored question is the whole queue"
+    );
+    assert!(
+        h.app.ask_open(),
+        "the resumed session opens the ask page on the restored question"
+    );
+    assert_eq!(open_question(&h), format!("question#{}", asked.id));
+    let screen = h.render();
+    assert!(
+        screen.contains("Which DB?") && screen.contains("Postgres"),
+        "the restored question and its options are on screen:\n{screen}"
+    );
+
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let body = h.await_body("the user answered question#").await;
+    assert!(
+        body.contains(&format!("the user answered question#{}", asked.id))
+            && body.contains("they chose option 2 of 2: \\\"Postgres\\\""),
+        "the answer to the restored question reached the agent that asked: {body}"
+    );
+}

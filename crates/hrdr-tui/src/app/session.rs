@@ -88,12 +88,29 @@ impl super::App {
         self.registry.subagent_runs()
     }
 
+    /// The queued questions nobody has answered yet, as the session file saves
+    /// them: what [`hrdr_agent::PendingAsk::persisted`] keeps — a queued question
+    /// to the main agent, never a blocking ask whose tool call dies with this
+    /// process. A resume puts them back in the queue.
+    fn pending_asks_snapshot(&self) -> Vec<hrdr_agent::PersistedAsk> {
+        self.pending_asks
+            .lock()
+            .map(|queue| {
+                queue
+                    .iter()
+                    .filter_map(hrdr_agent::PendingAsk::persisted)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Mark the session as having a turn in progress and enqueue a save when
     /// the session already has an id, so even a restart mid-stream (before any
     /// tool round completes) leaves `turn_in_progress: true` on disk.
     pub(super) fn mark_turn_in_progress(&mut self) {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let pending_asks = self.pending_asks_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
         let read_only = self.cfg.is_read_only();
@@ -101,6 +118,7 @@ impl super::App {
         let changed = !state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
+            || state.pending_asks != pending_asks
             || state.last_id != last_id
             || (jailed && !state.jailed)
             || state.read_only != read_only;
@@ -110,6 +128,7 @@ impl super::App {
         state.read_only = read_only;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.pending_asks = pending_asks;
         state.last_id = last_id;
         if changed && self.state().id.is_some() {
             self.enqueue_save();
@@ -122,6 +141,7 @@ impl super::App {
     pub(super) fn clear_turn_in_progress(&mut self) {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let pending_asks = self.pending_asks_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
         let read_only = self.cfg.is_read_only();
@@ -129,6 +149,7 @@ impl super::App {
         let changed = state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
+            || state.pending_asks != pending_asks
             || state.last_id != last_id
             || (jailed && !state.jailed)
             || state.read_only != read_only;
@@ -138,6 +159,7 @@ impl super::App {
         state.read_only = read_only;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.pending_asks = pending_asks;
         state.last_id = last_id;
         if changed && self.state().id.is_some() {
             self.enqueue_save();
@@ -605,6 +627,7 @@ impl super::App {
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let pending_asks = self.pending_asks_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
         let read_only = self.cfg.is_read_only();
@@ -616,6 +639,7 @@ impl super::App {
         let in_flight_changed = state.turn_in_progress != turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
+            || state.pending_asks != pending_asks
             || state.last_id != last_id
             || (jailed && !state.jailed);
         let read_only_changed = state.read_only != read_only;
@@ -639,6 +663,7 @@ impl super::App {
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.pending_asks = pending_asks;
         state.last_id = last_id;
         if self.state().id.is_some() {
             // The id (and its open-lock) was minted synchronously — at turn
@@ -722,6 +747,7 @@ impl super::App {
         let turn_in_progress = starting_turn || self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let pending_asks = self.pending_asks_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
         let read_only = self.cfg.is_read_only();
@@ -733,6 +759,7 @@ impl super::App {
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.pending_asks = pending_asks;
         state.last_id = last_id;
         // `save_session` skips a conversation with no user message, and the agent
         // does not push this one until the turn starts — so seed the mirror. The
@@ -874,6 +901,7 @@ impl super::App {
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
+        let pending_asks = self.pending_asks_snapshot();
         let last_id = self.registry.ids().last();
         let naming = self.cfg.session_naming;
         let jailed = self.session_jailed();
@@ -886,6 +914,7 @@ impl super::App {
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
+        state.pending_asks = pending_asks;
         state.last_id = last_id;
         if self.state().id.is_none() {
             return false;
@@ -1644,6 +1673,10 @@ impl super::App {
             }
         }
         self.attach_main_session();
+        // A question the previous process left open comes back into the queue,
+        // so the page shows the front one again and answering it still reaches
+        // the agent that asked.
+        self.restore_pending_asks();
         // The adopted session's identity is on the main pane now: following the
         // model re-themes on the spot rather than waiting for a focus change.
         self.retheme_if_model_changed(&before_identity);

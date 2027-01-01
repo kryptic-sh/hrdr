@@ -142,6 +142,31 @@ impl App {
         }
     }
 
+    /// Put the questions a resumed session left open back in the host's queue,
+    /// so the page shows the front one again and answering it still reaches the
+    /// agent that asked. The host announces each on its event log, which is
+    /// what puts it back in [`Self::pending_asks`] and opens the page.
+    ///
+    /// The saved list is taken off the adopted state: from here the live queue
+    /// is the record, and the next save writes what is still open.
+    pub(super) fn restore_pending_asks(&mut self) {
+        let Some(handle) = self
+            .main_session
+            .as_ref()
+            .map(|session| session.handle.clone())
+        else {
+            // No host to answer through: leave the saved list on the state so
+            // the next save carries it forward.
+            return;
+        };
+        let saved = std::mem::take(&mut self.state_mut().pending_asks);
+        let asks: Vec<hrdr_agent::PendingAsk> =
+            saved.iter().map(hrdr_agent::PendingAsk::from).collect();
+        if !asks.is_empty() {
+            handle.restore_asks(asks);
+        }
+    }
+
     /// Answer the front queued request with `reply`, then open the next queued
     /// request (if any) or close the page.
     pub(super) fn answer_front_ask(&mut self, reply: AskReply) {

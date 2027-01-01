@@ -540,6 +540,13 @@ mod roundtrip_audit {
             }],
             // The id counter's high-water mark: a resume seeds above it.
             last_id: 41,
+            // A question the user had not answered when the session was saved:
+            // a resume puts it back in the queue with the id the model was told.
+            pending_asks: vec![PersistedAsk {
+                id: 17,
+                question: "Which DB?".into(),
+                options: vec!["SQLite".into(), "Postgres".into()],
+            }],
             acp_session: Some(PersistedAcpSession {
                 provider: "agy".into(),
                 session_id: "sess-remote-1".into(),
@@ -573,6 +580,10 @@ mod roundtrip_audit {
             "a finished run's pointer round-trips whole: stem, scope and end time"
         );
         assert_eq!(back.last_id, state.last_id);
+        assert_eq!(
+            back.pending_asks, state.pending_asks,
+            "an unanswered question round-trips with its id, question and options"
+        );
         assert_eq!(back.acp_session, state.acp_session);
         assert_eq!(back.todos.len(), 1);
         assert_eq!(back.todos[0].content, "task");

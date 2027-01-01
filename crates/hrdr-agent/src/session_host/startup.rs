@@ -26,6 +26,7 @@ use super::host::{
 use super::stream;
 use super::types::{
     AskPolicy,
+    PendingAsk,
     Persistence,
     SessionError,
     SessionId,
@@ -368,6 +369,15 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
     let ask_queue = ask.queue();
     agent.set_ask_queue(Some(ask_queue.clone()));
     registry.set_ask_queue(Some(ask_queue));
+    // A queued question the previous run left open comes back into the queue,
+    // announced on the event log so a client attaching to this host shows it.
+    let restored_asks: Vec<PendingAsk> = std::mem::take(&mut params.stored_state.pending_asks)
+        .iter()
+        .map(PendingAsk::from)
+        .collect();
+    if !restored_asks.is_empty() {
+        ask.restore_questions(restored_asks, &events);
+    }
     let mcp_notices = agent.connect_mcp().await;
     let hook_notes = agent
         .run_session_hooks(hrdr_tools::HookEvent::SessionStart)

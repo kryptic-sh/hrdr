@@ -1013,7 +1013,6 @@ impl SessionHost {
             self.mailbox.close();
             self.registry.set_ask_queue(None);
         }
-        let closed_asks = self.ask.settle_all();
         let notes = {
             let mut guard = self.agent.lock().await;
             if !self.attached {
@@ -1034,6 +1033,9 @@ impl SessionHost {
             let _guard = self.persist_lock.lock().await;
             self.persist(true).await
         };
+        // The queued questions still open are saved by that final write, so
+        // they are settled only after it: a resume restores them.
+        let closed_asks = self.ask.settle_all();
         for id in closed_asks {
             self.emit_ask_closed(id);
         }
@@ -1310,6 +1312,14 @@ impl SessionHandle {
     /// invalid ask is reported in the returned [`CommandAck`].
     pub fn answer_ask(&self, id: AskId, reply: AskReply) -> Result<CommandAck, SessionError> {
         self.inner.answer(id, reply)
+    }
+
+    /// Put questions a previous run left open back in the host's queue, so a
+    /// client that answers one reaches the agent that asked. Each is announced
+    /// on the event log like a freshly asked question; an id already pending is
+    /// left alone.
+    pub fn restore_asks(&self, asks: Vec<PendingAsk>) {
+        self.inner.ask.restore_questions(asks, &self.inner.events);
     }
 
     /// The main agent's mailbox, for a local IPC peer to send into.

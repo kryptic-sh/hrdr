@@ -10,6 +10,7 @@ use std::sync::PoisonError;
 use super::AgentRef;
 use super::host::SessionHost;
 use super::types::{
+    PendingAsk,
     Persistence,
     SessionError,
 };
@@ -83,6 +84,14 @@ impl SessionHost {
         state.failed_turn = None;
         state.active_background_tasks = snapshot.active_background_tasks;
         state.subagent_runs = subagent_runs;
+        // The queued questions the user has not answered are saved with the
+        // session and restored into the queue at the next resume.
+        state.pending_asks = self
+            .ask
+            .pending()
+            .iter()
+            .filter_map(PendingAsk::persisted)
+            .collect();
         state.last_id = last_id;
         state.clean_shutdown = clean_shutdown;
         Session::new(state.clone())

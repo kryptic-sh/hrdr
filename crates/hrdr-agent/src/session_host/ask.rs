@@ -121,6 +121,26 @@ impl AskBroker {
             .collect()
     }
 
+    /// Put questions a previous run left open back in the queue and announce
+    /// each on the host event log, so a client attaching after the resume shows
+    /// it the way a freshly asked question arrives. An ask whose id is already
+    /// pending is left alone.
+    pub(super) fn restore_questions(&self, asks: Vec<PendingAsk>, events: &HostEvents) {
+        for ask in asks {
+            {
+                let mut guard = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+                if guard.iter().any(|entry| entry.ask.id == ask.id) {
+                    continue;
+                }
+                guard.push(PendingEntry {
+                    ask: ask.clone(),
+                    reply: None,
+                });
+            }
+            events.push(SessionEventBody::Ask { ask });
+        }
+    }
+
     /// Deliver the first valid answer for `id`. A duplicate, stale or
     /// unknown id is refused without touching the remaining asks; an option
     /// outside the ask's bounds leaves the ask open. A blocking ask's answer

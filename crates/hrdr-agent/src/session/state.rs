@@ -130,6 +130,28 @@ impl PersistedBackgroundTask {
     }
 }
 
+/// One queued question that was still open when the session was saved.
+///
+/// Only a queued question (`AskKind::Question`) is saved: its tool call
+/// returned as soon as the question was queued, so the answer still reaches the
+/// agent as a message after a resume. A blocking ask — a guardrail approval or
+/// a provider permission — belongs to a tool call that died with the process,
+/// and a delegated agent is never asked a question, so neither is persisted. A
+/// resume restores these into the host's ask queue, which puts the question
+/// back in front of the user with the id the model was told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedAsk {
+    /// The id the question was asked under (`question#N`), kept so an answer
+    /// names the question the model remembers.
+    pub id: u64,
+    /// The question shown to the user, already redacted of known secrets.
+    #[serde(default)]
+    pub question: String,
+    /// The options offered, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
 /// The durable pointer to one delegated sub-agent run: enough to find its
 /// transcript again after the process is gone.
 ///
@@ -734,6 +756,13 @@ pub struct SessionState {
     /// the [`Self::active_background_tasks`] notice above is what covers it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagent_runs: Vec<PersistedSubagentRun>,
+    /// The queued questions that were still open when this session was saved.
+    ///
+    /// A resume restores them into the host's ask queue, so a question asked
+    /// before the process exited is still answerable and its answer still
+    /// reaches the agent. A file written before the key existed restores none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_asks: Vec<PersistedAsk>,
     /// The highest id the session's counter ([`hrdr_tools::SessionIds`]) had
     /// handed out at save time. Persisted because not every id it minted
     /// leaves a record in the file (a finished command), yet the conversation
@@ -793,6 +822,7 @@ impl Default for SessionState {
             clean_shutdown: false,
             continuation: None,
             subagent_runs: Vec::new(),
+            pending_asks: Vec::new(),
             last_id: 0,
             acp_session: None,
             attachment_refs: Vec::new(),
@@ -973,14 +1003,20 @@ impl SessionState {
     }
 
     /// The highest id this file carries, of every kind: the saved counter
-    /// ([`Self::last_id`]), todos, sub-agent runs and the background tasks that
-    /// were running. A resume seeds the session's id counter above it so no new
-    /// id names something already on record.
+    /// ([`Self::last_id`]), todos, sub-agent runs, the background tasks that
+    /// were running and the queued questions still open. A resume seeds the
+    /// session's id counter above it so no new id names something already on
+    /// record.
     pub fn highest_persisted_id(&self) -> u64 {
         let todos = self.todos.iter().map(|t| t.id);
         let runs = self.subagent_runs.iter().map(|r| r.spawn_bg_id);
         let tasks = self.active_background_tasks.iter().map(|t| t.id);
-        todos.chain(runs).chain(tasks).fold(self.last_id, u64::max)
+        let asks = self.pending_asks.iter().map(|ask| ask.id);
+        todos
+            .chain(runs)
+            .chain(tasks)
+            .chain(asks)
+            .fold(self.last_id, u64::max)
     }
 
     /// Refresh the fields whose runtime owners live elsewhere, immediately
