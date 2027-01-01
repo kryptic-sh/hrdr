@@ -50,3 +50,26 @@ kinds is split.
 When a command fails, the agent is reminded to save (or report) the setup step
 or machine limit it ran into, so a later session does not hit it again; ordinary
 bugs and typos are not saved.
+
+## How other harnesses do it
+
+Surveyed 2027-01-02 (their docs and this machine's installs) while planning
+[the memory redesign](plan/memory-redesign.md):
+
+- **Claude Code** — human instructions (CLAUDE.md and path-scoped
+  `.claude/rules/`) plus agent-written memory: a `memory/` directory per repo
+  whose `MEMORY.md` index (200 lines / 25 KB) is injected while each topic file
+  is read on demand. Dedicated memory tools
+  (`memory_read/list/write/append/ str_replace/delete`) sit beside the ordinary
+  file tools, the prompt prefers targeted edits to whole-file rewrites, the
+  harness stamps `modified`, secrets are refused, and memory text is never
+  carried into a compaction summary.
+- **opencode** — no agent memory at all: instruction files only, with on-demand
+  nested loading and mid-session change deltas.
+- **Codex** — `AGENTS.md` for always-on instructions; a background-generated,
+  mostly read-only `memories/` store (off by default, append-only notes, the
+  model cannot rewrite it, citations when used).
+- **agy (Gemini antigravity)** — rules with triggers (`always_on`,
+  `model_decision` index-and-description, `glob`, `manual`), a token budget that
+  demotes large files to pointers, cumulative path-deduped scopes, and `/learn`
+  (propose, then human approval); a bad trigger is discarded silently.

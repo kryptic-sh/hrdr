@@ -82,6 +82,12 @@ the build order below gives dependencies.
 - Nurture: babysitting tool and layered skills — **done** — retired 2027-01-01;
   shipped record below, and the lasting facts and decisions in
   [nurture.md](../nurture.md)
+- [Memory redesign: plain files, native edits, harness-held metadata](memory-redesign.md)
+  — **planned** (owner, 2027-01-02) — nothing started. Files stay plain
+  Markdown; the memory roots become writable by the ordinary `read`/`write`/
+  `edit` tools, the harness holds the frontmatter and regenerates the index, and
+  write-time guards (type, duplicates, index cap, scope, secrets) replace the
+  whole-body `memory_edit` rewrite
 - [Prompt on demand: move procedural guidance into built-in skills](prompt-on-demand.md)
   — **planned, ready to start** — the built-in skill extraction mechanism it
   waits for landed 2027-01-01 (`cdfaae8`); slices 1–5 are not started. Move long
