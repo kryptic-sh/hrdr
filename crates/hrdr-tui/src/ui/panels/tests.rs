@@ -170,7 +170,13 @@ gutter = "$comment"
     ) -> Line<'static> {
         let inner = inner_width(width) as usize;
         let row = agent_row_line(item, "⠹", inner, theme, depth);
-        let rows = render_block(vec![row], width, theme.user_bg, Some(theme.accent));
+        let rows = render_block(
+            vec![row],
+            width,
+            theme.user_bg,
+            Some(theme.accent),
+            crate::app::LayoutStyle::Comfy,
+        );
         rows[1].clone()
     }
 

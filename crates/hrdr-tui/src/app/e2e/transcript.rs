@@ -1194,58 +1194,80 @@ async fn a_theme_switch_invalidates_transcript_cache() {
 /// separator `flush` puts between two tinted transcript blocks: the block's
 /// `┃` pad and the panel's must not stack with no blank between. The untinted
 /// case already supplies its blank (the block's own bottom pad) — the panel's
-/// bg section is preceded by exactly one blank line either way.
+/// bg section is preceded by exactly one blank line either way. In the compact
+/// style neither the block nor the panel wears a pad row and no separator is
+/// drawn: the panel's first row is the row under the prompt's text.
 #[tokio::test]
 async fn a_tinted_block_above_the_todo_panel_gets_the_separator() {
     const WIDTH: u16 = 60;
-    let mut h = Harness::new(vec![]).await;
-    *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
-        content: "SHIP IT NOW".to_string(),
-        id: 7,
-        status: "in_progress".to_string(),
-        evidence: None,
-        waits_on: None,
-    }];
-    h.app.push_entry(Entry::user("a user prompt"));
+    for (style, layout) in [("comfy", None), ("compact", Some("compact"))] {
+        let mut h = Harness::build_with_ui(
+            vec![],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            |ui| ui.layout = layout.map(str::to_string),
+        )
+        .await;
+        *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
+            content: "SHIP IT NOW".to_string(),
+            id: 7,
+            status: "in_progress".to_string(),
+            evidence: None,
+            waits_on: None,
+        }];
+        h.app.push_entry(Entry::user("a user prompt"));
 
-    let mut term = Terminal::new(TestBackend::new(WIDTH, 24)).unwrap();
-    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let buf = term.backend().buffer();
-    // Full rows, minus the scrollbar column (the transcript's scrollbar paints
-    // there and is not part of any block).
-    let row = |y: u16| -> String {
-        (0..WIDTH - 1)
-            .filter_map(|x| {
-                buf.cell(Position::new(x, y))
-                    .map(|c| c.symbol().to_string())
-            })
-            .collect()
-    };
-    let content_y = (0..24)
-        .find(|&y| row(y).contains("a user prompt"))
-        .expect("the block content renders");
-    let todo_y = (0..24)
-        .find(|&y| row(y).contains("SHIP IT NOW"))
-        .expect("the todo renders");
-    // content → the block's ┃ bottom pad → the separator (an entirely blank
-    // row) → the panel's ┃ top pad → todo content. Without the separator the
-    // two pads would stack with no blank between (the reported "missing line").
-    assert_eq!(todo_y, content_y + 4, "rows {content_y}..{todo_y}");
-    assert!(
-        row(content_y + 1).starts_with(crate::ui::BORDER_BAR),
-        "row above the separator is the block's ┃ pad: {:?}",
-        row(content_y + 1)
-    );
-    assert!(
-        row(content_y + 2).trim().is_empty(),
-        "the separator is a fully blank row: {:?}",
-        row(content_y + 2)
-    );
-    assert!(
-        row(content_y + 3).starts_with(crate::ui::BORDER_BAR),
-        "row below the separator is the panel's ┃ pad: {:?}",
-        row(content_y + 3)
-    );
+        let mut term = Terminal::new(TestBackend::new(WIDTH, 24)).unwrap();
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        let buf = term.backend().buffer();
+        // Full rows, minus the scrollbar column (the transcript's scrollbar paints
+        // there and is not part of any block).
+        let row = |y: u16| -> String {
+            (0..WIDTH - 1)
+                .filter_map(|x| {
+                    buf.cell(Position::new(x, y))
+                        .map(|c| c.symbol().to_string())
+                })
+                .collect()
+        };
+        let content_y = (0..24)
+            .find(|&y| row(y).contains("a user prompt"))
+            .expect("the block content renders");
+        let todo_y = (0..24)
+            .find(|&y| row(y).contains("SHIP IT NOW"))
+            .expect("the todo renders");
+        if style == "compact" {
+            assert_eq!(
+                todo_y,
+                content_y + 1,
+                "compact: the panel sits flush under the prompt — no pad row, no \
+                 separator: rows {content_y}..{todo_y}\n{}",
+                buffer_to_string(buf)
+            );
+            continue;
+        }
+        // content → the block's ┃ bottom pad → the separator (an entirely blank
+        // row) → the panel's ┃ top pad → todo content. Without the separator the
+        // two pads would stack with no blank between (the reported "missing line").
+        assert_eq!(todo_y, content_y + 4, "rows {content_y}..{todo_y}");
+        assert!(
+            row(content_y + 1).starts_with(crate::ui::BORDER_BAR),
+            "row above the separator is the block's ┃ pad: {:?}",
+            row(content_y + 1)
+        );
+        assert!(
+            row(content_y + 2).trim().is_empty(),
+            "the separator is a fully blank row: {:?}",
+            row(content_y + 2)
+        );
+        assert!(
+            row(content_y + 3).starts_with(crate::ui::BORDER_BAR),
+            "row below the separator is the panel's ┃ pad: {:?}",
+            row(content_y + 3)
+        );
+    }
 }
 
 /// A notice that follows a collapsed tool group keeps the plain blank above

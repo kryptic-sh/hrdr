@@ -384,79 +384,88 @@ async fn a_configured_todo_panel_cap_pages_the_active_rows() {
 
 /// A goal row, a paged `more` row and the finished fold row each publish their
 /// hit on the row they are drawn on: the coordinates are what a click toggles.
+/// In the compact style the panel wears no top pad row and no separator above
+/// it, so the hits have to follow the rows down — the same assertion, in both
+/// styles, is what catches an off-by-one pad assumption.
 #[tokio::test]
 async fn panel_rows_publish_hits_on_the_rows_they_render() {
-    let mut h = Harness::build_with_ui(
-        vec![],
-        50,
-        hrdr_tools::SandboxMode::None,
-        false,
-        |_| {},
-        |ui| ui.todo_panel_max_items = 2,
-    )
-    .await;
-    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal::new("keep releases green".to_string()));
-    let mut todos: Vec<hrdr_agent::Todo> = (1..=3)
-        .map(|id| hrdr_agent::Todo {
-            content: format!("task {id}"),
-            id,
-            status: "pending".to_string(),
+    for (style, layout) in [("comfy", None), ("compact", Some("compact"))] {
+        let mut h = Harness::build_with_ui(
+            vec![],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            |ui| {
+                ui.todo_panel_max_items = 2;
+                ui.layout = layout.map(str::to_string);
+            },
+        )
+        .await;
+        *h.app.goal.lock().unwrap() =
+            Some(hrdr_agent::Goal::new("keep releases green".to_string()));
+        let mut todos: Vec<hrdr_agent::Todo> = (1..=3)
+            .map(|id| hrdr_agent::Todo {
+                content: format!("task {id}"),
+                id,
+                status: "pending".to_string(),
+                evidence: None,
+                waits_on: None,
+            })
+            .collect();
+        todos.push(hrdr_agent::Todo {
+            content: "landed".to_string(),
+            id: 4,
+            status: "completed".to_string(),
             evidence: None,
             waits_on: None,
-        })
-        .collect();
-    todos.push(hrdr_agent::Todo {
-        content: "landed".to_string(),
-        id: 4,
-        status: "completed".to_string(),
-        evidence: None,
-        waits_on: None,
-    });
-    *h.app.todos.lock().unwrap() = todos;
+        });
+        *h.app.todos.lock().unwrap() = todos;
 
-    let screen = h.render();
-    let line_at = |y: u16| -> &str {
-        screen
-            .lines()
-            .nth(y as usize)
-            .unwrap_or_else(|| panic!("row {y} is off screen:\n{screen}"))
-    };
-    let y_for = |hit: crate::ui::RowHit| -> u16 {
-        h.app
-            .row_hits
-            .iter()
-            .find(|(_, published)| *published == hit)
-            .map(|(rect, _)| rect.y)
-            .unwrap_or_else(|| panic!("{hit:?} published no hit:\n{screen}"))
-    };
+        let screen = h.render();
+        let line_at = |y: u16| -> &str {
+            screen
+                .lines()
+                .nth(y as usize)
+                .unwrap_or_else(|| panic!("{style}: row {y} is off screen:\n{screen}"))
+        };
+        let y_for = |hit: crate::ui::RowHit| -> u16 {
+            h.app
+                .row_hits
+                .iter()
+                .find(|(_, published)| *published == hit)
+                .map(|(rect, _)| rect.y)
+                .unwrap_or_else(|| panic!("{style}: {hit:?} published no hit:\n{screen}"))
+        };
 
-    let goal_y = y_for(crate::ui::RowHit::ShowGoal);
-    let more_y = y_for(crate::ui::RowHit::ToggleAllTodos);
-    let done_y = y_for(crate::ui::RowHit::ToggleDoneTodos);
-    assert!(
-        line_at(goal_y).contains("○ /goal active"),
-        "ShowGoal lands on the goal row: {:?}",
-        line_at(goal_y)
-    );
-    assert!(
-        line_at(more_y).contains("▸ 1 more — click to show"),
-        "ToggleAllTodos lands on the more row: {:?}",
-        line_at(more_y)
-    );
-    assert!(
-        line_at(done_y).contains("▸ 1 finished — click to show"),
-        "ToggleDoneTodos lands on the finished fold row: {:?}",
-        line_at(done_y)
-    );
-    assert!(
-        goal_y < more_y && more_y < done_y,
-        "the rows keep their panel order: goal {goal_y}, more {more_y}, finished {done_y}"
-    );
-    assert_eq!(
-        h.app.row_hits.len(),
-        3,
-        "only the panel's own rows are clickable here"
-    );
+        let goal_y = y_for(crate::ui::RowHit::ShowGoal);
+        let more_y = y_for(crate::ui::RowHit::ToggleAllTodos);
+        let done_y = y_for(crate::ui::RowHit::ToggleDoneTodos);
+        assert!(
+            line_at(goal_y).contains("○ /goal active"),
+            "{style}: ShowGoal lands on the goal row: {:?}",
+            line_at(goal_y)
+        );
+        assert!(
+            line_at(more_y).contains("▸ 1 more — click to show"),
+            "{style}: ToggleAllTodos lands on the more row: {:?}",
+            line_at(more_y)
+        );
+        assert!(
+            line_at(done_y).contains("▸ 1 finished — click to show"),
+            "{style}: ToggleDoneTodos lands on the finished fold row: {:?}",
+            line_at(done_y)
+        );
+        assert!(
+            goal_y < more_y && more_y < done_y,
+            "{style}: the rows keep their panel order: goal {goal_y}, more {more_y}, finished {done_y}"
+        );
+        assert_eq!(
+            h.app.row_hits.len(),
+            3,
+            "{style}: only the panel's own rows are clickable here"
+        );
+    }
 }
 
 /// Unfolding the finished row shows every finished task — completed first,

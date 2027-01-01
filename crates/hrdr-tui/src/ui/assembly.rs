@@ -194,13 +194,22 @@ pub(crate) fn block_cache_ptr(cache_id: u64, idx: usize) -> Option<usize> {
 /// Fingerprint the parts of a block that its body key can't see: the kind (which
 /// picks the background and border), the role (which pairs a summary line with
 /// the model text below it), the rows lent to it by a following entry (a stats
-/// line), and which vertical pad rows it keeps.
-fn chrome_hash(kind: BlockKind, role: BlockRole, lent: &[Lent], pad: VerticalPad) -> u64 {
+/// line), which vertical pad rows it keeps, and the layout style that decided
+/// them — a style change rebuilds the block even where the pad rows happen to
+/// match.
+fn chrome_hash(
+    kind: BlockKind,
+    role: BlockRole,
+    lent: &[Lent],
+    pad: VerticalPad,
+    style: LayoutStyle,
+) -> u64 {
     let mut h = DefaultHasher::new();
     (kind as u8).hash(&mut h);
     (role as u8).hash(&mut h);
     pad.top.hash(&mut h);
     pad.bottom.hash(&mut h);
+    (style as u8).hash(&mut h);
     lent.len().hash(&mut h);
     for l in lent {
         // Scalars only — never the rendered text. This runs for every entry on
@@ -485,6 +494,14 @@ struct DynamicFrame<'a> {
     spinner: &'static str,
 }
 
+/// What every block is framed against: the colour theme its surfaces come
+/// from, and the layout style that picks its vertical chrome.
+#[derive(Clone, Copy)]
+struct BlockChrome<'a> {
+    theme: &'a Theme,
+    style: LayoutStyle,
+}
+
 /// What sits next to a block: the untinted summary line above it (whose bottom
 /// pad owns the gap row) and the background of the block below it, if any.
 /// Together they pick the block's vertical pad rows and whether a separator
@@ -501,8 +518,8 @@ struct Neighbours {
 /// `neighbours` carries the background of the block that follows, if any, and
 /// whether the block before this one was an untinted summary line, which owns
 /// the gap row below it — an untinted block here drops its top pad for it.
-/// Every block carries a blank padded row above and below, so the gap between
-/// two blocks is tuned by what sits on either side:
+/// Every block carries a blank padded row above and below in the comfy layout
+/// style, so the gap between two blocks is tuned by what sits on either side:
 ///
 /// * **tinted → tinted** — those pads carry their backgrounds, so a prompt and
 ///   the tool call it triggered (or two tool calls) would merge into one slab.
@@ -516,6 +533,10 @@ struct Neighbours {
 /// * **anything → nothing** — the last block gets no separator of its own; the
 ///   layout keeps a blank row between the transcript and the input pane below.
 ///
+/// The compact style has none of those blank rows: every block is its body
+/// alone, no separator follows a tinted one, and the summary's hover rect is
+/// its text row because there is no pad row left to cover.
+///
 /// Returns whether the block emitted any rows: a zero-row block (a stale
 /// descriptor that no longer matches the transcript) is transparent to the gap
 /// state the block after it sees.
@@ -525,13 +546,14 @@ fn flush<'a>(
     pending: Option<PendingBlock>,
     neighbours: Neighbours,
     width: usize,
-    theme: &Theme,
+    chrome: BlockChrome,
     frame_context: DynamicFrame<'a>,
 ) -> bool {
     let Neighbours {
         prev_untinted_summary,
         next_bg,
     } = neighbours;
+    let BlockChrome { theme, style } = chrome;
     let Some(block) = pending else { return false };
     let (idx, msgs, hit_target) = (block.idx, block.msgs, block.hit_target);
     let animated = matches!(block.body, BodySource::Dynamic(_));
@@ -555,20 +577,27 @@ fn flush<'a>(
     let untinted = bg == Color::Reset;
     let next_untinted = next_bg.map(|n| n == Color::Reset);
     let summary = block.role == BlockRole::Summary;
+    let compact = style == LayoutStyle::Compact;
     // Two untinted blocks share one gap row: a summary line keeps it as its
     // bottom pad (so a hover covers pad + text + pad) and the untinted block
     // after it drops its top pad; every other pair drops this block's bottom
-    // pad and keeps the follower's top pad.
-    let pad = VerticalPad {
-        top: !(untinted && prev_untinted_summary),
-        bottom: !(untinted && next_untinted == Some(true) && !summary),
+    // pad and keeps the follower's top pad. The compact style has no pad rows
+    // to share, so every block is its body alone.
+    let pad = if compact {
+        VerticalPad::NONE
+    } else {
+        VerticalPad {
+            top: !(untinted && prev_untinted_summary),
+            bottom: !(untinted && next_untinted == Some(true) && !summary),
+        }
     };
     // Two tinted blocks would merge into one slab; give them a separator row.
-    let separate = !untinted && next_untinted == Some(false);
+    // In the compact style they sit flush, as every pair does.
+    let separate = !compact && !untinted && next_untinted == Some(false);
 
     let key = (
         block.body_key,
-        chrome_hash(block.kind, block.role, &block.lent, pad),
+        chrome_hash(block.kind, block.role, &block.lent, pad, style),
     );
     // Lay the block out: the body, then whatever a following entry lent it —
     // all through the one `render_block_padded` call, so no entry paints its
@@ -593,9 +622,12 @@ fn flush<'a>(
             }
         }
         for lent in &block.lent {
-            // The stats line sits a blank row below the turn it closes.
+            // The stats line sits a blank row below the turn it closes — the
+            // compact style closes the gap, like every other blank pad row.
             let Lent::Stats(_, rows) = lent;
-            body.push(Line::raw(""));
+            if !compact {
+                body.push(Line::raw(""));
+            }
             body.extend(rows.iter().cloned());
         }
         let rows = render_block_padded(body, width, bg, border, pad);
@@ -1104,6 +1136,7 @@ fn materialize_transcript<'a>(
     width: u16,
 ) -> (Vec<Chunk<'a>>, Vec<usize>, Option<Color>) {
     let theme = &app.theme;
+    let style = app.layout;
     let now = jiff::Timestamp::now();
     let frame_idx = (app.header_anchor.elapsed().as_millis() / SPINNER_FRAME_MS as u128) as u64;
     let frame = SPINNER[frame_idx as usize % SPINNER.len()];
@@ -1135,7 +1168,7 @@ fn materialize_transcript<'a>(
                 next_bg: finalized.next_bg,
             },
             width as usize,
-            theme,
+            BlockChrome { theme, style },
             frame_context,
         );
         // A block that rendered no rows (a stale descriptor) passes the gap
@@ -1338,10 +1371,15 @@ pub(super) fn transcript_chunks<'a>(
                     width as usize,
                     kind.bg(theme),
                     kind.border(theme),
+                    app.layout,
                 ))),
                 None,
             ));
-            chunks.push(separator());
+            // The separator after a queued prompt is a tinted-tinted gap row:
+            // the compact style does not draw it.
+            if app.layout == LayoutStyle::Comfy {
+                chunks.push(separator());
+            }
         }
     }
     (chunks, msg_at, panel_above)

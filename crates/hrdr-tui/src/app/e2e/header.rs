@@ -142,6 +142,79 @@ async fn idle_logo_redraws_on_timer_only_while_its_glyphs_are_visible() {
     );
 }
 
+/// The header's rows are mapped by hand for the logo's animation eligibility,
+/// and in the compact style a block's first row IS its first body row (no top
+/// pad row). One logo row over a header whose details column runs much taller
+/// puts the logo's last row and the header's last row far apart, so counting a
+/// pad row below the first body row reports the logo still on screen after its
+/// only glyph row has scrolled away.
+#[tokio::test]
+async fn a_compact_header_maps_its_logo_rows_from_its_first_row() {
+    let _env = shared_data_home();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = hrdr_agent::AgentConfig {
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        glyph_mode: Some("unicode".to_string()),
+        color: Some("always".to_string()),
+        layout: Some("compact".to_string()),
+        ..Default::default()
+    };
+    // A one-row logo: the header still has its details rows below it.
+    let mut app = App::new(config, ui, "██").unwrap();
+    app.transcript_mut()
+        .retain(|e| matches!(e.kind, EntryKind::Header));
+    app.push_entry(Entry::now(EntryKind::Notice("filler\n".repeat(40))));
+    assert_eq!(app.logo.lines().count(), 1, "a one-row logo");
+
+    // A viewport shorter than the header, so its rows scroll past it.
+    let mut term = Terminal::new(TestBackend::new(90, 3)).unwrap();
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    let max_scroll = app.max_scroll as usize;
+    assert!(
+        max_scroll > 1,
+        "the transcript scrolls past the header: max_scroll {max_scroll}"
+    );
+
+    // Walk the viewport's top row down the whole transcript: the model's
+    // `logo_visible` has to agree with what the frame paints — a logo glyph in
+    // the transcript's columns, the scrollbar's own thumb excluded — at every
+    // position.
+    let mut painted_seen = 0usize;
+    let mut unpainted_seen = 0usize;
+    for from_top in 0..=max_scroll {
+        app.scroll_offset = max_scroll - from_top;
+        term.draw(|f| ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let painted = (0..app.transcript_height).any(|y| {
+            (0..buf.area.width.saturating_sub(1)).any(|x| {
+                buf.cell(Position::new(x, y))
+                    .is_some_and(|c| c.symbol() == "█")
+            })
+        });
+        assert_eq!(
+            app.logo_visible,
+            painted,
+            "viewport from row {from_top}: the logo model must match the painted logo:\n{}",
+            buffer_to_string(buf)
+        );
+        if painted {
+            painted_seen += 1;
+        } else {
+            unpainted_seen += 1;
+        }
+    }
+    assert!(
+        painted_seen > 0 && unpainted_seen > 0,
+        "the walk saw the logo on screen ({painted_seen} rows) and off it ({unpainted_seen})"
+    );
+}
+
 #[tokio::test]
 async fn idle_logo_overlays_do_not_suppress_production_wait() {
     use crate::tui::{

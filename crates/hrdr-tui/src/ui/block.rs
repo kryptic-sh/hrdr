@@ -11,17 +11,21 @@ use ratatui::text::{
 };
 use unicode_width::UnicodeWidthChar;
 
+use hrdr_app::LayoutStyle;
+
 use crate::theme::Theme;
 
 // Every transcript entry is a *block*: a full-width rectangle on its own
-// background with one column of padding on the left/right and, by default, one
-// blank row above/below. `render_block` is the single code path all entry kinds
-// go through, so a change to block chrome lands everywhere at once; a summary
-// line's gap row is its own bottom pad (see [`BlockRole`]).
+// background with one column of padding on the left/right and, in the comfy
+// layout style, one blank row above/below. `render_block` is the single code
+// path all entry kinds go through, so a change to block chrome lands everywhere
+// at once; a summary line's gap row is its own bottom pad (see [`BlockRole`]),
+// and the compact style drops the blank rows entirely (see [`layout_pad`]).
 
 /// Columns of padding between a block's edge and its content, per side. The
-/// vertical padding is one blank row above and below by default (see
-/// [`VerticalPad`] and [`render_block`]).
+/// vertical padding is one blank row above and below in the comfy layout style
+/// (see [`VerticalPad`] and [`render_block`]); the compact style keeps no blank
+/// row at all.
 pub(crate) const BLOCK_PAD_X: usize = 2;
 
 /// The bar drawn down the left edge of a block that wears one: the user's own
@@ -31,7 +35,7 @@ pub(crate) const BORDER_BAR: &str = "┃";
 
 /// The visual identity of a transcript block. `bg` and `border` decide the
 /// block's surface and left bar; text styling is decided by each body builder.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum BlockKind {
     /// The session banner: animated logo + session details.
     Header,
@@ -96,7 +100,9 @@ impl BlockKind {
 /// blocks keep a single blank gap row between them: normally the follower's top
 /// pad, but a summary line takes it as its own bottom pad — so a hover over the
 /// summary covers pad + text + pad — and the block beneath drops its top pad.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The compact layout style has no gap rows at all, so the role changes nothing
+/// there: every block is its body alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum BlockRole {
     /// An activity section's summary line or a folded thought: it keeps its
     /// bottom pad row against an untinted follower.
@@ -117,7 +123,7 @@ pub(crate) fn inner_width(width: usize) -> u16 {
 /// the background fill are always there; only these rows vary, so a summary
 /// line can own the gap row below it while the block after it starts flush
 /// with its text.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct VerticalPad {
     pub(crate) top: bool,
     pub(crate) bottom: bool,
@@ -129,22 +135,45 @@ impl VerticalPad {
         top: true,
         bottom: true,
     };
+
+    /// No pad rows at all: the body rows are the whole block.
+    pub(crate) const NONE: Self = Self {
+        top: false,
+        bottom: false,
+    };
 }
 
-/// Wrap `body` (built at [`inner_width`]) in the shared block chrome: a blank
-/// padded row above and below, and one padded column either side, all filled
-/// with `bg`. A body line that names its own background paints its whole row —
-/// padding and left bar included — with it. Empty bodies render nothing.
+/// The blank pad rows a block wears under a layout style: the full chrome in
+/// the comfy style, none at all in the compact one. The transcript's own pad
+/// decision is made per block in `flush` (the gap rules between neighbours);
+/// this is the base chrome for the surfaces outside it — the live panels, a
+/// queued prompt, and the padding row a panel's row hits are measured under.
+pub(crate) fn layout_pad(style: LayoutStyle) -> VerticalPad {
+    match style {
+        LayoutStyle::Comfy => VerticalPad::FULL,
+        LayoutStyle::Compact => VerticalPad::NONE,
+    }
+}
+
+/// Wrap `body` (built at [`inner_width`]) in the shared block chrome for a
+/// layout style: one padded column either side, all filled with `bg`, and the
+/// style's blank pad rows above and below ([`layout_pad`] — one each in the
+/// comfy style, none in the compact one). A body line that names its own
+/// background paints its whole row — padding and left bar included — with it.
+/// Empty bodies render nothing.
 pub(crate) fn render_block(
     body: Vec<Line<'static>>,
     width: usize,
     bg: Color,
     border: Option<Color>,
+    style: LayoutStyle,
 ) -> Vec<Line<'static>> {
-    render_block_padded(body, width, bg, border, VerticalPad::FULL)
+    render_block_padded(body, width, bg, border, layout_pad(style))
 }
 
-/// [`render_block`] with the vertical pad rows chosen by the caller.
+/// [`render_block`] with the vertical pad rows chosen by the caller: the comfy
+/// style's full chrome or the compact style's [`VerticalPad::NONE`], see
+/// [`layout_pad`].
 pub(crate) fn render_block_padded(
     body: Vec<Line<'static>>,
     width: usize,

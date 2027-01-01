@@ -1086,6 +1086,77 @@ async fn hovering_a_summary_covers_the_pad_rows_around_its_text() {
     }
 }
 
+/// In the compact layout style a summary line has no pad rows to cover: the
+/// blocks sit flush — prompt, summary and reply on consecutive rows — and the
+/// hover highlight hugs the summary's own text row, touching no other.
+#[tokio::test]
+async fn a_compact_summary_hover_hugs_its_text_row() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.layout = Some("compact".to_string()),
+    )
+    .await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::user("PROMPT"));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "c1".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RES".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::assistant("REPLY"));
+
+    let mut term = Terminal::new(TestBackend::new(40, 20)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let baseline = term.backend().buffer().clone();
+    let screen = buffer_to_string(term.backend().buffer());
+
+    let prompt = screen_row_of(&term, "PROMPT").expect("prompt rendered");
+    let summary = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    let reply = screen_row_of(&term, "REPLY").expect("reply rendered");
+    assert_eq!(summary, prompt + 1, "no pad row under the prompt: {screen}");
+    assert_eq!(reply, summary + 1, "no pad row under the summary: {screen}");
+
+    // Hover the summary text row: its rect is that row and nothing else.
+    assert!(h.app.on_mouse(mouse_move(2, summary)));
+    let rect = h.app.hovered_rect().expect("the summary is a hover target");
+    assert_eq!(rect.y, summary, "starts on the text row: {screen}");
+    assert_eq!(
+        rect.h, 1,
+        "the text row alone — no pad row to cover: {screen}"
+    );
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let after = term.backend().buffer();
+
+    for y in 0..h.app.transcript_height {
+        let changed = (0..after.area.width).any(|x| {
+            let pos = Position::new(x, y);
+            match (baseline.cell(pos), after.cell(pos)) {
+                (Some(before), Some(after)) => {
+                    before.bg != after.bg
+                        || before.fg != after.fg
+                        || before.symbol() != after.symbol()
+                }
+                _ => false,
+            }
+        });
+        assert_eq!(
+            changed,
+            y == summary,
+            "row {y} highlight membership:\n{}",
+            buffer_to_string(after)
+        );
+    }
+}
+
 /// A wrapped summary line still owns both pad rows, and every wrapped text row
 /// sits inside its hover rect.
 #[tokio::test]

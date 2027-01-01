@@ -23,6 +23,7 @@ mod cache_tests {
     use super::{
         BLOCK_CACHE,
         BODY_CACHE,
+        BlockChrome,
         BlockKind,
         BlockRole,
         BodySource,
@@ -55,6 +56,7 @@ mod cache_tests {
         App,
         Entry,
         EntryKind,
+        LayoutStyle,
     };
     use crate::ui::tool_render::{
         reset_tool_lines_renders,
@@ -840,7 +842,10 @@ mod cache_tests {
                     next_bg: None,
                 },
                 80,
-                &app.theme,
+                BlockChrome {
+                    theme: &app.theme,
+                    style: app.layout,
+                },
                 frame,
             );
             assert_eq!(chunks[0].rows.height(), chunks[0].rows.rows().len());
@@ -864,7 +869,10 @@ mod cache_tests {
                     next_bg: None,
                 },
                 80,
-                &app.theme,
+                BlockChrome {
+                    theme: &app.theme,
+                    style: app.layout,
+                },
                 DynamicFrame {
                     app: Some(&app),
                     now: jiff::Timestamp::now(),
@@ -1098,7 +1106,8 @@ mod cache_tests {
         let body_key = (0x3333, 80, false, false, false);
         let none: &[Lent] = &[];
         let full = VerticalPad::FULL;
-        let h = chrome_hash(BlockKind::User, BlockRole::Other, none, full);
+        let comfy = LayoutStyle::Comfy;
+        let h = chrome_hash(BlockKind::User, BlockRole::Other, none, full, comfy);
         assert_ne!(
             h,
             chrome_hash(
@@ -1108,7 +1117,8 @@ mod cache_tests {
                 VerticalPad {
                     top: true,
                     bottom: false,
-                }
+                },
+                comfy
             ),
             "dropping the bottom pad must change the hash"
         );
@@ -1121,19 +1131,38 @@ mod cache_tests {
                 VerticalPad {
                     top: false,
                     bottom: true,
-                }
+                },
+                comfy
             ),
             "dropping the top pad must change the hash"
         );
         assert_ne!(
             h,
-            chrome_hash(BlockKind::Assistant, BlockRole::Other, none, full),
+            chrome_hash(BlockKind::Assistant, BlockRole::Other, none, full, comfy),
             "the block kind picks the background — it must change the hash"
         );
         assert_ne!(
             h,
-            chrome_hash(BlockKind::User, BlockRole::Summary, none, full),
+            chrome_hash(BlockKind::User, BlockRole::Summary, none, full, comfy),
             "the role changes the vertical pad rule — it must change the hash"
+        );
+        assert_ne!(
+            chrome_hash(
+                BlockKind::User,
+                BlockRole::Other,
+                none,
+                VerticalPad::NONE,
+                LayoutStyle::Comfy
+            ),
+            chrome_hash(
+                BlockKind::User,
+                BlockRole::Other,
+                none,
+                VerticalPad::NONE,
+                LayoutStyle::Compact
+            ),
+            "the layout style is part of the chrome: a style change must \
+             invalidate the cached block even where the pad rows match"
         );
 
         let stale = vec![Line::from(Span::raw("with 1m ago"))];
@@ -1784,11 +1813,12 @@ mod cache_tests {
     /// A block that renders no rows (a stale descriptor) is transparent to the
     /// gap-row ownership: the page blocks on either side keep exactly one blank
     /// row between them, as they did before, whichever of them is the summary.
+    /// The compact style keeps none there either.
     #[test]
     fn a_zero_row_summary_block_does_not_swallow_the_gap_row() {
         use ratatui::style::Color;
 
-        let (_tmp, app) = test_app();
+        let (_tmp, mut app) = test_app();
         let block = |idx: usize, role: BlockRole, rows: Vec<Line<'static>>| PendingBlock {
             idx,
             kind: BlockKind::Assistant,
@@ -1800,14 +1830,14 @@ mod cache_tests {
             msgs: 0,
         };
         let text = || vec![Line::from(Span::raw("x"))];
-        let gap_between = |blocks: Vec<FinalizedBlock>| -> (Vec<String>, usize) {
+        let gap_between = |app: &mut App, blocks: Vec<FinalizedBlock>| -> (Vec<String>, usize) {
             let assembly = TranscriptAssembly {
                 blocks,
                 leading_msgs: Vec::new(),
                 panel_above: None,
                 user_msgs: Vec::new(),
             };
-            let (chunks, _, _) = materialize_transcript(&assembly, &app, 10);
+            let (chunks, _, _) = materialize_transcript(&assembly, app, 10);
             let rows: Vec<String> = chunks
                 .iter()
                 .flat_map(|c| {
@@ -1828,46 +1858,193 @@ mod cache_tests {
             (rows, x_rows[1] - x_rows[0] - 1)
         };
 
-        // text → zero-row summary → text
-        let (rows, gap) = gap_between(vec![
-            FinalizedBlock {
-                block: block(0, BlockRole::ModelText, text()),
-                next_bg: Some(Color::Reset),
-            },
-            FinalizedBlock {
-                block: block(1, BlockRole::Summary, Vec::new()),
-                next_bg: Some(Color::Reset),
-            },
-            FinalizedBlock {
-                block: block(2, BlockRole::ModelText, text()),
-                next_bg: None,
-            },
-        ]);
-        assert_eq!(gap, 1, "text → zero-row summary → text: {rows:?}");
+        for (style, expected_gap) in [(LayoutStyle::Comfy, 1usize), (LayoutStyle::Compact, 0usize)]
+        {
+            app.layout = style;
+            clear_transcript_cache();
 
-        // summary → zero-row untinted text → text: the summary's bottom pad is
-        // the gap and the follower still drops its top pad.
-        let (rows, gap) = gap_between(vec![
-            FinalizedBlock {
-                block: block(0, BlockRole::Summary, text()),
-                next_bg: Some(Color::Reset),
-            },
-            FinalizedBlock {
-                block: block(1, BlockRole::ModelText, Vec::new()),
-                next_bg: Some(Color::Reset),
-            },
-            FinalizedBlock {
-                block: block(2, BlockRole::ModelText, text()),
-                next_bg: None,
-            },
-        ]);
-        assert_eq!(gap, 1, "summary → zero-row text → text: {rows:?}");
+            // text → zero-row summary → text
+            let (rows, gap) = gap_between(
+                &mut app,
+                vec![
+                    FinalizedBlock {
+                        block: block(0, BlockRole::ModelText, text()),
+                        next_bg: Some(Color::Reset),
+                    },
+                    FinalizedBlock {
+                        block: block(1, BlockRole::Summary, Vec::new()),
+                        next_bg: Some(Color::Reset),
+                    },
+                    FinalizedBlock {
+                        block: block(2, BlockRole::ModelText, text()),
+                        next_bg: None,
+                    },
+                ],
+            );
+            assert_eq!(
+                gap, expected_gap,
+                "{style:?}: text → zero-row summary → text: {rows:?}"
+            );
+
+            // summary → zero-row untinted text → text: the summary's bottom pad
+            // is the gap and the follower still drops its top pad (in comfy).
+            let (rows, gap) = gap_between(
+                &mut app,
+                vec![
+                    FinalizedBlock {
+                        block: block(0, BlockRole::Summary, text()),
+                        next_bg: Some(Color::Reset),
+                    },
+                    FinalizedBlock {
+                        block: block(1, BlockRole::ModelText, Vec::new()),
+                        next_bg: Some(Color::Reset),
+                    },
+                    FinalizedBlock {
+                        block: block(2, BlockRole::ModelText, text()),
+                        next_bg: None,
+                    },
+                ],
+            );
+            assert_eq!(
+                gap, expected_gap,
+                "{style:?}: summary → zero-row text → text: {rows:?}"
+            );
+        }
+    }
+
+    /// The compact style is the comfy line up with its blank pad rows and
+    /// tinted-tinted separators taken out: the same text, wrapped at the same
+    /// width, in strictly fewer rows.
+    #[test]
+    fn compact_draws_the_same_text_and_wrap_width_in_fewer_rows() {
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::user("PROMPT_TEXT"));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "c1".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "RES".into(),
+            ok: true,
+            done: true,
+        }));
+        app.transcript_mut().push(Entry::assistant(
+            "LONG_REPLY that wraps over more than one row at this width",
+        ));
+
+        let rows = |app: &mut App, style: LayoutStyle| -> Vec<String> {
+            clear_transcript_cache();
+            app.layout = style;
+            let (chunks, _, _) = test_transcript_chunks!(app, 32);
+            chunks
+                .iter()
+                .flat_map(|c| {
+                    c.rows
+                        .rows()
+                        .iter()
+                        .map(|row| row.to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        // A row's text with the block's padding and left bar trimmed away: a
+        // blank pad row trims to nothing, a content row keeps its text.
+        let content = |rows: &[String]| -> Vec<String> {
+            rows.iter()
+                .map(|row| row.trim().trim_start_matches('┃').trim().to_string())
+                .filter(|row| !row.is_empty())
+                .collect()
+        };
+
+        let comfy = rows(&mut app, LayoutStyle::Comfy);
+        let compact = rows(&mut app, LayoutStyle::Compact);
+
+        let comfy_text = content(&comfy);
+        let compact_text = content(&compact);
+        assert!(
+            compact_text.len() > 3,
+            "the transcript wraps over several rows: {compact_text:?}"
+        );
+        assert_eq!(
+            compact_text, comfy_text,
+            "the compact style keeps the text and the wrap width of comfy"
+        );
+        assert!(
+            compact.len() < comfy.len(),
+            "compact is strictly shorter: {} vs {} rows",
+            compact.len(),
+            comfy.len()
+        );
+        assert_eq!(
+            compact_text.len(),
+            compact.len(),
+            "every compact row carries text — no blank pad row or separator: {compact:?}"
+        );
+    }
+
+    /// A turn's lent stats line closes the blank row under its text in the
+    /// compact style: the block is the reply row and the stats row alone, with
+    /// nothing between them and nothing around them. Comfy keeps the existing
+    /// layout — top pad, reply, the stats line's own blank row, the stats line,
+    /// bottom pad.
+    #[test]
+    fn compact_closes_the_blank_row_above_a_lent_stats_line() {
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::assistant("REPLY_TEXT"));
+        app.transcript_mut().push(Entry::stats("1.2s · 100 tok"));
+
+        let rows = |app: &mut App, style: LayoutStyle| -> Vec<String> {
+            clear_transcript_cache();
+            app.layout = style;
+            let (chunks, _, _) = test_transcript_chunks!(app, 40);
+            chunks
+                .iter()
+                .flat_map(|c| {
+                    c.rows
+                        .rows()
+                        .iter()
+                        .map(|row| row.to_string().trim().to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+
+        let comfy = rows(&mut app, LayoutStyle::Comfy);
+        assert_eq!(
+            comfy.len(),
+            5,
+            "top pad + reply + the stats line's blank row + stats line + bottom pad: {comfy:?}"
+        );
+        assert!(comfy[1].contains("REPLY_TEXT"), "{comfy:?}");
+        assert!(
+            comfy[2].is_empty(),
+            "the stats line sits a blank row below the turn: {comfy:?}"
+        );
+        assert!(comfy[3].contains("1.2s"), "{comfy:?}");
+
+        // The stats line fits one row, so compact is the reply row and the
+        // stats row: the comfy rows with its pads and the lent blank closed.
+        let compact = rows(&mut app, LayoutStyle::Compact);
+        assert_eq!(
+            compact,
+            [comfy[1].clone(), comfy[3].clone()],
+            "comfy: {comfy:?}"
+        );
     }
 }
 
 #[cfg(test)]
 mod block_tests {
     use super::*;
+
+    use crate::app::LayoutStyle;
+    use crate::ui::{
+        BLOCK_PAD_X,
+        BORDER_BAR,
+        layout_pad,
+        render_block_padded,
+    };
 
     /// A one-content-row block of `kind`, rendered fresh (never cached, so these
     /// tests can't serve each other's rows out of the thread-local cache).
@@ -1898,15 +2075,18 @@ mod block_tests {
     }
 
     /// The gap between two blocks, for every pairing of tinted / untinted and
-    /// summary / model-text roles.
+    /// summary / model-text roles, in both layout styles.
     ///
-    /// Each block carries a blank padded row above and below, so a naive
-    /// concatenation always yields two blank rows between them. The rule tunes
-    /// that: a separator is added between two tinted blocks (whose pads carry
-    /// their backgrounds and would otherwise merge into one slab), and one pad
-    /// is dropped between two untinted ones (two plain blanks is one too many).
-    /// A summary line owns that one remaining row as its bottom pad, so the
-    /// untinted block after it drops its top pad instead.
+    /// In the comfy style each block carries a blank padded row above and below,
+    /// so a naive concatenation always yields two blank rows between them. The
+    /// rule tunes that: a separator is added between two tinted blocks (whose
+    /// pads carry their backgrounds and would otherwise merge into one slab),
+    /// and one pad is dropped between two untinted ones (two plain blanks is one
+    /// too many). A summary line owns that one remaining row as its bottom pad,
+    /// so the untinted block after it drops its top pad instead.
+    ///
+    /// The compact style has none of those rows: no pad, no separator, whatever
+    /// the two surfaces are.
     #[test]
     fn the_gap_between_blocks_depends_on_both_backgrounds() {
         let theme = Theme::default();
@@ -1918,10 +2098,13 @@ mod block_tests {
         assert_eq!(plain.bg(&theme), Color::Reset);
 
         // Paint `first`, then `second`, and count the blank rows between their
-        // one content row each.
-        let gap = |first: (BlockKind, BlockRole),
-                   second: Option<(BlockKind, BlockRole)>|
-         -> usize {
+        // one content row each. Returns the gap and how many chunks the pair
+        // painted (a separator is a chunk of its own, so the count catches one
+        // that emitted no rows would not).
+        let paint = |style: LayoutStyle,
+                     first: (BlockKind, BlockRole),
+                     second: Option<(BlockKind, BlockRole)>|
+         -> (usize, usize) {
             let mut chunks = Vec::new();
             let mut starts = Vec::new();
             let prev_summary = first.0.bg(&theme) == Color::Reset && first.1 == BlockRole::Summary;
@@ -1934,7 +2117,10 @@ mod block_tests {
                     next_bg: second.map(|(k, _)| k.bg(&theme)),
                 },
                 10,
-                &theme,
+                BlockChrome {
+                    theme: &theme,
+                    style,
+                },
                 DynamicFrame {
                     app: None,
                     now: jiff::Timestamp::now(),
@@ -1952,7 +2138,10 @@ mod block_tests {
                         next_bg: None,
                     },
                     10,
-                    &theme,
+                    BlockChrome {
+                        theme: &theme,
+                        style,
+                    },
                     DynamicFrame {
                         app: None,
                         now: jiff::Timestamp::now(),
@@ -1977,45 +2166,63 @@ mod block_tests {
                 .position(|l| content(l) == "x")
                 .map(|i| i + after_first)
                 .unwrap_or(out.len());
-            next_content - first_content - 1
+            (next_content - first_content - 1, chunks.len())
         };
+        let gap = |style, first, second| paint(style, first, second).0;
         let tinted = (tinted, BlockRole::Other);
         let text = (plain, BlockRole::ModelText);
         let summary = (plain, BlockRole::Summary);
+        let pairs = [
+            (tinted, tinted),
+            (text, text),
+            (summary, text),
+            (text, summary),
+            (summary, summary),
+            (tinted, text),
+            (text, tinted),
+            (summary, tinted),
+            (tinted, summary),
+        ];
 
+        let comfy = LayoutStyle::Comfy;
         // tinted → tinted: bottom pad + separator + top pad.
         assert_eq!(
-            gap(tinted, Some(tinted)),
+            gap(comfy, tinted, Some(tinted)),
             3,
             "two tinted blocks merge without a separator"
         );
-        // untinted → untinted: one pad is dropped.
-        assert_eq!(gap(text, Some(text)), 1, "a thought and its output");
         assert_eq!(
-            gap(summary, Some(text)),
+            paint(comfy, tinted, Some(tinted)).1,
+            3,
+            "the separator is a chunk of its own in the comfy style"
+        );
+        // untinted → untinted: one pad is dropped.
+        assert_eq!(gap(comfy, text, Some(text)), 1, "a thought and its output");
+        assert_eq!(
+            gap(comfy, summary, Some(text)),
             1,
             "a summary keeps its bottom pad and the text drops its top pad"
         );
         assert_eq!(
-            gap(text, Some(summary)),
+            gap(comfy, text, Some(summary)),
             1,
             "a summary after model text keeps its top pad"
         );
         assert_eq!(
-            gap(summary, Some(summary)),
+            gap(comfy, summary, Some(summary)),
             1,
             "two summaries keep one gap row"
         );
         // Mixed: the two pads already read as one gap.
-        assert_eq!(gap(tinted, Some(text)), 2, "tinted → untinted");
-        assert_eq!(gap(text, Some(tinted)), 2, "untinted → tinted");
-        assert_eq!(gap(summary, Some(tinted)), 2, "summary → tinted");
-        assert_eq!(gap(tinted, Some(summary)), 2, "tinted → summary");
+        assert_eq!(gap(comfy, tinted, Some(text)), 2, "tinted → untinted");
+        assert_eq!(gap(comfy, text, Some(tinted)), 2, "untinted → tinted");
+        assert_eq!(gap(comfy, summary, Some(tinted)), 2, "summary → tinted");
+        assert_eq!(gap(comfy, tinted, Some(summary)), 2, "tinted → summary");
 
         // Nothing follows: neither kind trails a separator of its own. The blank
         // row between the transcript and the input pane is the layout's, not the
         // last block's — so a tinted block ends flush with its own bottom pad.
-        let trailing = |kind: BlockKind| -> usize {
+        let trailing = |style: LayoutStyle, kind: BlockKind| -> (usize, usize) {
             let mut chunks = Vec::new();
             let mut starts = Vec::new();
             flush(
@@ -2027,26 +2234,60 @@ mod block_tests {
                     next_bg: None,
                 },
                 10,
-                &theme,
+                BlockChrome {
+                    theme: &theme,
+                    style,
+                },
                 DynamicFrame {
                     app: None,
                     now: jiff::Timestamp::now(),
                     spinner: SPINNER[0],
                 },
             );
-            flatten(&chunks).len() - 2 // minus the content row and the top pad
+            (
+                flatten(&chunks).len() - 1 - usize::from(layout_pad(style).top),
+                chunks.len(),
+            )
         };
-        assert_eq!(trailing(tinted.0), 1, "bottom pad only");
-        assert_eq!(trailing(plain), 1, "bottom pad only");
+        assert_eq!(trailing(comfy, tinted.0), (1, 1), "bottom pad only");
+        assert_eq!(trailing(comfy, plain), (1, 1), "bottom pad only");
         assert_eq!(
-            gap(summary, None),
+            gap(comfy, summary, None),
             1,
             "a trailing summary keeps its bottom pad"
         );
+
+        // Compact: every pair sits flush — no pad row, no separator — and a
+        // block trails nothing.
+        let compact = LayoutStyle::Compact;
+        for (first, second) in pairs {
+            assert_eq!(
+                gap(compact, first, Some(second)),
+                0,
+                "{first:?} → {second:?} has no blank row in the compact style"
+            );
+            assert_eq!(
+                paint(compact, first, Some(second)).1,
+                2,
+                "{first:?} → {second:?} emits no separator chunk in the compact style"
+            );
+        }
+        assert_eq!(
+            trailing(compact, tinted.0),
+            (0, 1),
+            "no trailing pad row in the compact style"
+        );
+        assert_eq!(trailing(compact, plain), (0, 1));
+        assert_eq!(gap(compact, summary, None), 0);
     }
 
     /// The rows a one-content-row block paints: trimmed, in order.
-    fn rows_of(block: PendingBlock, prev_summary: bool, next_bg: Option<Color>) -> Vec<String> {
+    fn rows_of(
+        block: PendingBlock,
+        prev_summary: bool,
+        next_bg: Option<Color>,
+        style: LayoutStyle,
+    ) -> Vec<String> {
         let theme = Theme::default();
         let mut chunks = Vec::new();
         let mut starts = Vec::new();
@@ -2059,7 +2300,10 @@ mod block_tests {
                 next_bg,
             },
             10,
-            &theme,
+            BlockChrome {
+                theme: &theme,
+                style,
+            },
             DynamicFrame {
                 app: None,
                 now: jiff::Timestamp::now(),
@@ -2076,14 +2320,17 @@ mod block_tests {
 
     /// A summary line owns the gap row below it: its chunk ends with the pad
     /// row, and the model text after it starts with its text. Two summaries in
-    /// a row keep one gap row, owned by the upper one.
+    /// a row keep one gap row, owned by the upper one. In the compact style
+    /// every block is its content row alone, whichever role it plays.
     #[test]
     fn a_summary_line_owns_the_gap_row_below_it() {
+        let comfy = LayoutStyle::Comfy;
         let summary = |prev_summary, next_bg| {
             rows_of(
                 test_block_with_role(BlockKind::Assistant, BlockRole::Summary),
                 prev_summary,
                 next_bg,
+                comfy,
             )
         };
         let text = |prev_summary, next_bg| {
@@ -2091,6 +2338,7 @@ mod block_tests {
                 test_block_with_role(BlockKind::Assistant, BlockRole::ModelText),
                 prev_summary,
                 next_bg,
+                comfy,
             )
         };
 
@@ -2105,6 +2353,92 @@ mod block_tests {
         assert_eq!(text(false, Some(Color::Reset)), ["", "x"]);
         // Non-summary blocks keep their own bottom pad against a tinted follower.
         assert_eq!(text(false, Some(Color::Blue)), ["", "x", ""]);
+
+        // Compact: the role and the neighbours change nothing — the block is
+        // its content row alone in every combination.
+        let compact = LayoutStyle::Compact;
+        for role in [BlockRole::Summary, BlockRole::ModelText, BlockRole::Other] {
+            for prev_summary in [false, true] {
+                for next_bg in [None, Some(Color::Reset), Some(Color::Blue)] {
+                    assert_eq!(
+                        rows_of(
+                            test_block_with_role(BlockKind::Assistant, role),
+                            prev_summary,
+                            next_bg,
+                            compact
+                        ),
+                        ["x"],
+                        "{role:?}, prev_summary={prev_summary}, next_bg={next_bg:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The compact style keeps the block's horizontal padding, background and
+    /// left bar, and wraps its body at the same width the comfy style does: it
+    /// drops blank pad rows and nothing else.
+    #[test]
+    fn a_compact_block_keeps_the_side_padding_the_bar_and_the_wrap_width() {
+        let theme = Theme::default();
+        let body = vec![Line::from(Span::raw(
+            "the quick brown fox jumps over the lazy dog",
+        ))];
+        let width = 20;
+        let rows = |style: LayoutStyle| {
+            render_block_padded(
+                body.clone(),
+                width,
+                theme.user_bg,
+                Some(theme.prompt_border),
+                layout_pad(style),
+            )
+        };
+        let comfy = rows(LayoutStyle::Comfy);
+        let compact = rows(LayoutStyle::Compact);
+
+        // Comfy is the padded chrome: a blank row above and below the body.
+        let pad_row = |line: &Line<'_>| {
+            line.to_string()
+                .trim()
+                .trim_start_matches(BORDER_BAR)
+                .trim()
+                .is_empty()
+        };
+        assert_eq!(comfy.len(), compact.len() + 2);
+        assert!(pad_row(&comfy[0]), "top pad row");
+        assert!(pad_row(&comfy[comfy.len() - 1]), "bottom pad row");
+
+        // Compact is the comfy rows minus their pad rows, byte for byte: the
+        // same wrapped text, the same padding, the same bar, the same bg.
+        let body_rows = &comfy[1..comfy.len() - 1];
+        assert_eq!(compact.len(), body_rows.len());
+        for (padded, flush) in body_rows.iter().zip(&compact) {
+            assert_eq!(padded, flush, "the compact row is the comfy body row");
+            let text = flush.to_string();
+            assert!(
+                text.starts_with(&format!("{}{}", BORDER_BAR, " ".repeat(BLOCK_PAD_X - 1))),
+                "the left bar and padding stay: {text:?}"
+            );
+            assert_eq!(
+                flush.spans.iter().map(Span::width).sum::<usize>(),
+                width,
+                "every row still fills the block width"
+            );
+        }
+        // The body actually wrapped (so the comparison above proved the wrap
+        // width, not just a single row that fits).
+        assert!(
+            compact.len() > 1,
+            "the body wraps at the block's inner width: {compact:?}"
+        );
+
+        // A plain assistant block (untinted, no bar) keeps its padding too.
+        let plain =
+            |style| render_block_padded(body.clone(), width, Color::Reset, None, layout_pad(style));
+        let comfy = plain(LayoutStyle::Comfy);
+        let compact = plain(LayoutStyle::Compact);
+        assert_eq!(compact, comfy[1..comfy.len() - 1]);
     }
 
     /// `flush` still records which chunk a block's messages start at and, for a
@@ -2127,7 +2461,10 @@ mod block_tests {
                 next_bg: None,
             },
             10,
-            &theme,
+            BlockChrome {
+                theme: &theme,
+                style: LayoutStyle::Comfy,
+            },
             DynamicFrame {
                 app: None,
                 now: jiff::Timestamp::now(),

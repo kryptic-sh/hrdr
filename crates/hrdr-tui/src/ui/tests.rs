@@ -126,6 +126,8 @@ mod selection_tests {
 mod block_tests {
     use super::*;
 
+    use crate::app::LayoutStyle;
+
     /// Total display width of a rendered line.
     fn w(line: &Line<'_>) -> usize {
         line.spans.iter().map(Span::width).sum()
@@ -141,7 +143,7 @@ mod block_tests {
     #[test]
     fn render_block_pads_all_four_sides() {
         let body = vec![Line::from(Span::raw("hi"))];
-        let lines = render_block(body, 10, Color::Blue, None);
+        let lines = render_block(body, 10, Color::Blue, None, LayoutStyle::Comfy);
 
         assert_eq!(lines.len(), 3, "1 body row + a blank row above and below");
         assert_eq!(text(&lines[0]).trim(), "", "top pad row is blank");
@@ -176,7 +178,13 @@ mod block_tests {
     fn a_body_line_background_dresses_the_whole_row() {
         let row = Line::from(Span::styled("hi", Style::default().fg(Color::Red)))
             .style(Style::default().bg(Color::Blue));
-        let lines = render_block(vec![row], 10, Color::Green, Some(Color::Yellow));
+        let lines = render_block(
+            vec![row],
+            10,
+            Color::Green,
+            Some(Color::Yellow),
+            LayoutStyle::Comfy,
+        );
         let body = &lines[1];
         assert_eq!(w(body), 10, "the row fills the block width");
         for span in &body.spans {
@@ -207,7 +215,7 @@ mod block_tests {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::ITALIC),
         );
-        let lines = render_block(vec![plain], 10, Color::Green, None);
+        let lines = render_block(vec![plain], 10, Color::Green, None, LayoutStyle::Comfy);
         let span = lines[1]
             .spans
             .iter()
@@ -228,7 +236,7 @@ mod block_tests {
             Span::raw("cd"),
         ])
         .style(Style::default().bg(Color::Blue));
-        let lines = render_block(vec![mixed], 10, Color::Green, None);
+        let lines = render_block(vec![mixed], 10, Color::Green, None, LayoutStyle::Comfy);
         let cells: Vec<(char, Style)> = lines[1]
             .spans
             .iter()
@@ -293,6 +301,38 @@ mod block_tests {
         assert!(render_block_flush(Vec::new(), 10, Color::Blue, None).is_empty());
     }
 
+    /// The compact layout style's chrome is the flush one: `render_block_padded`
+    /// under `layout_pad(Compact)` is `render_block_flush` row for row, and
+    /// under `layout_pad(Comfy)` it is the padded `render_block` — the two
+    /// names a style change moves, with nothing else between them.
+    #[test]
+    fn the_compact_chrome_is_the_flush_chrome() {
+        let body = || {
+            vec![
+                Line::from(Span::raw("a line that wraps at ten")),
+                Line::from(Span::raw("tail")),
+            ]
+        };
+        let (width, bg, border) = (10, Color::Blue, Some(Color::Yellow));
+        assert_eq!(layout_pad(LayoutStyle::Comfy), VerticalPad::FULL);
+        assert_eq!(layout_pad(LayoutStyle::Compact), VerticalPad::NONE);
+        assert_eq!(
+            render_block_padded(body(), width, bg, border, layout_pad(LayoutStyle::Compact)),
+            render_block_flush(body(), width, bg, border),
+            "the compact style keeps only the side padding"
+        );
+        assert_eq!(
+            render_block_padded(body(), width, bg, border, layout_pad(LayoutStyle::Comfy)),
+            render_block(body(), width, bg, border, LayoutStyle::Comfy),
+            "the comfy style is the padded chrome"
+        );
+        assert_ne!(
+            render_block_flush(body(), width, bg, border),
+            render_block(body(), width, bg, border, LayoutStyle::Comfy),
+            "the two styles differ — the comparison above is not vacuous"
+        );
+    }
+
     /// A body line longer than the content width wraps *inside* the block: every
     /// continuation row keeps the left padding and the background.
     ///
@@ -302,7 +342,7 @@ mod block_tests {
     #[test]
     fn render_block_wraps_long_lines_inside_the_block() {
         let body = vec![Line::from(Span::raw("aaa bbb ccc ddd"))];
-        let lines = render_block(body, 12, Color::Blue, None); // content width 8
+        let lines = render_block(body, 12, Color::Blue, None, LayoutStyle::Comfy); // content width 8
         assert!(lines.len() > 3, "the long line wrapped: {lines:?}");
         let pad = " ".repeat(BLOCK_PAD_X);
         for line in &lines {
@@ -369,7 +409,7 @@ mod block_tests {
     /// that produced no content (e.g. an assistant message before its first token).
     #[test]
     fn render_block_of_an_empty_body_is_empty() {
-        assert!(render_block(Vec::new(), 20, Color::Reset, None).is_empty());
+        assert!(render_block(Vec::new(), 20, Color::Reset, None, LayoutStyle::Comfy).is_empty());
     }
 
     /// A chunk of `n` rows, each naming its own index.
@@ -434,7 +474,7 @@ mod block_tests {
         // margins intact.
         let inner = inner_width(12) as usize;
         let body = vec![Line::from(Span::raw("x".repeat(inner)))];
-        let lines = render_block(body, 12, Color::Reset, None);
+        let lines = render_block(body, 12, Color::Reset, None, LayoutStyle::Comfy);
         let pad = " ".repeat(BLOCK_PAD_X);
         assert_eq!(
             text(&lines[1]),
@@ -596,13 +636,22 @@ mod block_tests {
             BlockKind::PeerSent,
             BlockKind::PeerReceived,
         ] {
-            let rows = render_block(body.clone(), width, kind.bg(&theme), kind.border(&theme));
-            for line in &rows {
-                let w: usize = line.spans.iter().map(Span::width).sum();
-                assert_eq!(
-                    w, width,
-                    "every block row must fill exactly the render width: {line:?}"
+            for style in [LayoutStyle::Comfy, LayoutStyle::Compact] {
+                let rows = render_block(
+                    body.clone(),
+                    width,
+                    kind.bg(&theme),
+                    kind.border(&theme),
+                    style,
                 );
+                for line in &rows {
+                    let w: usize = line.spans.iter().map(Span::width).sum();
+                    assert_eq!(
+                        w, width,
+                        "{style:?}/{kind:?}: every block row must fill exactly the render \
+                         width: {line:?}"
+                    );
+                }
             }
         }
     }

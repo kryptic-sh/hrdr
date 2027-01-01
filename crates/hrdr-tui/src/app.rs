@@ -142,6 +142,7 @@ pub(crate) use util::{
 
 // The display-mode enums live in the shared `hrdr-app` core so every frontend
 // resolve/persist these settings identically.
+pub(crate) use hrdr_app::LayoutStyle;
 pub(crate) use hrdr_app::StatusBarMode;
 pub(crate) use hrdr_app::StatusBarRenderer;
 
@@ -272,6 +273,10 @@ pub(crate) struct App {
     /// `false` (the default) sits it flush against the input box and the bottom
     /// of the screen.
     pub(crate) statusline_padded: bool,
+    /// The transcript layout style: `Comfy` (the default) wears a blank pad
+    /// row above and below every block, `Compact` drops every blank vertical
+    /// pad row so more text fits on screen at once.
+    pub(crate) layout: LayoutStyle,
     /// hrdr's `[hudr]` table, layered over hudr's own config file by hudr,
     /// shared in an `Arc` so cloning it for every frame's render facts costs
     /// nothing.

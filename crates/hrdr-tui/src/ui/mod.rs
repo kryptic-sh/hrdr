@@ -53,6 +53,7 @@ use crate::theme::{
 };
 use hrdr_app::ColorDepth;
 use hrdr_app::HighlightTheme;
+use hrdr_app::LayoutStyle;
 use hrdr_transcript::human_duration;
 
 mod assembly;
@@ -103,6 +104,7 @@ pub(crate) use block::{
     BlockRole,
     VerticalPad,
     inner_width,
+    layout_pad,
     pad_line,
     render_block,
     render_block_flush,
@@ -608,13 +610,15 @@ fn draw_chunks(
 
     // Follow the header's real wrapping, not just its block bounds: padding,
     // details-only rows and clipped whitespace do not animate. The logo is the
-    // glyph prefix of each header body line, before the details column.
+    // glyph prefix of each header body line, before the details column. The
+    // header's first body row sits below its top pad row in the comfy style and
+    // at the block's own first row in the compact one.
     let mut logo_visible = false;
     'logo: for (i, _) in chunks.iter().enumerate().filter(|(_, c)| c.logo) {
         if cum[i] >= view_end || cum[i + 1] <= scroll_us {
             continue;
         }
-        let mut row = cum[i] + 1;
+        let mut row = cum[i] + usize::from(layout_pad(app.layout).top);
         for (line, art) in header_lines(app, app.header_anchor, text_area.width)
             .into_iter()
             .zip(app.logo.lines())
@@ -649,9 +653,9 @@ fn draw_chunks(
     let mut tool_hits = Vec::new();
     let mut row_hits = Vec::new();
     for (i, c) in chunks.iter().enumerate() {
-        // A live panel's rows: each one is a single screen row, one below the
-        // block's top padding row.
-        let base = cum[i] + 1;
+        // A live panel's rows: each one is a single screen row, below the
+        // block's top pad row in the comfy style (the compact style has none).
+        let base = cum[i] + usize::from(layout_pad(app.layout).top);
         for (row, hit) in &c.row_hits {
             let at = base + row;
             if (scroll_us..view_end).contains(&at) {

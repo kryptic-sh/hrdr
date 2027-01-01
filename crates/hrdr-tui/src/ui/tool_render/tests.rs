@@ -570,10 +570,16 @@ mod block_tests {
             },
             inner_width(width) as usize,
         );
-        render_block(body, width, Color::Reset, None)
-            .iter()
-            .map(text)
-            .collect()
+        render_block(
+            body,
+            width,
+            Color::Reset,
+            None,
+            crate::app::LayoutStyle::Comfy,
+        )
+        .iter()
+        .map(text)
+        .collect()
     }
 
     /// Output lines of varying length, some of which wrap at a narrow width.

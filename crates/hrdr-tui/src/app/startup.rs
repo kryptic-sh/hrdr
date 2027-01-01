@@ -92,6 +92,7 @@ impl App {
         let statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
         let statusbar_renderer = StatusBarRenderer::from_config(ui.statusbar_renderer.as_deref());
         let statusline_padded = ui.statusline_padded;
+        let layout = LayoutStyle::from_config(ui.layout.as_deref());
         let status_line =
             statusline::StatusLine::new(ui.statusline_command.clone(), ui.statusline_interval_secs);
         let glyphs = ui.glyphs();
@@ -255,6 +256,7 @@ impl App {
             statusbar_mode,
             statusbar_renderer,
             statusline_padded,
+            layout,
             hudr_overrides,
             hudr_bar: statusline::HudrBar::default(),
             status_line,

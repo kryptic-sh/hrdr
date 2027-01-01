@@ -640,6 +640,7 @@ async fn a_runtime_config_reload_preserves_cli_ui_overrides() {
         statusline_command: Some("my-cli-bar".to_string()),
         statusline_interval_secs: Some(7),
         statusline_padded: Some(false),
+        layout: Some("compact".to_string()),
         todo_ttl: Some(2),
         todo_panel_max_items: Some(3),
         ..Default::default()
@@ -667,6 +668,7 @@ async fn a_runtime_config_reload_preserves_cli_ui_overrides() {
         statusline_command: Some("file-bar".to_string()),
         statusline_interval_secs: 30,
         statusline_padded: true,
+        layout: Some("comfy".to_string()),
         todo_ttl: 99,
         todo_panel_max_items: 12,
         ..Default::default()
@@ -690,6 +692,11 @@ async fn a_runtime_config_reload_preserves_cli_ui_overrides() {
     assert!(
         !app.statusline_padded,
         "--no-statusline-padded outranks config.toml on reload"
+    );
+    assert_eq!(
+        app.layout,
+        hrdr_app::LayoutStyle::Compact,
+        "--layout outranks config.toml on reload"
     );
     assert_eq!(app.glyphs, hrdr_app::Glyphs::Ascii);
     assert_eq!(app.color_depth, hrdr_app::ColorDepth::Ansi16);
@@ -732,6 +739,47 @@ async fn a_runtime_config_reload_preserves_an_empty_statusline_command_override(
         !app.status_line.active(),
         "`--statusline-command ''` must keep the built-in bar after reload"
     );
+}
+
+/// The layout style is live-changeable: `/reload` (or a config edit) moves it
+/// both ways, and the default is comfy.
+#[tokio::test]
+async fn a_runtime_config_reload_applies_the_layout_style() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = AgentConfig {
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let mut app = App::new(
+        cfg.clone(),
+        hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        },
+        "logo",
+    )
+    .unwrap();
+    assert_eq!(
+        app.layout,
+        hrdr_app::LayoutStyle::Comfy,
+        "comfy is the default style"
+    );
+
+    let compact = hrdr_app::UiConfig {
+        layout: Some("compact".to_string()),
+        ..Default::default()
+    };
+    app.apply_runtime_config(&cfg, &compact);
+    assert_eq!(app.layout, hrdr_app::LayoutStyle::Compact);
+
+    let comfy = hrdr_app::UiConfig {
+        layout: Some("comfy".to_string()),
+        ..Default::default()
+    };
+    app.apply_runtime_config(&cfg, &comfy);
+    assert_eq!(app.layout, hrdr_app::LayoutStyle::Comfy);
 }
 
 #[test]

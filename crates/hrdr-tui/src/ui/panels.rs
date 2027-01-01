@@ -654,18 +654,23 @@ pub(super) fn pack_loader_segments(segments: &[String], width: usize) -> Vec<Str
 /// off the surface above either way (the separator when that surface is tinted
 /// or absent, the block's own pad when it is untinted); it has no bottom pad,
 /// so the panels below it still get the separator. Either way the panel's bg
-/// section is preceded by exactly one blank line, like every other box.
+/// section is preceded by exactly one blank line, like every other box. The
+/// compact layout style has no pad rows and no separators: every panel is its
+/// own body rows, flush against the one above it.
 pub(super) fn live_panel_chunks(
     app: &App,
     width: u16,
     above: Option<Color>,
 ) -> Vec<Chunk<'static>> {
     let w = width as usize;
+    let compact = app.layout == LayoutStyle::Compact;
     let mut out = Vec::new();
-    // Whether the first panel needs a separator above it: the loader (which
-    // has no bottom pad of its own) always needs one below it; otherwise only
-    // a tinted surface above does.
-    let mut spacer = if let Some(lines) = loader_line(app, width) {
+    // Whether the next tinted panel needs a separator above it: the loader
+    // (which has no bottom pad of its own) always does in the comfy style;
+    // otherwise only a tinted surface above does. The compact style never
+    // separates two blocks, so it never starts a panel with one.
+    let loader = loader_line(app, width);
+    let mut spacer = if let Some(lines) = loader {
         // No block chrome: the loader is a single status row on the terminal's
         // own background, as it was when it sat above the input. It heads the
         // panels — it belongs with the reply it is still writing, above the
@@ -673,21 +678,28 @@ pub(super) fn live_panel_chunks(
         // row off the surface above: an untinted block's bottom pad already is
         // that row, so only a tinted (or absent) surface above needs the
         // separator. It has no bottom pad, so the panels below it still do.
-        if !above.is_some_and(|bg| bg == Color::Reset) {
+        if !compact && !above.is_some_and(|bg| bg == Color::Reset) {
             out.push(separator());
         }
         out.push(Chunk::plain(ChunkRows::Ready(Rc::new(lines)), None));
-        true
+        !compact
     } else {
-        above.is_some_and(|bg| bg != Color::Reset)
+        !compact && above.is_some_and(|bg| bg != Color::Reset)
     };
     if let Some((body, hits)) = todo_lines(app, w) {
         if spacer {
             out.push(separator());
         }
-        out.extend(panel(body, w, app.theme.user_bg, app.theme.success, hits));
+        out.extend(panel(
+            body,
+            w,
+            app.theme.user_bg,
+            app.theme.success,
+            app.layout,
+            hits,
+        ));
         // The sub-agent panel below is tinted too: it needs its own separator.
-        spacer = true;
+        spacer = !compact;
     }
     if let Some((body, ids)) = subagent_lines(app, w) {
         if spacer {
@@ -698,14 +710,28 @@ pub(super) fn live_panel_chunks(
             .enumerate()
             .map(|(i, id)| (i, RowHit::Agent(id)))
             .collect();
-        out.extend(panel(body, w, app.theme.user_bg, app.theme.accent, hits));
-        spacer = true;
+        out.extend(panel(
+            body,
+            w,
+            app.theme.user_bg,
+            app.theme.accent,
+            app.layout,
+            hits,
+        ));
+        spacer = !compact;
     }
     if let Some((body, hits)) = background_lines(app, w) {
         if spacer {
             out.push(separator());
         }
-        out.extend(panel(body, w, app.theme.user_bg, app.theme.warn, hits));
+        out.extend(panel(
+            body,
+            w,
+            app.theme.user_bg,
+            app.theme.warn,
+            app.layout,
+            hits,
+        ));
     }
     out
 }
@@ -713,19 +739,20 @@ pub(super) fn live_panel_chunks(
 /// One live panel: the panel itself — `bg` behind it, a `rule`-colored left
 /// edge — and `hits` saying what a click on each of its body rows does. The
 /// block wears the same chrome as every transcript entry ([`render_block`]
-/// supplies its own pad row above and below); [`live_panel_chunks`] adds the
-/// separator a tinted surface above needs, so a panel's spacing matches the
-/// blocks around it in every case. The panel never emits a separator of its
-/// own.
+/// supplies its own pad row above and below in the comfy style; the compact
+/// style `layout_pad` keeps none); [`live_panel_chunks`] adds the separator a
+/// tinted surface above needs, so a panel's spacing matches the blocks around
+/// it in every case. The panel never emits a separator of its own.
 fn panel(
     body: Vec<Line<'static>>,
     width: usize,
     bg: Color,
     rule: Color,
+    style: LayoutStyle,
     hits: Vec<(usize, RowHit)>,
 ) -> [Chunk<'static>; 1] {
     [Chunk {
-        rows: ChunkRows::Ready(Rc::new(render_block(body, width, bg, Some(rule)))),
+        rows: ChunkRows::Ready(Rc::new(render_block(body, width, bg, Some(rule), style))),
         logo: false,
         hit_target: None,
         row_hits: hits,
