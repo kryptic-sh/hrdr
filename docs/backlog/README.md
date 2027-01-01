@@ -18,7 +18,7 @@ TUI front-end/UI polish mixed in.
 
 - [One script to refresh all three screenshots](screenshots-update-script.md)
 - [One layout setting: fold the status line's padding into `layout`](tui-layout-includes-statusline-padding.md)
-- [The todo, sub-agent and background panels show every row and fill the screen](tui-panels-scrollable.md)
+- [Live panels: what is left after the bounded window landed](tui-panels-scrollable.md)
 - [The prompt never tells an agent to tell an issue's reporter when its fix lands](prompt-notify-issue-reporter.md)
 - [The memory prompt asks for saving at the ends of a task, not as facts appear](prompt-save-memory-as-you-go.md)
 - [`agent_release all: true` also drops a retained reviewer, and the prompt invites it](prompt-release-subagents-by-id.md)
