@@ -1523,11 +1523,11 @@ dependencies = [
  "hjkl-xdg",
  "hrdr-agent",
  "hrdr-tools",
+ "hrdr-transcript",
  "jiff",
  "notify",
  "serde",
  "serde_json",
- "syntect",
  "tokio",
  "toml",
 ]
@@ -1613,6 +1613,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "syntect",
 ]
 
 [[package]]
@@ -1644,6 +1645,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "unicode-segmentation",
  "unicode-width",
  "windows-sys 0.61.2",
 ]
