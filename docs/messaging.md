@@ -100,9 +100,8 @@ interactive/TUI-side.
     tool).
   - Main → another session: `session_id` + `cwd` identifies a local live session
     (plus optional `peer` for a paired remote machine). Only that session's main
-    agent is targetable: legacy `agent: "main"` is accepted, while any non-main
-    `agent` such as `task#<id>` is refused (`main` cannot target another
-    session's sub-agent). `attachments` are local file paths sent as verified
+    agent is targetable — a call carries no `agent` selector, and one is refused
+    as an unknown key. `attachments` are local file paths sent as verified
     binary attachments. Mixing `target` with cross-session fields is rejected.
   - Sub-agent → own main: `target: "main"` requires no `peer_access`; it
     delivers a verified `Origin::Peer(..., SubagentToMain)` envelope onto the
@@ -113,7 +112,7 @@ interactive/TUI-side.
     the main agent via `agent_peer_access`; self-DMs are refused. The sibling
     receives `Origin::Peer(..., SiblingToSibling)`.
   - A sub-agent's schema omits cross-session fields (`session_id`, `cwd`,
-    `peer`, `agent`) and any supplied one is refused with a role-boundary error;
+    `peer`) and any supplied one is refused with a role-boundary error;
     sub-agents cannot message other sessions or other sessions' agents. The
     sub-agent tool also rejects `attachments`.
   - The model never sees underlying socket or endpoint addresses: each local

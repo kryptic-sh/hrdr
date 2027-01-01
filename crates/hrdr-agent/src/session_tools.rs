@@ -498,7 +498,6 @@ impl hrdr_tools::Tool for SessionMessageTool {
                     "session_id": {"type": "string", "description": "Cross-session recipient's session_id, from `session_list` `sessions` or `peers`."},
                     "cwd": {"type": "string", "description": "Cross-session recipient's cwd, from `session_list`."},
                     "message": {"type": "string", "description": "The instruction or message body."},
-                    "agent": {"type": "string", "description": "Legacy cross-session selector; only `main` is accepted for cross-session messages."},
                     "peer": {"type": "string", "description": "Optional paired remote peer name, from `session_list` `peers`. Omit for local sessions on this machine."},
                     "attachments": {
                         "type": "array",
@@ -541,7 +540,7 @@ impl hrdr_tools::Tool for SessionMessageTool {
 
 /// The `session_message` fields that reach another session, which a sub-agent
 /// may not use.
-const CROSS_SESSION_FIELDS: [&str; 4] = ["session_id", "cwd", "peer", "agent"];
+const CROSS_SESSION_FIELDS: [&str; 3] = ["session_id", "cwd", "peer"];
 
 impl SessionMessageTool {
     async fn execute_main(&self, args: Value, ctx: &hrdr_tools::ToolContext) -> Result<String> {
@@ -549,14 +548,13 @@ impl SessionMessageTool {
         let has_target = args.get("target").is_some_and(|v| !v.is_null());
         let has_session_id = args.get("session_id").is_some_and(|v| !v.is_null());
         let has_cwd = args.get("cwd").is_some_and(|v| !v.is_null());
-        let has_agent = args.get("agent").is_some_and(|v| !v.is_null());
         let has_peer = args.get("peer").is_some_and(|v| !v.is_null());
 
         if has_target {
-            if has_session_id || has_cwd || has_agent || has_peer {
+            if has_session_id || has_cwd || has_peer {
                 bail!(
                     "session_message accepts either `target` (for your own sub-agent) or \
-                     cross-session fields (`session_id`, `cwd`, `agent`, `peer`), not both"
+                     cross-session fields (`session_id`, `cwd`, `peer`), not both"
                 );
             }
             let target_val = args.get("target").expect("checked above");
@@ -610,21 +608,6 @@ impl SessionMessageTool {
             }
             Some(_) => bail!("session_message `cwd` must be a string"),
         };
-        // Another session's main agent is the only cross-session recipient;
-        // `agent` survives only to refuse anything else.
-        match args.get("agent") {
-            None | Some(Value::Null) => {}
-            Some(Value::String(raw)) => match crate::AgentId::parse_tool_arg(raw) {
-                Some(crate::AgentId::Main) => {}
-                Some(crate::AgentId::Task(_)) => bail!(
-                    "a main agent cannot target another session's sub-agent; cross-session \
-                     `agent` must be \"main\""
-                ),
-                None => bail!("session_message `agent` must be \"main\" or \"task#<id>\""),
-            },
-            Some(_) => bail!("session_message `agent` must be a string"),
-        }
-
         let attachment_paths = parse_attachment_paths(&args)?;
         let attachments = load_attachments(&attachment_paths, ctx)?;
 
@@ -984,7 +967,6 @@ mod tests {
             serde_json::json!({"session_id": "other"}),
             serde_json::json!({"cwd": "/other"}),
             serde_json::json!({"peer": "gpu-box"}),
-            serde_json::json!({"agent": "main"}),
         ] {
             let mut args = serde_json::json!({"target": "task#7", "message": "hi"});
             for (k, v) in extra.as_object().unwrap() {
@@ -995,30 +977,30 @@ mod tests {
         }
     }
 
+    /// `session_message` no longer takes an `agent` selector: a call carrying
+    /// one is refused as the unknown key it now is, naming the keys the tool
+    /// does take.
     #[tokio::test]
-    async fn main_message_refuses_another_sessions_subagent_target_clearly() {
+    async fn the_removed_agent_argument_is_refused_as_an_unknown_key() {
         let dir = tempfile::tempdir().unwrap();
         let live = AgentRegistry::new();
-        let tool = main_message(&live);
-        let ctx = tool_ctx(dir.path());
-        let err = tool
+        let mut registry = hrdr_tools::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(main_message(&live)));
+        let err = registry
             .execute(
+                "session_message",
                 serde_json::json!({
                     "session_id": "sess-b",
                     "cwd": "/beta",
-                    "agent": "task#7",
-                    "message": "direct to another session's sub-agent",
+                    "agent": "main",
+                    "message": "hi",
                 }),
-                &ctx,
+                &tool_ctx(dir.path()),
             )
             .await
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains("cannot target another session's sub-agent")
-                && err.contains("agent` must be \"main\""),
-            "{err}"
-        );
+        assert!(err.contains("unknown key `agent`"), "{err}");
     }
 
     #[tokio::test]

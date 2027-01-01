@@ -2957,7 +2957,6 @@ async fn subagent_session_message_refuses_cross_session_fields_and_attachments_w
     }));
 
     for (field, value, message) in [
-        ("agent", serde_json::json!("task#42"), "mixed agent"),
         ("peer", serde_json::json!("gpu-box"), "mixed peer"),
         (
             "session_id",
