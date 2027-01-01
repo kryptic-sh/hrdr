@@ -172,9 +172,11 @@ export function createTranscriptItems({
   }
 
   // The core's sections are the summary's only source: refresh every section
-  // item from them after a patch.
-  function syncSectionItems() {
-    for (const section of coreView.sections) {
+  // item the patch could have changed. The core replaces its cached section list
+  // from the patch's `sections_from` on and leaves the sections before it as
+  // they were, so only the replaced tail's items are read back.
+  function syncSectionItems(from) {
+    for (const section of coreView.sections.slice(from)) {
       const item = sectionItem(section.head);
       if (!item) {
         continue;
@@ -230,7 +232,7 @@ export function createTranscriptItems({
     for (const index of indices) {
       reconcileEntry(index);
     }
-    syncSectionItems();
+    syncSectionItems(from);
     setStreamingEntry(streamingEntryAfter(ops));
   }
 
