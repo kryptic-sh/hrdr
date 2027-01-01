@@ -569,3 +569,22 @@ alone.
   holding the registry locks; ANSI escapes must be parsed width-aware with
   `unicode-width`; a command that prints nothing or exits non-zero must not
   blank the bar, and Windows quoting/paths must never assume `sh`.
+
+## `/usage` page graphs
+
+The `/usage` page is text (`render_usage_page` in
+`crates/hrdr-agent/src/usage_report.rs`), printed into the transcript as text,
+so its graphs are text too: a share the page has both numbers for — a quota
+meter's used of its limit, the main agent's context of its window, its prompt
+cache's read share of the measured prompt — carries a bar (`usage_charts.rs`,
+block glyphs, or `#`/`.` in the ASCII glyph mode) beside the figure, and the
+figure stays printed. There is no sparkline or distribution chart: the page's
+data holds no per-day series and no per-model spend breakdown. A bar is sized
+from the finished row inside the width the page renders at — the modal's content
+width, which the TUI passes from the terminal (and re-renders when the terminal
+is resized while the page is open), falling back to `PAGE_ROW_COLS` before the
+first frame measures it — so a row that fills that width keeps its figures and
+drops the bar, and no bar wraps mid-bar; the tokens row's figures alone run past
+an 80-column modal, so its prompt-cache bar needs a wider terminal.
+`agent_usage` renders the provider cards at `PAGE_ROW_COLS` with the same bars
+in ASCII, so the agent reads what the page shows.

@@ -6,7 +6,7 @@ Open work is in the [backlog](backlog/README.md).
 
 ## How `/usage` is fed today
 
-Verified against the tree on 2026-12-21.
+Verified against the tree on 2027-01-01.
 
 - **Types** live in `crates/hrdr-agent/src/provider_usage.rs` and are
   re-exported from `hrdr-app`. `ProviderUsageSnapshot` holds `provider`,
@@ -145,16 +145,17 @@ Verified against the tree on 2026-12-21.
   show as `primary`, `secondary`, `codex_other/primary` and
   `codex_other/secondary`; a report whose meter ids are distinct keeps bare ids.
   hudr orders such buckets by key, not by pool. The page itself is the shared
-  report (below); `App::render_usage_page` hands it the panes, the cached cards
-  and the glyph mode. When a refresh lands, after the live ACP snapshots are
-  applied, `apply_refusal_quotas` puts the newest `too_many_requests` report
-  each provider's panes hold (by `received_at`) onto that provider's snapshot
-  through `apply_refusal_quota`: a `Metered` card becomes `Subscription` with
-  the report's unlapsed pools, source and time, and a card of any other kind is
-  left alone; a card an earlier refusal made takes the later one. A main-pane
-  `Quota` event does the same, so an open `/usage` page shows a refusal as it
-  arrives. That is how `go`'s card shows a spent limit; Zen's never does, as no
-  Zen client fills its slot.
+  report (below); `App::render_usage_page` hands it the panes, the cached cards,
+  the glyph mode and the width the modal gives its text (`terminal_width`,
+  `PAGE_ROW_COLS` before the first frame measures the terminal). When a refresh
+  lands, after the live ACP snapshots are applied, `apply_refusal_quotas` puts
+  the newest `too_many_requests` report each provider's panes hold (by
+  `received_at`) onto that provider's snapshot through `apply_refusal_quota`: a
+  `Metered` card becomes `Subscription` with the report's unlapsed pools, source
+  and time, and a card of any other kind is left alone; a card an earlier
+  refusal made takes the later one. A main-pane `Quota` event does the same, so
+  an open `/usage` page shows a refusal as it arrives. That is how `go`'s card
+  shows a spent limit; Zen's never does, as no Zen client fills its slot.
 - **The report** is built in `hrdr-agent`
   (`crates/hrdr-agent/src/usage_report.rs`), so the page and the agent's tool
   render one text. `render_usage_page` is the session summary (the panes' own
@@ -167,7 +168,18 @@ Verified against the tree on 2026-12-21.
   tier and ledger only (the agent reports no quota)"; then, once the card's
   remote figures have arrived (`fetched_at`), an `as of:` row with their age;
   then the unread route (with its note) and the `console:` link when the card
-  has them, and OpenRouter's `today (UTC):` spend.
+  has them, and OpenRouter's `today (UTC):` spend. A share the page has both
+  figures for is drawn as a text bar beside its number — a quota meter's used of
+  its limit, the main agent's context of its window, its prompt cache's read
+  share of the measured prompt (`usage_charts.rs`: block glyphs, `#`/`.` in the
+  ASCII glyph mode) — and the number stays printed; a bar is sized from the
+  finished row inside the width the page renders at (the modal's content width,
+  `PAGE_ROW_COLS` before the first frame measures the terminal, re-rendered when
+  the terminal is resized while the page is open), so a row that fills that
+  width keeps its figures and drops the bar and no bar wraps mid-bar — the
+  tokens row's figures alone run past an 80-column modal, so its prompt-cache
+  bar needs a wider terminal. No sparkline or distribution chart is drawn: the
+  page's data carries no per-day series and no per-model spend breakdown.
 - **The agent** reads the same cards with the read-only `agent_usage` tool,
   registered on every hrdr agent beside `models`. Being read-only, it stays in a
   read-only profile; jail's fixed tool set (`JAIL_TOOLS`) drops it, as does a
