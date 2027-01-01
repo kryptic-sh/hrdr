@@ -22,7 +22,13 @@ decision that is on the backlog. The third, the hub PWA's own transcript path on
 the client once it folds and renders through the shared core, was measured the
 same day and is in Hub PWA transcript cost below: it named one quadratic sweep
 in the page's item layer, which is fixed, and one remaining cost in the streamed
-markdown reparse, which is on the backlog.
+markdown reparse, which is on the backlog. The fourth, the hub serving several
+connected node sessions and several PWA pages at once, was measured the same day
+and is in Hub under several sessions below: per-event cost stayed flat from 1 to
+32 sessions, pages cost linearly in what they subscribe to and nothing was
+quadratic, so no fix was sliced and no backlog item was filed; the next
+candidate is the node-side per-event upload path, named at the end of that
+section.
 
 ## Frame cost
 
@@ -160,9 +166,9 @@ reasoning+text and tool+text groups producing 3.5 events per entry.
 The probe called `HubServerState::record_event` directly with already-bounded
 events: it validates the upload (`validate_hub_event_upload`), then
 `HubSessionRecord::push_event` serializes the envelope once and sends it to the
-broadcast channel. `bound_hub_event` is not on that path — it runs node-side in
-`enqueue_upload_event` (`hub/client.rs`). Default-config catch-up after the
-stream:
+broadcast channel (`record_event` also calls `bound_hub_event` itself —
+`hub/server/state.rs` — beside the node-side call in `enqueue_upload_event`,
+`hub/client.rs`). Default-config catch-up after the stream:
 
 | entries | events  | `record_event` | µs/event | replay ring at end    | catch-up plan | catch-up frames |
 | ------- | ------- | -------------- | -------- | --------------------- | ------------- | --------------- |
@@ -429,6 +435,167 @@ layer before the fix and a 5,000-entry Chromium replay before it were not run �
 tens of minutes each at the measured per-event cost — and their per-event costs
 were measured instead.
 
+## Hub under several sessions
+
+The performance slot's fourth candidate, after the single-session Hub cost under
+load section and the PWA's own transcript path above: the hub serving several
+connected node sessions and several PWA pages at once. Measured on 2027-01-01 in
+`--release` on Linux x86_64 (32 cores, AMD Ryzen 9 9950X3D) with throwaway
+probes (deleted), each run under the `gatr perf` lock with no other job running
+(the disk reported busy at the start of one in-process set): a `#[test]` driving
+`HubServerState::record_event`, `list_sessions` and `plan_stream_catch_up` on
+`test_hub_state()` with 1–32 sessions, one thread per session (a barrier to
+start together) to force contention, and threads polling `list_sessions` in a
+tight loop as a worst case; a real `HubServer` with ten real `HubClient` nodes
+over loopback and 0–20 raw SSE page readers; a fresh process per run for the RSS
+figures; and a Node script re-running the checked-in wasm's 500-event ring
+replay. The stream is Hub cost under load's: a repeating two-entry cycle of a
+tool call (`ToolStart`, two `ToolOutput` chunks, `ToolEnd`) and an assistant
+reply of 16 text deltas, 10 events per entry, texts a few bytes long. Every row
+is the median of three runs. The ring ends at 515 entries per session on that
+stream, as in Hub cost under load; the byte totals there and here differ only
+because each probe's event strings and session ids are its own.
+
+Re-running Hub cost under load's numbers on this tree:
+
+| entries | events  | `record_event` | µs/event | replay ring at end    |
+| ------- | ------- | -------------- | -------- | --------------------- |
+| 500     | 5,000   | 2.42ms         | 0.48µs   | 515 entries, 118,930B |
+| 5000    | 50,000  | 21.62ms        | 0.43µs   | 515 entries, 119,820B |
+| 20000   | 200,000 | 83.24ms        | 0.42µs   | 515 entries, 120,335B |
+
+They all hold: 0.48 / 0.43 / 0.42µs per event against the recorded 0.49 / 0.40 /
+0.40µs, the ring still tops out at 515 entries, and the 500-event 16KB-text ring
+replayed through the checked-in wasm is 161.23ms (159.96–162.35ms; 319.91–
+324.70µs per event) against the recorded 163.72ms, with an identical view of
+8,192,136 bytes and `view()` at 2.42–2.56ms (3.20ms recorded). `record_event`
+does call `bound_hub_event` on this tree (`hub/server/state.rs`), which the
+earlier section's note said it did not.
+
+- **Per-event cost is flat in the session count; only the one session map lock
+  serializes under saturation.** Round-robin over the sessions on one thread and
+  one thread per session, 5,000 events each:
+
+  | sessions | events  | one thread | one thread per session  | rings at end               |
+  | -------- | ------- | ---------- | ----------------------- | -------------------------- |
+  | 1        | 5,000   | 0.50µs     | 0.50µs (2.01M events/s) | 515 entries, 116,870B      |
+  | 5        | 25,000  | 0.52µs     | 0.76µs (1.32M events/s) | 2,575 entries, 584,350B    |
+  | 10       | 50,000  | 0.52µs     | 0.76µs (1.31M events/s) | 5,150 entries, 1,168,700B  |
+  | 20       | 100,000 | 0.52µs     | 0.75µs (1.33M events/s) | 10,300 entries, 2,342,550B |
+  | 32       | 160,000 | 0.52µs     | —                       | 16,480 entries, 3,751,170B |
+
+  The 20- and 32-session byte totals exceed 116,870B a session because the
+  session ids that are one character longer (`sess-10` and up) add a byte to
+  every ring entry's envelope: 10 sessions × 515 entries = +5,150B at 20
+  sessions and 22 × 515 = +11,330B at 32. Every event and every poll takes the
+  one `sessions` mutex (`HubServerState::sessions`): one thread alone moves
+  2.01M events/s, and two or more threads settle at 1.3M events/s aggregate
+  (0.75–0.76µs an event), so the lock serializes and costs about a third of the
+  throughput once saturated. Real load is nowhere near it: a streaming session
+  uploads tens of events a second, so ten sessions at 50 events a second is
+  500/s — 0.04% of that ceiling, and 0.26ms a second of hub CPU at 0.52µs an
+  event.
+
+- **A page poll is µs, and pages poll every 4s.** `list_sessions` plus its JSON
+  serialization: 0.29µs / 450B at 1 session, 1.58µs / 2,246B at 5, 3.42µs /
+  4,491B at 10, 7.82µs / 8,991B at 20, 26.65µs / 28,791B at 64 and 113.39µs /
+  115,347B at 256 (this probe's are 12% and 24% above the earlier section's
+  23.8µs at 64 and 91.6µs at 256, on bodies 320B and 1,280B larger; the
+  difference was not attributed). Over loopback HTTP at ten sessions one
+  `GET /api/sessions` is 40.0–45.4µs with a 4,541B body. The PWA polls the list
+  every `POLL_MS` (4000ms, `App.svelte`), so five pages make 1.25 polls a second
+  — some 56µs/s of hub time — plus an immediate list refresh on a
+  `status_update` (`refreshSessions()`), which is the only stream event that
+  fetches the list itself; turn boundaries only invalidate an in-flight refresh.
+  `status_update` is not periodic: the TUI sends it from `sync_hub_registration`
+  (`hrdr-tui/src/app/hub.rs`) only when its session snapshot changes. Worst-case
+  contention, ten sessions streaming with one thread each: 4 threads polling
+  `list_sessions` as fast as they can (204–218k polls/s) slowed events from
+  0.75µs to 1.3µs, and 16 pollers (450–496k polls/s) to 3.4µs.
+
+- **Fan-out is per subscribed page and linear in it.** Broadcast send on the
+  session's channel: 0.0155µs with no receiver and 0.0265–0.0266µs with 1, 4 or
+  16 undrained receivers (Hub cost under load's 0.015 / 0.027 hold). End to end,
+  with ten real nodes over loopback sending 200 events each (2,000 events) and
+  pages reading their selected session's stream:
+
+  | pages | placement                           | hub accepted all events | µs/event (median) |
+  | ----- | ----------------------------------- | ----------------------- | ----------------- |
+  | 0     | —                                   | 3.91–4.48ms             | 1.95–2.24 (2.10)  |
+  | 5     | one on each of five of the sessions | 4.53–5.08ms             | 2.26–2.54 (2.39)  |
+  | 5     | all five on one session             | 4.65–5.06ms             | 2.33–2.53 (2.45)  |
+  | 20    | two on each session                 | 5.61–5.81ms             | 2.81–2.90 (2.82)  |
+
+  Five pages on one session cost about the same as five spread over five
+  sessions, because a page only receives its own selected session's events. Per
+  event frame sent to a page the median rows come to 0.58µs (5 pages on 5
+  sessions: +0.29µs an event over 2,000 events, 1,000 frames), 0.70µs (5 on one
+  session: +0.35µs an event, 1,000 frames) and 0.36µs (20 pages, two a session:
+  +0.72µs an event over 4,000 frames). That is `write_sse_event` formatting plus
+  a socket write per page per event (formatting alone is 0.14–0.19µs a frame, as
+  measured above); the probe did not time the socket write on its own. Nothing
+  here is quadratic in sessions × pages: the extra cost is the frames the pages
+  are sent, linear in the pages a session has. The enqueue loop of the 2,000
+  events is 0.82–1.22ms of each row.
+
+- **A page's reconnect replays the ring in about 0.1ms.** Catch-up for a page
+  connecting to a session with a full ring (515 entries, 150,345 frame bytes in
+  this probe's stream): `plan_stream_catch_up` 2.0–4.5µs and formatting every
+  frame 0.08–0.17ms. Twenty pages opening on ten sessions at once is some 3ms in
+  all.
+
+- **Memory per connected session and per page.** In-process, ten sessions with a
+  full ring (5,150 entries, 1,168,700 bytes of ring JSON) took RSS from about
+  10MB to about 19MB — 8.8–9.2MB, about 0.9MB a session against about 117kB of
+  ring JSON each, the rest allocator retention from per-event serialization
+  churn. Through loopback in a fresh process, where the hub, ten nodes and the
+  page readers share it: the ten node connections added 16.0–16.8MB (about 1.6MB
+  a connection, the node's own outbox and Noise buffers included), twenty idle
+  SSE page connections added 0.70–0.83MB (about 35–41kB a page, the probe's own
+  reader buffer included), and 2,000 events over the ten sessions added
+  2.5–3.2MB. Rings stayed bounded at 515 entries a session in every run; the
+  aggregate ceiling is the memory decision already on the backlog as
+  hub-replay-memory-ceiling.
+
+- **No mechanism behind it.** Checked against the code before and after
+  measuring: no per-event clone of a transcript (`push_event` serializes the
+  envelope once into a `StoredHubEvent` and shares it by `Arc` with the ring and
+  every subscriber); no per-page full re-send (live pages get one frame per new
+  event, and the whole ring only on connect or a broadcast `Lagged`, bounded by
+  the ring); no unbounded map keyed by session (the session map is capped by
+  `DEFAULT_HUB_MAX_CONNECTED_SESSIONS` and `HUB_MAX_OFFLINE_SESSIONS`, children
+  by `HUB_MAX_CHILDREN_PER_SESSION`, `producer_cursors` by
+  `HUB_PRODUCER_EPOCH_MAX`, `pending_acks` by `HUB_MAX_PENDING_ACKS`, the
+  broadcast channel by `HUB_BROADCAST_CAPACITY`); and no lock held across an
+  await (the `sessions` guard is taken in synchronous blocks and dropped before
+  the SSE catch-up's and the node loop's awaits). The one shared point is the
+  `sessions` mutex, and its measured ceiling is orders of magnitude above any
+  load these sessions produce.
+
+**Verdict: no bottleneck at any measured session or page count, and no fix was
+sliced.** Per-event hub cost is flat from 1 to 32 sessions (0.50–0.52µs an
+event), the loopback path with ten nodes and twenty pages is 2.81–2.90µs an
+event, a page's reconnect costs about 0.1ms, a page poll 3.4µs at ten sessions,
+and memory is bounded per session and linear in connections. The earlier hub
+numbers hold. Not measured here: the RSS of a separate `hrdr hub` process (the
+in-process server was measured, and the loopback process holds the nodes too); a
+real browser's pages (the pages were raw SSE readers in the probe process, and
+the page's own render cost is Hub PWA transcript cost above); network latency
+and loss; a loaded machine; 16KB events or child sessions across several
+sessions and pages; `Lagged` catch-up from a genuinely slow page; and the
+node-side upload path, which is the gap between the hub's 0.50–0.52µs an event
+and the loopback's 1.95–2.90µs. That path is the next candidate:
+`enqueue_upload_event` (`hub/client.rs`) serializes the whole upload to bytes
+only to count them for the outbox cap, `outbox_snapshot` deep-clones each
+pending upload (event strings included) for the flush batch, and `flush_outbox`
+serializes it again as `HubFrame::Event`. No stage of it was timed here, and its
+size is unsettled: Hub cost under load's single-node baseline (11µs a small
+event, 32µs a 16KB one) and this section's ten-node 1.95–2.24µs a small event
+are about five times apart and were not reconciled — the earlier probe drove one
+node with its own 200 events, this one ten nodes uploading at once with few-byte
+texts, and its timing window includes the sequential enqueue loop (0.82–1.22ms
+of each row).
+
 ## Known per-frame costs
 
 **Recorded items confirmed still present:** the per-frame full-transcript layout
@@ -544,7 +711,22 @@ weighed then.
   included) and about 0.7µs per extra subscriber per event end to end, with the
   node's own upload dominating the baseline (11µs a small event, 32µs a 16KB
   one). A shared buffer or batching is not worth touching the stream's write
-  path for that. Method and numbers: Hub cost under load above.
+  path for that. Method and numbers: Hub cost under load above. Hub under
+  several sessions above measures the same from the page side: twenty pages over
+  ten sessions (two a session) add 0.36µs per event frame a page is sent by the
+  medians, 0.29–0.48µs by the run range, with events at 2.81–2.90µs against
+  1.95–2.24µs with no page.
+
+- **Declined 2027-01-01 — a per-session lock for the hub's session map, or
+  caching the PWA's `/api/sessions` poll (measured).** The one
+  `Mutex<HashMap<String, HubSessionRecord>>` serializes every event and every
+  poll: one thread moves 2.01M events/s, two or more settle at 1.3M events/s
+  aggregate, and a poll is 3.42µs at ten sessions (45µs over HTTP) once every
+  `POLL_MS` per page. Ten sessions streaming at 50 events a second is 500/s, of
+  which the lock costs nothing measurable, so a finer lock or a cached list
+  would trade locking and invalidation risk for a saving no load reaches;
+  revisit if the hub carries hundreds of sustained events a second per session.
+  Method and numbers: Hub under several sessions above.
 
 - **Declined 2027-01-01 — binary-searching the cached section tail in
   `activity_sections_delta` (measured).** The linear `position` over `previous`
