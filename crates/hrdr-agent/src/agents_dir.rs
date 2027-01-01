@@ -15,8 +15,8 @@
 //! `read_only: true` or a `tools:` allow-list, and guessing "no frontmatter"
 //! could silently drop those restrictions. `read_dir_profiles` reports this
 //! with an `eprintln!` naming the file and keeps discovering the rest of the
-//! directory — distinct from the legacy `provider:` key (see
-//! [`parse_agent_file`]), which still hard-errors the whole discovery.
+//! directory — unlike a `model:` the identity parser refuses, which hard-errors
+//! the whole discovery (see [`parse_agent_file`]).
 //!
 //! Files are collected across all locations and **deduped by name** (case
 //! -insensitive). The caller resolves user-level files before project files so a
@@ -30,10 +30,7 @@ use std::path::{
     PathBuf,
 };
 
-use anyhow::{
-    Result,
-    bail,
-};
+use anyhow::Result;
 
 use crate::SubagentProfile;
 
@@ -215,10 +212,8 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 ///   CLOSED but only for that one file: it's skipped, with an `eprintln!`
 ///   naming the file and the YAML error, and discovery continues with the
 ///   rest of the directory.
-/// - The dead `provider:` key (or any other parse error) is a hard error,
-///   named by path, that fails the whole directory — that behavior is
-///   intentional and covered by
-///   [`a_provider_key_in_an_agent_file_is_an_error_naming_the_fix`](tests::a_provider_key_in_an_agent_file_is_an_error_naming_the_fix).
+/// - A `model:` the identity parser refuses (or any other parse error) is a
+///   hard error, named by path, that fails the whole directory.
 ///
 /// Every file whose profile could not be loaded as written (unreadable, not
 /// UTF-8, too large, skipped by the cap, invalid frontmatter including an
@@ -353,7 +348,12 @@ fn read_dir_profiles(dir: &Path, unix_style_paths: bool) -> Result<DirProfiles> 
                     Some(&text),
                 );
             }
-            Err(e) => return Err(legacy_error(&path, &e, unix_style_paths)),
+            Err(e) => {
+                return Err(anyhow::anyhow!(
+                    "hrdr: {}: {e:#}",
+                    hrdr_tools::display_path(&path, unix_style_paths)
+                ));
+            }
         }
     }
     if truncated {
@@ -378,22 +378,13 @@ struct DirProfiles {
     unloadable: Vec<UnloadableAgentFile>,
 }
 
-/// An agent file's parse error, named by the file it came from.
-fn legacy_error(path: &Path, err: &anyhow::Error, unix_style_paths: bool) -> anyhow::Error {
-    anyhow::anyhow!(
-        "hrdr: {}: {err:#}",
-        hrdr_tools::display_path(path, unix_style_paths)
-    )
-}
-
 /// Parse one agent file (`text`) into a profile, using `filename_stem` as the
 /// fallback name. `Ok(None)` if there's no usable content (no name and no
 /// body/prompt). Also returns the reason when a `sandbox:` value could not be
 /// parsed, so discovery can report the file.
 ///
-/// Errors on the old `provider:` key: the identity is ONE key now
-/// (`model: provider://model`), and a file naming a provider beside a model can
-/// name a pair that never agreed. The message says exactly what to write instead.
+/// The model is one key, `model: provider://model` (or a bare model id). Any
+/// other frontmatter key is not one this format has and is ignored.
 fn parse_agent_file(
     text: &str,
     filename_stem: &str,
@@ -423,24 +414,6 @@ fn parse_agent_file(
         .get("description")
         .map(|v| v.scalar())
         .filter(|s| !s.is_empty());
-    // The dead key. A provider beside a model is exactly the pair that could
-    // disagree — an agent file names the whole identity in `model`, or nothing.
-    if let Some(provider) = fm
-        .get("provider")
-        .map(|v| v.scalar())
-        .filter(|s| !s.is_empty())
-    {
-        let model = fm
-            .get("model")
-            .map(|v| v.scalar())
-            .filter(|s| !s.is_empty() && s != "inherit")
-            .unwrap_or_else(|| "<model-id>".to_string());
-        bail!(
-            "agent '{name}' uses the old split provider/model keys.\n  replace:\n      \
-             provider: {provider}\n      model: {model}\n  with:\n      \
-             model: {provider}://{model}"
-        );
-    }
     // Claude's `inherit` = "the main agent's identity" = no spec at all.
     let model = fm
         .get("model")
@@ -688,8 +661,8 @@ fn skip_leading_blank_lines(text: &str) -> &str {
 
 /// The fence's text parsed as something other than valid YAML, or valid YAML
 /// that isn't a mapping. Distinguished (via `anyhow::Error::is`) from every
-/// other [`parse_agent_file`] failure — chiefly the legacy `provider:` bail —
-/// so [`read_dir_profiles`] can fail CLOSED on just the one file (skip +
+/// other [`parse_agent_file`] failure — chiefly a refused `model:` — so
+/// [`read_dir_profiles`] can fail CLOSED on just the one file (skip +
 /// `eprintln!`) while still hard-erroring the whole discovery for everything
 /// else.
 #[derive(Debug)]
@@ -914,41 +887,19 @@ mod tests {
         assert_eq!(audits[0].description.as_deref(), Some("from claude"));
     }
 
-    /// An agent file is CONFIG: the identity is one key, and a file still naming a
-    /// provider beside a model is refused — with the file, the two lines it wrote,
-    /// and the single line that replaces them.
+    /// `provider:` is not a key of an agent file — the identity is the single
+    /// `model:` value — so a file still naming one is read for its `model:` and
+    /// nothing else, like any other unknown frontmatter key.
     #[test]
-    fn a_provider_key_in_an_agent_file_is_an_error_naming_the_fix() {
+    fn a_provider_key_in_an_agent_file_is_ignored_like_any_unknown_key() {
         let text =
             "---\nname: builder\nprovider: openrouter\nmodel: deepseek/deepseek-chat\n---\nbuild\n";
-        let err = parse_agent_file(text, "builder")
-            .expect_err("the old split keys are refused")
-            .to_string();
-        assert!(err.contains("old split provider/model keys"), "{err}");
-        assert!(err.contains("provider: openrouter"), "{err}");
-        assert!(
-            err.contains("model: openrouter://deepseek/deepseek-chat"),
-            "the fix is spelled out: {err}"
+        let p = parse(text, "builder");
+        assert_eq!(
+            p.model,
+            Some(spec("deepseek/deepseek-chat")),
+            "the identity is the file's `model:` alone"
         );
-
-        // …and the file it came from is named, so it can be found and fixed.
-        let dir = tempfile::tempdir().unwrap();
-        let agents = dir.path().join(".hrdr").join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        std::fs::write(agents.join("builder.md"), text).unwrap();
-        for style in [false, true] {
-            let err = discover(dir.path(), style)
-                .expect_err("discovery refuses it too")
-                .to_string();
-            let reason = parse_agent_file(text, "builder").unwrap_err();
-            assert_eq!(
-                err,
-                format!(
-                    "hrdr: {}: {reason:#}",
-                    hrdr_tools::display_path(&agents.join("builder.md"), style)
-                )
-            );
-        }
     }
 
     /// `model: inherit` still means "the main agent's identity" — no spec at all.
@@ -1235,8 +1186,7 @@ mod tests {
             let agents = cwd.join(".hrdr").join("agents");
             std::fs::create_dir_all(&agents).unwrap();
             let file = agents.join("legacy.md");
-            let text =
-                "---\nprovider: provider/mixed\\literal\nmodel: model/mixed\\literal\n---\nbody";
+            let text = "---\nname: provider/mixed\\literal\nmodel: ://\n---\nbody";
             std::fs::write(&file, text).unwrap();
             let reason = parse_agent_file(text, "legacy").unwrap_err();
             assert!(reason.to_string().contains(r"provider/mixed\literal"));
