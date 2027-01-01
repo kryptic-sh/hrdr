@@ -17,7 +17,6 @@ shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
 - [The TUI screenshots should come from VHS, not an HTML renderer](screenshots-vhs-capture.md)
-- [A full-page popup leaves the composer live and visible](tui-modal-hides-input.md)
 - [One layout setting: fold the status line's padding into `layout`](tui-layout-includes-statusline-padding.md)
 - [Live panels: what is left after the bounded window landed](tui-panels-scrollable.md)
 - [The prompt never tells an agent to tell an issue's reporter when its fix lands](prompt-notify-issue-reporter.md)
