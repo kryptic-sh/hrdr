@@ -1479,3 +1479,62 @@ async fn a_draft_splits_into_its_items_and_submits_them_in_order() {
     );
     assert!(h.app.running(), "the message after it opened its turn");
 }
+
+/// A bad item in the middle of a draft keeps what was written after it: the
+/// items before it were submitted, the failing item's error is shown, and the
+/// rest goes back into the composer to edit and send again.
+#[tokio::test]
+async fn a_mid_draft_command_error_returns_the_lines_after_it_to_the_composer() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app.editor.set_content("look at this\n/exprot\nand this");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(
+        h.app.pending(),
+        ["look at this"],
+        "the message written before the bad command was submitted"
+    );
+    assert!(
+        h.app
+            .toasts
+            .last_body()
+            .is_some_and(|t| t.contains("unknown command: /exprot")),
+        "the bad command's error is shown: {:?}",
+        h.app.toasts.last_body()
+    );
+    assert_eq!(
+        h.app.editor.content(),
+        "and this",
+        "the line after it is back in the composer, not dropped"
+    );
+}
+
+/// The same for a bare `!`: its usage error stops the draft, and the message
+/// written after it goes back into the composer.
+#[tokio::test]
+async fn a_bare_bang_error_returns_the_lines_after_it_to_the_composer() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app.editor.set_content("hello\n!\nand this");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(
+        h.app.pending(),
+        ["hello"],
+        "the message written before it was submitted"
+    );
+    assert!(
+        h.app
+            .toasts
+            .last_body()
+            .is_some_and(|t| t.contains("usage: !<shell command>")),
+        "the bare ! says how to use it: {:?}",
+        h.app.toasts.last_body()
+    );
+    assert_eq!(
+        h.app.editor.content(),
+        "and this",
+        "the line after it is back in the composer, not dropped"
+    );
+}

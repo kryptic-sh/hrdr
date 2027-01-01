@@ -79,14 +79,57 @@ impl App {
             }
             return Ok(Action::None);
         }
+        let items = hrdr_agent::split_draft(&input);
         let mut action = Action::None;
-        for item in hrdr_agent::split_draft(&input) {
-            let next = self.route_input_item(item, hold_while_picker, from_hub)?;
-            if matches!(action, Action::None) {
-                action = next;
+        for (index, item) in items.iter().enumerate() {
+            match self.route_input_item(item.clone(), hold_while_picker, from_hub) {
+                Ok(next) => {
+                    if matches!(action, Action::None) {
+                        action = next;
+                    }
+                }
+                // One item failing stops the draft: what was submitted before it
+                // stays submitted, and every item after it goes back where the
+                // user can still send it instead of vanishing.
+                Err(message) => {
+                    return Err(self.keep_unsent_items(&items[index + 1..], message, from_hub));
+                }
             }
         }
         Ok(action)
+    }
+
+    /// An item of a draft failed: hand back `unsent`, the items written after
+    /// it, along with the error. Locally they go into the composer, where the
+    /// user can edit and resend them; from the hub there is no composer, so the
+    /// error names them and the reply carries them back.
+    fn keep_unsent_items(
+        &mut self,
+        unsent: &[hrdr_agent::DraftItem],
+        message: String,
+        from_hub: bool,
+    ) -> String {
+        let rest = unsent
+            .iter()
+            .map(hrdr_agent::DraftItem::text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if rest.is_empty() {
+            return message;
+        }
+        if from_hub {
+            return format!("{message} — the lines after it were not run:\n{rest}");
+        }
+        // Whatever the failing item left in the composer (a message the queue
+        // refused is put back there) stays above the unsent lines.
+        let typed = self.editor.content();
+        let kept = if typed.trim().is_empty() {
+            rest
+        } else {
+            format!("{typed}\n{rest}")
+        };
+        self.editor.replace_content(&kept);
+        message
     }
 
     /// Route one item of a submitted draft: a message for the model, a slash
@@ -245,7 +288,12 @@ impl App {
         // refused. Everything else already ran, so `/commands`, `!cmd` and
         // `:!cmd` keep doing their work immediately — as do quit words.
         if hold_while_picker && self.model_selector.is_some() {
-            self.held_startup_input = Some(text.to_string());
+            // A draft can hold more than one message item. Every one of them
+            // waits for the pick, in order: none replaces the one before it.
+            self.held_startup_input = Some(match self.held_startup_input.take() {
+                Some(held) => format!("{held}\n{text}"),
+                None => text.to_string(),
+            });
             return Ok(Action::None);
         }
         self.cancel_pending_auto_resume();

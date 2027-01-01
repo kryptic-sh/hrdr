@@ -20,8 +20,13 @@ pub enum DraftItem {
 
 impl DraftItem {
     /// The item's text as typed: the one line, or the run of lines it was split
-    /// from. Joining every item's text with `\n` gives back the draft, less any
-    /// trailing newline.
+    /// from.
+    ///
+    /// Joining every item's text with `\n` gives back the lines the draft was
+    /// split into, in order, and nothing more: `str::lines` drops the line
+    /// endings (a trailing newline, and `\r`), and a blank line that is no part
+    /// of a message run — leading, trailing, or between items — is no item at
+    /// all ([`split_draft`]).
     pub fn text(&self) -> &str {
         match self {
             Self::Message(text) | Self::Slash(text) | Self::Shell(text) => text,

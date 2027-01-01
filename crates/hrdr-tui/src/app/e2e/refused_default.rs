@@ -380,6 +380,30 @@ async fn a_launch_path_like_slash_line_is_held() {
     );
 }
 
+/// A launch draft holding two messages keeps both: the local command written
+/// between them runs now, and neither message replaces the other while the
+/// pick is open.
+#[tokio::test]
+async fn a_launch_draft_holds_every_message_item_for_the_pick() {
+    let (mut h, _) = refused_startup_picker().await;
+
+    assert!(matches!(
+        h.app
+            .submit_startup_input("first line\n/help\nsecond line".to_string()),
+        Action::None
+    ));
+    h.pump().await;
+
+    assert_eq!(
+        h.app.held_startup_input.as_deref(),
+        Some("first line\nsecond line"),
+        "every message item of the draft is held, in order"
+    );
+    assert!(h.app.popup.is_some(), "the command between them ran now");
+    assert!(!h.app.running(), "no turn starts while the picker is open");
+    assert_eq!(h._mock.request_count(), 0, "nothing reached the model");
+}
+
 /// The production wiring `main` → TUI: `apply_refused_default` with a recovery
 /// shows the reason and opens the picker; `None` (an ordinary launch) changes
 /// nothing.
