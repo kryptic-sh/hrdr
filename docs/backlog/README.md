@@ -11,6 +11,7 @@ goes into the work queue or its area section at the right priority position.
 
 ## Next
 
+- [A `--yolo` session shows nothing about its sandbox on the hudr-style bar](statusline-yolo-badge-missing.md)
 - [The turn-end TODO nudge fires while background commands are still running](todo-nudge-ignores-background-work.md)
 - [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
@@ -171,6 +172,7 @@ goes into the work queue or its area section at the right priority position.
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 - [A TUI resume does not re-apply the persisted agent profile](tui-resume-does-not-reapply-agent-profile.md)
+- [Old hrdr session files pile up on disk](prune-old-session-files.md)
 
 ## Testing and flakes
 

@@ -7,10 +7,12 @@ while a session is offline, and the hub's known limitations.
 
 The hub UI is a **front-end shell over the shared core transcript** the TUI uses
 (`hrdr-transcript`, built to `hrdr-transcript-wasm`): one entry model, one
-reducer and one view model for both, with the PWA consuming it instead of
-folding its own stream or re-implementing display rules in JavaScript. Only
-rendering and UI interaction are bespoke to the web; anything the two frontends
-must show the same way lives in the shared core (owner goal, 2027-01-01).
+reducer and one view model for both. The front end handles **layout and hub-only
+logic** (transport, session list, connection state, web-specific interaction);
+every transcript concern — folding, entries, display rules, grouping,
+highlighting — is shared with the TUI through the core whenever possible,
+instead of being re-implemented in JavaScript. Only what is genuinely
+web-specific stays bespoke (owner goal, 2027-01-01).
 
 ## PWA stack
 
