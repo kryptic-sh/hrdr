@@ -1620,6 +1620,31 @@ mod tests {
         ));
     }
 
+    /// The same for the result payload: a `tool_end_continuation` carrying
+    /// another call's `id` is refused and counted skipped, its chunk never
+    /// reaching the head's `result`, while the piece that does name it rejoins.
+    #[test]
+    fn a_result_continuation_of_another_call_is_skipped_and_leaves_the_head_alone() {
+        let lines = [
+            r#"{"t":"tool_start","id":"t1","name":"shell","args":"{}","seq":1,"at_ms":1000}"#,
+            r#"{"t":"tool_end","id":"t1","name":"shell","result":"head","ok":true,"seq":2,"at_ms":1100}"#,
+            r#"{"t":"tool_end_continuation","id":"t2","chunk":"not t1's"}"#,
+            r#"{"t":"tool_end_continuation","id":"t1","chunk":" tail"}"#,
+        ];
+        let (entries, skipped, _) =
+            fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
+        assert_eq!(
+            skipped, 1,
+            "the other call's piece is the one skipped record"
+        );
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { result, ok: true, done: true, .. }
+                if result == "head tail"
+        ));
+    }
+
     /// A continuation with no head to extend — its head line was torn away — is
     /// one skipped record, and neither it nor the records around it cost the
     /// payload that does rejoin.
