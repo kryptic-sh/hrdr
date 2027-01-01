@@ -438,7 +438,7 @@ test("registers the versioned service worker, precaches the built shell and serv
 
   const cacheState = await page.evaluate(async () => {
     const keys = await caches.keys();
-    const cache = await caches.open("hrdr-hub-shell-v2");
+    const cache = await caches.open("hrdr-hub-shell-v3");
     const requests = await cache.keys();
     return {
       keys,
@@ -447,8 +447,8 @@ test("registers the versioned service worker, precaches the built shell and serv
   });
   const expectedPaths = builtShellPaths();
   expect(expectedPaths.some((entry) => entry.startsWith("/assets/"))).toBe(true);
-  expect(cacheState.keys).toContain("hrdr-hub-shell-v2");
-  expect(cacheState.keys).not.toContain("hrdr-hub-shell-v1");
+  expect(cacheState.keys).toContain("hrdr-hub-shell-v3");
+  expect(cacheState.keys).not.toContain("hrdr-hub-shell-v2");
   expect(cacheState.urls).toEqual([...expectedPaths].sort());
   expect(cacheState.urls).not.toContain("/sw.js");
   expect(cacheState.urls.some((entry) => entry.startsWith("/api/"))).toBe(false);

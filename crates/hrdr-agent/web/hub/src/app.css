@@ -393,6 +393,16 @@
       color: var(--green);
     }
 
+    /* The shared transcript core could not load: shown above the transcript. */
+    .transcript-core-error {
+      padding: 8px calc(14px + var(--safe-right)) 8px calc(14px + var(--safe-left));
+      background: rgba(248, 81, 73, 0.12);
+      border-bottom: 1px solid rgba(248, 81, 73, 0.45);
+      font-size: 13px;
+      color: #ff7b72;
+      word-break: break-word;
+    }
+
     .btn {
       background: var(--bg-card);
       border: 1px solid var(--border);

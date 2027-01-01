@@ -7,7 +7,7 @@
 // API), and never intercepts the API, SSE streams, authenticated requests,
 // POSTs, cross-origin traffic, or the worker script itself.
 
-const CACHE_NAME = "hrdr-hub-shell-v2";
+const CACHE_NAME = "hrdr-hub-shell-v3";
 const CACHE_PREFIX = "hrdr-hub-shell-";
 const SHELL_PATHS = [
   "/",
@@ -16,8 +16,10 @@ const SHELL_PATHS = [
   "/icon-180.png",
   "/icon-192.png",
   "/icon-512.png",
-  "/assets/index-Cj-yxlQ-.js",
-  "/assets/style-C3L_M4PE.css"
+  "/assets/index-pgP6XDCW.js",
+  "/assets/style-CBI7wDzP.css",
+  "/assets/transcript_core-lm41iCnQ.js",
+  "/assets/transcript_core_bg-BmlremHB.wasm"
 ];
 const ORIGIN = self.location.origin;
 const SHELL_URLS = SHELL_PATHS.map(function (path) {

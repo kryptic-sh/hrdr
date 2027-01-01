@@ -1,4 +1,4 @@
-export const SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2";
+export const SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v3";
 
 export function renderServiceWorker({ cacheName, shellPaths }) {
   const paths = JSON.stringify(shellPaths, null, 2);

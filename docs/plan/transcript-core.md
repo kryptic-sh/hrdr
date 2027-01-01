@@ -15,16 +15,16 @@ unified activity view model in `hrdr-transcript` and the TUI consuming it — is
 done (2026-12-30). Slice 4 S4-A (2027-01-01) added the
 `crates/hrdr-transcript-wasm` `wasm-bindgen` bridge crate and the deterministic
 checked-in WASM artifact pipeline; S4-B (CSP, MIME serving, service-worker
-versioning, PWA loader and browser tests) remains. Slice 2's `SessionStore`
-layout seam landed 2027-01-01 (`49dc30b`, threaded through session I/O, hosts
-and frontends in `a62d1a8` and `0c54ab4`); the hub does not use it yet and
-`PersistedSubagentRun` paths are not yet relative to their session directory.
-Also remaining: Display Slice C (`/export` and person-facing `hrdr run` text),
-S4-B, Slice 2's rest, and Slices 5–7. Remaining slices and their order are
-below; neither display Slice A, display Slice B nor Slice 3 is a prerequisite
-for [agent-seam](agent-seam.md) slice 1. [agent-seam](agent-seam.md)'s slice 1
-depends on 2a-2, slices 2b, 2c and 2e; its slice 2 depends on 2d; its hub slices
-need the storage seam (Slice 2 below).
+versioning, PWA adapter loader, highlighter installation and browser tests) is
+done (2027-01-01). Slice 2's `SessionStore` layout seam landed 2027-01-01
+(`49dc30b`, threaded through session I/O, hosts and frontends in `a62d1a8` and
+`0c54ab4`); the hub does not use it yet and `PersistedSubagentRun` paths are not
+yet relative to their session directory. Also remaining: Display Slice C
+(`/export` and person-facing `hrdr run` text), Slice 2's rest, and Slices 5–7.
+Remaining slices and their order are below; neither display Slice A, display
+Slice B nor Slice 3 is a prerequisite for [agent-seam](agent-seam.md) slice 1.
+[agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
+slice 2 depends on 2d; its hub slices need the storage seam (Slice 2 below).
 
 ## Slice order
 
@@ -225,17 +225,19 @@ slice 2.
   one that may have changed on, backed by the core seams
   `TranscriptMutation.ops` (`EntryOp`) and `activity_sections_delta`, with
   incrementality tests in both crates and the rebuilt checked-in artifact;
-  `earliest_dirty` stays. What remains of S4-B: add `'wasm-unsafe-eval'` to the
-  PWA's `script-src` and `application/wasm` MIME serving (`build.rs`,
-  `scripts/serve-dist.mjs`), wire the artifact into `scripts/build.mjs` /
-  `scripts/check-build.mjs` (copy or import into `dist/assets/`), `build.rs`
-  embedding and service-worker cache/versioning, the PWA adapter loader with
-  explicit load/compile failure semantics (no silent fallback to a second JS
-  implementation), installing the shared code highlighter (`setCodeHighlighter`
-  from `src/lib/highlight.js`) once the module loads with a browser test that a
-  fenced block renders coloured spans, and the browser/Playwright tests (loads
-  WASM and renders a fixture, offline/reload, explicit failure when the module
-  cannot load), respecting the bounded-size/latency check.
+  `earliest_dirty` stays. Part 2 (done 2027-01-01) landed the PWA side:
+  `'wasm-unsafe-eval'` in the hub and dev servers' `script-src` and
+  `application/wasm` MIME serving (`build.rs`, `scripts/serve-dist.mjs`); Vite
+  emitting the checked-in artifact as content-hashed
+  `dist/assets/transcript_core-<hash>.js` + `transcript_core_bg-<hash>.wasm`
+  with a `scripts/build.mjs` guard, `build.rs` embedding and the
+  `hrdr-hub-shell-v3` service-worker precache; the `src/lib/transcript-core.js`
+  adapter with explicit `module`/`fetch`/`compile` failure semantics (the
+  `#transcript-core-error` banner and `console.error`, no JS fallback for the
+  core); and `setCodeHighlighter` installing the wasm `highlight_code` at boot,
+  with already-rendered blocks recoloured on install. Browser tests cover the
+  load, a fixture transcript's coloured code spans, offline reload and the
+  explicit failure. Nothing remains in S4-B.
 
 **Done when** the same Rust core runs in the PWA via WASM with a verified,
 reproducible embedded artifact and explicit failure semantics.

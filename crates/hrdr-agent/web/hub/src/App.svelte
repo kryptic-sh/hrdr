@@ -48,6 +48,7 @@
   } from "./lib/command-note.js";
   import NewMessagesButton from "./lib/NewMessagesButton.svelte";
   import { createNewBelowState } from "./lib/new-below.svelte.js";
+  import { transcriptCoreStatus } from "./lib/transcript-core-status.svelte.js";
   import { holdRowFocus } from "./lib/row-focus.js";
   import {
     createDeferredCorrection,
@@ -2033,7 +2034,7 @@
   onkeydown={handleWindowKeydown}
 />
 
-<div class="app">
+<div class="app" data-transcript-core={transcriptCoreStatus.state}>
   <div
     id="drawer-backdrop"
     class={["drawer-backdrop", { open: drawerOpen }]}
@@ -2185,6 +2186,12 @@
         >{waitingTurn ? "Don't retry" : "Cancel"}</button>
       </div>
     </header>
+
+    {#if transcriptCoreStatus.state === "failed"}
+      <div id="transcript-core-error" class="transcript-core-error" role="alert">
+        {transcriptCoreStatus.error}
+      </div>
+    {/if}
 
     <section
       id="transcript"

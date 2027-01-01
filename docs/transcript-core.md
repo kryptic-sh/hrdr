@@ -374,22 +374,23 @@ version, cross-checked against `Cargo.lock`), the release profile `lto = true`,
 and remaps `$CARGO_HOME`, the toolchain sysroot and the workspace root.
 `scripts/check-wasm.mjs` rebuilds into a temp directory and fails on any
 missing, extra or byte-differing file, and enforces size budgets of 2 MiB for
-the `.wasm` and 16 KiB for the JS glue. The artifact stays in `wasm/` for now;
-S4-B wires it into `dist/assets`, `build.rs` embedding and the service worker
-alongside the PWA loader. `linux` CI installs the pinned toolchain and CLI and
-runs `node scripts/check-wasm.mjs`. Built size at S4-A: 254,317 bytes wasm
-(83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The S4-B
-part 1 rebuild (incremental `apply` patch) measures 1,813,897 bytes wasm against
-the 1,809,858 bytes of the artifact at the parent commit, with the JS glue
-unchanged at 14,456 bytes — within the 2 MiB / 16 KiB budgets, and `check:wasm`
-reports it fresh and reproducible. The module embeds no machine-specific paths:
-the Cargo registry is remapped to `/cargo-home`, the workspace is relative, and
-the precompiled `std` contributes `/cargo/registry/…` (dlmalloc) and
-`/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0 fold sanity on
-a synthetic log (two reasoning chunks, a tool call with two output chunks, and a
-reply in two text chunks per turn; median of five folds): 160 records / 13,369
-JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049 in 3.64 ms (view
-146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041 bytes).
+the `.wasm` and 16 KiB for the JS glue. The artifact's source of truth stays in
+`wasm/`; S4-B part 2 (2027-01-01) builds it into `dist/assets/` and the PWA
+([embedding and offline](#embedding-and-offline)). `linux` CI installs the
+pinned toolchain and CLI and runs `node scripts/check-wasm.mjs`. Built size at
+S4-A: 254,317 bytes wasm (83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061
+bytes gzip -9). The S4-B part 1 rebuild (incremental `apply` patch) measures
+1,813,897 bytes wasm against the 1,809,858 bytes of the artifact at the parent
+commit, with the JS glue unchanged at 14,456 bytes — within the 2 MiB / 16 KiB
+budgets, and `check:wasm` reports it fresh and reproducible. The module embeds
+no machine-specific paths: the Cargo registry is remapped to `/cargo-home`, the
+workspace is relative, and the precompiled `std` contributes `/cargo/registry/…`
+(dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0
+fold sanity on a synthetic log (two reasoning chunks, a tool call with two
+output chunks, and a reply in two text chunks per turn; median of five folds):
+160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049
+in 3.64 ms (view 146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041
+bytes).
 
 **The shared code highlighter's cost (2027-01-01):** syntect compiles for
 `wasm32-unknown-unknown` with its `fancy-regex` engine, and its bundled syntax
@@ -424,19 +425,42 @@ hub's own `HUB_PWA_CSP` and then with `'wasm-unsafe-eval'` added to
 - `instantiateStreaming` refuses a response that is not `application/wasm`
   (`TypeError: … Incorrect response MIME type. Expected 'application/wasm'.`,
   matching MDN's `WebAssembly.instantiateStreaming()` "Exceptions").
-  `pwa_asset_content_type` in `crates/hrdr-agent/build.rs` maps unknown
-  extensions to `application/octet-stream`, and `scripts/serve-dist.mjs` has no
-  `.wasm` entry either; both need `application/wasm`.
+  `pwa_asset_content_type` in `crates/hrdr-agent/build.rs` mapped unknown
+  extensions to `application/octet-stream`, and `scripts/serve-dist.mjs` had no
+  `.wasm` entry either.
+
+**Built (2027-01-01, Slice 4 S4-B part 2):** `HUB_PWA_CSP` and the dev server's
+CSP now carry `script-src 'self' 'wasm-unsafe-eval'` (plain `'unsafe-eval'`
+stays absent, pinned by the hub server test), and both `build.rs` and
+`scripts/serve-dist.mjs` map `.wasm` to `application/wasm`.
 
 ### Embedding and offline
 
-Read, not exercised: `build.rs` embeds every file under `web/hub/dist/assets/`
-and `scripts/build.mjs` precaches every `dist/assets/*` path in the service
-worker's `SHELL_PATHS`, so a hashed `.wasm` placed there is embedded, served and
-precached with no new mechanism; a new artifact needs a bump of
-`SERVICE_WORKER_CACHE_NAME` only if the shell's caching rules change. Whether
-Vite emits a `.wasm` referenced through `new URL(…, import.meta.url)` under a
-deterministic hashed name was not tried.
+**Built (2027-01-01, Slice 4 S4-B part 2):** `src/lib/transcript-core.js`
+imports `wasm/transcript_core.js?url&no-inline` and
+`wasm/transcript_core_bg.wasm?url&no-inline`, so Vite emits both verbatim into
+`dist/assets/` under content-hashed names (`transcript_core-<hash>.js` and
+`transcript_core_bg-<hash>.wasm`). `scripts/build.mjs` fails the build when
+either asset is missing, `scripts/check-build.mjs` compares the pair like every
+other dist file, `build.rs` embeds every `/assets/*` file (so the hub serves the
+hashed wasm as `application/wasm` under the immutable cache policy), and the
+service worker's `SHELL_PATHS` precaches them in `hrdr-hub-shell-v3`, bumped
+from v2 for the new shell contents. The loader dynamically imports the hashed
+glue URL, fetches the hashed wasm URL and hands the `Response` to the module's
+initializer so `instantiateStreaming` still compiles it; the hashed names keep
+the immutable `/assets/*` cache safe across artifact rebuilds, and the service
+worker answers both from its precache offline, so a reload offline still boots
+the core.
+
+A load failure is explicit: `loadTranscriptCore` rejects with a
+`TranscriptCoreLoadError` naming the stage (`module`, `fetch` or `compile`),
+`main.js` records it in `src/lib/transcript-core-status.svelte.js` and logs it
+with `console.error`, App renders it as the `#transcript-core-error` alert
+banner, and the app root carries `data-transcript-core="loading|ready|failed"`.
+The module's `highlight_code` export is installed with `setCodeHighlighter` only
+after a successful instantiation — a block rendered before that is recoloured
+when it installs — and there is no JavaScript stand-in for the core. The PWA's
+own view model stays until Slice 6 replaces it.
 
 ## Decisions
 

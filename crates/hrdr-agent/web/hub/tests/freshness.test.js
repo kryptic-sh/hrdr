@@ -72,6 +72,24 @@ describe("checked-in PWA build freshness gate", () => {
     assert.match(result.stderr, /unexpected file stale-extra\.txt/);
   });
 
+  it("fails when the checked-in transcript-core wasm is stale", async () => {
+    const copy = await copyDist();
+    const assetDir = path.join(copy, "assets");
+    const entries = await readdir(assetDir);
+    const wasmName = entries.find((entry) =>
+      /^transcript_core_bg-[A-Za-z0-9_-]+\.wasm$/.test(entry),
+    );
+    assert.ok(wasmName, "checked-in build must carry the transcript-core wasm");
+    const wasmPath = path.join(assetDir, wasmName);
+    const bytes = Buffer.from(await readFile(wasmPath));
+    bytes[bytes.length - 1] ^= 0xff;
+    await writeFile(wasmPath, bytes);
+    const result = runCheck(copy);
+    assert.notEqual(result.status, 0);
+    const escaped = wasmName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(result.stderr, new RegExp(`stale or mutated: assets/${escaped}`));
+  });
+
   it("fails when the checked-in output directory is missing", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "hrdr-hub-pwa-freshness-"));
     tempDirs.push(root);

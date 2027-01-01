@@ -173,27 +173,35 @@ describe("built hub service worker", () => {
   it("precaches every versioned built shell asset and cleans old shell caches", async () => {
     const runtime = createSwRuntime();
     await dispatchLifecycle(runtime, "install");
-    const store = runtime.cacheStores.get("hrdr-hub-shell-v2");
-    assert.ok(store, "install must open hrdr-hub-shell-v2");
+    const store = runtime.cacheStores.get("hrdr-hub-shell-v3");
+    assert.ok(store, "install must open hrdr-hub-shell-v3");
     const expected = builtShellPaths();
     assert.ok(expected.some((p) => p.startsWith("/assets/")), "expected hashed built assets");
+    assert.ok(
+      expected.some((p) => /^\/assets\/transcript_core_bg-[A-Za-z0-9_-]+\.wasm$/.test(p)),
+      "expected the hashed transcript-core wasm in the shell",
+    );
+    assert.ok(
+      expected.some((p) => /^\/assets\/transcript_core-[A-Za-z0-9_-]+\.js$/.test(p)),
+      "expected the hashed transcript-core glue in the shell",
+    );
     assert.equal(expected.includes("/sw.js"), false, "service worker must not precache itself");
     assert.deepEqual(Array.from(store.keys()).sort(), expected.map((p) => ORIGIN + p).sort());
     assert.equal(runtime.counts().skipWaiting, 1, "install must call skipWaiting");
 
-    runtime.cacheStores.set("hrdr-hub-shell-v1", new Map());
+    runtime.cacheStores.set("hrdr-hub-shell-v2", new Map());
     runtime.cacheStores.set("unrelated-cache", new Map());
     await dispatchLifecycle(runtime, "activate");
-    assert.equal(runtime.cacheStores.has("hrdr-hub-shell-v1"), false);
+    assert.equal(runtime.cacheStores.has("hrdr-hub-shell-v2"), false);
     assert.equal(runtime.cacheStores.has("unrelated-cache"), true);
-    assert.equal(runtime.cacheStores.has("hrdr-hub-shell-v2"), true);
+    assert.equal(runtime.cacheStores.has("hrdr-hub-shell-v3"), true);
     assert.equal(runtime.counts().claim, 1, "activate must claim clients");
   });
 
   it("serves shell requests network-first with cache fallback and only caches safe responses", async () => {
     const runtime = createSwRuntime();
     await dispatchLifecycle(runtime, "install");
-    const store = runtime.cacheStores.get("hrdr-hub-shell-v2");
+    const store = runtime.cacheStores.get("hrdr-hub-shell-v3");
     const assetPath = builtShellPaths().find((p) => p.startsWith("/assets/"));
     assert.ok(assetPath, "expected a built asset in the shell");
 
@@ -253,7 +261,7 @@ describe("built hub service worker", () => {
   it("serves the app shell for a navigation to a session deep link, online and offline", async () => {
     const runtime = createSwRuntime();
     await dispatchLifecycle(runtime, "install");
-    const store = runtime.cacheStores.get("hrdr-hub-shell-v2");
+    const store = runtime.cacheStores.get("hrdr-hub-shell-v3");
     const navigate = (path, options = {}) =>
       makeRequest(ORIGIN + path, { mode: "navigate", ...options });
 
@@ -302,7 +310,7 @@ describe("built hub service worker", () => {
   it("bypasses API, SSE, auth, POST, cross-origin and sw.js traffic", async () => {
     const runtime = createSwRuntime();
     await dispatchLifecycle(runtime, "install");
-    const store = runtime.cacheStores.get("hrdr-hub-shell-v2");
+    const store = runtime.cacheStores.get("hrdr-hub-shell-v3");
     const bypassCases = [
       makeRequest(ORIGIN + "/api/sessions"),
       makeRequest(ORIGIN + "/api/auth"),

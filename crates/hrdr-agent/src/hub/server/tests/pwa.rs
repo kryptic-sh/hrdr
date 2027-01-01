@@ -262,17 +262,38 @@ async fn hub_serves_embedded_pwa_and_webmanifest_with_security_headers() {
             asset_paths.iter().any(|asset| asset.ends_with(".css")),
             "built PWA shell must reference a CSS bundle"
         );
-        let mut expected_assets: Vec<String> = HUB_PWA_ASSETS
+        let mut embedded_assets: Vec<String> = HUB_PWA_ASSETS
             .iter()
             .map(|(asset_path, _, _)| (*asset_path).to_string())
             .collect();
-        expected_assets.sort();
-        assert_eq!(
-            asset_paths, expected_assets,
-            "every embedded built asset must be referenced by index.html and served"
+        embedded_assets.sort();
+        for page_asset in &asset_paths {
+            assert!(
+                embedded_assets.contains(page_asset),
+                "index.html references {page_asset}, which is not an embedded built asset"
+            );
+        }
+        let transcript_core_assets: Vec<&String> = embedded_assets
+            .iter()
+            .filter(|asset| asset.starts_with("/assets/transcript_core"))
+            .collect();
+        assert!(
+            transcript_core_assets
+                .iter()
+                .any(|asset| asset.ends_with(".wasm")),
+            "embedded assets must include the transcript-core wasm module: {embedded_assets:?}"
+        );
+        assert!(
+            transcript_core_assets
+                .iter()
+                .any(|asset| asset.ends_with(".js")),
+            "embedded assets must include the transcript-core glue script: {embedded_assets:?}"
         );
 
-        for asset_path in &asset_paths {
+        // Every embedded asset is served, including the content-hashed
+        // transcript-core pair that the app loads at runtime and index.html
+        // does not name.
+        for asset_path in &embedded_assets {
             let (embedded_type, expected_bytes) = embedded_pwa_asset(asset_path);
             let expected_type = pwa_expected_content_type(asset_path);
             assert_eq!(
@@ -314,6 +335,12 @@ async fn hub_serves_embedded_pwa_and_webmanifest_with_security_headers() {
                 expected_bytes,
                 "embedded bytes for {asset_path}"
             );
+            if asset_path.ends_with(".wasm") {
+                assert!(
+                    bytes.starts_with(b"\0asm"),
+                    "{asset_path} must carry the WebAssembly magic header"
+                );
+            }
 
             if asset_path.ends_with(".js") {
                 let source = String::from_utf8_lossy(&bytes);
@@ -551,8 +578,8 @@ async fn hub_serves_pwa_icons_and_service_worker_with_security_headers() {
     );
     let sw_body = sw_resp.text().await.expect("sw.js body");
     assert_eq!(sw_body, HUB_SW_JS);
-    assert!(sw_body.contains("hrdr-hub-shell-v2"));
-    assert!(!sw_body.contains("hrdr-hub-shell-v1"));
+    assert!(sw_body.contains("hrdr-hub-shell-v3"));
+    assert!(!sw_body.contains("hrdr-hub-shell-v2"));
     let shell_list_start = sw_body
         .find("const SHELL_PATHS = [")
         .expect("service worker shell list");
@@ -579,6 +606,12 @@ async fn hub_serves_pwa_icons_and_service_worker_with_security_headers() {
         assert!(
             shell_list.contains(&format!("{asset_path:?}")),
             "service worker precache missing built asset {asset_path}"
+        );
+    }
+    for asset_path in HUB_PWA_ASSETS.iter().map(|(asset_path, _, _)| asset_path) {
+        assert!(
+            shell_list.contains(&format!("{asset_path:?}")),
+            "service worker precache missing embedded asset {asset_path}"
         );
     }
     assert!(!shell_list.contains("\"/sw.js\""));

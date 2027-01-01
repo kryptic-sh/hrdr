@@ -112,7 +112,7 @@ that third icon the same way. The PWA source and build tooling live under
 `crates/hrdr-agent/web/hub/` (Vite + Svelte 5 + npm); its deterministic `dist/`
 output is checked in and embedded at compile time by `hrdr-agent`'s
 `build.rs`/`server/pwa.rs` (no runtime filesystem reads, no CDN). The built
-hashed JS/CSS bundles are served under `/assets/*` with
+hashed JS/CSS/WASM bundles are served under `/assets/*` with
 `Cache-Control: public, max-age=31536000, immutable` and `nosniff`, while `/`,
 `/index.html`, `/manifest.webmanifest`, the icons and `/sw.js` stay `no-cache`.
 The embedded `/sw.js` service worker is served unauthenticated as
@@ -121,7 +121,7 @@ The embedded `/sw.js` service worker is served unauthenticated as
 `updateViaCache: "none"` on secure contexts (HTTPS or localhost), and a failed
 registration is logged without blocking boot. The worker precaches the versioned
 static shell (`/`, `/index.html`, `/manifest.webmanifest`, the three icons, and
-every hashed `/assets/*` JS/CSS file) in `hrdr-hub-shell-v2`, cleans up old
+every hashed `/assets/*` JS/CSS/WASM file) in `hrdr-hub-shell-v3`, cleans up old
 `hrdr-hub-shell-*` caches, and serves allowed shell requests network-first with
 an offline cache fallback. It strips query strings from cache keys, caches only
 successful same-origin basic non-opaque responses (never 401/404/5xx/opaque),

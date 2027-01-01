@@ -38,16 +38,29 @@ harness.
   WASM artifact (`wasm/transcript_core.js` and `wasm/transcript_core_bg.wasm`,
   built deterministically by `scripts/build-wasm.mjs` with pinned rustc 1.100.1
   and wasm-bindgen-cli 0.2.131, checked by `scripts/check-wasm.mjs`) is checked
-  in beside the PWA; wiring it into `dist/assets/`, embedding and precache, the
-  PWA adapter that loads it (which is what installs the code highlighter),
-  `'wasm-unsafe-eval'` and `application/wasm` serving are still pending
-  ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is `'self'` only
-  plus `'wasm-unsafe-eval'` for the transcript core's WebAssembly (no inline
-  script/style, no JavaScript `eval`, no CDN or external origin); hashed
-  `/assets/*` are immutable, while HTML/`sw.js` and manifest/icons revalidate.
-  Service-worker `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the
-  versioned built shell, leaves API/SSE/auth/POST/cross-origin traffic and
-  `/sw.js` unhandled, and clears old `hrdr-hub-shell-*` caches.
+  in beside the PWA and built into `dist/assets/` as content-hashed
+  `transcript_core-<hash>.js` and `transcript_core_bg-<hash>.wasm` (Vite `?url`
+  imports from `src/lib/transcript-core.js`); `scripts/build.mjs` fails when
+  either asset is missing, the embedded table and the service-worker precache
+  pick up every `/assets/*` file, and `build.rs` serves `.wasm` as
+  `application/wasm`. CSP is `'self'` only plus `'wasm-unsafe-eval'` for the
+  transcript core's WebAssembly (no inline script/style, no JavaScript `eval`,
+  no CDN or external origin); hashed `/assets/*` are immutable, while
+  HTML/`sw.js` and manifest/icons revalidate. Service-worker
+  `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v3"` precaches the versioned
+  built shell, leaves API/SSE/auth/POST/cross-origin traffic and `/sw.js`
+  unhandled, and clears old `hrdr-hub-shell-*` caches.
+- **Shared transcript core.** `src/lib/transcript-core.js` is the PWA adapter
+  that loads `hrdr-transcript-wasm` at boot and installs its `highlight_code`
+  export through `setCodeHighlighter`; `main.js` runs it and records the outcome
+  in `src/lib/transcript-core-status.svelte.js`. A load, fetch or compile
+  failure throws `TranscriptCoreLoadError` naming the stage, is logged with
+  `console.error`, and renders as the `#transcript-core-error` alert banner (the
+  app root carries `data-transcript-core="loading|ready|failed"`); there is no
+  JavaScript fallback for the core. Code blocks render plain when no highlighter
+  is installed (the failure path included). Replacing the PWA's own transcript
+  folding with the core's view model is
+  [transcript-core](plan/transcript-core.md) Slice 6.
 - **Mobile viewport.** `src/app.css` keeps `.composer textarea` and
   `.auth-input` at a 16px font floor, the size below which iOS Safari zooms the
   visual viewport on focus, and declares `color-scheme: dark` on `:root` beside
@@ -117,20 +130,22 @@ harness.
   get `target="_blank"` and `rel="noopener noreferrer"`. A fenced block is
   highlighted by its info string through the shared core (`src/lib/highlight.js`
   takes the WASM module's `highlight_code` export through `setCodeHighlighter`,
-  which the S4-B loader installs): each span is a `<span class="hl-<rrggbb>">`
-  whose colour is a rule in `src/app.css` for the one `dark` theme the hub's
-  styles use, a block no grammar claims (an unknown or absent language whose
-  first line matches no grammar either; [transcript-core](transcript-core.md)
-  lists the info strings the bundled set does not claim) renders as plain
-  escaped text, and both paths keep the block's text byte for byte, so a
-  streaming block grows without reflowing. A block rendered before a highlighter
-  is installed is recoloured when one is installed: `setCodeHighlighter` clears
-  the markdown cache and mounted `MarkdownText` blocks render again under the
-  new highlighter. Until the PWA loader installs it —
-  [transcript-core](transcript-core.md) Slice 4 S4-B — blocks render plain.
-  Markdown renders for assistant/user/reasoning/notice/error entries; tool
-  args/output/result, usage, turn dividers, ask cards and `transcript-notice`
-  stay preformatted. Closed entries parse through a per-entry LRU cache
+  which the PWA adapter installs at boot): each span is a
+  `<span class="hl-<rrggbb>">` whose colour is a rule in `src/app.css` for the
+  one `dark` theme the hub's styles use, a block no grammar claims (an unknown
+  or absent language whose first line matches no grammar either;
+  [transcript-core](transcript-core.md) lists the info strings the bundled set
+  does not claim) renders as plain escaped text, and both paths keep the block's
+  text byte for byte, so a streaming block grows without reflowing. A block
+  rendered before a highlighter is installed is recoloured when one is
+  installed: `setCodeHighlighter` clears the markdown cache and mounted
+  `MarkdownText` blocks render again under the new highlighter. The core loads
+  at boot through `src/lib/transcript-core.js`
+  ([transcript-core](transcript-core.md) has the loader and its failure banner);
+  if it cannot load, blocks stay plain and the page shows why. Markdown renders
+  for assistant/user/reasoning/notice/error entries; tool args/output/result,
+  usage, turn dividers, ask cards and `transcript-notice` stay preformatted.
+  Closed entries parse through a per-entry LRU cache
   (`MARKDOWN_CACHE_LIMIT = 200`); a streaming entry coalesces deltas onto one
   `STREAM_MARKDOWN_INTERVAL_MS = 60` timer (first pending delta schedules, later
   deltas do not reschedule, final close parses immediately through the cache)
