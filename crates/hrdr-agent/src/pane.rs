@@ -42,8 +42,11 @@ fn shrink_transcript_storage(transcript: &mut Vec<Entry>, kept: usize) {
 }
 
 /// The range of `transcript` entries to evict from the front so that at most
-/// `scrollback` entries remain, keeping the leading intro block
-/// (`Header`/`Notice`) so a session's banner and welcome notices survive.
+/// `scrollback` entries remain. The leading intro block (`Header`/`Notice`) is
+/// always kept so a session's banner and welcome notices survive, and the
+/// newest entries after it fill the cap: the kept window is the intro plus the
+/// newest `scrollback − intro` non-intro entries. An intro longer than
+/// `scrollback` is kept whole and every non-intro entry is evicted.
 ///
 /// `None` when the transcript is already within the cap. Every transcript cap
 /// goes through this rule: a sub-agent pane applies it itself
@@ -142,6 +145,10 @@ pub struct Pane {
     /// by its frontend instead, which owns the intro block, the expansion state
     /// keyed to evicted entries and the render cache ([`scrollback_eviction`]).
     scrollback: usize,
+    /// Entries were evicted from the transcript's front since
+    /// [`Self::take_eviction`] last ran, so index-keyed view state on a
+    /// frontend is stale.
+    transcript_evicted: bool,
     /// How many of this agent's recorded events have been folded into the
     /// transcript above. [`PaneSet::sync`] replays the rest.
     ///
@@ -309,6 +316,7 @@ impl Pane {
             self.state.transcript.drain(range.start..end);
             let kept = self.state.transcript.len();
             shrink_transcript_storage(&mut self.state.transcript, kept);
+            self.transcript_evicted = true;
             self.record_mutation(TranscriptMutation::changed(0));
         }
     }
@@ -362,11 +370,18 @@ impl Pane {
             return false;
         };
         self.state.transcript.drain(range);
+        self.transcript_evicted = true;
         // A drain leaves the Vec's capacity at the peak it reached, so a large
         // replay or prepend would keep holding the evicted entries' storage.
         let kept = self.scrollback.max(self.state.transcript.len());
         shrink_transcript_storage(&mut self.state.transcript, kept);
         true
+    }
+
+    /// Take the eviction flag: `true` when entries were evicted from the
+    /// transcript's front since the last call.
+    fn take_eviction(&mut self) -> bool {
+        std::mem::take(&mut self.transcript_evicted)
     }
 
     /// Evict when a long replay has grown the transcript past twice the cap,
@@ -463,6 +478,7 @@ impl Default for PaneSet {
                 profile: None,
                 state: SessionState::default(),
                 scrollback: DEFAULT_SCROLLBACK,
+                transcript_evicted: false,
                 turn: crate::TurnStats::default(),
                 compacting: false,
                 pending: Vec::new(),
@@ -506,6 +522,16 @@ impl PaneSet {
     /// The scrollback cap panes in this set keep.
     pub fn scrollback(&self) -> usize {
         self.scrollback
+    }
+
+    /// Drain every pane's transcript-eviction flag, returning the panes whose
+    /// transcripts evicted entries from the front since this last ran — their
+    /// index-keyed view state (scroll pins, hit targets) no longer matches.
+    pub fn take_transcript_evictions(&mut self) -> Vec<PaneId> {
+        self.panes
+            .iter_mut()
+            .filter_map(|pane| pane.take_eviction().then_some(pane.id))
+            .collect()
     }
 
     pub fn active(&self) -> PaneId {
@@ -660,6 +686,7 @@ impl PaneSet {
                         profile: None,
                         state: SessionState::default(),
                         scrollback,
+                        transcript_evicted: false,
                         turn: crate::TurnStats::default(),
                         compacting: false,
                         pending: Vec::new(),
@@ -2192,5 +2219,37 @@ mod tests {
         );
         assert!(matches!(&pane.transcript()[0].kind, EntryKind::Assistant(s) if s == "older 22"));
         assert!(matches!(&pane.transcript()[11].kind, EntryKind::Assistant(s) if s == "tail 03"));
+    }
+
+    /// Eviction is reported to the frontend once per eviction, so it can drop
+    /// index-keyed view state; appending within the cap reports nothing.
+    #[test]
+    fn a_pane_reports_its_transcript_eviction_once() {
+        let live = live_with(&[1]);
+        let mut panes = PaneSet::new();
+        panes.set_scrollback(4);
+        panes.sync(&live);
+        let pane = panes.pane_mut(PaneId(1)).expect("sub-agent pane");
+        for i in 0..4 {
+            pane.append_transcript(Entry::assistant(format!("entry {i}")));
+        }
+        assert!(
+            panes.take_transcript_evictions().is_empty(),
+            "appending up to the cap reports no eviction"
+        );
+
+        panes
+            .pane_mut(PaneId(1))
+            .expect("sub-agent pane")
+            .append_transcript(Entry::assistant("entry 4".to_string()));
+        assert_eq!(
+            panes.take_transcript_evictions(),
+            vec![PaneId(1)],
+            "evicting past the cap reports the pane"
+        );
+        assert!(
+            panes.take_transcript_evictions().is_empty(),
+            "the eviction is reported once"
+        );
     }
 }

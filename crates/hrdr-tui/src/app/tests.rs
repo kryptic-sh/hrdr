@@ -2364,7 +2364,7 @@ fn backfilling_older_history_keeps_the_transcript_bounded_and_newest() {
         .map(|i| Entry::assistant(format!("tail {i:02}")))
         .collect();
     app.panes.main_mut().replace_transcript(tail);
-    let older: Vec<Entry> = (0..30)
+    let older: Vec<Entry> = (0..100)
         .map(|i| Entry::user(format!("older {i:02}")))
         .collect();
     let generation = app.transcript_backfill_generation;
@@ -2381,7 +2381,7 @@ fn backfilling_older_history_keeps_the_transcript_bounded_and_newest() {
             other => panic!("unexpected entry {other:?}"),
         })
         .collect();
-    let mut expected: Vec<String> = (24..30).map(|i| format!("older {i:02}")).collect();
+    let mut expected: Vec<String> = (94..100).map(|i| format!("older {i:02}")).collect();
     expected.extend((0..4).map(|i| format!("tail {i:02}")));
     assert_eq!(texts, expected, "the cap keeps the newest entries in order");
     assert!(
@@ -2469,4 +2469,80 @@ fn restored_sub_agent_history_is_capped_at_the_scrollback_setting() {
     assert_eq!(texts.len(), 10, "the pane holds the newest window");
     expected.truncate(10);
     assert_eq!(texts, expected, "newest entries survive in order");
+}
+
+/// A backfill that stays under the scrollback cap shifts a pending click-scroll
+/// pin by the prepended entries so it still pulls the same block into view.
+#[test]
+fn backfilling_under_the_cap_shifts_a_pending_click_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentConfig {
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        ..Default::default()
+    };
+    let mut app = App::new(config, ui, "logo").unwrap();
+    app.state_mut().id = Some("sess".to_string());
+    let tail: Vec<Entry> = (0..4)
+        .map(|i| Entry::assistant(format!("tail {i:02}")))
+        .collect();
+    app.panes.main_mut().replace_transcript(tail);
+    app.pending_scroll_entry = Some(crate::ui::ChunkTarget::Entry(2));
+    app.pending_scroll_row = Some(3);
+    let generation = app.transcript_backfill_generation;
+    app.on_turn_msg(super::TurnMsg::TranscriptBackfill {
+        generation,
+        session_id: "sess".to_string(),
+        older_entries: (0..10)
+            .map(|i| Entry::user(format!("older {i:02}")))
+            .collect(),
+    });
+    assert_eq!(app.transcript().len(), 14, "ten prepended ahead of four");
+    assert_eq!(
+        app.pending_scroll_entry,
+        Some(crate::ui::ChunkTarget::Entry(12)),
+        "the pin follows its block by the ten prepended entries"
+    );
+    assert_eq!(app.pending_scroll_row, Some(3), "the row pin stays put");
+    assert!(
+        app.skip_scroll_growth_pin,
+        "the backfill still suppresses one frame's growth compensation"
+    );
+}
+
+/// A sub-agent pane evicting entries shifts every index after them, so the
+/// active pane's index-keyed click pins are cleared instead of being consumed
+/// against the shifted transcript.
+#[test]
+fn sub_agent_pane_eviction_clears_index_keyed_pins() {
+    let (mut app, key, _tmp) = app_viewing_a_sub_agent();
+    app.panes.set_scrollback(2);
+    app.pending_scroll_entry = Some(crate::ui::ChunkTarget::Entry(0));
+    app.pending_scroll_row = Some(1);
+    let pane = app.panes.pane_mut(PaneId(key)).expect("sub-agent pane");
+    pane.append_transcript(Entry::assistant("zero"));
+    pane.append_transcript(Entry::assistant("one"));
+    app.sync_panes();
+    assert_eq!(
+        app.pending_scroll_entry,
+        Some(crate::ui::ChunkTarget::Entry(0)),
+        "appending within the cap leaves the pin alone"
+    );
+
+    app.panes
+        .pane_mut(PaneId(key))
+        .expect("sub-agent pane")
+        .append_transcript(Entry::assistant("two"));
+    app.sync_panes();
+    assert!(
+        app.pending_scroll_entry.is_none(),
+        "evicting an entry clears the shifted click pin"
+    );
+    assert!(app.pending_scroll_row.is_none(), "and its row");
 }

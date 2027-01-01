@@ -170,6 +170,15 @@ impl App {
                     changes.extend(track_watched_tool_event(file_watch, pane, ev, recorded_at));
                 }
             });
+        let evicted = self.panes.take_transcript_evictions();
+        if evicted.contains(&self.panes.active()) {
+            // Entries evicting shifts every index after them: index-keyed view
+            // state (a pending click-scroll pin, hit targets, the activity
+            // cursor) is stale and must not be consumed against the shifted
+            // transcript. `open_entries`/`tool_groups` are `EntryId`-keyed and
+            // need no re-anchoring.
+            self.clear_transcript_hits();
+        }
         let panes = &self.panes;
         changes.extend(self.file_watch.forget_tool_calls_unless(|pane| {
             pane.is_main()
