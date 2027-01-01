@@ -132,13 +132,16 @@ each discovered the same limit and re-collided on the retry.
   requests or tokens window (`x-ratelimit-remaining-requests` / `-tokens`, or
   Anthropic's `anthropic-ratelimit-requests-remaining` / `-tokens-remaining`)
   blocks until its reset header (`x-ratelimit-reset-requests` / `-tokens`;
-  delta-seconds, `30s`, `6m0s` or RFC 3339), and a partly spent window spaces
-  the requests that remain over the time left. Only the provider whose response
-  carried them is paced. Both waits are capped at `HEADER_MAX_WAIT` (the same
-  ceiling as `MAX_BACKOFF`), so a reset far in the future — a date years off, or
-  a provider that lies — delays a request by minutes, never wedges the provider
-  for the process lifetime; a window that resets drops its reservation with it.
-  An expired cool-down is cleared on the next read, so a provider is not left
+  delta-seconds, `30s`, `6m0s` or RFC 3339), and a partly spent **requests**
+  window spaces the requests that remain over the time left (the tokens window
+  only blocks, when exhausted). Only the provider whose response carried them is
+  paced. Both waits are capped at `HEADER_MAX_WAIT` (the same ceiling as
+  `MAX_BACKOFF`), so a reset far in the future — a date years off, or a provider
+  that lies — delays a single request by at most `HEADER_MAX_WAIT` (a minute),
+  never wedges the provider for the process lifetime; a window that resets drops
+  its spacing with it, and a 429 cool-down invalidates the window it
+  interrupted, so the next request waits on the policy's spacing alone. An
+  expired cool-down is cleared on the next read, so a provider is not left
   looking limited after it has come back.
 - **Retry budget interaction.** Waiting on the shared gate happens inside
   `chat_stream`, below `RetryBudget`: a request held by a cool-down another
@@ -157,12 +160,13 @@ each discovered the same limit and re-collided on the retry.
 - **Config knobs per provider** in `[providers.<name>]`:
   `max_concurrent_requests` (default `DEFAULT_MAX_CONCURRENT_REQUESTS` = 8 for a
   hosted provider, none for a local one; `0` is explicitly unlimited), and
-  `rate_limit_min_spacing_ms`, `rate_limit_requests_per_minute` (a zero value of
-  either is no limit too). Absent and with no rate-limit headers, a provider is
-  unlimited. The policy is derived by `provider_gate_policy` and applied
-  wherever the client's identity is written (construction and
-  `Agent::adopt_resolved`), so a `/model` switch moves the agent to the new
-  provider's gate. See [provider-setup.md](provider-setup.md#custom-providers).
+  `rate_limit_min_spacing_ms`, `rate_limit_requests_per_minute` (a zero spacing
+  is no minimum; requests-per-minute must be at least 1). Absent and with no
+  rate-limit headers, a provider is unlimited. The policy is derived by
+  `provider_gate_policy` and applied wherever the client's identity is written
+  (construction and `Agent::adopt_resolved`), so a `/model` switch moves the
+  agent to the new provider's gate. See
+  [provider-setup.md](provider-setup.md#custom-providers).
 
 Known limit: a provider left on its default is treated as hosted unless its
 endpoint is a loopback/local host or its `[providers.<name>]` entry sets

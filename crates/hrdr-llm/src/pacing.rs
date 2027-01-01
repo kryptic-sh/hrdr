@@ -23,9 +23,10 @@
 //!   flight at once;
 //! - **proactive pacing** from the provider's own rate-limit headers
 //!   (`x-ratelimit-remaining-requests` / `-tokens` and their reset headers,
-//!   Anthropic's `anthropic-ratelimit-*` equivalents): an exhausted window
-//!   blocks until its reset, and a partly spent one spaces the requests left
-//!   over the time it has, so the burst queues instead of collecting 429s;
+//!   Anthropic's `anthropic-ratelimit-*` equivalents): an exhausted requests
+//!   or tokens window blocks until its reset, and a partly spent **requests**
+//!   window spaces the requests left over the time it has, so the burst queues
+//!   instead of collecting 429s;
 //! - a **shared cool-down**: when any request gets a 429, the gate records
 //!   "blocked until T" and every other request to that provider waits on it
 //!   instead of each failing on its own. Waiters released together are spread
@@ -85,8 +86,8 @@ const RELEASE_SLOTS: u64 = 8;
 /// Ceiling on any wait or spacing derived from a provider's rate-limit
 /// **headers**: the same ceiling [`crate::MAX_BACKOFF`] puts on a
 /// server-requested `Retry-After`, so a reset header far in the future (a date
-/// years off, or a provider that lies) can delay a request by minutes, never
-/// wedge the provider for the process lifetime.
+/// years off, or a provider that lies) can delay a request by at most that
+/// long, never wedge the provider for the process lifetime.
 pub const HEADER_MAX_WAIT: Duration = crate::MAX_BACKOFF;
 
 /// The identity a gate is keyed by: the provider's name, its endpoint, and a
@@ -331,7 +332,7 @@ impl ProviderGate {
     /// slot when it drops, so a cancelled or failed request can never leak one.
     ///
     /// The wait covers, in order: a shared cool-down (or a window the provider
-    /// reported exhausted), the spacing a previous admission reserved, and the
+    /// reported exhausted), the spacing from the previous admission, and the
     /// concurrency cap. When a cool-down ends, the waiter is delayed by its own
     /// release-jitter slot so the whole queue does not retry in one instant.
     pub async fn acquire(self: &Arc<Self>) -> AdmissionGuard {
@@ -418,8 +419,8 @@ impl ProviderGate {
     /// gate — the one for the provider whose response carried them — is paced.
     ///
     /// - An exhausted requests or tokens window blocks until its reset.
-    /// - A partly spent window spaces the requests that remain across the time
-    ///   left, so the burst queues rather than walks into a 429.
+    /// - A partly spent **requests** window spaces the requests that remain
+    ///   across the time left, so the burst queues rather than walks into a 429.
     ///
     /// Both waits are bounded by [`HEADER_MAX_WAIT`]: a reset header far in the
     /// future (a date years off, or a provider that lies) delays a request by
