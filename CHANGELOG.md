@@ -6,6 +6,58 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Memory nudges:** the model is reminded to save durable facts before a
+  proactive compaction summarizes the history, and again on an interval while a
+  turn runs (`memory_nudge_timeout_secs`, default 1800 seconds, `0` disables the
+  interval reminder; env `HRDR_MEMORY_NUDGE_TIMEOUT_SECS`). Skipped for agents
+  without `memory_write`; the pre-compaction reminder fires one round before the
+  compaction and only when a compaction would actually run
+  (`crates/hrdr-agent`).
+- **Proactive compaction at 70% of the window:** with `auto_compact_size` unset
+  (the new default), compaction fires at `DEFAULT_AUTO_COMPACT_PERCENT` (70%) of
+  a model's context window when that window is at least
+  `DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW` tokens, and at the context-full trigger
+  below it; an explicit `auto_compact_size` is honoured as written. The status
+  gauge's amber band moved with it (`crates/hrdr-agent`, `crates/hrdr-app`).
+- **Sticky last-prompt excerpt:** while scrolled up, the transcript shows the
+  last user message's first line above the view; clicking it jumps to the
+  message, and `Shift+Up` / `Shift+Down` step between user messages
+  (`crates/hrdr-tui`).
+- **Agent list grouped by type:** the agent panel lists the main session first,
+  then groups by agent type in first-listed order, running and idle before
+  finished ones (`crates/hrdr-tui`).
+- **Hub code-block syntax highlighting:** fenced code blocks in the hub PWA are
+  highlighted through the shared transcript core (`hrdr-transcript`'s new
+  `highlight` module behind the `highlight` feature, a wasm export, and the
+  PWA's `src/lib/highlight.js`) (`crates/hrdr-transcript`,
+  `crates/hrdr-transcript-wasm`, `crates/hrdr-agent`).
+- **Hub PWA on a phone:** the composer textarea and bearer-token input sit at a
+  16px font floor (iOS no longer zooms on focus), the page declares
+  `color-scheme: dark`, and a Chromium `mobile-chromium` Playwright project
+  covers the phone viewport (`tests/e2e/mobile.spec.js`) (`crates/hrdr-agent`).
+- **Screenshots doc:** `docs/screenshots.md` shows the TUI, the hub capture and
+  the sub-agent capture; the hub image is built deterministically by
+  `crates/hrdr-agent/web/hub/scripts/screenshot.mjs`.
+
+### Changed
+
+- The input cursor at the end of a full wrapped row now sits on the next row's
+  first column instead of on the row's last cell, and the input box grows by the
+  cursor's row when the text ends exactly at the right edge
+  (`crates/hrdr-editor`).
+
+### Fixed
+
+- Legacy sub-agent transcripts written before `ts` existed are now aged by their
+  sibling snapshot's `updated` time (falling back to their own mtime), so the
+  retention sweep compresses and purges them like the rest instead of skipping
+  them (`crates/hrdr-agent`).
+- The pre-compaction memory nudge no longer fires when compaction would do
+  nothing (a two-message history, or a compaction whose projected gain is below
+  the retry headroom) (`crates/hrdr-agent`).
+
 ## [0.40.0] - 2027-01-01
 
 ### Breaking
