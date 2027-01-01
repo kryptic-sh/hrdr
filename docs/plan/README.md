@@ -11,6 +11,18 @@ the build order below gives dependencies.
 
 ## Open plans
 
+- [Shared transcript core (Rust native + WebAssembly)](transcript-core.md) —
+  **in progress** — design, measurements and decisions are in
+  [transcript-core.md](../transcript-core.md); Slice 1 and 2a-1 shipped
+  `hrdr-transcript` (entry model/reducer/queries, wasm32 check in CI); 2a-2, 2b,
+  2c, 2d and 2e are done; Display Slices A and B and Slice 3 (TUI consumes the
+  unified activity view model) are done; Slice 4 S4-A (the
+  `hrdr-transcript-wasm` bridge crate and deterministic checked-in WASM artifact
+  pipeline) is done (2027-01-01); the `SessionStore` layout seam of Slice 2
+  landed 2027-01-01. Remaining: the rest of Slice 2 (the hub on `SessionStore`,
+  `PersistedSubagentRun` paths relative to the session directory), Display Slice
+  C, S4-B (CSP, MIME serving, service-worker versioning, PWA loader and browser
+  tests), Slices 5–7; its owner calls are decided
 - [One session seam](agent-seam.md) — **in progress** — slices 1–2 (2026-12-29)
   and 4.1 (2026-12-30) are done, and slice 3 is `hrdr mcp`, shipped 2026-12-29
   ([mcp-server.md](../mcp-server.md)). Remaining: slices 4.2–4.4 (TUI on the
@@ -63,18 +75,6 @@ the build order below gives dependencies.
   prerequisites all landed: [agent-seam](agent-seam.md) slice 2, the shared MCP
   protocol module from `hrdr mcp`, and [transcript-core](transcript-core.md)
   display Slice B
-- [Shared transcript core (Rust native + WebAssembly)](transcript-core.md) —
-  **in progress** — design, measurements and decisions are in
-  [transcript-core.md](../transcript-core.md); Slice 1 and 2a-1 shipped
-  `hrdr-transcript` (entry model/reducer/queries, wasm32 check in CI); 2a-2, 2b,
-  2c, 2d and 2e are done; Display Slices A and B and Slice 3 (TUI consumes the
-  unified activity view model) are done; Slice 4 S4-A (the
-  `hrdr-transcript-wasm` bridge crate and deterministic checked-in WASM artifact
-  pipeline) is done (2027-01-01); the `SessionStore` layout seam of Slice 2
-  landed 2027-01-01. Remaining: the rest of Slice 2 (the hub on `SessionStore`,
-  `PersistedSubagentRun` paths relative to the session directory), Display Slice
-  C, S4-B (CSP, MIME serving, service-worker versioning, PWA loader and browser
-  tests), Slices 5–7; its owner calls are decided
 - Nurture: babysitting tool and layered skills — **done** — retired 2027-01-01;
   shipped record below, and the lasting facts and decisions in
   [nurture.md](../nurture.md)
