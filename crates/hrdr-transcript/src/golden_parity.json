@@ -1,0 +1,253 @@
+{
+  "cases": [
+    {
+      "name": "a_thought_and_a_file_read_fold_into_one_section",
+      "events": [
+        {"seq":1,"at_ms":1700000000000,"body":{"reasoning":"weighing the options"}},
+        {"seq":2,"at_ms":1700000001000,"body":{"tool_start":{"id":"c1","name":"read","args":"{\"path\":\"src/main.rs\"}"}}},
+        {"seq":3,"at_ms":1700000001400,"body":{"tool_output":{"id":"c1","chunk":"fn main() {}\n"}}},
+        {"seq":4,"at_ms":1700000001500,"body":{"tool_end":{"id":"c1","name":"read","result":"fn main() {}\n","ok":true}}},
+        {"seq":5,"at_ms":1700000002000,"body":{"text":"All done."}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "reasoning", "data": {"text":"weighing the options","took_ms":1000}, "time": 1700000000, "seq": 1, "first_at_ms": 1700000000000},
+          {"kind": "tool", "data": {"args":"{\"path\":\"src/main.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"fn main() {}\n"}, "time": 1700000001, "seq": 2, "first_at_ms": 1700000001000},
+          {"kind": "assistant", "data": "All done.", "time": 1700000002, "seq": 5, "first_at_ms": 1700000002000}
+        ],
+        "sections": [
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":1000,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"}
+        ]
+      }
+    },
+    {
+      "name": "repeated_reads_count_distinct_paths_and_shell_counts_calls",
+      "events": [
+        {"seq":1,"at_ms":1700000010000,"body":{"tool_start":{"id":"c1","name":"read","args":"{\"path\":\"a.rs\"}"}}},
+        {"seq":2,"at_ms":1700000010100,"body":{"tool_end":{"id":"c1","name":"read","result":"a","ok":true}}},
+        {"seq":3,"at_ms":1700000010200,"body":{"tool_start":{"id":"c2","name":"read","args":"{\"path\":\"a.rs\"}"}}},
+        {"seq":4,"at_ms":1700000010300,"body":{"tool_end":{"id":"c2","name":"read","result":"a","ok":true}}},
+        {"seq":5,"at_ms":1700000010400,"body":{"tool_start":{"id":"c3","name":"read","args":"{\"path\":\"b.rs\"}"}}},
+        {"seq":6,"at_ms":1700000010500,"body":{"tool_end":{"id":"c3","name":"read","result":"b","ok":true}}},
+        {"seq":7,"at_ms":1700000010600,"body":{"tool_start":{"id":"c4","name":"shell","args":"{\"command\":\"cargo test\"}"}}},
+        {"seq":8,"at_ms":1700000010900,"body":{"tool_end":{"id":"c4","name":"shell","result":"","ok":true}}},
+        {"seq":9,"at_ms":1700000011000,"body":{"tool_start":{"id":"c5","name":"shell","args":"{\"command\":\"cargo fmtv\"}"}}},
+        {"seq":10,"at_ms":1700000011100,"body":{"tool_end":{"id":"c5","name":"shell","result":"","ok":true}}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"a"}, "time": 1700000010, "seq": 1, "first_at_ms": 1700000010000},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":true,"id":"c2","name":"read","ok":true,"result":"a"}, "time": 1700000010, "seq": 3, "first_at_ms": 1700000010200},
+          {"kind": "tool", "data": {"args":"{\"path\":\"b.rs\"}","done":true,"id":"c3","name":"read","ok":true,"result":"b"}, "time": 1700000010, "seq": 5, "first_at_ms": 1700000010400},
+          {"kind": "tool", "data": {"args":"{\"command\":\"cargo test\"}","done":true,"id":"c4","name":"shell","ok":true,"result":""}, "time": 1700000010, "seq": 7, "first_at_ms": 1700000010600},
+          {"kind": "tool", "data": {"args":"{\"command\":\"cargo fmtv\"}","done":true,"id":"c5","name":"shell","ok":true,"result":""}, "time": 1700000011, "seq": 9, "first_at_ms": 1700000011000}
+        ],
+        "sections": [
+          {"head": 0, "end": 5, "members": [0,1,2,3,4], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":false,"thought_ms":null,"tools":[{"count":2,"distinct_paths":true,"name":"read"},{"count":2,"distinct_paths":false,"name":"shell"}]}, "summary_text": "read 2 files · ran 2 commands"}
+        ]
+      }
+    },
+    {
+      "name": "a_failed_tool_call_fails_the_section_summary",
+      "events": [
+        {"seq":1,"at_ms":1700000020000,"body":{"tool_start":{"id":"c1","name":"read","args":"{\"path\":\"a.rs\"}"}}},
+        {"seq":2,"at_ms":1700000020100,"body":{"tool_end":{"id":"c1","name":"read","result":"fn main() {}","ok":true}}},
+        {"seq":3,"at_ms":1700000020200,"body":{"tool_start":{"id":"c2","name":"grep","args":"{\"pattern\":\"fn main\"}"}}},
+        {"seq":4,"at_ms":1700000020300,"body":{"tool_end":{"id":"c2","name":"grep","result":"boom","ok":false}}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"fn main() {}"}, "time": 1700000020, "seq": 1, "first_at_ms": 1700000020000},
+          {"kind": "tool", "data": {"args":"{\"pattern\":\"fn main\"}","done":true,"id":"c2","name":"grep","ok":false,"result":"boom"}, "time": 1700000020, "seq": 3, "first_at_ms": 1700000020200}
+        ],
+        "sections": [
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":false,"has_settled_thoughts":false,"thought_ms":null,"tools":[{"count":1,"distinct_paths":true,"name":"read"},{"count":1,"distinct_paths":false,"name":"grep"}]}, "summary_text": "read 1 file · searched for 1 pattern"}
+        ]
+      }
+    },
+    {
+      "name": "a_running_tool_counts_for_nothing_until_it_ends",
+      "events": [
+        {"seq":1,"at_ms":1700000030000,"body":{"reasoning":"planning the run"}},
+        {"seq":2,"at_ms":1700000030300,"body":{"tool_start":{"id":"c1","name":"read","args":"{\"path\":\"a.rs\"}"}}},
+        {"seq":3,"at_ms":1700000030600,"body":{"tool_output":{"id":"c1","chunk":"partial output"}}},
+        {"seq":4,"at_ms":1700000030900,"body":{"text":"next"}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "reasoning", "data": {"text":"planning the run","took_ms":300}, "time": 1700000030, "seq": 1, "first_at_ms": 1700000030000},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":false,"id":"c1","name":"read","ok":true,"result":"partial output"}, "time": 1700000030, "seq": 2, "first_at_ms": 1700000030300},
+          {"kind": "assistant", "data": "next", "time": 1700000030, "seq": 4, "first_at_ms": 1700000030900}
+        ],
+        "sections": [
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":300,"tools":[]}, "summary_text": "Thought for 1s"}
+        ]
+      }
+    },
+    {
+      "name": "edit_and_replace_break_a_section",
+      "events": [
+        {"seq":1,"at_ms":1700000040000,"body":{"reasoning":"looking at a.rs"}},
+        {"seq":2,"at_ms":1700000040200,"body":{"tool_start":{"id":"c1","name":"read","args":"{\"path\":\"a.rs\"}"}}},
+        {"seq":3,"at_ms":1700000040300,"body":{"tool_end":{"id":"c1","name":"read","result":"old","ok":true}}},
+        {"seq":4,"at_ms":1700000040400,"body":{"tool_start":{"id":"c2","name":"edit","args":"{\"path\":\"a.rs\",\"old\":\"old\",\"new\":\"new\"}"}}},
+        {"seq":5,"at_ms":1700000040500,"body":{"tool_end":{"id":"c2","name":"edit","result":"replaced","ok":true}}},
+        {"seq":6,"at_ms":1700000040600,"body":{"reasoning":"and the rest"}},
+        {"seq":7,"at_ms":1700000040900,"body":{"tool_start":{"id":"c3","name":"replace","args":"{\"path\":\"a.rs\",\"old\":\"x\",\"new\":\"y\"}"}}},
+        {"seq":8,"at_ms":1700000041000,"body":{"tool_end":{"id":"c3","name":"replace","result":"replaced","ok":true}}},
+        {"seq":9,"at_ms":1700000041100,"body":{"text":"done"}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "reasoning", "data": {"text":"looking at a.rs","took_ms":200}, "time": 1700000040, "seq": 1, "first_at_ms": 1700000040000},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"old"}, "time": 1700000040, "seq": 2, "first_at_ms": 1700000040200},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\",\"old\":\"old\",\"new\":\"new\"}","done":true,"id":"c2","name":"edit","ok":true,"result":"replaced"}, "time": 1700000040, "seq": 4, "first_at_ms": 1700000040400},
+          {"kind": "reasoning", "data": {"text":"and the rest","took_ms":300}, "time": 1700000040, "seq": 6, "first_at_ms": 1700000040600},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\",\"old\":\"x\",\"new\":\"y\"}","done":true,"id":"c3","name":"replace","ok":true,"result":"replaced"}, "time": 1700000040, "seq": 7, "first_at_ms": 1700000040900},
+          {"kind": "assistant", "data": "done", "time": 1700000041, "seq": 9, "first_at_ms": 1700000041100}
+        ],
+        "sections": [
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":200,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"},
+          {"head": 3, "end": 4, "members": [3], "absorbed_assistants": 0, "has_tools": false, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":300,"tools":[]}, "summary_text": "Thought for 1s"}
+        ]
+      }
+    },
+    {
+      "name": "an_empty_assistant_turn_is_absorbed_into_the_section",
+      "events": [
+        {"seq":1,"at_ms":1700000050000,"body":{"text":""}},
+        {"seq":2,"at_ms":1700000050000,"body":{"reasoning":"plan"}},
+        {"seq":3,"at_ms":1700000050150,"body":{"text":"   "}},
+        {"seq":4,"at_ms":1700000050300,"body":{"tool_start":{"id":"c1","name":"read","args":"{\"path\":\"b.rs\"}"}}},
+        {"seq":5,"at_ms":1700000050400,"body":{"tool_end":{"id":"c1","name":"read","result":"ok","ok":true}}},
+        {"seq":6,"at_ms":1700000050450,"body":{"reasoning":"   "}},
+        {"seq":7,"at_ms":1700000050500,"body":{"text":"answer"}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "reasoning", "data": {"text":"plan","took_ms":150}, "time": 1700000050, "seq": 2, "first_at_ms": 1700000050000},
+          {"kind": "assistant", "data": "   ", "time": 1700000050, "seq": 3, "first_at_ms": 1700000050150},
+          {"kind": "tool", "data": {"args":"{\"path\":\"b.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"ok"}, "time": 1700000050, "seq": 4, "first_at_ms": 1700000050300},
+          {"kind": "reasoning", "data": {"text":"   ","took_ms":50}, "time": 1700000050, "seq": 6, "first_at_ms": 1700000050450},
+          {"kind": "assistant", "data": "answer", "time": 1700000050, "seq": 7, "first_at_ms": 1700000050500}
+        ],
+        "sections": [
+          {"head": 0, "end": 4, "members": [0,2], "absorbed_assistants": 1, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":150,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"}
+        ]
+      }
+    },
+    {
+      "name": "assistant_text_splits_activity_into_two_sections",
+      "events": [
+        {"seq":1,"at_ms":1700000060000,"body":{"steered":"run the tests"}},
+        {"seq":2,"at_ms":1700000060100,"body":{"reasoning":"planning"}},
+        {"seq":3,"at_ms":1700000060200,"body":{"tool_start":{"id":"c1","name":"shell","args":"{\"command\":\"cargo test\"}"}}},
+        {"seq":4,"at_ms":1700000060700,"body":{"tool_end":{"id":"c1","name":"shell","result":"","ok":false}}},
+        {"seq":5,"at_ms":1700000060800,"body":{"text":"The tests fail."}},
+        {"seq":6,"at_ms":1700000060900,"body":{"reasoning":"retrying"}},
+        {"seq":7,"at_ms":1700000061100,"body":{"tool_start":{"id":"c2","name":"shell","args":"{\"command\":\"cargo test --release\"}"}}},
+        {"seq":8,"at_ms":1700000061700,"body":{"tool_end":{"id":"c2","name":"shell","result":"","ok":true}}},
+        {"seq":9,"at_ms":1700000061800,"body":{"text":"The tests pass."}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "user", "data": "run the tests", "time": 1700000060, "seq": 1, "first_at_ms": 1700000060000},
+          {"kind": "reasoning", "data": {"text":"planning","took_ms":100}, "time": 1700000060, "seq": 2, "first_at_ms": 1700000060100},
+          {"kind": "tool", "data": {"args":"{\"command\":\"cargo test\"}","done":true,"id":"c1","name":"shell","ok":false,"result":""}, "time": 1700000060, "seq": 3, "first_at_ms": 1700000060200},
+          {"kind": "assistant", "data": "The tests fail.", "time": 1700000060, "seq": 5, "first_at_ms": 1700000060800},
+          {"kind": "reasoning", "data": {"text":"retrying","took_ms":200}, "time": 1700000060, "seq": 6, "first_at_ms": 1700000060900},
+          {"kind": "tool", "data": {"args":"{\"command\":\"cargo test --release\"}","done":true,"id":"c2","name":"shell","ok":true,"result":""}, "time": 1700000061, "seq": 7, "first_at_ms": 1700000061100},
+          {"kind": "assistant", "data": "The tests pass.", "time": 1700000061, "seq": 9, "first_at_ms": 1700000061800}
+        ],
+        "sections": [
+          {"head": 1, "end": 3, "members": [1,2], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":false,"has_settled_thoughts":true,"thought_ms":100,"tools":[{"count":1,"distinct_paths":false,"name":"shell"}]}, "summary_text": "Thought for 1s · ran 1 command"},
+          {"head": 4, "end": 6, "members": [4,5], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":200,"tools":[{"count":1,"distinct_paths":false,"name":"shell"}]}, "summary_text": "Thought for 1s · ran 1 command"}
+        ]
+      }
+    },
+    {
+      "name": "two_thoughts_sum_their_settled_durations",
+      "events": [
+        {"seq":1,"at_ms":1700000070000,"body":{"reasoning":"first look"}},
+        {"seq":2,"at_ms":1700000070300,"body":{"tool_start":{"id":"c1","name":"read","args":"{\"path\":\"a.rs\"}"}}},
+        {"seq":3,"at_ms":1700000070350,"body":{"tool_end":{"id":"c1","name":"read","result":"x","ok":true}}},
+        {"seq":4,"at_ms":1700000070800,"body":{"reasoning":"second look"}},
+        {"seq":5,"at_ms":1700000071000,"body":{"tool_start":{"id":"c2","name":"grep","args":"{\"pattern\":\"fn main\"}"}}},
+        {"seq":6,"at_ms":1700000071200,"body":{"tool_end":{"id":"c2","name":"grep","result":"match","ok":true}}},
+        {"seq":7,"at_ms":1700000071300,"body":{"text":"done"}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "reasoning", "data": {"text":"first look","took_ms":300}, "time": 1700000070, "seq": 1, "first_at_ms": 1700000070000},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"x"}, "time": 1700000070, "seq": 2, "first_at_ms": 1700000070300},
+          {"kind": "reasoning", "data": {"text":"second look","took_ms":200}, "time": 1700000070, "seq": 4, "first_at_ms": 1700000070800},
+          {"kind": "tool", "data": {"args":"{\"pattern\":\"fn main\"}","done":true,"id":"c2","name":"grep","ok":true,"result":"match"}, "time": 1700000071, "seq": 5, "first_at_ms": 1700000071000},
+          {"kind": "assistant", "data": "done", "time": 1700000071, "seq": 7, "first_at_ms": 1700000071300}
+        ],
+        "sections": [
+          {"head": 0, "end": 4, "members": [0,1,2,3], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":500,"tools":[{"count":1,"distinct_paths":true,"name":"read"},{"count":1,"distinct_paths":false,"name":"grep"}]}, "summary_text": "Thought for 1s · read 1 file · searched for 1 pattern"}
+        ]
+      }
+    },
+    {
+      "name": "a_streaming_tail_thought_is_not_settled_yet",
+      "events": [
+        {"seq":1,"at_ms":1700000080000,"body":{"reasoning":"still thinking"}}
+      ],
+      "expected": {
+        "entries": [
+          {"kind": "reasoning", "data": {"text":"still thinking","took_ms":null}, "time": 1700000080, "seq": 1, "first_at_ms": 1700000080000}
+        ],
+        "sections": [
+          {"head": 0, "end": 1, "members": [0], "absorbed_assistants": 0, "has_tools": false, "summary": {"all_ok":true,"has_settled_thoughts":false,"thought_ms":null,"tools":[]}, "summary_text": ""}
+        ]
+      }
+    },
+    {
+      "name": "a_restored_log_without_stamps_reports_no_thought_timing",
+      "records": [
+        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"l\",\"prompt\":\"look at a.rs\"}",
+        "{\"t\":\"reasoning\",\"text\":\"weighing it\"}",
+        "{\"t\":\"tool_start\",\"id\":\"c1\",\"name\":\"read\",\"args\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}",
+        "{\"t\":\"tool_end\",\"id\":\"c1\",\"name\":\"read\",\"result\":\"fn main() {}\",\"ok\":true}",
+        "{\"t\":\"text\",\"chunk\":\"Done.\"}"
+      ],
+      "fallback_time_ms": 1700000000000,
+      "expected": {
+        "entries": [
+          {"kind": "user", "data": "look at a.rs", "time": 1700000000},
+          {"kind": "reasoning", "data": {"text":"weighing it","took_ms":null}, "time": 1700000000},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"fn main() {}"}, "time": 1700000000},
+          {"kind": "assistant", "data": "Done.", "time": 1700000000}
+        ],
+        "sections": [
+          {"head": 1, "end": 3, "members": [1,2], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":null,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought · read 1 file"}
+        ],
+        "skipped": 0, "cost": null
+      }
+    },
+    {
+      "name": "a_restored_stamped_log_folds_like_the_live_path",
+      "records": [
+        "{\"t\":\"reasoning\",\"text\":\"weighing it\",\"seq\":1,\"at_ms\":1700000090100}",
+        "{\"t\":\"tool_start\",\"id\":\"c1\",\"name\":\"read\",\"args\":\"{\\\"path\\\":\\\"a.rs\\\"}\",\"seq\":2,\"at_ms\":1700000090600}",
+        "{\"t\":\"tool_end\",\"id\":\"c1\",\"name\":\"read\",\"result\":\"fn main() {}\",\"ok\":true,\"seq\":3,\"at_ms\":1700000090700}",
+        "{\"t\":\"text\",\"chunk\":\"Done.\",\"seq\":4,\"at_ms\":1700000090800}",
+        "{\"t\":\"cost\",\"cost_micro_usd\":750000}",
+        "not a record line"
+      ],
+      "fallback_time_ms": 1700000000000,
+      "expected": {
+        "entries": [
+          {"kind": "reasoning", "data": {"text":"weighing it","took_ms":500}, "time": 1700000090, "seq": 1, "first_at_ms": 1700000090100},
+          {"kind": "tool", "data": {"args":"{\"path\":\"a.rs\"}","done":true,"id":"c1","name":"read","ok":true,"result":"fn main() {}"}, "time": 1700000090, "seq": 2, "first_at_ms": 1700000090600},
+          {"kind": "assistant", "data": "Done.", "time": 1700000090, "seq": 4, "first_at_ms": 1700000090800}
+        ],
+        "sections": [
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":500,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"}
+        ],
+        "skipped": 1, "cost": {"cost_micro_usd":750000}
+      }
+    }
+  ]
+}

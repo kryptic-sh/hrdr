@@ -11,6 +11,7 @@
     "check:wasm": "node scripts/check-wasm.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:parity": "vitest run tests/transcript-parity.test.js",
     "bench:transcript": "node scripts/bench-transcript.mjs",
     "verify": "npm run check:wasm && npm run check:build && npm test && npm run test:e2e"
   },

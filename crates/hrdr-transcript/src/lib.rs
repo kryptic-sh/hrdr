@@ -21,6 +21,8 @@ mod harness;
 #[cfg(feature = "highlight")]
 pub mod highlight;
 mod label;
+#[cfg(test)]
+mod parity_tests;
 mod peer;
 mod record;
 mod transcript;
