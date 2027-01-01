@@ -980,10 +980,10 @@ fn prompt_streams_tool_call_transitions_plan_and_usage() {
             assert!(title.contains("note.txt"), "{title}");
             let raw_input = raw_input.as_ref().expect("tool_call raw_input");
             assert_eq!(raw_input["path"], json!("note.txt"));
-            let expected_path = std::fs::canonicalize(project.join("note.txt"))
-                .expect("canonical note")
-                .to_string_lossy()
-                .into_owned();
+            let expected_path = hrdr_tools::display_path(
+                &std::fs::canonicalize(project.join("note.txt")).expect("canonical note"),
+                true,
+            );
             assert_eq!(locations.len(), 1, "{locations:?}");
             assert_eq!(locations[0]["path"], json!(expected_path));
 

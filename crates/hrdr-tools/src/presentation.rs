@@ -1,18 +1,43 @@
 use std::path::Path;
 
 /// Render a path label without changing the filesystem path. On Windows,
-/// `unix_style_paths` selects `/` rather than `\`; other platforms are unchanged.
+/// `unix_style_paths` selects `/` rather than `\` and a verbatim prefix with a
+/// plain spelling (`\\?\C:\…`, `\\?\UNC\server\share`) is dropped: a
+/// volume-GUID or device path keeps it. Other platforms are unchanged.
 pub fn display_path(path: &Path, unix_style_paths: bool) -> String {
-    let label = path.display().to_string();
-    if cfg!(windows) {
-        if unix_style_paths {
-            label.replace('\\', "/")
-        } else {
-            label.replace('/', "\\")
-        }
-    } else {
-        label
+    path_label(&path.display().to_string(), unix_style_paths, cfg!(windows))
+}
+
+/// Render `label` as a display path, taking Windows or not as an argument so
+/// the Windows rules are testable on every host.
+fn path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
+    if !windows {
+        return label.to_string();
     }
+    // Native separators first, so one check covers both spellings of a prefix.
+    let native = label.replace('/', "\\");
+    let plain = strip_verbatim(&native).unwrap_or(native);
+    if unix_style_paths {
+        plain.replace('\\', "/")
+    } else {
+        plain
+    }
+}
+
+/// The plain spelling of a Windows verbatim path. A client reading `\\?\C:\x`
+/// opens a literal `?` component, so the prefix comes off: `\\?\C:\x` is
+/// `C:\x` and `\\?\UNC\server\share` is `\\server\share`.
+fn strip_verbatim(native: &str) -> Option<String> {
+    if let Some(rest) = native.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    // A volume-GUID or device path has no plain spelling, so it keeps its
+    // prefix rather than becoming something that is not a path.
+    let rest = native.strip_prefix(r"\\?\")?;
+    let bytes = rest.as_bytes();
+    let drive_root =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
+    drive_root.then(|| rest.to_owned())
 }
 
 #[cfg(test)]
@@ -40,12 +65,6 @@ mod tests {
                 "//server/share/file",
                 r"\\server\share\file",
             ),
-            (r"\\?\C:\work/file", "//?/C:/work/file", r"\\?\C:\work\file"),
-            (
-                r"\\?\UNC\server\share/file",
-                "//?/UNC/server/share/file",
-                r"\\?\UNC\server\share\file",
-            ),
             (
                 r"src\nested/file.rs",
                 "src/nested/file.rs",
@@ -58,6 +77,9 @@ mod tests {
             ),
         ] {
             for (style, windows_expected) in [(true, unix), (false, native)] {
+                // The Windows rules do not depend on the host, so they are
+                // checked here too; display_path adds the platform gate.
+                assert_eq!(path_label(input, style, true), windows_expected, "{input}");
                 let expected = if cfg!(windows) {
                     windows_expected
                 } else {
@@ -66,6 +88,58 @@ mod tests {
                 assert_eq!(display_path(Path::new(input), style), expected);
             }
         }
+    }
+
+    /// Windows canonicalises to `\\?\` verbatim paths, which a client reading
+    /// the label would take for a literal `?` component; the prefix is dropped.
+    #[test]
+    fn windows_verbatim_prefixes_are_dropped_from_labels() {
+        for (input, unix, native) in [
+            (
+                r"\\?\C:\work\file.rs",
+                "C:/work/file.rs",
+                r"C:\work\file.rs",
+            ),
+            (
+                r"\\?\UNC\srv\share\a.rs",
+                "//srv/share/a.rs",
+                r"\\srv\share\a.rs",
+            ),
+            (
+                r"\\?\C:\work/file.rs",
+                "C:/work/file.rs",
+                r"C:\work\file.rs",
+            ),
+        ] {
+            assert_eq!(path_label(input, true, true), unix, "{input}");
+            assert_eq!(path_label(input, false, true), native, "{input}");
+            // Off Windows the same spelling is a filename, not a prefix.
+            assert_eq!(path_label(input, true, false), input);
+            assert_eq!(path_label(input, false, false), input);
+        }
+    }
+
+    /// A volume-GUID verbatim path has no plain spelling to fall back on, so
+    /// the label keeps its prefix and only the separators change.
+    #[test]
+    fn volume_guid_verbatim_paths_keep_their_prefix() {
+        let input = r"\\?\Volume{01234567-0000-0000-0000-000000000000}\work\file.rs";
+        assert_eq!(path_label(input, false, true), input);
+        assert_eq!(
+            path_label(input, true, true),
+            "//?/Volume{01234567-0000-0000-0000-000000000000}/work/file.rs"
+        );
+    }
+
+    #[test]
+    fn verbatim_looking_names_survive_display_on_unix() {
+        let input = r"\\?\C:\work\file.rs";
+        let expected = if cfg!(windows) {
+            "C:/work/file.rs"
+        } else {
+            input
+        };
+        assert_eq!(display_path(Path::new(input), true), expected);
     }
 
     #[tokio::test]
@@ -91,16 +165,7 @@ mod tests {
                 .execute(json!({"path": relative, "content": before}), ctx)
                 .await
                 .unwrap();
-            let raw = target.display().to_string();
-            let label = if cfg!(windows) {
-                if ctx.unix_style_paths {
-                    raw.replace('\\', "/")
-                } else {
-                    raw.replace('/', "\\")
-                }
-            } else {
-                raw
-            };
+            let label = display_path(&target, ctx.unix_style_paths);
             assert_eq!(created, format!("Created {label} (1 lines)"));
             assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
             let edited = EditTool
