@@ -110,6 +110,11 @@ each discovered the same limit and re-collided on the retry.
   its gate. A provider whose policy is unlimited and whose responses carry no
   rate-limit headers never waits at all — a local llama.cpp / infr / Ollama
   endpoint or a self-hosted gateway has no rate limit and must not be throttled.
+  The digest is a fingerprint of a secret, so `ProviderKey`'s debug output
+  redacts it (`redacted` / `none`). A rotating OAuth access token is left out of
+  the key (`Client::set_oauth_key_rotates`, set for the ChatGPT login): a token
+  refresh installs a new `api_key` and must keep the provider's gate, not mint
+  one per token.
 - **Shared cool-down.** When any request to a provider gets a 429 (over HTTP or
   inside a 200 as a mid-stream error object), `ProviderGate::record_error`
   records "blocked until T" on that provider's gate: `Retry-After` or the
@@ -129,26 +134,35 @@ each discovered the same limit and re-collided on the retry.
   blocks until its reset header (`x-ratelimit-reset-requests` / `-tokens`;
   delta-seconds, `30s`, `6m0s` or RFC 3339), and a partly spent window spaces
   the requests that remain over the time left. Only the provider whose response
-  carried them is paced.
+  carried them is paced. Both waits are capped at `HEADER_MAX_WAIT` (the same
+  ceiling as `MAX_BACKOFF`), so a reset far in the future — a date years off, or
+  a provider that lies — delays a request by minutes, never wedges the provider
+  for the process lifetime; a window that resets drops its reservation with it.
+  An expired cool-down is cleared on the next read, so a provider is not left
+  looking limited after it has come back.
 - **Retry budget interaction.** Waiting on the shared gate happens inside
   `chat_stream`, below `RetryBudget`: a request held by a cool-down another
   request recorded waits and then succeeds on its first attempt, spending no
   retry attempt. A 429 a request receives itself still retries through its own
   budget, honouring the server's `Retry-After` as before.
 - **Fan-out stagger.** A batch of sub-agents spawned in one tick takes rising
-  `spawn_stagger` slots from its provider's gate (500 ms apart, capped at about
-  two seconds, a little jitter each) and sleeps that delay before its first
-  request; a provider with no limit returns zero and a spawn much later starts a
-  fresh sequence. See [agents.md](agents.md#what-bounds-a-run).
+  `spawn_stagger` slots from its provider's gate (0, then 500 ms apart, capped
+  at about two seconds, a little jitter each) and sleeps that delay before its
+  first request; a provider with no limit returns zero and a spawn much later
+  starts a fresh sequence. See [agents.md](agents.md#what-bounds-a-run). Pinned
+  by `two_sub_agents_spawned_in_one_tick_stagger_their_first_requests`
+  (`mock_server/subagents/rate_limit.rs`); the steered-continuation path
+  (`WorkerStart::Restored`) deliberately takes no slot and has no test of its
+  own.
 - **Config knobs per provider** in `[providers.<name>]`:
   `max_concurrent_requests` (default `DEFAULT_MAX_CONCURRENT_REQUESTS` = 8 for a
-  hosted provider, none for a local one; `0` is explicitly unlimited),
-  `rate_limit_min_spacing_ms`, and `rate_limit_requests_per_minute`. Absent and
-  with no rate-limit headers, a provider is unlimited. The policy is derived by
-  `provider_gate_policy` and applied wherever the client's identity is written
-  (construction and `Agent::adopt_resolved`), so a `/model` switch moves the
-  agent to the new provider's gate. See
-  [provider-setup.md](provider-setup.md#custom-providers).
+  hosted provider, none for a local one; `0` is explicitly unlimited), and
+  `rate_limit_min_spacing_ms`, `rate_limit_requests_per_minute` (a zero value of
+  either is no limit too). Absent and with no rate-limit headers, a provider is
+  unlimited. The policy is derived by `provider_gate_policy` and applied
+  wherever the client's identity is written (construction and
+  `Agent::adopt_resolved`), so a `/model` switch moves the agent to the new
+  provider's gate. See [provider-setup.md](provider-setup.md#custom-providers).
 
 Known limit: a provider left on its default is treated as hosted unless its
 endpoint is a loopback/local host or its `[providers.<name>]` entry sets
