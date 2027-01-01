@@ -475,6 +475,96 @@ test("safe-area insets keep the topbar, transcript and composer clear of a notch
   });
 });
 
+test("the app follows the visual viewport when the keyboard shrinks it", async ({
+  page,
+  context,
+}) => {
+  // Headless Chromium cannot open a soft keyboard, so the test stubs the
+  // VisualViewport getters the app reads and fires the events it listens for.
+  await page.addInitScript(() => {
+    // Until the test sets a height, follow the real viewport: at document start
+    // a mobile-emulated page still has the 980px fallback layout viewport.
+    window.__visualViewport = { height: null, offsetTop: 0 };
+    const proto = window.VisualViewport && window.VisualViewport.prototype;
+    if (proto) {
+      Object.defineProperty(proto, "height", {
+        configurable: true,
+        get: () => window.__visualViewport.height ?? window.innerHeight,
+      });
+      Object.defineProperty(proto, "offsetTop", {
+        configurable: true,
+        get: () => window.__visualViewport.offsetTop,
+      });
+    }
+  });
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page);
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await page.goto("/");
+  await expect(page.getByText("phone ready")).toBeVisible();
+
+  await expect(page.locator('head meta[name="viewport"]')).toHaveAttribute(
+    "content",
+    /interactive-widget=resizes-content/,
+  );
+
+  const view = () =>
+    page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      const app = document.querySelector(".app").getBoundingClientRect();
+      const composer = document.querySelector(".composer-wrap").getBoundingClientRect();
+      const topbar = document.querySelector(".topbar").getBoundingClientRect();
+      return {
+        vvh: root.getPropertyValue("--vvh").trim(),
+        vvTop: root.getPropertyValue("--vv-top").trim(),
+        appTop: app.top,
+        appHeight: app.height,
+        composerBottom: composer.bottom,
+        drawerTop: parseFloat(root.getPropertyValue("--drawer-top")),
+        topbarBottom: topbar.bottom,
+      };
+    });
+  const setVisualViewport = (height, offsetTop, event) =>
+    page.evaluate(
+      ({ height, offsetTop, event }) => {
+        window.__visualViewport.height = height;
+        window.__visualViewport.offsetTop = offsetTop;
+        window.visualViewport.dispatchEvent(new Event(event));
+      },
+      { height, offsetTop, event },
+    );
+
+  // Before any keyboard, `--vvh` is the viewport height the app fills.
+  const before = await view();
+  expect(before.vvh).toBe(PHONE_VIEWPORTS[0].height + "px");
+  expect(before.appHeight).toBeCloseTo(PHONE_VIEWPORTS[0].height, 1);
+  expect(before.composerBottom).toBeCloseTo(PHONE_VIEWPORTS[0].height, 1);
+
+  // The keyboard shrinks the visible area to 500px: the app and its composer
+  // follow it, and the drawer top still matches the topbar inside the app.
+  await setVisualViewport(500, 0, "resize");
+  await expect.poll(async () => (await view()).vvh).toBe("500px");
+  const shrunk = await view();
+  expect(shrunk.vvTop).toBe("0px");
+  expect(shrunk.appTop).toBeCloseTo(0, 1);
+  expect(shrunk.appHeight).toBeCloseTo(500, 1);
+  expect(shrunk.composerBottom).toBeLessThanOrEqual(500 + BOX_TOLERANCE_PX);
+  expect(Math.abs(shrunk.drawerTop - shrunk.topbarBottom)).toBeLessThanOrEqual(
+    BOX_TOLERANCE_PX,
+  );
+
+  // A pan of the visual viewport moves the app with it.
+  await setVisualViewport(500, 40, "scroll");
+  await expect.poll(async () => (await view()).vvTop).toBe("40px");
+  const panned = await view();
+  expect(panned.appTop).toBeCloseTo(40, 1);
+  expect(panned.appHeight).toBeCloseTo(500, 1);
+  expect(panned.composerBottom).toBeLessThanOrEqual(540 + BOX_TOLERANCE_PX);
+  expect(Math.abs(panned.drawerTop - panned.topbarBottom)).toBeLessThanOrEqual(
+    BOX_TOLERANCE_PX,
+  );
+});
+
 test("the transcript and session list contain their own over-scroll", async ({
   page,
   context,

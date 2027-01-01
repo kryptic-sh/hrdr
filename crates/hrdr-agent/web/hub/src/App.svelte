@@ -762,7 +762,25 @@
     document.documentElement.style.setProperty("--drawer-top", bottom + "px");
   }
 
+  // The visual viewport is the part of the screen the soft keyboard leaves
+  // visible: `--vvh` sizes the app to it and `--vv-top` follows a pan, so the
+  // composer stays above the keyboard. `interactive-widget=resizes-content` in
+  // `index.html` already shrinks the layout viewport where Chromium honours it.
+  function syncVisualViewport() {
+    const viewport = window.visualViewport;
+    const root = document.documentElement.style;
+    const height = (viewport ? viewport.height : window.innerHeight) + "px";
+    const offsetTop = (viewport ? viewport.offsetTop : 0) + "px";
+    if (root.getPropertyValue("--vvh") !== height) {
+      root.setProperty("--vvh", height);
+    }
+    if (root.getPropertyValue("--vv-top") !== offsetTop) {
+      root.setProperty("--vv-top", offsetTop);
+    }
+  }
+
   function handleViewportResize() {
+    syncVisualViewport();
     // The draft wraps differently at another width, so the composer refits too.
     if (promptInputEl) fitComposer(promptInputEl);
     syncDrawerTop();
@@ -770,6 +788,13 @@
     if (stickToBottom) {
       scheduleStickToBottom();
     }
+  }
+
+  // A visual viewport pan only moves the app: its size and the composer width
+  // did not change, so skip the refit and transcript metric pass.
+  function handleVisualViewportScroll() {
+    syncVisualViewport();
+    syncDrawerTop();
   }
 
   // True while a touch or pointer owns the scroll: a correction then fights
@@ -1949,9 +1974,15 @@
         });
     }
     void boot();
+    syncVisualViewport();
     updateTranscriptMetrics();
     detachTranscriptGestures = attachTranscriptGestures();
     window.addEventListener("popstate", handlePopState);
+    const visualViewport = window.visualViewport;
+    if (visualViewport) {
+      visualViewport.addEventListener("resize", handleViewportResize);
+      visualViewport.addEventListener("scroll", handleVisualViewportScroll);
+    }
     if (typeof ResizeObserver === "function" && transcriptEl) {
       transcriptResizeObserver = new ResizeObserver(() => {
         handleViewportResize();
@@ -1975,6 +2006,10 @@
         detachTranscriptGestures = null;
       }
       window.removeEventListener("popstate", handlePopState);
+      if (visualViewport) {
+        visualViewport.removeEventListener("resize", handleViewportResize);
+        visualViewport.removeEventListener("scroll", handleVisualViewportScroll);
+      }
       if (transcriptResizeObserver) {
         transcriptResizeObserver.disconnect();
         transcriptResizeObserver = null;

@@ -48,9 +48,15 @@
 
     .app {
       display: flex;
-      height: 100dvh;
+      /* The visual viewport height (`--vvh`, set from `window.visualViewport`)
+         is the screen the soft keyboard leaves visible, so the composer stays
+         above it; `100dvh` is the pre-hydration fallback. */
+      position: fixed;
+      top: var(--vv-top, 0px);
+      left: 0;
+      right: 0;
+      height: var(--vvh, 100dvh);
       overflow: hidden;
-      position: relative;
     }
 
     /* Sidebar */

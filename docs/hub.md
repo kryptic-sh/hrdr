@@ -59,18 +59,26 @@ harness.
   above the phone breakpoint, where it is a column from the screen top, the
   update banner zeroes the topbar's `--safe-top` when it sits above it so the
   two never double the inset, and the drawer's measured `--drawer-top` follows
-  the inset-padded topbar. The Sessions button (`#menu-btn`) toggles the drawer
-  (`openDrawer`/`closeDrawer`) and carries `aria-expanded` and
-  `aria-controls="sidebar"`; the drawer header has a phone-only
-  `#drawer-close-btn`, the backdrop and a session pick still close it, opening
-  moves focus to Close, closing returns it to the Sessions button and Escape
-  closes an open drawer. On a phone the drawer slides in below the topbar, which
-  is lifted above the drawer and its backdrop so the Sessions button stays
-  clickable over the open drawer; the drawer's top is measured from the topbar's
-  real bottom into `--drawer-top` (on mount, on a viewport or topbar resize, and
-  when the update banner toggles) so a banner pushing the topbar down never
-  covers the drawer header. `.transcript` and `.session-list` set
-  `overscroll-behavior: contain` so their over-scroll does not chain to the
+  the inset-padded topbar. `index.html` sets
+  `interactive-widget=resizes-content` on the viewport meta (browsers that
+  honour it shrink the layout viewport for the soft keyboard; the
+  `visualViewport` mirror covers the rest) and the app mirrors
+  `window.visualViewport` into `--vvh` and `--vv-top` (`syncVisualViewport`, on
+  mount and on every `visualViewport` resize or scroll), which size and offset
+  the fixed `.app`, so the composer stays above the keyboard;
+  `handleViewportResize` refits the composer and re-measures `--drawer-top` on a
+  resize, while a scroll pan only re-syncs the variables and `--drawer-top`. The
+  Sessions button (`#menu-btn`) toggles the drawer (`openDrawer`/`closeDrawer`)
+  and carries `aria-expanded` and `aria-controls="sidebar"`; the drawer header
+  has a phone-only `#drawer-close-btn`, the backdrop and a session pick still
+  close it, opening moves focus to Close, closing returns it to the Sessions
+  button and Escape closes an open drawer. On a phone the drawer slides in below
+  the topbar, which is lifted above the drawer and its backdrop so the Sessions
+  button stays clickable over the open drawer; the drawer's top is measured from
+  the topbar's real bottom into `--drawer-top` (on mount, on a viewport or
+  topbar resize, and when the update banner toggles) so a banner pushing the
+  topbar down never covers the drawer header. `.transcript` and `.session-list`
+  set `overscroll-behavior: contain` so their over-scroll does not chain to the
   document. Under `@media (max-width: 768px)` every 10–11px rule (machine header
   and badge, session meta and state pill, tool label and badge, usage and stream
   pills, turn divider, failed-turn note) is raised to a 12px floor. The composer
@@ -86,8 +94,10 @@ harness.
   controls at 1024×800, in headless Chromium: it pins the CSS values and
   geometry, not iOS behaviour itself. Headless Chromium reports every
   `env(safe-area-inset-*)` as 0, so the spec injects non-zero `--safe-*` values
-  and checks each box's padding grows by the inset; a real notch and home
-  indicator still need a device check.
+  and checks each box's padding grows by the inset, and it stubs the
+  `VisualViewport` height and `offsetTop` getters to check `--vvh`/`--vv-top`
+  drive the app's box; a real notch, home indicator and soft keyboard still need
+  a device check.
 - **Markdown and streaming.** `src/lib/markdown.js` runs `marked` (GFM tables,
   strikethrough, fenced code) plus `DOMPurify` with a strict tag/attribute
   allowlist (only `language-*` classes survive on `code`/`pre` and only
