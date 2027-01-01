@@ -140,12 +140,12 @@ harness.
   offline UI, and every transcript item component: `TranscriptItem.svelte` draws
   one entry from the fields the core's entry kind gives it.
 - **One usage readout.** A `usage` event (`HubEvent::Usage`) states the tokens
-  and costs after every model round. The TUI draws them once in its bottom
-  status row, and the hub draws the same readout once in `#usage-status`, a
-  strip under the composer: `in: … · out: … · turn: $… · session: $…`, the cost
-  parts present only when the event carries them. Each round replaces that one
-  line instead of the transcript gaining an item, and the strip is cleared with
-  the transcript a session switch or stream `Reset` clears.
+  and costs after every model round. The TUI shows usage once in its bottom
+  status row, and the hub shows it once in `#usage-status`, a strip under the
+  composer: `in: … · out: … · turn: $… · session: $…`, the cost parts present
+  only when the event carries them. Each round replaces that one line instead of
+  the transcript gaining an item, and the strip is cleared with the transcript a
+  session switch or stream `Reset` clears.
 - **Folding a batch.** `CoreTranscript.foldHubEvents` folds a batch of hub
   events into a full view (each event as the durable record line it stands for)
   for a history page or an offline cache. The hub still has neither — no
@@ -200,19 +200,19 @@ harness.
   covers the drawer header. `.transcript` and `.session-list` set
   `overscroll-behavior: contain` so their over-scroll does not chain to the
   document. Under `@media (max-width: 768px)` every 10–11px rule (machine header
-  and badge, session meta and state pill, tool label and badge, usage and stream
-  pills, turn divider, failed-turn note) is raised to a 12px floor. The composer
-  textarea (`resize: none`) grows with its draft from `scrollHeight`, clamped
-  between the stylesheet's `min-height` and `max-height` (`fitComposer` in
-  `src/lib/composer-autosize.js`, run by an `$effect` on the draft and on a
-  viewport resize). `playwright.config.js` adds a `mobile-chromium` project on
-  `devices["Pixel 7"]` whose `testMatch` limits it to `tests/e2e/mobile.spec.js`
-  — the desktop specs drive the sidebar, which the ≤768px drawer hides, so they
-  cannot pass on a phone viewport, and a phone spec in another file needs that
-  regex widened. The spec asserts computed styles and rendered layout boxes at
-  390×844 and 360×800, and the unchanged desktop sizes and hidden drawer
-  controls at 1024×800, in headless Chromium: it pins the CSS values and
-  geometry, not iOS behaviour itself. Headless Chromium reports every
+  and badge, session meta and state pill, tool label and badge, the usage strip
+  and stream badge, turn divider, failed-turn note) is raised to a 12px floor.
+  The composer textarea (`resize: none`) grows with its draft from
+  `scrollHeight`, clamped between the stylesheet's `min-height` and `max-height`
+  (`fitComposer` in `src/lib/composer-autosize.js`, run by an `$effect` on the
+  draft and on a viewport resize). `playwright.config.js` adds a
+  `mobile-chromium` project on `devices["Pixel 7"]` whose `testMatch` limits it
+  to `tests/e2e/mobile.spec.js` — the desktop specs drive the sidebar, which the
+  ≤768px drawer hides, so they cannot pass on a phone viewport, and a phone spec
+  in another file needs that regex widened. The spec asserts computed styles and
+  rendered layout boxes at 390×844 and 360×800, and the unchanged desktop sizes
+  and hidden drawer controls at 1024×800, in headless Chromium: it pins the CSS
+  values and geometry, not iOS behaviour itself. Headless Chromium reports every
   `env(safe-area-inset-*)` as 0, so the spec injects non-zero `--safe-*` values
   and checks each box's padding grows by the inset, and it stubs the
   `VisualViewport` height and `offsetTop` getters to check `--vvh`/`--vv-top`
@@ -273,12 +273,12 @@ harness.
   ([transcript-core](transcript-core.md) has the loader and its failure banner);
   if it cannot load, blocks stay plain and the page shows why. Markdown renders
   for assistant/user/reasoning/notice/error entries; tool args/output/result,
-  usage, turn dividers, ask cards and `transcript-notice` stay preformatted.
-  Closed entries parse through a per-entry LRU cache
-  (`MARKDOWN_CACHE_LIMIT = 200`); a streaming entry coalesces deltas onto one
-  `STREAM_MARKDOWN_INTERVAL_MS = 60` timer (first pending delta schedules, later
-  deltas do not reschedule, final close parses immediately through the cache)
-  and only the active entry reparses.
+  turn dividers, ask cards and `transcript-notice` stay preformatted. Closed
+  entries parse through a per-entry LRU cache (`MARKDOWN_CACHE_LIMIT = 200`); a
+  streaming entry coalesces deltas onto one `STREAM_MARKDOWN_INTERVAL_MS = 60`
+  timer (first pending delta schedules, later deltas do not reschedule, final
+  close parses immediately through the cache) and only the active entry
+  reparses.
 - **Windowing and benchmark.** `src/lib/window.js` mounts a bounded window with
   per-row `ResizeObserver` heights, prefix sums/binary search and scroll
   anchoring (`WINDOW_ESTIMATE_HEIGHT = 72`, `WINDOW_OVERSCAN = 8`,

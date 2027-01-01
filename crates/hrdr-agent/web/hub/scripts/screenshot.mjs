@@ -214,8 +214,16 @@ try {
   });
 
   await page.goto(BASE_URL);
+  // Activity sections arrive collapsed, as the TUI's do: the reader lists one
+  // with a click on its summary, so click each before the member cards exist.
+  await page.locator(".activity-summary").first().waitFor();
+  for (const summary of await page.locator(".activity-summary").all()) {
+    await summary.click();
+  }
   await page.locator(".tool-card").first().waitFor();
   await page.locator(".tool-badge").first().waitFor();
+  // The session's usage readout: the strip under the composer.
+  await page.locator("#usage-status").waitFor();
   await page.locator("#stream-badge", { hasText: "Live" }).waitFor();
   // Open the collapsed cards so the capture shows the reasoning text and the
   // tool's command and output rather than only their summaries.

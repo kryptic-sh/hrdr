@@ -21,10 +21,10 @@ UI live.
 
 Browser remote control with `hrdr hub`: the session list on the left, the active
 session's live transcript in the middle — the user prompt, the shared core's two
-activity summary lines, one ("Thought for 0s") over the expanded Reasoning card
-and one ("ran 1 command") over the expanded shell tool card with its command and
-output, the assistant Markdown between them, and the usage line — and the
-composer below.
+activity summary lines, one ("Thought for 0s") over its opened Reasoning card
+and one ("ran 1 command") over its opened shell tool card with its command and
+output, the assistant Markdown between them — and the composer below, with the
+session's usage strip under it.
 
 Run `hrdr hub` to serve the PWA yourself: see [hub.md](hub.md) for the hub and
 [remote-control.md](remote-control.md) for deploying it. Regenerate the hub

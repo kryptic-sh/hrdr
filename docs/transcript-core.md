@@ -346,10 +346,10 @@ stays with each renderer. "Hub-only" is network-stack state.
 - **Bespoke:** `TranscriptItem.svelte`, `ActivitySection.svelte`,
   `TranscriptRow.svelte`, Markdown (`markdown.js`, `MarkdownText.svelte`),
   windowing and retention (`window.js`, `trimTranscript`, `MAX_RETAINED_ITEMS`),
-  scroll anchoring, the `transcript-notice` item, turn dividers, usage pills,
-  status and ask cards, the sent-prompt echo claim and command note, the
-  error-card memory, and whether an activity section is listed (its members' own
-  bodies are the browser's `<details>` state).
+  scroll anchoring, the `transcript-notice` item, turn dividers, the usage
+  status strip, status and ask cards, the sent-prompt echo claim and command
+  note, the error-card memory, and whether an activity section is listed (its
+  members' own bodies are the browser's `<details>` state).
 - **Transport, not transcript:** `stream-core.js` (`applyStreamEnvelope` epoch
   and sequence dedupe, handing the whole envelope to the renderer,
   `applyStreamControl`, retry, auth), `presentation.js`. A `Reset` control is a

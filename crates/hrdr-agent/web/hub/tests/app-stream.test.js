@@ -156,7 +156,10 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     // moves on and the transcript gains no item for it.
     stream.push(sseFrame(2, "usage", { prompt_tokens: 20, completion_tokens: 8 }));
     await waitFor(() =>
-      expect(document.querySelector("#usage-status")).toHaveTextContent("in: 20 · out: 8"),
+      // Exact: a second readout or an appended cost would not match.
+      expect(document.querySelector("#usage-status")).toHaveTextContent(
+        /^in: 20 · out: 8$/,
+      ),
     );
     expect(document.querySelectorAll("#usage-status")).toHaveLength(1);
     expect(document.querySelector("#transcript #usage-status")).toBeNull();
