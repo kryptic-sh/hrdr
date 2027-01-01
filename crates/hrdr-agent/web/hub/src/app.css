@@ -19,6 +19,10 @@
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       --radius: 8px;
       --sidebar-w: 290px;
+      --topbar-min-height: 54px;
+      /* Set by the app from the topbar's real bottom, so the phone drawer starts
+         below it even when the update banner pushes the topbar down. */
+      --drawer-top: 0px;
     }
 
     * { box-sizing: border-box; }
@@ -101,6 +105,12 @@
       color: var(--text);
       border-color: var(--border-strong);
       background: rgba(255, 255, 255, 0.04);
+    }
+
+    /* Only the phone drawer needs closing: the sidebar is always on the page
+       at desktop widths. */
+    .drawer-close {
+      display: none;
     }
 
     .session-list {
@@ -246,7 +256,7 @@
       padding: 10px 14px;
       border-bottom: 1px solid var(--border);
       background: var(--bg-elevated);
-      min-height: 54px;
+      min-height: var(--topbar-min-height);
     }
 
     /* Hub build changed under this tab: prominent above the topbar. */
@@ -1045,10 +1055,17 @@
 
     /* Mobile responsive drawer */
     @media (max-width: 768px) {
+      /* The topbar stays above the drawer and its backdrop, so the Sessions
+         button closes the drawer it opened. */
+      .topbar {
+        position: relative;
+        z-index: 31;
+      }
       .menu-btn { display: inline-block; }
+      .drawer-close { display: inline-block; }
       .sidebar {
         position: fixed;
-        top: 0;
+        top: var(--drawer-top);
         bottom: 0;
         left: 0;
         width: min(85vw, 310px);

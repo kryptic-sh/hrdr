@@ -7,6 +7,7 @@ const PHONE_VIEWPORTS = [
   { width: 390, height: 844 },
   { width: 360, height: 800 },
 ];
+const DESKTOP_VIEWPORT = { width: 1024, height: 800 };
 // Subpixel layout rounding leaves a fraction of a CSS pixel to spare.
 const BOX_TOLERANCE_PX = 0.5;
 
@@ -47,30 +48,40 @@ function sseFrame(seq, kind, fields = {}) {
   );
 }
 
-async function respondJson(route, data, status = 200) {
+async function respondJson(route, data, status = 200, headers = {}) {
   await route.fulfill({
     status,
     contentType: "application/json",
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": "no-store", ...headers },
     body: JSON.stringify(data),
   });
 }
 
-async function mockSignedInHub(page) {
+async function mockSignedInHub(page, { version } = {}) {
+  const versionHeaders = () =>
+    version ? { "X-Hrdr-Version": version.current } : {};
   let streamCalls = 0;
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
-    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
-    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/auth") {
+      return respondJson(route, { mode: "bearer" }, 200, versionHeaders());
+    }
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession()], 200, versionHeaders());
+    }
     if (pathname === "/api/sessions/hs_a/stream") {
       streamCalls += 1;
       return route.fulfill({
         status: 200,
-        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          ...versionHeaders(),
+        },
         body: streamCalls === 1 ? sseFrame(1, "text_delta", { text: "phone ready" }) : "",
       });
     }
-    return respondJson(route, { error: "unexpected " + pathname }, 404);
+    return respondJson(route, { error: "unexpected " + pathname }, 404, versionHeaders());
   });
 }
 
@@ -188,4 +199,111 @@ test("the document declares the dark colour scheme", async ({ page, context }) =
     "content",
     "dark",
   );
+});
+
+test("the Sessions button toggles the drawer and the drawer header closes it", async ({
+  page,
+  context,
+}) => {
+  const version = { current: "0.39.0+aaaaaaa" };
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page, { version });
+  await page.goto("/");
+  await expect(page.getByText("phone ready")).toBeVisible();
+
+  const menuButton = page.locator("#menu-btn");
+  const sidebar = page.locator("#sidebar");
+  const closeButton = page.locator("#drawer-close-btn");
+  const closeOnTop = () =>
+    closeButton.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height / 2,
+      );
+      return hit !== null && (hit === el || el.contains(hit));
+    });
+  const drawerBelowTopbar = () =>
+    page.evaluate(() => {
+      const topbar = document.querySelector(".topbar").getBoundingClientRect();
+      const drawer = document.querySelector("#sidebar").getBoundingClientRect();
+      return drawer.top - topbar.bottom;
+    });
+  expect(await menuButton.getAttribute("aria-controls")).toBe(
+    await sidebar.getAttribute("id"),
+  );
+  await expect(menuButton).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".sidebar-header #drawer-close-btn")).toHaveCount(1);
+
+  for (const viewport of PHONE_VIEWPORTS) {
+    const where = `at ${viewport.width}px`;
+    await page.setViewportSize(viewport);
+    await expect(sidebar, where).not.toHaveClass(/open/);
+
+    await menuButton.click();
+    await expect(sidebar, where).toHaveClass(/open/);
+    await expect(menuButton, where).toHaveAttribute("aria-expanded", "true");
+    await expect(closeButton, where).toBeVisible();
+    await expect(closeButton, where).toBeFocused();
+    expect(
+      await drawerBelowTopbar(),
+      `drawer starts below the topbar ${where}`,
+    ).toBeGreaterThanOrEqual(-BOX_TOLERANCE_PX);
+    await expect.poll(closeOnTop).toBe(true);
+    // The Sessions button sits above the open drawer, so it closes it too.
+    expect(
+      await menuButton.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return el.contains(
+          document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          ),
+        );
+      }),
+      `Sessions button is on top of the drawer ${where}`,
+    ).toBe(true);
+    await menuButton.click();
+    await expect(sidebar, where).not.toHaveClass(/open/);
+    await expect(menuButton, where).toHaveAttribute("aria-expanded", "false");
+    await expect(menuButton, where).toBeFocused();
+
+    await menuButton.click();
+    await closeButton.click();
+    await expect(sidebar, where).not.toHaveClass(/open/);
+    await expect(menuButton, where).toBeFocused();
+
+    await menuButton.click();
+    await page.locator(".session-item").first().click();
+    await expect(sidebar, where).not.toHaveClass(/open/);
+
+    await menuButton.click();
+    await page.keyboard.press("Escape");
+    await expect(sidebar, where).not.toHaveClass(/open/);
+    await expect(menuButton, where).toBeFocused();
+
+    await menuButton.click();
+    // The backdrop lies right of the drawer.
+    await page.locator("#drawer-backdrop").click({
+      position: { x: viewport.width - 10, y: 400 },
+    });
+    await expect(sidebar, where).not.toHaveClass(/open/);
+  }
+
+  // The update banner pushes the topbar down; the drawer follows it.
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  version.current = "0.40.0+bbbbbbb";
+  await menuButton.click();
+  await page.locator("#refresh-btn").click();
+  await expect(page.locator("#hub-update-banner")).toBeVisible();
+  await expect.poll(drawerBelowTopbar).toBeGreaterThanOrEqual(-BOX_TOLERANCE_PX);
+  await expect.poll(closeOnTop).toBe(true);
+  await closeButton.click();
+  await expect(sidebar).not.toHaveClass(/open/);
+
+  // Desktop keeps the sidebar on the page: no drawer controls.
+  await page.setViewportSize(DESKTOP_VIEWPORT);
+  await expect(menuButton).toBeHidden();
+  await expect(closeButton).toBeHidden();
+  await expect(sidebar).toBeVisible();
 });

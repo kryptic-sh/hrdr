@@ -166,6 +166,9 @@
   let serviceWorkerRegistration = null;
 
   let transcriptEl = $state(null);
+  let topbarEl = $state(null);
+  let menuBtnEl = $state(null);
+  let drawerCloseBtnEl = $state(null);
   let authTokenInputEl = $state(null);
   let authRetryBtnEl = $state(null);
   let scrollTop = $state(0);
@@ -179,6 +182,7 @@
   let stickToBottom = $state(true);
   const newBelow = createNewBelowState();
   let transcriptResizeObserver = null;
+  let topbarResizeObserver = null;
   let detachTranscriptGestures = null;
   let streamAbort = null;
   let streamGeneration = 0;
@@ -251,6 +255,13 @@
   // session.
   $effect(() => {
     syncSessionUrl(selectedHubSessionId);
+  });
+  // The phone drawer starts below the topbar, which the update banner pushes
+  // down, so its top follows the topbar's measured bottom, not a constant.
+  $effect(() => {
+    topbarEl;
+    hubVersion.updateAvailable;
+    void tick().then(syncDrawerTop);
   });
   let itemHeights = $derived(
     transcriptItems.map(
@@ -353,12 +364,33 @@
     return draftRevisions.get(hubSessionId) ?? 0;
   }
 
-  function closeDrawer() {
-    drawerOpen = false;
-  }
-
   function openDrawer() {
     drawerOpen = true;
+    void tick().then(() => {
+      if (drawerOpen) drawerCloseBtnEl?.focus();
+    });
+  }
+
+  // Focus returns to the button that opened the drawer, so keyboard users are
+  // not left behind the closed panel.
+  function closeDrawer() {
+    if (!drawerOpen) return;
+    drawerOpen = false;
+    menuBtnEl?.focus();
+  }
+
+  function toggleDrawer() {
+    if (drawerOpen) {
+      closeDrawer();
+    } else {
+      openDrawer();
+    }
+  }
+
+  function handleWindowKeydown(event) {
+    if (event.key === "Escape" && drawerOpen) {
+      closeDrawer();
+    }
   }
 
   function isNearBottom(node) {
@@ -716,7 +748,14 @@
     };
   }
 
+  function syncDrawerTop() {
+    if (!topbarEl) return;
+    const bottom = topbarEl.getBoundingClientRect().bottom;
+    document.documentElement.style.setProperty("--drawer-top", bottom + "px");
+  }
+
   function handleViewportResize() {
+    syncDrawerTop();
     updateTranscriptMetrics();
     if (stickToBottom) {
       scheduleStickToBottom();
@@ -1909,6 +1948,12 @@
       });
       transcriptResizeObserver.observe(transcriptEl);
     }
+    if (typeof ResizeObserver === "function" && topbarEl) {
+      topbarResizeObserver = new ResizeObserver(() => {
+        syncDrawerTop();
+      });
+      topbarResizeObserver.observe(topbarEl);
+    }
     return () => {
       disposed = true;
       stopStream();
@@ -1924,6 +1969,10 @@
         transcriptResizeObserver.disconnect();
         transcriptResizeObserver = null;
       }
+      if (topbarResizeObserver) {
+        topbarResizeObserver.disconnect();
+        topbarResizeObserver = null;
+      }
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
         pollTimer = null;
@@ -1932,7 +1981,12 @@
   });
 </script>
 
-<svelte:window onoffline={handleOffline} ononline={handleOnline} onresize={handleViewportResize} />
+<svelte:window
+  onoffline={handleOffline}
+  ononline={handleOnline}
+  onresize={handleViewportResize}
+  onkeydown={handleWindowKeydown}
+/>
 
 <div class="app">
   <div
@@ -1964,6 +2018,15 @@
           hidden={!authUi.signout}
           onclick={handleSignout}
         >Sign out</button>
+        <button
+          id="drawer-close-btn"
+          class="icon-btn drawer-close"
+          type="button"
+          title="Close sessions"
+          aria-label="Close sessions"
+          bind:this={drawerCloseBtnEl}
+          onclick={closeDrawer}
+        >Close</button>
       </div>
     </div>
     <div id="session-list" class="session-list" bind:this={sessionListEl}>
@@ -2014,16 +2077,19 @@
         >
       </div>
     {/if}
-    <header class="topbar">
+    <header class="topbar" bind:this={topbarEl}>
       <div class="topbar-left">
         <button
           id="menu-btn"
           class="menu-btn"
           type="button"
+          aria-controls="sidebar"
+          aria-expanded={drawerOpen}
           aria-label={waitingCount > 0
             ? "Toggle sessions, " + waitingAnnouncement(waitingCount)
             : "Toggle sessions"}
-          onclick={openDrawer}
+          bind:this={menuBtnEl}
+          onclick={toggleDrawer}
         >Sessions
           {#if waitingCount > 0}
             <span class="wait-badge" aria-hidden="true">{waitingCount}</span>
