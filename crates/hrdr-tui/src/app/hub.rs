@@ -206,6 +206,10 @@ impl App {
             AgentEvent::Notice(message) => HubEvent::Notice {
                 message: message.clone(),
             },
+            // Every user turn reaches history through `Steered` — typed here,
+            // sent from the hub, or queued mid-turn — and peer, tool and harness
+            // messages never emit it, so this is the user's own prompt alone.
+            AgentEvent::Steered(text) => HubEvent::UserMessage { text: text.clone() },
             AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
@@ -220,7 +224,6 @@ impl App {
             },
             AgentEvent::History(_)
             | AgentEvent::Quota(_)
-            | AgentEvent::Steered(_)
             | AgentEvent::PeerDelivered { .. }
             | AgentEvent::PeerRelayed { .. }
             | AgentEvent::TodoUpdated(_)

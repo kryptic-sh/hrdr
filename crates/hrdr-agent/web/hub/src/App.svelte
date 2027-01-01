@@ -186,6 +186,10 @@
   let transcriptNoticeId = null;
   let itemCounter = 0;
   let toolKeyCounter = 0;
+  // Prompts sent from this page, each drawn once as its own `user` item: by the
+  // send (`sendPrompt`) or by the `user_message` echo the stream carries,
+  // whichever arrives first.
+  let sentPrompts = [];
   let measureEpoch = $state(0);
   let measuredViewportWidth = 0;
   let lastObservedScrollTop = 0;
@@ -860,6 +864,43 @@
     return transcriptItems[transcriptItems.length - 1];
   }
 
+  // A `user` item, appended — or put ahead of a trailing `turn-divider` when
+  // `aheadOfDivider` says that divider opened this prompt's own turn: the
+  // session uploads `turn_start` before the opener's `user_message`, so a
+  // replayed opener would otherwise land under its divider. A steer echoes
+  // after output and a prompt sent into a turn already under way belongs under
+  // that turn's divider, so both append.
+  function addUserItem(fields, aheadOfDivider) {
+    const last = transcriptItems[transcriptItems.length - 1];
+    if (!aheadOfDivider || !last || last.type !== "turn-divider") {
+      return addItem({ type: "user", ...fields });
+    }
+    const item = { id: "item-" + ++itemCounter, type: "user", ...fields };
+    transcriptItems.splice(transcriptItems.length - 1, 0, item);
+    newBelow.note(stickToBottom);
+    trimTranscript();
+    return item;
+  }
+
+  // Draw the `user` item of a prompt this page sent, once: the send draws it
+  // when the POST answers, or the `user_message` echo draws it when that lands
+  // first (and the send then finds it already drawn).
+  function drawSentPrompt(sent) {
+    if (sent.drawn) return;
+    sent.drawn = true;
+    clearCommandNotes(transcriptItems);
+    addUserItem(
+      {
+        text: sent.text,
+        commandNote:
+          turnStartCount === sent.turnStartsBefore ? commandNoteFor(sent.text) : "",
+      },
+      // Only a turn that began after this send can be the one this prompt
+      // opened; an earlier turn's divider is not this prompt's to go above.
+      turnStartCount > sent.turnStartsBefore,
+    );
+  }
+
   function clearTranscriptNotice() {
     if (transcriptNoticeId) {
       const index = transcriptItems.findIndex((item) => item.id === transcriptNoticeId);
@@ -911,6 +952,10 @@
     lastObservedScrollTop = 0;
     programmaticScrollTop = null;
     toolItemByKey.clear();
+    // A prompt already drawn is gone with the transcript; its echo, replayed
+    // into the fresh stream, draws it again. A send still in flight keeps its
+    // claim on the item.
+    sentPrompts = sentPrompts.filter((sent) => !sent.drawn);
   }
 
   function browserOffline() {
@@ -1213,6 +1258,21 @@
     if (!ev || typeof ev !== "object") return;
 
     switch (ev.kind) {
+      case "user_message": {
+        activeAssistantId = null;
+        activeReasoningId = null;
+        const text = String(ev.text || "");
+        const sent = sentPrompts.find((entry) => entry.text === text);
+        if (sent) {
+          // This page sent that prompt: the echo is the same message as the
+          // item the send claims, so it draws nothing new.
+          sentPrompts = sentPrompts.filter((entry) => entry !== sent);
+          drawSentPrompt(sent);
+        } else {
+          addUserItem({ text }, true);
+        }
+        break;
+      }
       case "turn_start": {
         turnStartCount += 1;
         // This turn's output streams here, so a note under the prompt it
@@ -1353,6 +1413,13 @@
       case "turn_end": {
         activeAssistantId = null;
         activeReasoningId = null;
+        // A prompt sent before this turn began had its echo before the
+        // TurnEnd if it had one at all, so a drawn claim still open is a send
+        // whose prompt never echoed (`!cmd`, `/name`, a blocked hook, a
+        // cancelled queue): the same text sent later is a prompt of its own.
+        sentPrompts = sentPrompts.filter(
+          (sent) => !sent.drawn || sent.turnStartsBefore >= turnStartCount,
+        );
         if (ev.error && !turnErrorShown) {
           // No notice showed this turn's error, so the turn_end is its only
           // report; a replay of it after a reconnect finds the memory set.
@@ -1650,7 +1717,10 @@
 
     showToast("");
     sending = true;
-    const turnStartsBefore = turnStartCount;
+    // This prompt's own `user` item: the send draws it when the POST answers,
+    // or a `user_message` echo through the stream that arrived first.
+    const sent = { text, turnStartsBefore: turnStartCount, drawn: false };
+    sentPrompts.push(sent);
 
     try {
       const resp = await apiFetch(
@@ -1687,17 +1757,14 @@
         // A command's note belongs to the newest prompt alone, and only while
         // no turn has started for it: a `turn_start` that beat this response
         // means its output is already streaming here.
-        clearCommandNotes(transcriptItems);
-        addItem({
-          type: "user",
-          text,
-          commandNote:
-            turnStartCount === turnStartsBefore ? commandNoteFor(text) : "",
-        });
+        drawSentPrompt(sent);
         scheduleStickToBottom();
       }
       void refreshSessions();
     } catch (err) {
+      // Refused, so no echo of it will come: the text is a prompt of its own
+      // again if it is sent later.
+      sentPrompts = sentPrompts.filter((entry) => entry !== sent);
       if (err.message !== "unauthorized") {
         showToast("Send failed: " + err.message);
       }

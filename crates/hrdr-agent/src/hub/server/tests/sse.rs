@@ -39,6 +39,34 @@ async fn tool_events_from_a_node_reach_the_sse_stream_in_order() {
     assert_eq!(received, events);
 }
 
+/// A user prompt uploaded by the session reaches an open stream and stays in
+/// the replay ring, so a page opened after it — a refresh, or a session
+/// resumed into a new record — gets the prompt back.
+#[tokio::test]
+async fn a_user_message_is_streamed_live_and_replayed_to_a_later_subscriber() {
+    let hub = start_hub_with_node("sess-sse-user-message").await;
+    let mut live = open_sse_stream(hub.server.http_addr(), &hub.hub_id, &hub.token).await;
+
+    let prompt = HubEvent::UserMessage {
+        text: "typed in the tui".to_string(),
+    };
+    hub.node.send_event(prompt.clone());
+    let streamed = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut live))
+        .await
+        .expect("user message reaches an open stream");
+    assert_eq!(streamed.seq, 1);
+    assert_eq!(streamed.event, prompt);
+    let epoch = streamed.stream_epoch.clone();
+
+    let mut later = open_sse_stream(hub.server.http_addr(), &hub.hub_id, &hub.token).await;
+    let replayed = timeout(Duration::from_secs(5), read_next_sse_envelope(&mut later))
+        .await
+        .expect("user message replayed to a subscriber that opened later");
+    assert_eq!(replayed.seq, 1);
+    assert_eq!(replayed.stream_epoch, epoch);
+    assert_eq!(replayed.event, prompt);
+}
+
 #[tokio::test]
 async fn sse_last_event_id_replays_only_newer_events_including_live() {
     let hub = start_hub_with_node("sess-sse-resume").await;

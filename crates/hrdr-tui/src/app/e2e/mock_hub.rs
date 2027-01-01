@@ -369,6 +369,23 @@ pub(super) async fn wait_hub_event(
     .expect("expected hub event within timeout")
 }
 
+/// Every event uploaded to the hub through the next `TurnEnd`, which ends the
+/// list.
+pub(super) async fn uploads_through_turn_end(hub: &mut TestHub) -> Vec<hrdr_agent::hub::HubEvent> {
+    let mut events = Vec::new();
+    loop {
+        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
+            .await
+            .expect("hub uploads within timeout")
+            .expect("hub event channel open");
+        let done = matches!(upload.event, hrdr_agent::hub::HubEvent::TurnEnd { .. });
+        events.push(upload.event);
+        if done {
+            return events;
+        }
+    }
+}
+
 pub(super) fn save_hub_test_session(base_url: &str, cwd: &str, name: &str) -> String {
     let saved = hrdr_app::SessionState {
         name: name.to_string(),

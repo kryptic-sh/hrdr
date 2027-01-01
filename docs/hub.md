@@ -77,6 +77,18 @@ harness.
   debounced+cached (67 parses), and closed-entry cache lookups over 21
   entries/11 calls cost 259.25 ms naive versus 22.39 ms cached. The script does
   not measure bundle sizes.
+- **User prompts in the transcript.** Every prompt that becomes a user turn is a
+  stored `HubEvent::UserMessage` in the session's stream: the TUI forwards each
+  `AgentEvent::Steered` — the one event every user turn passes through, typed
+  there, sent from the hub, or queued mid-turn — as one, while peer, tool and
+  harness messages never emit it. A prompt the session runs as a local command
+  (`!cmd`, `/name`) draws its `user` item here but opens no turn, so it has no
+  stream entry. The page renders `user_message` as a normal `user` item, the
+  same look as the item `sendPrompt` adds at once, and the two are one item:
+  whichever of the send's answer and the event arrives first draws it and the
+  other draws nothing, so a hub-sent prompt shows once live and still appears
+  from the replay after a reload or a session switch. A replayed opener lands
+  ahead of the `turn_start` divider, which the session uploads before it.
 - **Ask cards and composer drafts.** A question is open only while it is the
   session's latest ask and the run state is `waiting_ask` — a status the TUI
   sends before the next `ask_prompt` and also when something else changes while

@@ -2631,6 +2631,7 @@ async fn a_tool_call_in_a_turn_is_uploaded_to_the_hub_as_start_output_and_end() 
         .iter()
         .filter_map(|event| match event {
             HubEvent::TurnStart => Some("turn_start".to_string()),
+            HubEvent::UserMessage { text } => Some(format!("user_message {text}")),
             HubEvent::ToolStart { id, name, args } => {
                 assert!(args.contains("echo hi"), "the call's arguments: {args}");
                 Some(format!("tool_start {id} {name}"))
@@ -2649,11 +2650,149 @@ async fn a_tool_call_in_a_turn_is_uploaded_to_the_hub_as_start_output_and_end() 
         transcript,
         [
             "turn_start",
+            "user_message run it",
             "tool_start call_0 shell",
             "tool_output call_0",
             "tool_end call_0 shell true",
             "text done",
             "turn_end None",
         ]
+    );
+}
+
+/// The user messages in one turn's uploads, in order.
+fn uploaded_user_messages(events: &[hrdr_agent::hub::HubEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            hrdr_agent::hub::HubEvent::UserMessage { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A prompt typed in the TUI reaches the hub as the user's own message, once,
+/// in the turn it starts.
+#[tokio::test]
+async fn a_tui_prompt_is_uploaded_to_the_hub_as_one_user_message() {
+    let mut h = Harness::new(vec![MockReply::Text("ack".to_string())]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.submit("wire the hub").await;
+    let uploads = uploads_through_turn_end(&mut hub).await;
+    assert_eq!(
+        uploaded_user_messages(&uploads),
+        ["wire the hub"],
+        "one user message for the prompt typed here: {uploads:?}"
+    );
+}
+
+/// A prompt sent from the hub reaches the hub's own stream as one user message:
+/// the TUI's forward of it is the record the page replays after a refresh.
+#[tokio::test]
+async fn a_hub_prompt_is_uploaded_as_one_user_message() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::new(vec![MockReply::Text("ack".to_string())]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "from the hub".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "prompt accepted: {err:?}");
+    h.pump().await;
+    let uploads = uploads_through_turn_end(&mut hub).await;
+    assert_eq!(
+        uploaded_user_messages(&uploads),
+        ["from the hub"],
+        "one user message for the hub's prompt: {uploads:?}"
+    );
+}
+
+/// A prompt typed while a turn runs is queued and delivered mid-turn; it is
+/// the user speaking all the same and reaches the hub once, beside the prompt
+/// that opened the turn.
+#[tokio::test]
+async fn a_prompt_steered_mid_turn_is_uploaded_as_one_user_message() {
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "slow_marker".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("steered".to_string()),
+    ])
+    .await;
+    let marker = h._tmp.path().join("hub-user-message-steer-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_millis(500),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("open the turn");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+    h.type_str("steer it");
+    h.press(KeyCode::Enter);
+    h.pump().await;
+
+    let uploads = uploads_through_turn_end(&mut hub).await;
+    assert_eq!(
+        uploaded_user_messages(&uploads),
+        ["open the turn", "steer it"],
+        "the opener and the mid-turn steer, each once: {uploads:?}"
+    );
+}
+
+/// A peer message and a `/goal` harness note enter the main agent's history
+/// without the user typing them, so neither is uploaded as a user message.
+#[tokio::test]
+async fn peer_and_harness_messages_are_not_uploaded_as_user_messages() {
+    let mut replies = vec![
+        MockReply::Text("noted".to_string()),
+        MockReply::Text("goal noted".to_string()),
+    ];
+    replies.extend((0..4).map(|i| MockReply::Text(format!("spare {i}"))));
+    let mut h = Harness::new(replies).await;
+    h.render();
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    assert_eq!(
+        h.app.mailbox.send(queued_peer("build is green")),
+        hrdr_agent::messaging::SendStatus::Accepted
+    );
+    h.app.maybe_deliver_peer();
+    assert!(h.app.running(), "the peer arrival wakes the idle agent");
+    h.pump().await;
+    let peer_uploads = uploads_through_turn_end(&mut hub).await;
+    assert!(
+        peer_uploads
+            .iter()
+            .any(|event| matches!(event, hrdr_agent::hub::HubEvent::TurnEnd { .. })),
+        "the peer's turn ran: {peer_uploads:?}"
+    );
+    assert!(
+        uploaded_user_messages(&peer_uploads).is_empty(),
+        "a peer message is not the user speaking: {peer_uploads:?}"
+    );
+
+    h.submit("/goal ship this slice").await;
+    let goal_uploads = uploads_through_turn_end(&mut hub).await;
+    assert!(
+        uploaded_user_messages(&goal_uploads).is_empty(),
+        "a harness goal note is not the user speaking: {goal_uploads:?}"
     );
 }

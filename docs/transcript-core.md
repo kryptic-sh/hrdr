@@ -194,8 +194,8 @@ stays with each renderer. "Hub-only" is network-stack state.
   `App::prune_scrollback` (which keeps the leading `Header`/`Notice` intro), and
   every `App::push_entry` chrome entry.
 - **Replaced:** `App::forward_agent_event_to_hub` (`app/hub.rs`), which drops
-  `Steered`, `PeerDelivered`, `PeerRelayed`, `TodoUpdated`, `TurnDone` and most
-  `Usage` fields.
+  `PeerDelivered`, `PeerRelayed`, `TodoUpdated`, `TurnDone` and most `Usage`
+  fields.
 
 ### Hub PWA (`crates/hrdr-agent/web/hub/src`)
 
@@ -206,11 +206,7 @@ stays with each renderer. "Hub-only" is network-stack state.
 - **Drift from the Rust reducer, found in the read:** output or an end for an
   unknown tool id creates a new card (Rust ignores it); a card keeps streamed
   output and the final result side by side (Rust replaces the result); thoughts
-  carry no timing; a `notice` that lands mid-thought splits it; nothing groups;
-  a user turn appears only when this PWA sends it (`sendPrompt` adds a `user`
-  item locally), because `HubEvent::UserMessage` is produced only in tests and
-  `renderHubEvent` has no `user_message` case, so turns typed in the TUI or
-  another client never show.
+  carry no timing; a `notice` that lands mid-thought splits it; nothing groups.
 - **Bespoke:** `TranscriptItem.svelte` and `TranscriptRow.svelte`, Markdown
   (`markdown.js`, `MarkdownText.svelte`), windowing and retention (`window.js`,
   `trimTranscript`, `MAX_RETAINED_ITEMS`), scroll anchoring, the
