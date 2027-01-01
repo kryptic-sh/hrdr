@@ -226,10 +226,10 @@ const COALESCE_AGE: Duration = Duration::from_millis(500);
 /// continuation records that carry the rest
 /// ([`hrdr_transcript::split_tool_payload`]), which the fold rejoins
 /// ([`hrdr_transcript::fold_lines`]), so the whole payload still reads back:
-/// no single line grows with a tool's output, and a reader that carries record
-/// lines over a bounded frame can carry any one of them. A byte that needs
-/// escaping in JSON takes at most six bytes there, so even a payload of control
-/// characters keeps its line inside the hub wire's per-event budget.
+/// no single line grows with a tool's output. A byte that needs escaping in
+/// JSON takes at most six bytes there, so the payload field escapes to at most
+/// six times this bound; a record's other strings (`id`, `name`) are bounded
+/// apart from it, by the transport that carries the line.
 const TOOL_PAYLOAD_LINE_MAX_BYTES: usize = 32 * 1024;
 
 /// An open append-only transcript file for one sub-agent run.

@@ -18,17 +18,19 @@ checked-in WASM artifact pipeline; S4-B (CSP, MIME serving, service-worker
 versioning, PWA adapter loader, highlighter installation and browser tests) is
 done (2027-01-01). Slice 6 part 1 (2027-01-01) made the PWA fold and render its
 transcript through the shared core, including the core's unified activity
-sections; part 2 — the wire's canonical records, continuation records for large
-tool payloads and the history/backfill/offline-cache `fold` callers — is still
-open. Slice 2's `SessionStore` layout seam landed 2027-01-01 (`49dc30b`,
-threaded through session I/O, hosts and frontends in `a62d1a8` and `0c54ab4`);
-the hub does not use it yet and `PersistedSubagentRun` paths are not yet
-relative to their session directory. Also remaining: Display Slice C (`/export`
-and person-facing `hrdr run` text), Slice 2's rest, and Slices 5–7. Remaining
-slices and their order are below; neither display Slice A, display Slice B nor
-Slice 3 is a prerequisite for [agent-seam](agent-seam.md) slice 1.
-[agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
-slice 2 depends on 2d; its hub slices need the storage seam (Slice 2 below).
+sections; part 2's continuation records for large tool payloads landed
+2027-01-02 in the core record layer and the durable writer, while the rest of
+part 2 — the wire's canonical records and the history/backfill/offline-cache
+`fold` callers — is still open. Slice 2's `SessionStore` layout seam landed
+2027-01-01 (`49dc30b`, threaded through session I/O, hosts and frontends in
+`a62d1a8` and `0c54ab4`); the hub does not use it yet and `PersistedSubagentRun`
+paths are not yet relative to their session directory. Also remaining: Display
+Slice C (`/export` and person-facing `hrdr run` text), Slice 2's rest, and
+Slices 5–7. Remaining slices and their order are below; neither display Slice A,
+display Slice B nor Slice 3 is a prerequisite for [agent-seam](agent-seam.md)
+slice 1. [agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c
+and 2e; its slice 2 depends on 2d; its hub slices need the storage seam (Slice 2
+below).
 
 ## Slice order
 
@@ -326,11 +328,19 @@ and restored by the other.
   projection), so the PWA maps each event to a record; the hub keeps no durable
   store, no history endpoint and no offline cache, so `fold` has no caller yet
   and the per-field truncation of a large tool payload (`ToolEnd.result`) still
-  loses a long shell output when the call ends. This part moves the wire to the
-  canonical `.jsonl` records with their own sequence and time, splits large tool
-  payloads into continuation records, wires the history page, backfill and
-  offline cache through `fold`, and drops the mapping in
+  loses a long shell output when the call ends. What is left: moving the wire to
+  the canonical `.jsonl` records with their own sequence and time (the one
+  breaking bump is [agent-seam](agent-seam.md) slice 5.1), wiring the history
+  page, backfill and offline cache through `fold`, and dropping the mapping in
   `transcript-core-view.js`.
+- **Part 2 — continuation records for large tool payloads (done 2027-01-02).** A
+  tool payload larger than one line carries is split instead of truncated per
+  field: `Record::ToolStartContinuation` / `Record::ToolEndContinuation`,
+  `split_tool_payload`, `rejoin_continuations`, `fold_lines` rejoining them, the
+  durable writer's `TOOL_PAYLOAD_LINE_MAX_BYTES` split and `read_records`
+  rejoining; the details are in [transcript-core.md](../transcript-core.md). The
+  hub wire is unchanged until the bump above, so the PWA still sees the
+  truncated `ToolEnd.result`.
 - **Also open (Slice 7 owns it):** the shared golden fixture suite that makes CI
   fail on any TUI/PWA divergence, and the live member-row state in the PWA's
   activity list (a listed streaming member's own spinner and elapsed time; the

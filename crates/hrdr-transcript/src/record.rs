@@ -174,24 +174,26 @@ pub enum Record {
 
 /// One line as `TranscriptLog` writes it: a [`Record`]'s own fields, plus its
 /// optional canonical stamp. An event line carries the `(seq, at_ms)` stamp its
-/// agent gave the record (the first delta's stamp when coalesced), and a framing
-/// line (`Start`/`Error`/`End`/`Cost`/`Retry`) carries neither — its own `ts`
-/// says when the agent acted, and a `Retry` carries the instant it happened in
-/// its own `at_ms` instead. A legacy line may carry `at_ms` alone; [`fold_lines`]
-/// treats that as unstamped, applying a canonical stamp only when both `seq` and
-/// `at_ms` are present.
+/// agent gave the record (the first delta's stamp when coalesced), and a line
+/// [`Record::is_framing`] names — a framing record (`Start`/`Error`/`End`/
+/// `Cost`/`Retry`) or a tool-payload continuation — carries neither: a framing
+/// record's own `ts` says when the agent acted, a `Retry` carries the instant
+/// it happened in its own `at_ms`, and a continuation belongs to the head line
+/// before it. A legacy line may carry `at_ms` alone; [`fold_lines`] treats that
+/// as unstamped, applying a canonical stamp only when both `seq` and `at_ms`
+/// are present.
 #[derive(Serialize)]
 pub struct Line<'a> {
     /// The record carried by the line.
     #[serde(flatten)]
     pub record: &'a Record,
     /// The canonical per-agent sequence number of the record's event, absent on
-    /// framing and legacy lines.
+    /// framing, continuation and legacy lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
     /// Unix milliseconds at which the record's event was produced (the first
-    /// delta's for a coalesced line), absent on framing and legacy lines.
-    /// Wall-clock time, so it can step back when the clock is set.
+    /// delta's for a coalesced line), absent on framing, continuation and legacy
+    /// lines. Wall-clock time, so it can step back when the clock is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_ms: Option<i64>,
 }
@@ -1593,25 +1595,97 @@ mod tests {
         ));
     }
 
-    /// A continuation the fold cannot place — its head line was torn away, or
-    /// its id names another call — is one skipped record, and every other
-    /// record still folds: a damaged payload piece never costs the transcript
-    /// around it.
+    /// A continuation continues the call its `id` names: one carrying another
+    /// call's `id` is refused and counted skipped, its chunk never reaching the
+    /// head's payload, while the pieces that do name it still rejoin.
+    #[test]
+    fn a_continuation_of_another_call_is_skipped_and_leaves_the_head_alone() {
+        let lines = [
+            r#"{"t":"tool_start","id":"t1","name":"shell","args":"{}","seq":1,"at_ms":1000}"#,
+            r#"{"t":"tool_start_continuation","id":"t2","chunk":"not t1's"}"#,
+            r#"{"t":"tool_start_continuation","id":"t1","chunk":" own"}"#,
+            r#"{"t":"tool_end","id":"t1","name":"shell","result":"done","ok":true,"seq":2,"at_ms":1100}"#,
+        ];
+        let (entries, skipped, _) =
+            fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
+        assert_eq!(
+            skipped, 1,
+            "the other call's piece is the one skipped record"
+        );
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { args, result, ok: true, done: true, .. }
+                if args == "{} own" && result == "done"
+        ));
+    }
+
+    /// A continuation with no head to extend — its head line was torn away — is
+    /// one skipped record, and neither it nor the records around it cost the
+    /// payload that does rejoin.
     #[test]
     fn a_continuation_without_its_head_is_skipped_and_the_rest_folds() {
         let lines = [
             r#"{"t":"tool_end_continuation","id":"t1","chunk":"orphan"}"#,
             r#"{"t":"tool_start","id":"t1","name":"shell","args":"{}","seq":1,"at_ms":1000}"#,
-            r#"{"t":"tool_end_continuation","id":"t9","chunk":"another call"}"#,
-            r#"{"t":"tool_end","id":"t1","name":"shell","result":"done","ok":true,"seq":2,"at_ms":1100}"#,
+            r#"{"t":"tool_end","id":"t1","name":"shell","result":"head","ok":true,"seq":2,"at_ms":1100}"#,
+            r#"{"t":"tool_end_continuation","id":"t1","chunk":" tail"}"#,
         ];
         let (entries, skipped, _) =
             fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
-        assert_eq!(skipped, 2, "both orphans are reported, not hidden");
+        assert_eq!(skipped, 1, "the headless piece alone is skipped");
         assert_eq!(entries.len(), 1);
         assert!(matches!(
             &entries[0].kind,
-            crate::EntryKind::Tool { result, ok: true, done: true, .. } if result == "done"
+            crate::EntryKind::Tool { result, ok: true, done: true, .. }
+                if result == "head tail"
         ));
+    }
+
+    /// The documented bounds hold at their edges: a character longer than the
+    /// bound rides whole in a piece of its own, and a bound of 0 or 1 byte
+    /// terminates the split with every piece rejoining the original payload.
+    #[test]
+    fn split_tool_payload_keeps_a_wide_character_whole_and_terminates_at_tiny_bounds() {
+        fn piece(record: &Record) -> &str {
+            match record {
+                Record::ToolStart { args, .. } => args,
+                Record::ToolStartContinuation { chunk, .. } => chunk,
+                Record::ToolEnd { result, .. } => result,
+                Record::ToolEndContinuation { chunk, .. } => chunk,
+                other => panic!("not a tool payload record: {other:?}"),
+            }
+        }
+
+        // 1, 2 and 4 UTF-8 bytes wide.
+        let payload = "aλ🦀b";
+        let start = Record::ToolStart {
+            id: "t1".into(),
+            name: "shell".into(),
+            args: payload.into(),
+        };
+        let end = Record::ToolEnd {
+            id: "t1".into(),
+            name: "shell".into(),
+            result: payload.into(),
+            ok: true,
+        };
+        for bound in [0usize, 1, 2, 3] {
+            for record in [&start, &end] {
+                let parts = split_tool_payload(record, bound);
+                let chunks: Vec<&str> = parts.iter().map(|part| piece(part)).collect();
+                assert_eq!(
+                    chunks.concat(),
+                    payload,
+                    "bound {bound}: the pieces rejoin the payload whole"
+                );
+                for chunk in &chunks {
+                    assert!(
+                        chunk.len() <= bound.max(1) || chunk.chars().count() == 1,
+                        "bound {bound}: {chunk:?} fits the bound or is one whole character"
+                    );
+                }
+            }
+        }
     }
 }
