@@ -198,7 +198,6 @@ TUI front-end/UI polish mixed in.
 - [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
 - [Truncate large diffs to transcript height with click-to-open full diff window](tui-truncated-diff-popup.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
-- [Vim mode: the input cursor sits on the last column instead of wrapping](vim-mode-cursor-at-wrapped-line-end.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)

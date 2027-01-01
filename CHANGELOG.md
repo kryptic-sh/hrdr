@@ -83,6 +83,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sibling snapshot's `updated` time (falling back to their own mtime), so the
   retention sweep compresses and purges them like the rest instead of skipping
   them (`crates/hrdr-agent`).
+- Vim mode's input cursor now wraps like the plain engine's: sitting just past a
+  row that fills the text width draws it on the next row's first column (and
+  grows the box by that row when the cursor is on the last line) instead of
+  clamping it to the row's last cell (`crates/hrdr-editor`).
 - A summary block's hover highlight now covers the block's own bottom pad row as
   well as its top: a block that follows an untinted summary drops its top pad
   instead, so the rendered layout is unchanged and model text blocks no longer
