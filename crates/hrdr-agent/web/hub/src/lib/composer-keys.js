@@ -29,7 +29,8 @@ export function isImeComposing(event) {
 //   newline gestures the browser does not perform or whose `\` escape must be
 //   stripped.
 // - `{ action: "none" }` — leave the key to the browser (typing, every other
-//   chord, the touch keyboard's newline and IME composition).
+//   chord, Shift+Enter without a pending backslash, the touch keyboard's
+//   newline and IME composition).
 //
 // `selectionStart`/`selectionEnd` are the textarea's selection. A pending
 // backslash is the character immediately before a collapsed caret, as in the
@@ -50,19 +51,23 @@ export function promptKeydownAction(
   const end = Math.max(selectionStart, selectionEnd);
   const pendingBackslash =
     start === end && start > 0 && value[start - 1] === "\\";
-  if (event.shiftKey || event.altKey || pendingBackslash) {
-    if (pendingBackslash) {
-      return {
-        action: "newline",
-        value: value.slice(0, start - 1) + "\n" + value.slice(start),
-        caret: start,
-      };
-    }
+  if (pendingBackslash) {
+    return {
+      action: "newline",
+      value: value.slice(0, start - 1) + "\n" + value.slice(start),
+      caret: start,
+    };
+  }
+  // Alt+Enter inserts no newline in a browser textarea, so the page writes it.
+  // Shift+Enter inserts the same newline itself and keeps the native undo
+  // stack, so it is left to the browser.
+  if (event.altKey) {
     return {
       action: "newline",
       value: value.slice(0, start) + "\n" + value.slice(end),
       caret: start + 1,
     };
   }
+  if (event.shiftKey) return { action: "none" };
   return { action: "submit" };
 }

@@ -65,22 +65,24 @@ describe("hub composer desktop key bindings", () => {
     await waitFor(() => expect(input).toHaveValue(""));
   });
 
-  it("inserts a newline on Shift+Enter and Alt+Enter without sending", async () => {
+  it("leaves Shift+Enter without a pending backslash to the browser", async () => {
     const { input, prompts } = await renderComposer();
     await typePrompts(input, "one");
-    expect(press(input, { key: "Enter", shiftKey: true }).defaultPrevented).toBe(
+    expect(
+      press(input, { key: "Enter", shiftKey: true }).defaultPrevented,
+    ).toBe(false);
+    expect(prompts).toEqual([]);
+    expect(input).toHaveValue("one");
+  });
+
+  it("inserts a newline on Alt+Enter without sending", async () => {
+    const { input, prompts } = await renderComposer();
+    await typePrompts(input, "one");
+    expect(press(input, { key: "Enter", altKey: true }).defaultPrevented).toBe(
       true,
     );
     await waitFor(() => expect(input).toHaveValue("one\n"));
     await waitFor(() => expect(input.selectionStart).toBe(4));
-
-    await fireEvent.input(input, { target: { value: "one\ntwo" } });
-    input.setSelectionRange(8, 8);
-    expect(press(input, { key: "Enter", altKey: true }).defaultPrevented).toBe(
-      true,
-    );
-    await waitFor(() => expect(input).toHaveValue("one\ntwo\n"));
-    expect(input.selectionStart).toBe(8);
     expect(prompts).toEqual([]);
   });
 
@@ -90,6 +92,16 @@ describe("hub composer desktop key bindings", () => {
     expect(press(input, { key: "Enter" }).defaultPrevented).toBe(true);
     await waitFor(() => expect(input).toHaveValue("path \n"));
     expect(input.selectionStart).toBe(6);
+    expect(prompts).toEqual([]);
+  });
+
+  it("keeps the caret at a mid-text backslash newline", async () => {
+    const { input, prompts } = await renderComposer();
+    await fireEvent.input(input, { target: { value: "a\\bc" } });
+    input.setSelectionRange(2, 2);
+    expect(press(input, { key: "Enter" }).defaultPrevented).toBe(true);
+    await waitFor(() => expect(input).toHaveValue("a\nbc"));
+    await waitFor(() => expect(input.selectionStart).toBe(2));
     expect(prompts).toEqual([]);
   });
 

@@ -1212,6 +1212,7 @@ test("the desktop composer uses the TUI Enter bindings", async ({ page }) => {
   await input.press("Enter");
   await expect(input).toHaveValue("keep this \n");
   await input.type("next");
+  await expect(input).toHaveValue("keep this \nnext");
   expect(prompts).toEqual([]);
 
   // The Enter that confirms an IME composition is ignored.

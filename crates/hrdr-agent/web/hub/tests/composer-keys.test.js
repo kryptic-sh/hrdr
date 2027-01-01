@@ -54,22 +54,31 @@ describe("promptKeydownAction", () => {
     }
   });
 
-  it("inserts a newline on Shift+Enter and Alt+Enter", () => {
-    for (const modifier of ["shiftKey", "altKey"]) {
-      expect(
-        promptKeydownAction(key({ [modifier]: true }), {
-          desktop: true,
-          value: "ab",
-          selectionStart: 2,
-          selectionEnd: 2,
-        }),
-      ).toEqual({ action: "newline", value: "ab\n", caret: 3 });
-    }
-  });
-
-  it("replaces a selection with the newline", () => {
+  it("leaves Shift+Enter without a pending backslash to the browser", () => {
     expect(
       promptKeydownAction(key({ shiftKey: true }), {
+        desktop: true,
+        value: "ab",
+        selectionStart: 2,
+        selectionEnd: 2,
+      }),
+    ).toEqual({ action: "none" });
+  });
+
+  it("inserts a newline on Alt+Enter", () => {
+    expect(
+      promptKeydownAction(key({ altKey: true }), {
+        desktop: true,
+        value: "ab",
+        selectionStart: 2,
+        selectionEnd: 2,
+      }),
+    ).toEqual({ action: "newline", value: "ab\n", caret: 3 });
+  });
+
+  it("replaces a selection with the Alt+Enter newline", () => {
+    expect(
+      promptKeydownAction(key({ altKey: true }), {
         desktop: true,
         value: "abcd",
         selectionStart: 1,
@@ -78,13 +87,15 @@ describe("promptKeydownAction", () => {
     ).toEqual({ action: "newline", value: "a\nd", caret: 2 });
   });
 
-  it("leaves Shift+Enter to the browser on a touch keyboard", () => {
-    expect(
-      promptKeydownAction(key({ shiftKey: true }), {
-        desktop: false,
-        value: "ab",
-      }),
-    ).toEqual({ action: "none" });
+  it("leaves Shift+Enter and Alt+Enter to the browser on a touch keyboard", () => {
+    for (const modifier of ["shiftKey", "altKey"]) {
+      expect(
+        promptKeydownAction(key({ [modifier]: true }), {
+          desktop: false,
+          value: "ab",
+        }),
+      ).toEqual({ action: "none" });
+    }
   });
 
   it("turns a trailing backslash plus Enter into a newline and strips the backslash", () => {
