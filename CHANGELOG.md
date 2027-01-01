@@ -90,6 +90,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   contain over-scroll, secondary text on phones has a 12px floor, and the
   composer grows with its draft up to the stylesheet's max (and refits on
   resize, `resize: none`) (`crates/hrdr-agent`).
+- The hub PWA honours the phone's safe-area insets on all four sides (topbar,
+  update banner, drawer, transcript, composer), keeps the composer above the
+  soft keyboard via `interactive-widget=resizes-content` and a `visualViewport`
+  mirror, and its install metadata gained an `id`, `orientation` and a 180px
+  `apple-touch-icon` served by the hub (`crates/hrdr-agent`).
 - Theme following now re-applies as soon as the focused agent's
   `provider://model` changes — a `/model` switch or an auto-resume adoption
   re-themes on the spot — instead of waiting for the next focus change
