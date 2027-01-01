@@ -168,7 +168,6 @@ goes into the work queue or its area section at the right priority position.
 - [Truncate large diffs to transcript height with click-to-open full diff window](tui-truncated-diff-popup.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
 - [Vim mode — proper support](vim-mode-ux.md)
-- [Selected agent row uses REVERSED, not the hover style or the whole line](tui-agent-list-selected-row-style.md)
 - [Status line has no snug (unpadded) rendering option](tui-statusline-padded-option.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
