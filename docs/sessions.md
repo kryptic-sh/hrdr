@@ -275,6 +275,12 @@ The durable contract every writer of session files has to match
   no such re-read: the sweep takes only its `updated`, so an old spelling there
   does not stop the aging, and the purge removes the snapshot with its
   transcript.
+- **Declined retention options (owner, 2027-01-01):** compressing the old
+  ts-less sub-agent transcripts instead of purging them (zstd ~4x, keeps
+  everything, ~547 MiB freed against ~726 MiB), and a
+  `retention_purge_named_sessions = true` switch that would also delete
+  user-named sessions past the purge threshold (424 MiB of named history). The
+  sweep ages and purges them instead, thresholds at their defaults.
 - **Sub-agents:** `<cwd-slug>/subagents/<sanitize_name(session-id)>/`
   (`SessionStore::subagent_dir`), one `<NNN-label>.jsonl` per run
   (`child_transcript_id`: a zero-padded id from the session counter plus a slug

@@ -83,6 +83,11 @@ goes before `gatr job`):
   (needs rustc 1.100.1 with `wasm32-unknown-unknown` and wasm-bindgen-cli
   0.2.131 on `PATH`) when the bridge, core or artifact changes: the npm commands
   run in `crates/hrdr-agent/web/hub` after `npm ci`, as CI does
+- a workspace version bump leaves the checked-in transcript WASM stale (the
+  module embeds the crate version), so the bump commit rebuilds it with
+  `npm run build:wasm` in `crates/hrdr-agent/web/hub` — otherwise
+  `npm run check:wasm` fails CI on the first commit after the bump (seen
+  2027-01-01 on the 0.40.0 bump)
 
 The actions pin their tool versions (cargo-nextest 0.9.152, cargo-deny 0.22.3,
 cargo-audit 0.23.0, cargo-machete 0.10.1), so a different local version can

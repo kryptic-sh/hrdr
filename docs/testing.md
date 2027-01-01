@@ -222,6 +222,13 @@ crates in both builds and tests. Dependencies stay without debug info.
 
 ## CI know-how
 
+- **Hub Playwright runs in parallel worktrees share port 4173.**
+  `npm run test:e2e` reuses an existing server unless `CI=1` is set, so a second
+  worktree's run can attach to another worktree's `serve-dist.mjs` and test its
+  `dist/` (seen 2027-01-01 as a stale-asset failure). Run it with `CI=1`
+  (Playwright starts its own server) or give the worktree a port of its own;
+  `scripts/screenshot.mjs` honours `PORT` the same way.
+
 - CI runs only on pushes to `main`, `v*` tags and `workflow_dispatch`; see
   [release.md](release.md#triggers).
 
