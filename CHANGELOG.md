@@ -16,6 +16,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous slug sat between the cap and the limit stay in their old folder:
   `/resume` will not list them. Start hrdr once in that project to create the
   new folder, then move the old folder's files into it (`crates/hrdr-agent`).
+- `TranscriptMutation` gained a public `ops: Vec<EntryOp>` field and is no
+  longer `Copy`; construct it through `TranscriptMutation::changed`,
+  `TranscriptMutation::settle_open_reasoning` or `Default`
+  (`crates/hrdr-transcript`).
 
 ### Added
 
@@ -82,6 +86,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mode), sized to the width the page renders at and dropped under three cells so
   the figures stay when the terminal is narrow; a resize re-renders the open
   page (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **Incremental transcript-core patch for the wasm bridge:** `EntryOp` (push,
+  text/result append, thought settle, replace), `ActivitySectionDelta` and
+  `activity_sections_delta` in `hrdr-transcript`, and the bridge's `apply`
+  returning `{ earliest_dirty, entry_ops, sections_from, sections }` so a
+  streamed chunk crosses as its delta and only the sections from the first that
+  may have changed are sent (`crates/hrdr-transcript`,
+  `crates/hrdr-transcript-wasm`).
 
 ### Changed
 
