@@ -41,7 +41,6 @@ TUI front-end/UI polish mixed in.
 - [`ask` blocks the turn; questions should be non-blocking and queued](non-blocking-ask-queue.md)
 - [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
 - [The turn-end TODO nudge fires while background commands are still running](todo-nudge-ignores-background-work.md)
-- [A `--yolo` session shows nothing about its sandbox on the hudr-style bar](statusline-yolo-badge-missing.md)
 - [Agent messages render as expandable summary lines](peer-message-summary-lines.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [One session seam](../plan/agent-seam.md)
