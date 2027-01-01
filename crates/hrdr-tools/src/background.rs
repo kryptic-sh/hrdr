@@ -99,6 +99,15 @@ impl ShellCommandType {
 /// own columns cut it further.
 const COMPACT_COMMAND_MAX_CHARS: usize = 40;
 
+/// Commands whose first argument is a script they run: the script's own name is
+/// what a row shows in place of the interpreter. Anything else (`cd`, `cat`,
+/// `env`) keeps its words as written — its argument is not a script, and
+/// renaming it would read as a command of its own.
+const COMMAND_INTERPRETERS: [&str; 13] = [
+    "bash", "sh", "zsh", "dash", "fish", "python", "python2", "python3", "node", "ruby", "perl",
+    "php", "lua",
+];
+
 /// A background row's label in its compact display form, for the live panel and
 /// the `/background` list: the `<type>: ` prefix is kept and the command after it
 /// is compacted ([`compact_command`]). [`BackgroundTask::label`] itself stays
@@ -115,10 +124,11 @@ fn compact_background_label_with_home(label: &str, home: Option<&Path>) -> Strin
     }
 }
 
-/// A command in its compact display form: the script's own name when the
-/// command runs one (`python3 /a/b/watch.py --repo x` → `watch.py --repo x`),
-/// else the command's first words, cut to [`COMPACT_COMMAND_MAX_CHARS`]. The
-/// home directory is shortened to `~` ([`shorten_home`]).
+/// A command in its compact display form: the script's own name when an
+/// interpreter runs one (`python3 /a/b/watch.py --repo x` → `watch.py --repo
+/// x`), else the command's first words, cut to `COMPACT_COMMAND_MAX_CHARS`
+/// characters with an ellipsis. The home directory is shortened to `~`
+/// ([`shorten_home`]).
 pub fn compact_command(command: &str) -> String {
     compact_command_with_home(command, crate::sandbox::home_dir().as_deref())
 }
@@ -130,26 +140,32 @@ fn compact_command_with_home(command: &str, home: Option<&Path>) -> String {
     let Some(first) = words.next() else {
         return String::new();
     };
-    // A script path in the second word is what the command runs: its own name
-    // says more than the interpreter in front of it and the absolute path do.
-    let (head, second) = match (path_basename(first), words.next()) {
-        (Some(name), Some(second)) => (name, Some(path_basename(second).unwrap_or(second))),
-        (None, Some(second)) => match path_basename(second) {
-            Some(name) => (name, None),
-            None => (first, Some(second)),
+    // A command that is itself a path shows as its own name; its arguments stay
+    // as written, absolute paths and all.
+    let head = path_basename(first).unwrap_or(first);
+    let rest: Vec<&str> = words.collect();
+    // An interpreter running a script: the script's own name is what runs, and
+    // the interpreter in front of it says nothing a row needs. Only an
+    // interpreter, so `cd ~/project && make` keeps its words.
+    let (head, tail) = match rest.split_first() {
+        Some((script, tail)) if is_command_interpreter(head) => match path_basename(script) {
+            Some(name) => (name, tail),
+            None => (head, rest.as_slice()),
         },
-        (_, None) => (path_basename(first).unwrap_or(first), None),
+        _ => (head, rest.as_slice()),
     };
-    let mut compact = [head, second.unwrap_or_default()]
-        .into_iter()
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    for word in words {
+    let mut compact = head.to_string();
+    for word in tail {
         compact.push(' ');
         compact.push_str(word);
     }
     crate::output::truncate_inline(&compact, COMPACT_COMMAND_MAX_CHARS)
+}
+
+/// Whether `word` is a command that runs a script named by its first argument
+/// ([`COMMAND_INTERPRETERS`]).
+fn is_command_interpreter(word: &str) -> bool {
+    COMMAND_INTERPRETERS.contains(&word)
 }
 
 /// `word`'s own file name when it names a path (it has a separator and a name
@@ -825,6 +841,25 @@ mod tests {
             "python3 watch_issue.py --repo ~/x"
         );
         assert_eq!(compact_command_with_home("", home), "");
+    }
+
+    /// Only an interpreter makes the second word a script: another command's
+    /// path argument, and `cd`'s directory, stay as they were written.
+    #[test]
+    fn a_non_interpreter_keeps_its_arguments_as_written() {
+        let home = Some(Path::new("/home/me"));
+        assert_eq!(
+            compact_command_with_home("~/bin/run.sh /etc/nginx/nginx.conf", home),
+            "run.sh /etc/nginx/nginx.conf"
+        );
+        assert_eq!(
+            compact_command_with_home("cd /home/me/project && make", home),
+            "cd ~/project && make"
+        );
+        assert_eq!(
+            compact_command_with_home("cat /etc/hosts", home),
+            "cat /etc/hosts"
+        );
     }
 
     /// A long command keeps its first words, cut to the row's budget with an
