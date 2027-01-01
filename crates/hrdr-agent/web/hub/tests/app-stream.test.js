@@ -526,16 +526,20 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       expect(document.querySelector(".error-card")).toHaveTextContent("Turn error: boom"),
     );
     expect(document.querySelectorAll(".error-card").length).toBe(1);
+    // The card the error notice drew before the reset.
+    const oldCard = document.querySelector(".error-card");
     // The replayed stream is on the page: its reset notice names the range,
-    // and the transcript it started draws the turn's one card again — the
-    // replayed turn_end is the report, not a second card beside the old one.
+    // and the transcript it started draws the turn's one card again — a new
+    // card from the replayed turn_end, not the old one kept beside it.
     await waitFor(
       () => expect(screen.getByText("stream reset; replaying events 1-1")).toBeInTheDocument(),
       { timeout: 5000 },
     );
-    await waitFor(() =>
-      expect(document.querySelector(".error-card")).toHaveTextContent("Turn error: boom"),
-    );
+    await waitFor(() => {
+      const card = document.querySelector(".error-card");
+      expect(card).toHaveTextContent("Turn error: boom");
+      expect(card).not.toBe(oldCard);
+    });
     expect(document.querySelectorAll(".error-card").length).toBe(1);
     expect(screen.queryByText("[error] boom")).not.toBeInTheDocument();
   });
