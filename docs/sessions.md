@@ -102,9 +102,10 @@ session's last save is written, also when none is pending behind it.
   — and `fold_lines` counts it in `skipped`, as it does a torn line. It adds no
   row, so an older reader loses only the retry boundary: a reply cut off and
   re-streamed folds there as one glued block. Nothing refuses the file, and a
-  new build folds the line as the boundary it is (`close_open_text`), so no
-  migration is needed — the pre-1.0 rule is that an old file must load, not that
-  a new file loads in an old build.
+  new build folds the line as the boundary it is (`apply_retry_boundary`: the
+  reply block closes and the thought before it settles at the line's own
+  `at_ms`), so no migration is needed — the pre-1.0 rule is that an old file
+  must load, not that a new file loads in an old build.
 - Owner direction (2027-01-01): a read should warn and load what it can instead
   of failing the whole file on one unreadable field, variant or record. The
   `.jsonl` trail already skips a bad line; the `.json` snapshot graph does not

@@ -94,10 +94,11 @@ impl AgentEvent {
 /// bookkeeping event adds no row and still settles an open reasoning block, at
 /// its own time when it carries one.
 ///
-/// A retry additionally closes the reply block at the tail: it is the stream
-/// breaking off, so the reply the next attempt streams is a block of its own
-/// rather than an append to the partial one — the separation the retry's
-/// notice row used to make.
+/// A retry additionally makes its boundary — the reply block and the thought the
+/// stream broke off in both end there: it is the stream breaking off, so the
+/// reply the next attempt streams is a block of its own rather than an append to
+/// the partial one, and the thought it was thinking settles at the retry's own
+/// time rather than running on through the wait.
 pub fn apply_event(transcript: &mut Vec<Entry>, ev: &StampedEvent) -> TranscriptMutation {
     match (ev.event().as_transcript(), ev.stamp()) {
         (Some(body), Some(stamp)) => hrdr_transcript::apply_event(
@@ -113,11 +114,10 @@ pub fn apply_event(transcript: &mut Vec<Entry>, ev: &StampedEvent) -> Transcript
         }
         (None, _) => {
             if matches!(ev.event(), AgentEvent::Retry(_)) {
-                // Closing the block renders nothing differently, so it has no
-                // entry operation to report: the settle below is the mutation.
-                hrdr_transcript::close_open_text(transcript);
+                hrdr_transcript::apply_retry_boundary(transcript, Some(event_at_ms(ev)))
+            } else {
+                TranscriptMutation::settle_open_reasoning(transcript, Some(event_at_ms(ev)))
             }
-            TranscriptMutation::settle_open_reasoning(transcript, Some(event_at_ms(ev)))
         }
     }
 }

@@ -8,14 +8,15 @@
 //! different kind of artifact, and neither has a reader of its own: each line
 //! is a [`Record`] plus an optional canonical stamp (`seq`, `at_ms`). Event
 //! lines carry the stamp their agent gave the event (the first delta's when
-//! coalesced); framing lines (`Start`/`Error`/`End`/`Cost`) carry neither. The
-//! record is a complete serializable projection of that agent's `AgentEvent`
-//! stream — tool calls keep their full args and results, so the record shows
-//! exactly which files and paths a tool touched — and on read each `Record` maps
-//! back to an [`hrdr_transcript::EventBody`] and folds through the SAME
-//! [`hrdr_transcript::apply_event`] reducer the live panes use. So a durable
-//! transcript renders identically to the run it recorded, whichever agent
-//! produced it.
+//! coalesced); framing lines (`Start`/`Error`/`End`/`Cost`) carry neither, and a
+//! `Retry` line takes no stamp either — the instant it happened rides in the
+//! record's own `at_ms`. The record is a complete serializable projection of
+//! that agent's `AgentEvent` stream — tool calls keep their full args and
+//! results, so the record shows exactly which files and paths a tool touched —
+//! and on read each `Record` maps back to an [`hrdr_transcript::EventBody`] and
+//! folds through the SAME [`hrdr_transcript::apply_event`] reducer the live
+//! panes use. So a durable transcript renders identically to the run it
+//! recorded, whichever agent produced it.
 //!
 //! Persistence is best-effort: every write error is swallowed, because writing a
 //! transcript must never break the run it is recording. A brand-new, never-saved
@@ -89,23 +90,26 @@ pub fn apply_to(cost: TranscriptCost, usage: &mut crate::AgentUsage) {
 /// The write side of the sub-agent transcript: keeps tool args and results
 /// intact. Bulky bookkeeping (`Usage`, `History`) and non-transcript signals
 /// (`TurnDone`, `TodoUpdated`) are dropped. A retry is kept as
-/// [`Record::Retry`]: no entry of its own, but the boundary the reply block it
-/// broke off ended at.
+/// [`Record::Retry`]: no entry of its own, but the boundary the blocks it broke
+/// off ended at, stamped with the instant it was written — the time the live
+/// fold settles the thought it interrupted at.
 ///
 /// A free function rather than a `Record` method because it names
 /// [`crate::AgentEvent`], which stays in `hrdr-agent`.
 pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
     use crate::AgentEvent;
     // A retry keeps a line of its own in the log — the marker the reply block
-    // it broke off ended at — though it folds to no entry: a transcript read
-    // back closes the block exactly as the live one did. No canonical stamp, so
-    // it takes no sequence number.
+    // and the thought it broke off ended at — though it folds to no entry: a
+    // transcript read back makes the same boundary the live one did. No
+    // canonical stamp, so it takes no sequence number; its own `at_ms` carries
+    // the instant it happened, which is what the fold settles against.
     if let AgentEvent::Retry(notice) = ev {
         return Some(Record::Retry {
             cause: notice.cause.clone(),
             delay_ms: u64::try_from(notice.delay.as_millis()).unwrap_or(u64::MAX),
             attempt: notice.attempt,
             max_attempts: notice.max_attempts,
+            at_ms: crate::transcript::now_ms(),
         });
     }
     let body = match ev {
@@ -384,12 +388,21 @@ impl TranscriptLog {
     /// restates the whole result that the `ToolOutput` deltas were
     /// progressively building.
     pub fn write_stamped(&mut self, rec: &Record, stamp: crate::EventStamp) {
+        // A retry folds to no row and carries its own `at_ms` inside the
+        // record, so a line stamp beside it would put a second `at_ms` key on
+        // one line.
+        #[cfg(any(debug_assertions, test))]
+        debug_assert!(
+            !matches!(rec, Record::Retry { .. }),
+            "a retry is a framing record and takes no canonical stamp"
+        );
         self.write_timed(rec, Some(stamp), Instant::now());
     }
 
     /// Record a framing record (`Start`, `Error`, `End`, `Cost`, `Retry`) with
     /// no canonical stamp: the line carries neither `seq` nor `at_ms`, and the
-    /// record's own `ts` says when the agent acted.
+    /// record's own `ts` says when the agent acted — or, for a `Retry`, its own
+    /// `at_ms`.
     pub fn write_framing(&mut self, rec: &Record) {
         #[cfg(any(debug_assertions, test))]
         debug_assert!(
@@ -513,7 +526,8 @@ impl TranscriptLog {
 /// Whether `rec` is a framing or boundary record (`Start`, `Error`, `End`,
 /// `Cost`, `Retry`) rather than a canonical transcript event. `Start` folds to
 /// the opening prompt on read, but it is written by the framing path beside
-/// `End`; a `Retry` folds to the close of the reply block before it.
+/// `End`; a `Retry` folds to the boundary the stream broke off at
+/// ([`hrdr_transcript::apply_retry_boundary`]).
 #[cfg(any(debug_assertions, test))]
 fn is_framing_record(rec: &Record) -> bool {
     rec.is_framing()
@@ -1282,6 +1296,127 @@ mod tests {
                 .any(|e| matches!(&e.kind, EntryKind::System(_))),
             "the retry left no row of its own: {entries:#?}"
         );
+    }
+
+    /// A stream that broke off mid-thought ends that thought where the retry was
+    /// announced: read back, the two attempts' thinking is two blocks, and the
+    /// first one's `took_ms` stops at the retry instead of running through the
+    /// 10s wait to the next attempt.
+    #[test]
+    fn a_retry_in_the_log_settles_the_thought_it_interrupted() {
+        use crate::EntryKind;
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = TranscriptLog::create(dir.path(), "005-retry-thought").unwrap();
+        t.write_stamped(
+            &Record::Reasoning {
+                text: "weighing the options".into(),
+            },
+            stamp(1, 1_000),
+        );
+        // The stream broke off 500ms into the thought and waited 10s to retry.
+        t.write_framing(&Record::Retry {
+            cause: "stream interrupted".into(),
+            delay_ms: 10_000,
+            attempt: 2,
+            max_attempts: 10,
+            at_ms: 1_500,
+        });
+        t.write_stamped(
+            &Record::Reasoning {
+                text: "weighing them again".into(),
+            },
+            stamp(2, 11_500),
+        );
+        t.flush();
+        drop(t);
+
+        let entries = read_transcript(&dir.path().join("005-retry-thought.jsonl"));
+        let thoughts: Vec<(&str, Option<u64>)> = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntryKind::Reasoning { text, took_ms } => Some((text.as_str(), *took_ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            thoughts,
+            [
+                ("weighing the options", Some(500)),
+                ("weighing them again", None),
+            ],
+            "two thoughts, the first settled at the retry: {entries:#?}"
+        );
+    }
+
+    /// The same boundary over the events the registry writes: the retry line
+    /// carries the instant the agent announced it, so a reasoning/retry/reasoning
+    /// run through `flush_transcript_events` reads back as two thoughts — the
+    /// same two the live fold makes of those events, with the first one's
+    /// thinking time ending at the retry and the second still open.
+    #[test]
+    fn a_streamed_retry_between_two_thoughts_keeps_them_apart_live_and_on_read() {
+        use crate::{
+            AgentEvent,
+            EntryKind,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(std::sync::Mutex::new(
+            TranscriptLog::create(dir.path(), "006-retry-thought").unwrap(),
+        ));
+        let source = crate::StampSource::new();
+        let events = [
+            source.stamp(AgentEvent::Reasoning("weighing the options".into())),
+            source.stamp(AgentEvent::Retry(crate::RetryNotice {
+                cause: "stream interrupted".to_string(),
+                delay: std::time::Duration::from_secs(600),
+                attempt: 2,
+                max_attempts: 10,
+            })),
+            source.stamp(AgentEvent::Reasoning("weighing them again".into())),
+        ];
+        crate::registry::flush_transcript_events(&writer, &events);
+        writer.lock().unwrap().flush();
+        drop(writer);
+
+        let thoughts = |entries: &[crate::Entry]| -> Vec<(String, Option<u64>)> {
+            entries
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntryKind::Reasoning { text, took_ms } => Some((text.clone(), *took_ms)),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let on_disk = thoughts(&read_transcript(
+            &dir.path().join("006-retry-thought.jsonl"),
+        ));
+        let mut live_entries = Vec::new();
+        for ev in &events {
+            crate::apply_event(&mut live_entries, ev);
+        }
+        let live = thoughts(&live_entries);
+
+        for (fold, read) in [("on disk", &on_disk), ("live", &live)] {
+            assert_eq!(
+                read.iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>(),
+                ["weighing the options", "weighing them again"],
+                "{fold}: two thoughts, not one glued block"
+            );
+            let took = read[0]
+                .1
+                .unwrap_or_else(|| panic!("{fold}: the first thought settled at the retry"));
+            assert!(
+                took < 200_000,
+                "{fold}: the first thought ends at the retry, not through its 600s wait: {took}ms"
+            );
+            assert_eq!(
+                read[1].1, None,
+                "{fold}: the second attempt's thought is still open"
+            );
+        }
     }
 
     /// A partial write must be *reported* as partial: `write_all` collapses "21

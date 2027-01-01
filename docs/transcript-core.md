@@ -78,22 +78,27 @@ stays with each renderer. "Hub-only" is network-stack state.
   `System`, `PeerDelivered` as a received peer entry, `PeerRelayed` as a sent
   peer entry, `Steered` as `User`, `Usage`/`Quota`/`History`/`TurnDone`/
   `TodoUpdated` folding to nothing); `finish_open_reasoning(_at)` (thinking
-  time); `close_open_text` (see below); `settle_restored_entries`,
-  `settle_restored_entries_with_reason`, `settle_interrupted_entries` and
-  `settle_open_entries`; the queries `message_text`, `find_hits` and
-  `transcript_to_text`; tool classification `tool_display`, `ToolDisplay`,
-  `ToolBody`, `extract_shell_command`, `arg_details`, `detail_value` and
-  `read_args_summary`.
+  time); `close_open_text` and `apply_retry_boundary` (see below);
+  `settle_restored_entries`, `settle_restored_entries_with_reason`,
+  `settle_interrupted_entries` and `settle_open_entries`; the queries
+  `message_text`, `find_hits` and `transcript_to_text`; tool classification
+  `tool_display`, `ToolDisplay`, `ToolBody`, `extract_shell_command`,
+  `arg_details`, `detail_value` and `read_args_summary`.
 - **A reply block can be closed (2027-01-01):** `Entry::closed` is a
   process-local, never-persisted flag (like `id`), and `close_open_text` closes
   the assistant block at the transcript's tail so the next text delta opens one
   of its own. Nothing renders differently; the flag only decides where the next
-  delta lands. The retry boundary is the one live case — `AgentEvent::Retry`
-  folds to no row and closes the block, so the reply the next attempt streams is
-  not glued onto the partial — and the same behaviour is asked of a transcript
-  _read back_: `Record::Retry` is a line that folds to nothing but calls
-  `close_open_text` in `fold_lines`, which is what makes the boundary survive
-  the resume and the hub PWA's fold (both go through `fold_lines`).
+  delta lands. The retry boundary is the one live case, and it ends both blocks
+  a broken stream can leave open — `apply_retry_boundary` closes the reply block
+  at the tail _and_ settles the thought still streaming at the retry's own time,
+  so the next attempt's reply and thinking are blocks of their own instead of
+  gluing onto the partial reply and onto a thought that would measure the whole
+  retry wait. One function, called by both folds: `AgentEvent::Retry` folds to
+  no row and calls it live, and `Record::Retry` is a line that folds to no row
+  and calls it in `fold_lines` — its own `at_ms` is the instant the retry
+  happened, since a boundary takes no line stamp — which is what makes the
+  boundary (reply and thought alike) survive the resume and the hub PWA's fold
+  (both go through `fold_lines`).
 - **Changes on the way in:** the reducer built in `hrdr-transcript` no longer
   reads the wall clock — `apply_event` stamps from the event's own `seq` and
   `at_ms`, and `finish_open_reasoning_at` measures thinking time from the

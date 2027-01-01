@@ -68,9 +68,10 @@ pub enum Record {
     },
     /// A retry the agent waited out after the stream broke off, before
     /// re-streaming the reply it had already started. Folds to no entry of its
-    /// own: it marks where the reply block before it ended
-    /// ([`crate::close_open_text`]), so a transcript read back keeps the
-    /// partial and the restreamed reply apart the way the live one did.
+    /// own: it marks where the blocks the stream left open ended
+    /// ([`crate::apply_retry_boundary`]), so a transcript read back keeps the
+    /// partial reply and the restreamed one — and the two attempts' thinking —
+    /// apart the way the live one did.
     ///
     /// A reader that predates it counts the line as skipped (an unknown `t`).
     Retry {
@@ -82,6 +83,11 @@ pub enum Record {
         attempt: usize,
         /// The whole attempt budget.
         max_attempts: usize,
+        /// Unix milliseconds at which the retry was announced: the instant the
+        /// reply block and the thought before it ended, which the fold settles
+        /// against. The record carries its own time, since a boundary takes no
+        /// canonical line stamp.
+        at_ms: i64,
     },
     PeerDelivered {
         sender: crate::PeerIdentity,
@@ -132,9 +138,10 @@ pub enum Record {
 /// One line as `TranscriptLog` writes it: a [`Record`]'s own fields, plus its
 /// optional canonical stamp. An event line carries the `(seq, at_ms)` stamp its
 /// agent gave the record (the first delta's stamp when coalesced), and a framing
-/// line (`Start`/`Error`/`End`/`Cost`) carries neither — its own `ts` says when
-/// the agent acted. A legacy line may carry `at_ms` alone; [`fold_lines`] treats
-/// that as unstamped, applying a canonical stamp only when both `seq` and
+/// line (`Start`/`Error`/`End`/`Cost`/`Retry`) carries neither — its own `ts`
+/// says when the agent acted, and a `Retry` carries the instant it happened in
+/// its own `at_ms` instead. A legacy line may carry `at_ms` alone; [`fold_lines`]
+/// treats that as unstamped, applying a canonical stamp only when both `seq` and
 /// `at_ms` are present.
 #[derive(Serialize)]
 pub struct Line<'a> {
@@ -256,8 +263,8 @@ impl Record {
             // put on where the record folds into a notice, so replay draws it
             // as an error exactly like the live one. The caller (`fold_lines`)
             // folds this case through `error_notice`.
-            // A `Retry` is a boundary rather than a row: `fold_lines` closes the
-            // reply block before it instead of pushing an entry.
+            // A `Retry` is a boundary rather than a row: `fold_lines` ends the
+            // blocks open at it instead of pushing an entry.
             Record::Error { .. } | Record::End { .. } | Record::Cost(_) | Record::Retry { .. } => {
                 None
             }
@@ -265,8 +272,9 @@ impl Record {
     }
 
     /// Whether this line carries no canonical stamp of its own — the framing
-    /// records and the boundary ones, which a reader folds without `seq` or
-    /// `at_ms`.
+    /// records and the boundary ones, which a reader folds without `seq` or a
+    /// line `at_ms`. A `Retry` still carries its own `at_ms` inside the record,
+    /// which is what the fold settles the thought before it against.
     pub fn is_framing(&self) -> bool {
         matches!(
             self,
@@ -397,6 +405,11 @@ pub fn max_line_seq(lines: impl Iterator<Item = String>) -> Option<u64> {
 /// `first_at_ms` and thought `took_ms` stay `None`) and falls back to
 /// `fallback_time` for the wire time. Returns the folded entries, the skipped
 /// count, and the last [`TranscriptCost`] seen.
+///
+/// A [`Record::Retry`] makes the boundary the live fold makes: the reply block
+/// and the thought the stream broke off in end at the retry's own `at_ms`
+/// ([`crate::apply_retry_boundary`]), so the next attempt's text and thinking
+/// open blocks of their own.
 pub fn fold_lines(
     lines: impl Iterator<Item = String>,
     fallback_time: Timestamp,
@@ -426,12 +439,12 @@ pub fn fold_lines(
             cost = Some(c);
             continue;
         }
-        // A retry is a boundary, not a row: the reply block before it ends
-        // there, so the reply it re-streams is a block of its own — the close
-        // the live fold makes, kept so a transcript read back from disk looks
-        // like the one the user watched.
-        if matches!(rec, Record::Retry { .. }) {
-            crate::close_open_text(&mut entries);
+        // A retry is a boundary, not a row: the reply block and the thought
+        // before it end there, so the restreamed reply and the thinking after it
+        // are blocks of their own — the boundary the live fold makes, kept so a
+        // transcript read back from disk looks like the one the user watched.
+        if let Record::Retry { at_ms, .. } = &rec {
+            crate::apply_retry_boundary(&mut entries, Some(*at_ms));
             continue;
         }
         // Each record folds through the shared event reducer. `Record::Error`
@@ -496,15 +509,22 @@ mod tests {
         assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
 
         // A retry line is a boundary record: no stamp of its own, and an older
-        // reader counts it as a skipped line rather than failing the file.
+        // reader counts it as a skipped line rather than failing the file. It
+        // carries the instant it happened in its own `at_ms`, which is what the
+        // fold settles the thought it interrupted against.
         let retry = Record::Retry {
             cause: "rate limited (HTTP 429)".into(),
             delay_ms: 10_000,
             attempt: 2,
             max_attempts: 10,
+            at_ms: 1_700_000_005_000,
         };
         let s = serde_json::to_string(&retry).unwrap();
         assert!(s.contains(r#""t":"retry""#), "got {s}");
+        assert!(
+            s.contains(r#""at_ms":1700000005000"#),
+            "the retry's own time is on the line: {s}"
+        );
         assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), retry);
         assert!(retry.is_framing(), "it takes no canonical stamp");
         assert!(retry.as_transcript().is_none(), "and adds no row");
@@ -723,14 +743,17 @@ mod tests {
         }
     }
 
-    /// A retry line folds to no entry of its own, and closes the reply block
-    /// before it, so the reply the next attempt streamed is a block of its own
-    /// rather than an append to the partial one.
+    /// A retry line folds to no entry of its own, and ends the blocks the stream
+    /// broke off in: the reply block closes, so the reply the next attempt
+    /// streamed is a block of its own rather than an append to the partial one,
+    /// and the thought still streaming settles at the retry, so the next
+    /// attempt's thinking opens a second block instead of running into the
+    /// first through the wait.
     #[test]
-    fn a_retry_line_closes_the_reply_block_before_it() {
+    fn a_retry_line_ends_the_blocks_the_stream_broke_off_in() {
         let lines = [
             r#"{"t":"text","chunk":"Half an ans","seq":1,"at_ms":1000}"#,
-            r#"{"t":"retry","cause":"stream interrupted","delay_ms":10000,"attempt":2,"max_attempts":10}"#,
+            r#"{"t":"retry","cause":"stream interrupted","delay_ms":10000,"attempt":2,"max_attempts":10,"at_ms":1500}"#,
             r#"{"t":"text","chunk":"The whole answer","seq":2,"at_ms":12000}"#,
         ];
         let (entries, skipped, _) =
@@ -744,6 +767,27 @@ mod tests {
             })
             .collect();
         assert_eq!(replies, ["Half an ans", "The whole answer"]);
+
+        let lines = [
+            r#"{"t":"reasoning","text":"weighing","seq":1,"at_ms":1000}"#,
+            r#"{"t":"retry","cause":"stream interrupted","delay_ms":10000,"attempt":2,"max_attempts":10,"at_ms":1500}"#,
+            r#"{"t":"reasoning","text":"weighing again","seq":2,"at_ms":12000}"#,
+        ];
+        let (entries, skipped, _) =
+            fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
+        assert_eq!(skipped, 0, "the retry line is a record, not a skipped line");
+        let thoughts: Vec<(&str, Option<u64>)> = entries
+            .iter()
+            .map(|e| match &e.kind {
+                crate::EntryKind::Reasoning { text, took_ms } => (text.as_str(), *took_ms),
+                other => panic!("not a thought block: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            thoughts,
+            [("weighing", Some(500)), ("weighing again", None)],
+            "the first thought ends at the retry, not through its 10s wait"
+        );
     }
 
     /// Stamped lines fill `seq`, `first_at_ms` and the wire time; coalescing

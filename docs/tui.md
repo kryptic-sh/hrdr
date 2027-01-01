@@ -512,12 +512,13 @@ live wait the working row counts down — and instead
 `hrdr_transcript::close_open_text` closes the partial's reply block, which is
 the same boundary without a row. The boundary reaches the disk too: the log
 keeps a `Record::Retry` line for it, written without a canonical stamp, and
-`fold_lines` calls `close_open_text` for that line, so a resumed session and the
-hub PWA's fold — both read through `fold_lines` — split the two blocks exactly
-as the live transcript did ([sessions.md](sessions.md#persistence-format) for
-how an older build reads that line). So the user sees the partial, then the
-whole reply, on the screen and after a resume; the history the model sees holds
-only the reply. Pinned for the drain retry by
+`fold_lines` calls `hrdr_transcript::apply_retry_boundary` for that line, so a
+resumed session and the hub PWA's fold — both read through `fold_lines` — split
+the two blocks exactly as the live transcript did
+([sessions.md](sessions.md#persistence-format) for how an older build reads that
+line). So the user sees the partial, then the whole reply, on the screen and
+after a resume; the history the model sees holds only the reply. Pinned for the
+drain retry by
 `mock_server::retries::a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
 (mutation-checked 2026-10-19 without a boundary: the two run together as "Half
 an ansThe whole answer"; mutation-checked 2027-01-01 for the close: dropping
@@ -533,6 +534,17 @@ partial outright needs a "discard what I streamed for this round" event, which
 is a protocol change across every `AgentEvent` consumer and the transcript log,
 not a local one — not worth it while the partial is labelled. Re-confirmed
 2026-12-23: keep the labelled cut-off partial.
+
+A stream that breaks off while the model is still thinking is the same boundary
+one block over: the retry settles the open thought at its own time, so the next
+attempt's thinking is a second thought block rather than an append to the first,
+and the first one's `took_ms` stops at the retry instead of running through the
+wait. Live and read back it is one function
+(`hrdr_transcript::apply_retry_boundary`); pinned by
+`transcript_log::tests::a_streamed_retry_between_two_thoughts_keeps_them_apart_live_and_on_read`
+(2027-01-01: dropping the settle from the `Record::Retry` fold glues the two
+into "weighing the optionsweighing them again" with no duration, and the pair is
+folded both ways in the one test).
 
 ## Terminal titles on Windows
 

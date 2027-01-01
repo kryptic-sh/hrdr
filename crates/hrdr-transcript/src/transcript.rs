@@ -893,6 +893,23 @@ pub fn close_open_text(transcript: &mut [Entry]) -> bool {
     }
 }
 
+/// The boundary a retry makes in a transcript: the stream broke off and is being
+/// retried, so the blocks it left open end here — the reply block at the tail
+/// ([`close_open_text`]) and the thought still streaming, settled at `at_ms`, the
+/// instant the retry was announced ([`finish_open_reasoning_at`]). Without it the
+/// next attempt's text or thought would append to the partial one.
+///
+/// Both folds go through here — the live one (`hrdr_agent::apply_event`) and the
+/// stored one ([`crate::fold_lines`]) — so a transcript read back splits the two
+/// blocks exactly as the live one did.
+///
+/// The settle is returned for the caller to report; the close renders nothing
+/// differently, so it has no entry operation.
+pub fn apply_retry_boundary(transcript: &mut [Entry], at_ms: Option<i64>) -> TranscriptMutation {
+    close_open_text(transcript);
+    TranscriptMutation::settle_open_reasoning(transcript, at_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1844,6 +1861,74 @@ mod apply_event_tests {
             &timed[0].kind,
             EntryKind::Reasoning { took_ms: None, .. }
         ));
+    }
+
+    /// The retry boundary ends both blocks a broken stream can leave open: a
+    /// thought still streaming settles at the retry rather than running through
+    /// the wait, so the next attempt's thinking opens a block of its own, and
+    /// the reply block at the tail closes, so the restreamed reply is a block
+    /// of its own.
+    #[test]
+    fn a_retry_boundary_ends_the_thought_and_the_reply_the_stream_broke_off_in() {
+        let mut thought = Vec::new();
+        apply_event(
+            &mut thought,
+            &ev(1, 1_000, EventBody::Reasoning("weighing".into())),
+        );
+        apply_retry_boundary(&mut thought, Some(1_500));
+        apply_event(
+            &mut thought,
+            &ev(2, 11_500, EventBody::Reasoning("weighing again".into())),
+        );
+        assert!(
+            matches!(
+                thought.as_slice(),
+                [
+                    Entry {
+                        kind: EntryKind::Reasoning {
+                            text: first,
+                            took_ms: Some(500),
+                        },
+                        ..
+                    },
+                    Entry {
+                        kind: EntryKind::Reasoning {
+                            text: second,
+                            took_ms: None,
+                        },
+                        ..
+                    },
+                ] if first == "weighing" && second == "weighing again"
+            ),
+            "two thoughts, the first settled at the retry: {thought:#?}"
+        );
+
+        let mut reply = Vec::new();
+        apply_event(
+            &mut reply,
+            &ev(1, 1_000, EventBody::Text("Half an ans".into())),
+        );
+        apply_retry_boundary(&mut reply, Some(1_500));
+        apply_event(
+            &mut reply,
+            &ev(2, 11_500, EventBody::Text("The whole answer".into())),
+        );
+        assert!(
+            matches!(
+                reply.as_slice(),
+                [
+                    Entry {
+                        kind: EntryKind::Assistant(first),
+                        ..
+                    },
+                    Entry {
+                        kind: EntryKind::Assistant(second),
+                        ..
+                    },
+                ] if first == "Half an ans" && second == "The whole answer"
+            ),
+            "two reply blocks: {reply:#?}"
+        );
     }
 
     #[test]
