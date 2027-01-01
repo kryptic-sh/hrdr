@@ -40,7 +40,7 @@ pub fn load_auth_tokens() -> HashMap<String, String> {
 /// its own canonical (trimmed, lowercased) name.
 ///
 /// One source of truth: [`ProviderName::auth_key`]. `save_auth_token` writes
-/// under this key, and [`auth_token`] reads it first.
+/// under this key, and [`auth_token`] reads it.
 pub fn auth_key(provider: &str) -> String {
     ProviderName::new(provider).auth_key().to_string()
 }

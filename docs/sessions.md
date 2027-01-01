@@ -81,17 +81,19 @@ session's last save is written, also when none is pending behind it.
 ## Persistence format
 
 - Session and transcript persistence carry no removed fields and neither uses
-  `deny_unknown_fields`, so an old file still loads. Relevant every time a
-  record type loses a variant — as `Record::EscalationDecided` just did.
-- A persisted field's TYPE change is a format change: an old file must still
-  load, by migrating the old shape at the read, never by refusing it. Sessions
-  are data. `PersistedSubagentRun`'s `transcript_dir`/`cwd` went from absolute
-  `PathBuf` to session-relative and refused every existing session file at
-  rebirth; a test that loads a file written in the previous shape is part of
-  such a change. The one shape that is not migrated is the v1 split
-  `model`+`provider` pair: `SessionState` derives `Deserialize`, `model` is one
-  `provider://model` string, and a file naming a bare model id beside a
-  `provider` key is refused (no migration before 1.0).
+  `deny_unknown_fields`, so an old file still loads — the one shape refused is
+  the v1 split identity below. Relevant every time a record type loses a variant
+  — as `Record::EscalationDecided` just did.
+- A persisted field's TYPE change is a format change: an old file written in the
+  previous shape must still load, by migrating that shape at the read, never by
+  refusing it. Sessions are data. `PersistedSubagentRun`'s
+  `transcript_dir`/`cwd` went from absolute `PathBuf` to session-relative and
+  refused every existing session file at rebirth; a test that loads a file
+  written in the previous shape is part of such a change. The one shape that is
+  not migrated is the v1 split `model`+`provider` pair: `SessionState` derives
+  `Deserialize`, `model` is one `provider://model` string, and a file naming a
+  bare model id (with or without a `provider` key) is refused under the
+  no-migration-before-1.0 rule.
 - A removed or renamed persisted enum VARIANT is a format change the same way:
   carry the old spelling on the variant that replaced it with
   `#[serde(alias = "…")]`, plus a test that loads a file written with the old
@@ -107,7 +109,8 @@ session's last save is written, also when none is pending behind it.
   new build folds the line as the boundary it is (`apply_retry_boundary`: the
   reply block closes and the thought before it settles at the line's own
   `at_ms`), so no migration is needed — the pre-1.0 rule is that an old file
-  must load, not that a new file loads in an old build.
+  written in the current shape must load, not that a new file loads in an old
+  build.
 - Owner direction (2027-01-01): a read should warn and load what it can instead
   of failing the whole file on one unreadable field, variant or record. The
   `.jsonl` trail already skips a bad line; the `.json` snapshot graph does not
