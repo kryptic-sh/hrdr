@@ -897,6 +897,42 @@ mod block_tests {
         );
     }
 
+    /// A member still marked `done: false` in a section closed by a later
+    /// breaker — a tool parked in the background by Esc Esc, then a notice or a
+    /// reply — has no live tail: a closed section renders its settled list.
+    #[test]
+    fn a_running_member_in_a_closed_section_has_no_live_tail() {
+        let theme = Theme::default();
+        let transcript = vec![
+            tool_entry("a", "shell", r#"{"command":"ls"}"#, true),
+            tool_entry("e", "memory_edit", "{}", false),
+            Entry::assistant("after"),
+        ];
+        let closed = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        assert_eq!(closed.end, 2, "the breaker closes the section");
+        assert_eq!(
+            section_live_phrase(&transcript, &closed, true),
+            None,
+            "a closed section has no live tail, even over a parked running call"
+        );
+        let lines = summary_lines(&closed.summary, None, &theme, 80);
+        assert_eq!(text(&lines[0]), "✓ Ran 1 command");
+        assert!(
+            !text(&lines[0]).contains('▸'),
+            "no live segment on the closed list: {:?}",
+            lines[0]
+        );
+
+        // While it is the transcript's last section the same call is in flight.
+        let last = transcript[..2].to_vec();
+        let updating = hrdr_transcript::activity_section_at(&last, 0).expect("one section");
+        assert_eq!(
+            section_live_phrase(&last, &updating, true).as_deref(),
+            Some("▸ Editing a memory…"),
+            "the transcript's last section still names its running member"
+        );
+    }
+
     /// The live tail is never dropped: it wraps to a row of its own when the
     /// settled rows leave no room, and on a row too narrow for the whole phrase
     /// its tail is cut rather than its verb.

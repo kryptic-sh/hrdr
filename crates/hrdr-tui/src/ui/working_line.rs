@@ -1,5 +1,5 @@
-//! The turn status's phrases: what the working line says, how it shortens, and
-//! the present-tense words the summary line's live tail borrows from it.
+//! The turn status's phrases: what its row says, how it shortens, and the
+//! present-tense words the summary line's live tail borrows from it.
 
 use super::*;
 
@@ -135,14 +135,19 @@ fn push_phrase(phrases: &mut Vec<String>, phrase: String) {
 /// The summary line's live tail for `section`: the newest member in flight —
 /// a running tool's present-tense phrase ([`tool_words`], the same words the
 /// turn status row offers) or `Thinking` for a thought still streaming at the
-/// tail — capitalised and dressed as `▸ …`. `None` when no member of the
-/// section is in flight: a closed section, or a turn waiting on the model or
-/// writing text, which is the turn status row's to say.
+/// tail — capitalised and dressed as `▸ …`. Only the transcript's last section
+/// can be updating: a section closed by a later breaker (a tool parked in the
+/// background by Esc Esc is still `done: false`) renders its settled list, as
+/// does a turn waiting on the model or writing text, which is the turn status
+/// row's to say.
 pub(super) fn section_live_phrase(
     transcript: &[Entry],
     section: &ActivitySection,
     unix_style_paths: bool,
 ) -> Option<String> {
+    if section.end != transcript.len() {
+        return None;
+    }
     let open_tail = transcript.len().checked_sub(1);
     section.members.iter().rev().find_map(|&index| {
         let entry = transcript.get(index)?;
@@ -164,7 +169,7 @@ pub(super) fn section_live_phrase(
     })
 }
 
-/// One running tool call's words, at the lengths the working line offers.
+/// One running tool call's words, at the lengths the turn status row offers.
 struct ToolWords {
     /// The call named at length: `running "run the session tests"`,
     /// `editing src/lib.rs`.

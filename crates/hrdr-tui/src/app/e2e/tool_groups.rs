@@ -209,8 +209,8 @@ async fn a_running_call_renders_only_its_summary_until_expanded() {
         .push_entry(tool("a", "shell", r#"{"command":"ls"}"#, false));
     let screen = h.render();
     assert!(
-        !screen.contains("running 1 command"),
-        "the summary names no work in flight:\n{screen}"
+        !screen.contains("Ran 1 command"),
+        "the summary counts no call in flight:\n{screen}"
     );
     assert!(
         !spinner_on_screen(&screen),
@@ -238,9 +238,9 @@ async fn a_running_call_renders_only_its_summary_until_expanded() {
         .push_entry(tool("b", "read", r#"{"path":"x"}"#, false));
     let screen = h.render();
     assert!(
-        !screen.contains("running 2 commands")
-            && !screen.contains("running 1 command")
-            && !screen.contains("reading 1 file"),
+        !screen.contains("Ran 2 commands")
+            && !screen.contains("Ran 1 command")
+            && !screen.contains("Read 1 file"),
         "the summary counts no call in flight:\n{screen}"
     );
     assert!(
@@ -2006,7 +2006,7 @@ async fn opening_a_thought_member_pins_its_row_not_the_summary() {
 
 /// Tool-only turns leave an empty assistant marker in the transcript; the
 /// marker renders nothing, so the tool runs on either side of it merge into
-/// one group — 3 + 2 + 6 calls become a single `ran 7 commands · read 4
+/// one group — 3 + 2 + 6 calls become a single `Ran 7 commands · Read 4
 /// files` summary rather than three. Only an `edit`/`replace` (or a visible
 /// entry) breaks a run, and the absorbed turn markers keep their `#N
 /// assistant` `/goto` labels at their transcript positions when the group is

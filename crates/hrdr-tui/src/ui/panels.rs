@@ -789,9 +789,10 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
     )
 }
 
-/// The wall time since `pane`'s turn began: the clock the working row's spinner
-/// and its colour pulse ride, so both keep moving while the model's own working
-/// clock ([`hrdr_agent::TurnStats::infer_elapsed`]) is frozen on a tool call.
+/// The wall time since `pane`'s turn began: the clock the turn status row's
+/// spinner and its colour pulse ride, so both keep moving while the model's own
+/// working clock ([`hrdr_agent::TurnStats::infer_elapsed`]) is frozen on a tool
+/// call.
 fn working_wall(pane: &hrdr_agent::Pane) -> std::time::Duration {
     pane.turn.started.map(|t| t.elapsed()).unwrap_or_default()
 }
@@ -968,7 +969,7 @@ pub(super) fn working_row_chunks(app: &App, width: u16, above: Above) -> Vec<Chu
 /// `above` is what precedes the first panel. The panels sit off it exactly as a
 /// transcript block would: a tinted surface above gets a separator between its
 /// pad and the panel's own, an untinted surface already supplies the blank row
-/// in its bottom pad, and the working row — which has no pad — asks for the
+/// in its bottom pad, and the turn status row — which has no pad — asks for the
 /// separator. Either way the panel's bg section is preceded by exactly one
 /// blank line, like every other box, after a queued prompt's own trailing
 /// separator. The compact layout style has no pad rows and no separators: every
@@ -990,7 +991,7 @@ pub(super) fn live_panel_chunks(
     let mut out = Vec::new();
     let mut scrolls = [PanelScroll::default(); PanelId::COUNT];
     // Whether the next tinted panel needs a separator above it: a tinted
-    // surface above — or the working row, which has no bottom pad of its own —
+    // surface above — or the turn status row, which has no bottom pad of its own —
     // does; an untinted block's pad row and a queued prompt's trailing
     // separator are already that blank row. The compact style never separates
     // two blocks, so it never starts a panel with one.

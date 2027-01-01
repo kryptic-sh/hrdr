@@ -1601,77 +1601,78 @@ mod tests {
         .text()
     }
 
+    /// Every built-in tool — the tool registry plus the agent's own tools — as
+    /// (name, one settled call, two settled calls). An MCP or other unmapped
+    /// tool is not in the list and keeps `{name} {count}`.
+    const BUILTIN_COUNT_TEXTS: [(&str, &str, &str); 41] = [
+        ("shell", "Ran 1 command", "Ran 2 commands"),
+        ("read", "Read 1 file", "Read 2 files"),
+        ("write", "Wrote 1 file", "Wrote 2 files"),
+        ("edit", "Edited 1 file", "Edited 2 files"),
+        ("replace", "Replaced 1 file", "Replaced 2 files"),
+        ("command", "Loaded 1 command", "Loaded 2 commands"),
+        ("skill", "Loaded 1 skill", "Loaded 2 skills"),
+        ("grep", "Searched for 1 pattern", "Searched for 2 patterns"),
+        ("find", "Searched for 1 pattern", "Searched for 2 patterns"),
+        ("ls", "Listed 1 directory", "Listed 2 directories"),
+        ("tree", "Listed 1 directory", "Listed 2 directories"),
+        ("memory_view", "Read 1 memory", "Read 2 memories"),
+        ("memory_write", "Created 1 memory", "Created 2 memories"),
+        ("memory_edit", "Updated 1 memory", "Updated 2 memories"),
+        ("memory_delete", "Deleted 1 memory", "Deleted 2 memories"),
+        ("memory_search", "Searched 1 memory", "Searched 2 memories"),
+        ("todo_list", "Read 1 todo list", "Read 2 todo lists"),
+        ("todo_create", "Created 1 todo item", "Created 2 todo items"),
+        ("todo_update", "Updated 1 todo item", "Updated 2 todo items"),
+        ("goal_set", "Set 1 goal", "Set 2 goals"),
+        ("goal_show", "Checked 1 goal", "Checked 2 goals"),
+        ("goal_pause", "Paused 1 goal", "Paused 2 goals"),
+        ("goal_resume", "Resumed 1 goal", "Resumed 2 goals"),
+        ("goal_clear", "Cleared 1 goal", "Cleared 2 goals"),
+        ("ask", "Asked 1 question", "Asked 2 questions"),
+        ("agent", "Delegated 1 sub-agent", "Delegated 2 sub-agents"),
+        (
+            "agent_release",
+            "Released 1 sub-agent",
+            "Released 2 sub-agents",
+        ),
+        (
+            "agent_cancel",
+            "Cancelled 1 sub-agent",
+            "Cancelled 2 sub-agents",
+        ),
+        (
+            "agent_usage",
+            "Checked 1 usage report",
+            "Checked 2 usage reports",
+        ),
+        (
+            "agent_peer_access",
+            "Granted 1 peer access",
+            "Granted 2 peer access",
+        ),
+        ("session_list", "Listed 1 session", "Listed 2 sessions"),
+        ("session_message", "Messaged 1 peer", "Messaged 2 peers"),
+        ("session_rename", "Renamed 1 session", "Renamed 2 sessions"),
+        ("fetch", "Fetched 1 page", "Fetched 2 pages"),
+        ("search", "Searched for 1 query", "Searched for 2 queries"),
+        ("models", "Listed 1 model", "Listed 2 models"),
+        ("rebirth", "Restarted 1 session", "Restarted 2 sessions"),
+        ("nurture_arm", "Armed 1 watch", "Armed 2 watches"),
+        ("nurture_poll", "Polled 1 watch", "Polled 2 watches"),
+        ("nurture_status", "Checked 1 watch", "Checked 2 watches"),
+        (
+            "nurture_ack",
+            "Acknowledged 1 watch event",
+            "Acknowledged 2 watch events",
+        ),
+    ];
+
     /// Every built-in tool reads as an English past-tense count, singular and
-    /// plural — none falls back to `{name} {count}`. The list is the built-in
-    /// tool registry plus the agent's own tools; an MCP or other unmapped tool
-    /// keeps its own name.
+    /// plural — none falls back to `{name} {count}`.
     #[test]
     fn every_builtin_tool_reads_as_an_english_count() {
-        // (tool name, one settled call, two settled calls).
-        let builtins = [
-            ("shell", "Ran 1 command", "Ran 2 commands"),
-            ("read", "Read 1 file", "Read 2 files"),
-            ("write", "Wrote 1 file", "Wrote 2 files"),
-            ("edit", "Edited 1 file", "Edited 2 files"),
-            ("replace", "Replaced 1 file", "Replaced 2 files"),
-            ("command", "Loaded 1 command", "Loaded 2 commands"),
-            ("skill", "Loaded 1 skill", "Loaded 2 skills"),
-            ("grep", "Searched for 1 pattern", "Searched for 2 patterns"),
-            ("find", "Searched for 1 pattern", "Searched for 2 patterns"),
-            ("ls", "Listed 1 directory", "Listed 2 directories"),
-            ("tree", "Listed 1 directory", "Listed 2 directories"),
-            ("memory_view", "Read 1 memory", "Read 2 memories"),
-            ("memory_write", "Created 1 memory", "Created 2 memories"),
-            ("memory_edit", "Updated 1 memory", "Updated 2 memories"),
-            ("memory_delete", "Deleted 1 memory", "Deleted 2 memories"),
-            ("memory_search", "Searched 1 memory", "Searched 2 memories"),
-            ("todo_list", "Read 1 todo list", "Read 2 todo lists"),
-            ("todo_create", "Created 1 todo item", "Created 2 todo items"),
-            ("todo_update", "Updated 1 todo item", "Updated 2 todo items"),
-            ("goal_set", "Set 1 goal", "Set 2 goals"),
-            ("goal_show", "Checked 1 goal", "Checked 2 goals"),
-            ("goal_pause", "Paused 1 goal", "Paused 2 goals"),
-            ("goal_resume", "Resumed 1 goal", "Resumed 2 goals"),
-            ("goal_clear", "Cleared 1 goal", "Cleared 2 goals"),
-            ("ask", "Asked 1 question", "Asked 2 questions"),
-            ("agent", "Delegated 1 sub-agent", "Delegated 2 sub-agents"),
-            (
-                "agent_release",
-                "Released 1 sub-agent",
-                "Released 2 sub-agents",
-            ),
-            (
-                "agent_cancel",
-                "Cancelled 1 sub-agent",
-                "Cancelled 2 sub-agents",
-            ),
-            (
-                "agent_usage",
-                "Checked 1 usage report",
-                "Checked 2 usage reports",
-            ),
-            (
-                "agent_peer_access",
-                "Granted 1 peer access",
-                "Granted 2 peer access",
-            ),
-            ("session_list", "Listed 1 session", "Listed 2 sessions"),
-            ("session_message", "Messaged 1 peer", "Messaged 2 peers"),
-            ("session_rename", "Renamed 1 session", "Renamed 2 sessions"),
-            ("fetch", "Fetched 1 page", "Fetched 2 pages"),
-            ("search", "Searched for 1 query", "Searched for 2 queries"),
-            ("models", "Listed 1 model", "Listed 2 models"),
-            ("rebirth", "Restarted 1 session", "Restarted 2 sessions"),
-            ("nurture_arm", "Armed 1 watch", "Armed 2 watches"),
-            ("nurture_poll", "Polled 1 watch", "Polled 2 watches"),
-            ("nurture_status", "Checked 1 watch", "Checked 2 watches"),
-            (
-                "nurture_ack",
-                "Acknowledged 1 watch event",
-                "Acknowledged 2 watch events",
-            ),
-        ];
-        for (name, one, two) in builtins {
+        for (name, one, two) in BUILTIN_COUNT_TEXTS {
             assert!(tool_action(name).is_some(), "{name} is mapped");
             assert_eq!(count_text(name, 1), one, "{name} at one call");
             assert_eq!(count_text(name, 2), two, "{name} at two calls");
@@ -1683,43 +1684,12 @@ mod tests {
         );
     }
 
-    /// The live phrase's words come from the same table: every mapped built-in
+    /// The live phrase's words come from the same table: every built-in tool
     /// has a progressive verb and a countable noun the turn status and the
     /// summary tail both read.
     #[test]
     fn the_verb_table_gives_every_live_phrase_its_words() {
-        for name in [
-            "memory_view",
-            "memory_write",
-            "memory_edit",
-            "memory_delete",
-            "memory_search",
-            "todo_list",
-            "todo_create",
-            "todo_update",
-            "goal_set",
-            "goal_show",
-            "goal_pause",
-            "goal_resume",
-            "goal_clear",
-            "ask",
-            "agent",
-            "agent_release",
-            "agent_cancel",
-            "agent_usage",
-            "agent_peer_access",
-            "session_list",
-            "session_message",
-            "session_rename",
-            "fetch",
-            "search",
-            "models",
-            "rebirth",
-            "nurture_arm",
-            "nurture_poll",
-            "nurture_status",
-            "nurture_ack",
-        ] {
+        for (name, ..) in BUILTIN_COUNT_TEXTS {
             let action = tool_action(name).unwrap_or_else(|| panic!("{name} is mapped"));
             assert!(!action.progressive.is_empty(), "{name} progressive");
             assert!(!action.noun.is_empty(), "{name} noun");
