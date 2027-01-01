@@ -745,10 +745,13 @@ delivers first.
 
 A `!command` typed while the session's agent is busy waits its turn on the input
 queue instead of being refused (`QueuedCommand::Shell`, run by
-`App::run_due_input` as the turn ends). A submitted draft is split by line first
-(`hrdr_agent::split_draft`): each line starting with `/`, `!` or `:!` is one
-item, each run of other lines one message, and the items submit in the order
-written.
+`App::run_due_input` as the turn ends); one `!command` runs at a time, so a
+second queued behind a running one keeps its place until that one ends. A
+submitted draft is split by line first (`hrdr_agent::split_draft`): each line
+starting with `/`, `!` or `:!` is one item, each run of other lines one message,
+and the items submit in the order written. An item that fails stops the draft:
+the items already submitted stand, its error is shown, and the lines after it go
+back into the input box.
 
 A running `!command` is nothing the model waits on: it arms no idle nudge, holds
 back no turn-end nudge, peer message or retry of a failed turn, and a todo

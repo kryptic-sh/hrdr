@@ -219,9 +219,10 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::queued("/compact", "summarize the conversation to reclaim context"),
     SlashCommand::queued("/resume", "resume a session (picker, or id/name)"),
     SlashCommand::queued("/rename", "rename the current session"),
-    // The picker's list opens at once; the switch it chooses is the model work,
-    // so the command is queued (owner, 2026-12-18).
-    SlashCommand::queued("/model", "browse & switch model/provider (picker)"),
+    // The picker's list opens at once — an instant command of its own. The
+    // switch it chooses is the model work, and queues when it lands (owner,
+    // 2026-12-18).
+    SlashCommand::instant("/model", "browse & switch model/provider (picker)"),
     SlashCommand::queued("/mode", "list or switch ACP session mode"),
     SlashCommand::queued("/acp", "forward a slash command to the active ACP provider"),
     SlashCommand::instant("/login", "set up a provider + API key (wizard)"),
@@ -623,13 +624,13 @@ mod tests {
     }
 
     /// The owner's examples (2026-12-18): `/usage` and `/cost` are instant, and
-    /// `/model` is queued — the picker's list opens at once, the switch it
-    /// chooses is the model work and waits its turn.
+    /// `/model` too — its picker's list opens at once, while the switch it
+    /// chooses is the model work and queues when it lands.
     #[test]
     fn the_owners_examples_classify_as_decided() {
         assert_eq!(command_timing("/usage"), Some(CommandTiming::Instant));
         assert_eq!(command_timing("/cost"), Some(CommandTiming::Instant));
-        assert_eq!(command_timing("/model"), Some(CommandTiming::Queued));
+        assert_eq!(command_timing("/model"), Some(CommandTiming::Instant));
         assert_eq!(command_timing("/compact"), Some(CommandTiming::Queued));
         assert_eq!(command_timing("/help"), Some(CommandTiming::Instant));
         assert_eq!(command_timing("/frobnicate"), None, "not a command at all");

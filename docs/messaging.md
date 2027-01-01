@@ -591,8 +591,9 @@ The in-session paths:
   two back to back run once, with the later one's instructions; so do two left
   adjacent when the message between them is taken back (`Mailbox::take_newest`).
   A queued `/compact` refused when it comes due (its pane's agent was released)
-  sends no `TurnMsg`, so `App::run_due_input` asks `take_due` again at once and
-  the messages it released get their turn. A `/compact` typed during the idle
+  says so with the released-agent line (`no_agent_notice_for`) and sends no
+  `TurnMsg`, so `App::run_due_input` asks `take_due` again at once and the
+  messages it released get their turn. A `/compact` typed during the idle
   cache-warming pass runs when that pass ends. `/goal <text>`'s note to the
   agent ("The user set the goal: <text>") is queued the way a message is
   (`InputQueue::submit_note`, the same admission as `submit`), as a harness note
@@ -610,27 +611,30 @@ The in-session paths:
   (`Dropped N queued command(s) on cancellation.`); the hub's Cancel names them
   in its reply (`dropped N queued command(s)`) and names kept specials as
   `kept N queued message(s)`; `/clear` drops them too and says
-  `Dropped N queued command(s) with the cleared conversation.` A queued command
-  names its agent by `AgentRef` (`QueuedCommand::Compact`,
-  `QueuedCommand::Shell`); the frontend turns that back into a live registry key
-  when the command comes due (`AgentRegistry::key_for_agent_ref`). Peer
-  deliveries bypass the hold: they go onto the queue, so a peer message arriving
-  behind a queued `/compact` gets a turn before it. Ctrl+Enter flushes only the
-  queue, never what is held. Two of these behaviours are still provisional, see
-  the [backlog](backlog/input-queue.md): the cancel drop (the owner's direction,
-  2026-12-21, is that a cancel returns a queued command to the composer as
-  typed, in submission order, one item per line) and peers skipping the hold
-  (the owner's direction is that they wait behind the queued command too, so the
-  order is total). Never merging across a command is settled. `submit` refuses a
-  message over `MAX_INBOX_BYTES` as `InputRefused::TooLarge`, even on an empty
-  queue, so a frontend can say so rather than report a full queue. The composer
-  marks inlined `@file` paths read once the queue has taken the message; that
-  mark is skipped while a running turn holds the agent's lock
-  (`mark_inlined_files_read` only tries it). Every registered slash command is
-  classified instant or queued beside its own definition (`SLASH_COMMANDS` in
-  `hrdr-app`, the `CommandTiming` type in `hrdr-agent`, held by a test that
-  walks the registry): a queued command interacts with the model or the
-  transcript, an instant one acts on a setting or the frontend itself. Only
+  `Dropped N queued command(s) with the cleared conversation.` A queued
+  `/compact` names its agent by `AgentRef` (`QueuedCommand::Compact`), and the
+  frontend turns that back into a live registry key when it comes due
+  (`AgentRegistry::key_for_agent_ref`); a queued `!command`
+  (`QueuedCommand::Shell`) is session-scoped and carries `AgentRef::Main`, which
+  nothing reads. Peer deliveries bypass the hold: they go onto the queue, so a
+  peer message arriving behind a queued `/compact` gets a turn before it.
+  Ctrl+Enter flushes only the queue, never what is held. Two of these behaviours
+  are still provisional, see the [backlog](backlog/input-queue.md): the cancel
+  drop (the owner's direction, 2026-12-21, is that a cancel returns a queued
+  command to the composer as typed, in submission order, one item per line) and
+  peers skipping the hold (the owner's direction is that they wait behind the
+  queued command too, so the order is total). Never merging across a command is
+  settled. `submit` refuses a message over `MAX_INBOX_BYTES` as
+  `InputRefused::TooLarge`, even on an empty queue, so a frontend can say so
+  rather than report a full queue. The composer marks inlined `@file` paths read
+  once the queue has taken the message; that mark is skipped while a running
+  turn holds the agent's lock (`mark_inlined_files_read` only tries it). Every
+  registered slash command is classified instant or queued beside its own
+  definition (`SLASH_COMMANDS` in `hrdr-app`, the `CommandTiming` type in
+  `hrdr-agent`, held by a test that walks the registry): a queued command
+  interacts with the model or the transcript, an instant one acts on a setting
+  or the frontend itself. `/model` is instant: its picker opens at once, and the
+  switch it picks is the model work, queued when its own variant lands. Only
   `/compact` and a `!command` take the queue so far (`QueuedCommand::Compact`,
   `QueuedCommand::Shell`); the other queued commands still dispatch from
   `App::handle_slash_origin`, and their execution moves to `hrdr-agent` at
@@ -638,7 +642,10 @@ The in-session paths:
   (`hrdr_agent::split_draft`): each line starting with `/`, `!` or `:!` is one
   item and each run of other lines is one message, submitted in that order, so a
   `!command` typed while the agent is busy waits its own turn in the queue
-  instead of running detached at once.
+  instead of running detached at once. An item that fails stops the draft: what
+  was submitted before it stands, its error is shown, and the items after it go
+  back into the composer to edit and send again (from the hub, the reply names
+  them instead).
 - **Sub-agent → own main** (`AgentRegistry::relay_subagent_to_main`):
   `MessageRouter::sender`, then `MessageRouter::send` to
   `Destination::Agent(Main)` with `Origin::Peer(.., SubagentToMain)`, which
