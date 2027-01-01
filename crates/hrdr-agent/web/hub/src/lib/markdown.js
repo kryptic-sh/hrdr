@@ -2,6 +2,7 @@
 
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
+import { highlightBlock } from "./highlight.js";
 
 export const STREAM_MARKDOWN_INTERVAL_MS = 60;
 export const MARKDOWN_CACHE_LIMIT = 200;
@@ -23,6 +24,7 @@ export const MARKDOWN_ALLOWED_TAGS = [
   "a",
   "code",
   "pre",
+  "span",
   "blockquote",
   "table",
   "thead",
@@ -87,16 +89,21 @@ const MARKDOWN_SANITIZE_CONFIG = {
 
 const EXTERNAL_LINK_RE = /^(?:https?:|\/\/)/i;
 const LANGUAGE_CLASS_RE = /^language-[A-Za-z0-9_+-]+$/;
+const HIGHLIGHT_CLASS_RE = /^hl-[0-9a-f]{6}$/;
+const HIGHLIGHT_COLOR_RE = /^#[0-9a-f]{6}$/;
+// The fence's info string, first word only; anything else is not a language.
+const CODE_LANG_RE = /^[A-Za-z0-9_+-]+$/;
 
 DOMPurify.addHook("uponSanitizeAttribute", (node, hookEvent) => {
   if (hookEvent.attrName !== "class") {
     return;
   }
   const tag = node && node.tagName ? node.tagName.toLowerCase() : "";
-  if (
-    (tag === "code" || tag === "pre") &&
-    LANGUAGE_CLASS_RE.test(hookEvent.attrValue)
-  ) {
+  const value = hookEvent.attrValue;
+  const keep =
+    ((tag === "code" || tag === "pre") && LANGUAGE_CLASS_RE.test(value)) ||
+    (tag === "span" && HIGHLIGHT_CLASS_RE.test(value));
+  if (keep) {
     hookEvent.forceKeepAttr = true;
   } else {
     hookEvent.keepAttr = false;
@@ -118,7 +125,17 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 });
 
 const markdownParser = new Marked();
-markdownParser.use({ gfm: true, breaks: false });
+markdownParser.use({
+  gfm: true,
+  breaks: false,
+  renderer: {
+    code({ text, lang }) {
+      const language = (lang || "").trim().split(/\s+/)[0] || "";
+      const body = text ? text.replace(/\n$/, "") + "\n" : "";
+      return renderCodeBlock(language, body);
+    },
+  },
+});
 
 const cache = new Map();
 const stats = {
@@ -129,6 +146,45 @@ const stats = {
 
 function asSource(value) {
   return typeof value === "string" ? value : String(value ?? "");
+}
+
+function escapeHtml(text) {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** `rows` of `{ fg, text }` spans as `hl-*` markup, or null when a colour is unusable. */
+function highlightSpans(rows) {
+  let html = "";
+  for (const row of rows) {
+    for (const span of row) {
+      if (!span || !HIGHLIGHT_COLOR_RE.test(span.fg)) {
+        return null;
+      }
+      const text = escapeHtml(String(span.text ?? ""));
+      html += `<span class="hl-${span.fg.slice(1)}">${text}</span>`;
+    }
+  }
+  return html;
+}
+
+/**
+ * One code block's markup: its body highlighted by the fence's language through
+ * the shared highlighter, or escaped plain text when no grammar or no
+ * highlighter is available. Both paths keep the block's text byte for byte, so
+ * a streaming block does not reflow as it grows.
+ */
+function renderCodeBlock(language, body) {
+  const langClass = CODE_LANG_RE.test(language)
+    ? ` class="language-${language}"`
+    : "";
+  const block = highlightBlock(language, body);
+  const content = block === null || block.plain ? null : highlightSpans(block.rows);
+  return `<pre><code${langClass}>${content === null ? escapeHtml(body) : content}</code></pre>\n`;
 }
 
 function parseAndSanitize(source) {

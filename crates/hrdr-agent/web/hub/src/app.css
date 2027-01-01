@@ -596,6 +596,19 @@
       white-space: pre;
     }
 
+    /* Fenced code is coloured by the shared highlighter (base16-ocean.dark,
+       the theme the TUI uses); a span carries the colour it was given. */
+    .markdown-body pre code span.hl-65737e { color: #65737e; }
+    .markdown-body pre code span.hl-8fa1b3 { color: #8fa1b3; }
+    .markdown-body pre code span.hl-96b5b4 { color: #96b5b4; }
+    .markdown-body pre code span.hl-a3be8c { color: #a3be8c; }
+    .markdown-body pre code span.hl-b48ead { color: #b48ead; }
+    .markdown-body pre code span.hl-bf616a { color: #bf616a; }
+    .markdown-body pre code span.hl-c0c5ce { color: #c0c5ce; }
+    .markdown-body pre code span.hl-d08770 { color: #d08770; }
+    .markdown-body pre code span.hl-ebcb8b { color: #ebcb8b; }
+    .markdown-body pre code span.hl-eff1f5 { color: #eff1f5; }
+
     .markdown-body blockquote {
       margin: 8px 0;
       padding: 2px 0 2px 10px;

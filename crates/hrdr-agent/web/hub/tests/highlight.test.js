@@ -1,0 +1,160 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { highlight_code, initSync } from "../wasm/transcript_core.js";
+import {
+  HIGHLIGHT_THEME,
+  hasCodeHighlighter,
+  highlightBlock,
+  setCodeHighlighter,
+} from "../src/lib/highlight.js";
+import { renderMarkdown, resetMarkdownState } from "../src/lib/markdown.js";
+
+const HUB_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const WASM_PATH = path.join(HUB_ROOT, "wasm", "transcript_core_bg.wasm");
+initSync({ module: new WebAssembly.Module(readFileSync(WASM_PATH)) });
+
+const RUST = "fn main() {\n    let x = 1;\n}\n";
+const SAMPLES = {
+  rust: RUST,
+  js: "const a = `x${1}`;\nfunction f(b) { return b / 2; }\n",
+  python: "def f(x: int) -> str:\n    # c\n    return f'v={x!r}'\n",
+  json: '{"a": [1, true, null, "s"]}\n',
+  bash: '#!/bin/bash\necho "hi" | grep -v x\n',
+  yaml: "a: 1\nb:\n  - c\n",
+  html: '<div class="a">&amp;text</div>\n',
+  css: ".a { color: #fff; margin: 1px 2px; }\n",
+  c: "#include <stdio.h>\nint main(void) { return 0; }\n",
+  go: 'package main\nfunc main() { x := 1 }\n',
+  diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
+  sql: "SELECT a FROM t WHERE b = 'c' AND d > 2;\n",
+};
+
+function asDom(html) {
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  return root;
+}
+
+function fenced(lang, body) {
+  return "```" + lang + "\n" + body + "```";
+}
+
+describe("hub code-block highlighting", () => {
+  afterEach(() => {
+    setCodeHighlighter(null);
+    resetMarkdownState();
+  });
+
+  it("highlights a known language through the shared wasm highlighter", () => {
+    setCodeHighlighter(highlight_code);
+    expect(hasCodeHighlighter()).toBe(true);
+
+    const dom = asDom(renderMarkdown(fenced("rust", RUST)));
+    const code = dom.querySelector("pre > code");
+    expect(code).toHaveClass("language-rust");
+    expect(code.textContent).toBe(RUST);
+
+    const spans = Array.from(code.querySelectorAll("span"));
+    expect(spans.length).toBeGreaterThan(1);
+    const classes = new Set(spans.map((span) => span.getAttribute("class")));
+    expect(classes.size).toBeGreaterThan(1);
+    for (const cls of classes) {
+      expect(cls).toMatch(/^hl-[0-9a-f]{6}$/);
+    }
+    // Every span carries its colour class and nothing else.
+    for (const span of spans) {
+      expect(span.attributes).toHaveLength(1);
+    }
+  });
+
+  it("renders an unknown language and an absent one as plain text", () => {
+    setCodeHighlighter(highlight_code);
+
+    for (const source of [fenced("not-a-language", RUST), fenced("", RUST)]) {
+      const dom = asDom(renderMarkdown(source));
+      const code = dom.querySelector("pre > code");
+      expect(code.querySelector("span")).toBeNull();
+      expect(code.textContent).toBe(RUST);
+    }
+    expect(
+      asDom(renderMarkdown(fenced("not-a-language", RUST))).querySelector("code")
+        .textContent,
+    ).toBe(asDom(renderMarkdown(fenced("", RUST))).querySelector("code").textContent);
+  });
+
+  it("renders plain text until a highlighter is installed, and after one fails", () => {
+    expect(hasCodeHighlighter()).toBe(false);
+    const plain = asDom(renderMarkdown(fenced("rust", RUST)));
+    expect(plain.querySelector("pre > code span")).toBeNull();
+    expect(plain.querySelector("pre > code.language-rust").textContent).toBe(RUST);
+
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      setCodeHighlighter(() => {
+        throw new Error("highlighter exploded");
+      });
+      const fallback = asDom(renderMarkdown(fenced("rust", RUST)));
+      expect(fallback.querySelector("pre > code span")).toBeNull();
+      expect(fallback.querySelector("pre > code").textContent).toBe(RUST);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  it("keeps a streamed block's text identical as it grows", () => {
+    setCodeHighlighter(highlight_code);
+    const lines = RUST.split("\n").slice(0, -1);
+    for (let count = 1; count <= lines.length; count += 1) {
+      const partial = lines.slice(0, count).join("\n") + "\n";
+      const code = asDom(renderMarkdown(fenced("rust", partial))).querySelector(
+        "pre > code",
+      );
+      expect(code.textContent).toBe(partial);
+    }
+  });
+
+  it("keeps raw model HTML inert next to highlighted spans", () => {
+    setCodeHighlighter(highlight_code);
+    const html = renderMarkdown(
+      [
+        '<span class="hl-ff0000" onclick="window.__xss = 1">raw</span>',
+        "",
+        "<span style=\"color: red\">styled</span>",
+        "",
+        fenced("rust", RUST),
+      ].join("\n"),
+    );
+    const dom = asDom(html);
+    expect(html).not.toMatch(/onclick\s*=/i);
+    expect(html).not.toContain("style=");
+    expect(dom.textContent).toContain("raw");
+    expect(dom.textContent).toContain("styled");
+    expect(dom.querySelector("pre > code span")).not.toBeNull();
+  });
+
+  it("colours every span with a class the hub's stylesheet defines", () => {
+    setCodeHighlighter(highlight_code);
+    const css = readFileSync(path.join(HUB_ROOT, "src", "app.css"), "utf8");
+    const defined = new Set(
+      Array.from(css.matchAll(/\.hl-([0-9a-f]{6})\b/g), (match) => match[1]),
+    );
+    expect(defined.size).toBeGreaterThan(0);
+
+    for (const [lang, body] of Object.entries(SAMPLES)) {
+      const block = highlightBlock(lang, body, HIGHLIGHT_THEME);
+      expect(block, `no rows for ${lang}`).not.toBeNull();
+      expect(block.plain, `${lang} reported as plain`).toBe(false);
+      const text = block.rows.flat().map((span) => span.text).join("");
+      expect(text, `text changed for ${lang}`).toBe(body);
+      for (const span of block.rows.flat()) {
+        expect(
+          defined.has(span.fg.slice(1)),
+          `app.css has no .hl-${span.fg.slice(1)} rule for ${lang}`,
+        ).toBe(true);
+      }
+    }
+  });
+});

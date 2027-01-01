@@ -14,9 +14,9 @@
 //!   sections;
 //! - `highlight_code(lang, code, theme)` highlights a fenced code block's body
 //!   through the core's shared highlighter and returns its rows of styled spans
-//!   (`{"lines":[[{"fg":"#rrggbb","text":"…"}]]}`); `lang` is the fence's info
-//!   string, an unknown or empty one rendering plain text, and `theme` is
-//!   `"dark"` or `"light"`.
+//!   (`{"lines":[[{"fg":"#rrggbb","text":"…"}]],"plain":false}`); `lang` is the
+//!   fence's info string, a block no grammar claims comes back with `plain`
+//!   true, and `theme` is `"dark"` or `"light"`.
 //!
 //! All transcript and highlighting behaviour lives in `hrdr-transcript`; this
 //! crate only owns the state holder, the theme-name mapping and the JSON edge.
@@ -227,10 +227,12 @@ struct SpanJson<'a> {
     text: &'a str,
 }
 
-/// A highlighted code block: one row of spans per line of the block.
+/// A highlighted code block: one row of spans per line of the block, and
+/// whether any grammar claimed it (a block no grammar claims is plain text).
 #[derive(Serialize)]
 struct HighlightJson<'a> {
     lines: Vec<Vec<SpanJson<'a>>>,
+    plain: bool,
 }
 
 /// The theme selector a JS caller passes: `"dark"` or `"light"`.
@@ -243,7 +245,7 @@ fn theme_from_name(name: &str) -> Result<HighlightTheme, BridgeError> {
 }
 
 /// Highlight a code block through the shared core and return its rows of styled
-/// spans as JSON: `{"lines":[[{"fg":"#rrggbb","text":"…"}]]}`.
+/// spans as JSON: `{"lines":[[{"fg":"#rrggbb","text":"…"}]],"plain":false}`.
 pub fn highlight_code_json(lang: &str, code: &str, theme: &str) -> Result<String, BridgeError> {
     let theme = theme_from_name(theme)?;
     let rows = highlight::highlight_code(lang, code, theme);
@@ -258,7 +260,8 @@ pub fn highlight_code_json(lang: &str, code: &str, theme: &str) -> Result<String
                 .collect()
         })
         .collect();
-    serde_json::to_string(&HighlightJson { lines }).map_err(BridgeError::ViewJson)
+    let plain = !highlight::has_grammar(lang, code);
+    serde_json::to_string(&HighlightJson { lines, plain }).map_err(BridgeError::ViewJson)
 }
 
 /// Highlight a fenced code block's body and return its rows of styled spans as

@@ -446,6 +446,7 @@ fn highlight_returns_rows_of_styled_spans_and_falls_back_to_plain() {
     let code = "fn main() {\n    let x = 1;\n}\n";
 
     let rust = parse(&highlight_code_json("rust", code, "dark").expect("rust highlights"));
+    assert_eq!(rust["plain"], false, "a rust block is not plain text");
     let lines = rust["lines"].as_array().expect("lines array");
     let text: String = lines
         .iter()
@@ -476,6 +477,10 @@ fn highlight_returns_rows_of_styled_spans_and_falls_back_to_plain() {
         "an unknown info string renders exactly like an absent one"
     );
     let plain = parse(&plain);
+    assert_eq!(
+        plain["plain"], true,
+        "a block no grammar claims reports itself as plain"
+    );
     let plain_colors: Vec<&str> = plain["lines"]
         .as_array()
         .expect("lines array")

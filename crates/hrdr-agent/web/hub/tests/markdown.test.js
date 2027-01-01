@@ -106,7 +106,13 @@ describe("Markdown rendering and sanitization", () => {
     expect(dom.querySelector("img")).toBeNull();
     expect(dom.querySelector("iframe")).toBeNull();
     expect(dom.querySelector("div")).toBeNull();
-    expect(dom.querySelector("span")).toBeNull();
+    // `span` is allowlisted for the shared highlighter's coloured runs, so a raw
+    // one survives as an inert wrapper: no handler, no class, no attribute, and
+    // its text is kept.
+    const rawSpan = dom.querySelector("span");
+    expect(rawSpan).not.toBeNull();
+    expect(rawSpan.attributes).toHaveLength(0);
+    expect(rawSpan).toHaveTextContent("span text");
     expect(html).not.toMatch(/on(error|click|mouseover|load)\s*=/i);
     expect(html).not.toContain("<script");
     expect(dom.textContent).toContain("raw div text");

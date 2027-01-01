@@ -39,26 +39,36 @@ harness.
   built deterministically by `scripts/build-wasm.mjs` with pinned rustc 1.100.1
   and wasm-bindgen-cli 0.2.131, checked by `scripts/check-wasm.mjs`) is checked
   in beside the PWA; wiring it into `dist/assets/`, embedding and precache, the
-  PWA adapter that loads it, `'wasm-unsafe-eval'` and `application/wasm` serving
-  are still pending ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is
-  `'self'` only (no inline script/style, no CDN or external origin); hashed
-  `/assets/*` are immutable, while HTML/`sw.js` and manifest/icons revalidate.
-  Service-worker `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the
-  versioned built shell, leaves API/SSE/auth/POST/cross-origin traffic and
-  `/sw.js` unhandled, and clears old `hrdr-hub-shell-*` caches.
+  PWA adapter that loads it (which is what installs the code highlighter),
+  `'wasm-unsafe-eval'` and `application/wasm` serving are still pending
+  ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is `'self'` only (no
+  inline script/style, no CDN or external origin); hashed `/assets/*` are
+  immutable, while HTML/`sw.js` and manifest/icons revalidate. Service-worker
+  `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the versioned
+  built shell, leaves API/SSE/auth/POST/cross-origin traffic and `/sw.js`
+  unhandled, and clears old `hrdr-hub-shell-*` caches.
 - **Markdown and streaming.** `src/lib/markdown.js` runs `marked` (GFM tables,
   strikethrough, fenced code) plus `DOMPurify` with a strict tag/attribute
-  allowlist (only `language-*` classes survive on `code`/`pre`; scripts, styles,
-  iframes, images, forms, SVG/MathML and event-handler/style attributes are
-  rejected); URI allowlisting rejects `javascript:`/`data:`, and external
-  `http(s):`/protocol-relative links get `target="_blank"` and
-  `rel="noopener noreferrer"`. Markdown renders for assistant/user/reasoning/
-  notice/error entries; tool args/output/result, usage, turn dividers, ask cards
-  and `transcript-notice` stay preformatted. Closed entries parse through a
-  per-entry LRU cache (`MARKDOWN_CACHE_LIMIT = 200`); a streaming entry
-  coalesces deltas onto one `STREAM_MARKDOWN_INTERVAL_MS = 60` timer (first
-  pending delta schedules, later deltas do not reschedule, final close parses
-  immediately through the cache) and only the active entry reparses.
+  allowlist (only `language-*` classes survive on `code`/`pre` and only
+  `hl-<rrggbb>` ones on `span`; scripts, styles, iframes, images, forms,
+  SVG/MathML and event-handler/style attributes are rejected); URI allowlisting
+  rejects `javascript:`/`data:`, and external `http(s):`/protocol-relative links
+  get `target="_blank"` and `rel="noopener noreferrer"`. A fenced block is
+  highlighted by its info string through the shared core (`src/lib/highlight.js`
+  installs the WASM module's `highlight_code` export with `setCodeHighlighter`):
+  each span is a `<span class="hl-<rrggbb>">` whose colour is a rule in
+  `src/app.css` for the `dark` theme the hub's styles use, a block no grammar
+  claims (an unknown or absent language) renders as plain escaped text, and both
+  paths keep the block's text byte for byte, so a streaming block grows without
+  reflowing. Until a highlighter is installed — the PWA loader that installs it
+  is [transcript-core](transcript-core.md) Slice 4 S4-B — blocks render plain.
+  Markdown renders for assistant/user/reasoning/ notice/error entries; tool
+  args/output/result, usage, turn dividers, ask cards and `transcript-notice`
+  stay preformatted. Closed entries parse through a per-entry LRU cache
+  (`MARKDOWN_CACHE_LIMIT = 200`); a streaming entry coalesces deltas onto one
+  `STREAM_MARKDOWN_INTERVAL_MS = 60` timer (first pending delta schedules, later
+  deltas do not reschedule, final close parses immediately through the cache)
+  and only the active entry reparses.
 - **Windowing and benchmark.** `src/lib/window.js` mounts a bounded window with
   per-row `ResizeObserver` heights, prefix sums/binary search and scroll
   anchoring (`WINDOW_ESTIMATE_HEIGHT = 72`, `WINDOW_OVERSCAN = 8`,

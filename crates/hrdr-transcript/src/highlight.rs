@@ -22,6 +22,7 @@ use syntect::highlighting::{
 use syntect::parsing::{
     ParseState,
     ScopeStack,
+    SyntaxReference,
     SyntaxSet,
 };
 use syntect::util::LinesWithEndings;
@@ -113,6 +114,23 @@ pub fn highlight_code(lang: &str, content: &str, theme: HighlightTheme) -> Vec<H
     HighlightCache::new(theme).highlight(lang, content)
 }
 
+/// Whether a grammar claims this block: the info string, else the first line,
+/// else nothing. A renderer can leave a block no grammar claims as plain text
+/// instead of colouring it in the theme's foreground.
+pub fn has_grammar(lang: &str, content: &str) -> bool {
+    let ss = syntax_set();
+    let plain = ss.find_syntax_plain_text();
+    resolve_syntax(ss, lang, content).name != plain.name
+}
+
+/// The syntax for a block: its info string, else its first line, else plain
+/// text.
+fn resolve_syntax<'a>(ss: &'a SyntaxSet, lang: &str, content: &str) -> &'a SyntaxReference {
+    ss.find_syntax_by_token(lang)
+        .or_else(|| ss.find_syntax_by_first_line(content))
+        .unwrap_or_else(|| ss.find_syntax_plain_text())
+}
+
 /// One highlight-runner item as a [`HighlightSpan`].
 fn span((style, text): (SyntectStyle, &str)) -> HighlightSpan {
     HighlightSpan {
@@ -186,10 +204,7 @@ impl HighlightCache {
         {
             Some(i) => self.blocks.swap_remove(i),
             None => {
-                let syntax = ss
-                    .find_syntax_by_token(lang)
-                    .or_else(|| ss.find_syntax_by_first_line(content))
-                    .unwrap_or_else(|| ss.find_syntax_plain_text());
+                let syntax = resolve_syntax(ss, lang, content);
                 BlockState {
                     lang: lang.to_string(),
                     consumed: String::new(),
@@ -318,6 +333,9 @@ mod tests {
         let unknown = highlight_code("not-a-real-language", RUST, HighlightTheme::Dark);
         assert_eq!(unknown, absent);
         assert_eq!(text(&unknown), RUST);
+        assert!(!has_grammar("", RUST));
+        assert!(!has_grammar("not-a-real-language", RUST));
+        assert!(has_grammar("rust", RUST));
     }
 
     #[test]

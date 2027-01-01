@@ -44,7 +44,10 @@ metadata, sub-agent run records and retention go through the backend too.
 future desktop/mobile shells, Markdown parsing/sanitization/cache, diff colour,
 scroll windowing/retention, input handlers and expansion state stay bespoke;
 everything determining entry structure, grouping, counts, timing summaries or
-folding lives in the Rust core and is tested there.
+folding lives in the Rust core and is tested there. Code-block syntax
+highlighting moved into the core (2027-01-01): it is a transcript concern one
+grammar set answers for both frontends, so `hrdr-transcript`'s `highlight`
+feature colours the spans and each renderer only paints them.
 
 **Considered and deferred:** a JavaScript/TypeScript transcript core shared only
 by the PWA does not unify the Rust TUI and leaves two implementations (rejected
@@ -120,6 +123,17 @@ stays with each renderer. "Hub-only" is network-stack state.
   time, distinct-path counts for the built-in file tools versus call counts for
   other tools, running/failed state and the formatted summary segments; the
   types are serializable for the WASM edge.
+- **Built (2027-01-01):** the shared code-block highlighter (`highlight.rs`,
+  behind the crate's `highlight` feature, on by default nowhere): syntect's
+  bundled syntax set and two themes selected by `HighlightTheme` (`Dark` is
+  `base16-ocean.dark`, the TUI's; `Light` is `base16-ocean.light`).
+  `highlight_code(lang, content, theme)` returns rows of
+  `HighlightSpan { fg: HighlightColor, text }` — the core's own style type, so
+  no syntect type crosses the seam — and `has_grammar(lang, content)` says
+  whether a grammar claimed the block (the info string, else the first line,
+  else plain text). `HighlightCache` keeps the incremental streaming path the
+  TUI paints from. The TUI's `hrdr-app` re-exports these under its old path; the
+  hub PWA gets the same spans through the WASM export.
 
 ### `crates/hrdr-transcript-wasm/src/`
 
@@ -144,6 +158,14 @@ stays with each renderer. "Hub-only" is network-stack state.
   bridge's input (`ViewJson` cannot be triggered: the view and patch types are
   plain data); the hub's `tests/transcript-wasm.test.js` loads the built module
   under Node and checks that the invalid inputs throw `Error` objects.
+- **Built (2027-01-01):** the bridge also exports the free function
+  `highlight_code(lang, code, theme)` over the core's shared highlighter: rows
+  of styled spans as JSON
+  (`{"lines":[[{"fg":"#rrggbb","text":"…"}]],"plain": false}`, with `plain` true
+  when no grammar claimed the block) and a JS `Error` for a theme other than
+  `"dark"`/`"light"`. It holds no highlighting logic of its own. The hub's
+  `tests/highlight.test.js` loads the built module under Node and drives the
+  Markdown renderer with it.
 
 ### `crates/hrdr-agent/src/transcript_log.rs`
 
@@ -326,20 +348,31 @@ version, cross-checked against `Cargo.lock`), the release profile `lto = true`,
 `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` and `strip = true`,
 and remaps `$CARGO_HOME`, the toolchain sysroot and the workspace root.
 `scripts/check-wasm.mjs` rebuilds into a temp directory and fails on any
-missing, extra or byte-differing file, and enforces size budgets of 300 KiB for
+missing, extra or byte-differing file, and enforces size budgets of 2 MiB for
 the `.wasm` and 16 KiB for the JS glue. The artifact stays in `wasm/` for now;
 S4-B wires it into `dist/assets`, `build.rs` embedding and the service worker
 alongside the PWA loader. `linux` CI installs the pinned toolchain and CLI and
-runs `node scripts/check-wasm.mjs`. Built size: 254,317 bytes wasm (83,887 bytes
-gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The module embeds no
-machine-specific paths: the Cargo registry is remapped to `/cargo-home`, the
-workspace is relative, and the precompiled `std` contributes `/cargo/registry/…`
-(dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0
-fold sanity on a synthetic log (two reasoning chunks, a tool call with two
-output chunks, and a reply in two text chunks per turn; median of five folds):
-160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049
-in 3.64 ms (view 146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041
-bytes).
+runs `node scripts/check-wasm.mjs`. Built size at S4-A: 254,317 bytes wasm
+(83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The
+module embeds no machine-specific paths: the Cargo registry is remapped to
+`/cargo-home`, the workspace is relative, and the precompiled `std` contributes
+`/cargo/registry/…` (dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned
+rustc. Node 24.8.0 fold sanity on a synthetic log (two reasoning chunks, a tool
+call with two output chunks, and a reply in two text chunks per turn; median of
+five folds): 160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes),
+1,600 / 136,049 in 3.64 ms (view 146,775 bytes), 8,000 / 686,449 in 9.18 ms
+(view 739,041 bytes).
+
+**The shared code highlighter's cost (2027-01-01):** syntect compiles for
+`wasm32-unknown-unknown` with its `fancy-regex` engine, and its bundled syntax
+set is a compressed grammar dump the module carries. Adding `highlight` to
+`hrdr-transcript` took the artifact from 254,317 to 1,812,602 bytes wasm
+(814,581 bytes gzip -9) and the JS glue from 12,517 to 14,456 bytes (3,417 bytes
+gzip -9), which is why the `.wasm` budget in `scripts/build-wasm.mjs` is 2 MiB.
+Dropping syntect's unused `plist-load`/`yaml-load`/`html` features saved 3 KB —
+the engine and the grammar dump are the size, not the loaders. The grammar set
+is syntect's default; it has no TOML or TypeScript grammar, so those fences
+render plain.
 
 ### Browser: CSP and MIME
 
