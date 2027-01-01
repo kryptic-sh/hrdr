@@ -16,7 +16,7 @@ all 200 went offline, `evict_excess_offline_sessions` kept
 not fall, likely because the allocator keeps the freed memory. The ceiling is
 the product of the caps: connected `DEFAULT_HUB_MAX_CONNECTED_SESSIONS` and
 offline `HUB_MAX_OFFLINE_SESSIONS` parent records, each with its own ring up to
-`DEFAULT_HUB_REPLAY_MAX_BYTES` (8 MiB), plus
+`DEFAULT_HUB_REPLAY_MAX_BYTES`, plus
 `HUB_MAX_CHILDREN_PER_SESSION × HUB_CHILD_REPLAY_MAX_BYTES` per parent for
 sub-agent views — no global budget.
 

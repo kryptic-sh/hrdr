@@ -190,12 +190,18 @@ formatting the frames a subscriber is sent, as `write_sse_event`
   | 20000   | 200,000         | 33,253,350     | 771.3µs | 38.86ms                 |
 
 - **Broadcast and SSE fan-out are negligible.** The broadcast send in
-  `HubSessionRecord::push_event` cost 0.48 / 0.47 / 0.46 / 0.46 µs per event
-  with 0 / 1 / 4 / 16 undrained receivers. Formatting one `write_sse_event`
-  frame cost 0.14µs for a 32B event (253B frame), 0.15µs for 1KB (1,245B) and
-  0.19µs for 16KB (16,605B). End-to-end node → hub → SSE over loopback (200
-  events, 4 worker threads; includes the node's Noise upload, which dominates
-  the baseline):
+  `HubSessionRecord::push_event` cost 0.015µs per event with no receiver and
+  0.027µs with 1, 4 or 16 undrained ones, in a probe run that re-timed the table
+  above (0.41–0.47µs per event there): one `Arc` of a stored event sent
+  1,000,000 times on the session's own channel, the `Arc` clone included, with
+  `push_event` itself at 0.249µs per event with no receiver and 0.250–0.252µs
+  with receivers — indistinguishable at that resolution. No receiver is the
+  cheapest case, not the slowest: tokio's `Sender::send` takes the tail lock and
+  returns `Err` at once, which `push_event` discards. Formatting one
+  `write_sse_event` frame cost 0.14µs for a 32B event (253B frame), 0.15µs for
+  1KB (1,245B) and 0.19µs for 16KB (16,605B). End-to-end node → hub → SSE over
+  loopback (200 events, 4 worker threads; includes the node's Noise upload,
+  which dominates the baseline):
 
   | event text | subscribers | total (200 events) | µs/event |
   | ---------- | ----------- | ------------------ | -------- |
@@ -263,7 +269,7 @@ optimization is warranted.** At the default config the hub spends 0.40–0.49µs
 per event, and an end-to-end event costs 11–42µs including the node's own
 upload; a reconnecting PWA gets at most the replay ring's retained events (515
 entries, ~100 kB on the synthetic stream; just under the byte cap with max-size
-events), planned in ~2µs and formatted in ≤0.08ms at default config. Sixteen SSE
+events), planned in ~2µs and formatted in 0.07ms at default config. Sixteen SSE
 subscribers add ~10–11µs per event, and a session-list poll at the session cap
 is 92µs. The one real limit is aggregate memory: bounded by the product of the
 per-session and session caps, with no global budget, so an offline session keeps
