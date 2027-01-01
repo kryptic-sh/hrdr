@@ -13,7 +13,9 @@ A demo session with a scripted model: the terminal UI explaining a failing test.
 Two sub-agents run in parallel while the main session tracks its to-do list.
 
 Run `hrdr` (see the [quickstart](../README.md#quickstart)) to open the terminal
-UI live.
+UI live. The two captures above are taken from the current binary in a scripted
+demo session; one script that refreshes them together with the hub capture is
+queued in [screenshots-update-script](backlog/screenshots-update-script.md).
 
 ## Hub PWA
 
