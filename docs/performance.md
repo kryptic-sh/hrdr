@@ -217,8 +217,8 @@ weighed then.
   The active pane's own materialise walk is what the frame spends that on —
   77–93 % of it at 5000–20000 entries idle and 67–87 % under load — and a render
   thread would still do it; caching it would touch hit testing and scroll
-  anchoring for a saving of a tenth of a millisecond at the cap, half a
-  millisecond at 5000 entries. Method and numbers: Frame cost under load above.
+  anchoring for a saving of 34µs at the cap (88µs under load) and 0.42ms at 5000
+  entries. Method and numbers: Frame cost under load above.
 
 - **Heap allocations per streamed token.** **[dropped — infeasible: the event
   must survive to the frontend's `on_event` (`AgentRegistry::start_turn`), so

@@ -103,7 +103,6 @@ TUI front-end/UI polish mixed in.
 
 ## Performance and research
 
-- [Perf: consider running the TUI/render off the main thread from the transcript core](perf-tui-render-thread.md)
 - [`replace` refuses the argument names that `edit` uses](replace-refuses-edit-argument-names.md)
 - [Truncation caps: one experiment](truncation-caps-second-round-trip-experiment.md)
 
