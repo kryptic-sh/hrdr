@@ -594,6 +594,19 @@ fast-forward `main` to it, and delete the temp branch. (Owner, 2027-01-01.)
 - [docs/README.md](docs/README.md): before moving or adding a doc; it indexes
   the rest.
 
+### Keeping the Codex catalog pin current
+
+`CODEX_CATALOG_COMPAT_VERSION` in `crates/hrdr-agent/src/chatgpt_models.rs` is
+the Codex client-protocol version hrdr declares on the catalog request — a
+compatibility pin, not a model allowlist (compatible new models still arrive
+dynamically). It is frozen in source while upstream Codex moves on, so revisit
+it against the current upstream Codex client version and keep it current;
+[issue #2](https://github.com/kryptic-sh/hrdr/issues/2) is the standing tracker.
+Bump it only after validating the protocol at the new version, never reflexively
+to match a version number, and keep the ownership note beside the constant.
+Details in [docs/providers.md](docs/providers.md) "Small behaviours worth
+knowing".
+
 ### Naming
 
 A name that does not fit these rules is sent back by the reviewer like any other
