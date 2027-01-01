@@ -553,8 +553,14 @@ measurable beside it.
   prose and 60.8ms for a delta with no markdown work. A 200-line block streamed
   in 16-character chunks paid 119 reparses for 4,317.37ms of parse time (median
   36.97ms, max 73.18ms) in jsdom — the main thread is pinned while such a block
-  arrives. That was
-  [hub-pwa-streamed-code-block-reparse](backlog/hub-pwa-streamed-code-block-reparse.md).
+  arrives. The performance slot then took that cost, fixed below.
+
+  Those figures predate this measurement and come from a different, denser
+  200-line block in a fresh-process probe: its 71.63ms 200-line render and
+  16.16ms `highlight_code` are cold, like this probe's 82.44ms closing render,
+  while the 24.82ms and 8.56ms in the table below are warm; its 119-reparse
+  stream is the path the before column of the table measures at 223 reparses of
+  a smaller block. The table is the current measurement of the change.
 
   **Fixed 2027-01-02: an unfinished fence renders plain until it closes.**
   `renderMarkdown(text, { streaming: true })` — the call `MarkdownText.svelte`'s
@@ -578,24 +584,25 @@ measurable beside it.
   run under `gatr perf`. Before, streaming the block paid 223 reparses for
   2,935.40ms of parse time (median 12.92ms, max 37.69ms), the highlighter called
   on all 223. After, the same 223 reparses cost 216.03ms (median 0.52ms),
-  1,697.62ms for the closed block plus prose, and the prose control 2,024.88ms
-  against 2,358.42ms before (the control moves about 14% between runs, which is
-  the probe's own noise). A second after run agreed: 221.60ms, median 0.53ms.
+  1,697.62ms for the closed block plus prose, and the prose control over its 831
+  reparses 2,024.88ms against 2,358.42ms before (the control moves about 14%
+  between runs, which is the probe's own noise). A second after run agreed:
+  221.60ms, median 0.53ms.
 
-  | streamed 200-line block, 16-char chunks | before        | after        |
-  | --------------------------------------- | ------------- | ------------ |
-  | fenced block, total of 223 reparses     | 2,935.40ms    | 216.03ms     |
-  | fenced block, median / max reparse      | 12.92 / 37.69 | 0.52 / 82.75 |
-  | highlighter calls over the stream       | 223           | 1            |
-  | closed block + prose, total of 284      | 4,438.34ms    | 1,697.62ms   |
-  | closed block + prose, highlighter calls | 284           | 62           |
-  | prose stream (control), median          | 2.44ms        | 2.32ms       |
-  | closed block rendered once (warm)       | 27.88ms       | 24.82ms      |
-  | `highlightBlock` on its body alone      | 8.11ms        | 8.56ms       |
+  | streamed 200-line block, 16-char chunks | before              | after               |
+  | --------------------------------------- | ------------------- | ------------------- |
+  | fenced block, total of 223 reparses     | 2,935.40ms          | 216.03ms            |
+  | fenced block, median / max reparse      | 12.92 / 37.69       | 0.52 / 82.75        |
+  | highlighter calls over the stream       | 223                 | 1                   |
+  | closed block + prose, total of 284      | 4,438.34ms          | 1,697.62ms          |
+  | closed block + prose, highlighter calls | 284                 | 62                  |
+  | prose stream (control), 831 reparses    | 2,358.42ms / 2.44ms | 2,024.88ms / 2.32ms |
+  | closed block rendered once (warm)       | 27.88ms             | 24.82ms             |
+  | `highlightBlock` on its body alone      | 8.11ms              | 8.56ms              |
 
   The one after-fix maximum is the closing chunk: a diagnostic run of the same
-  stream showed every sample at 4.72ms or under except the last (at byte 3,568,
-  the chunk that completes the closing fence) at 82.44ms — the 200-line block
+  stream showed every sample at 4.72ms or under except the 223rd and last chunk
+  (the one that completes the closing fence) at 82.44ms — the 200-line block
   highlighted once, cold in a fresh Node process; the same render warm is the
   24.82ms in the table. What is left: once a large block has closed, streaming
   prose after it in the same entry still reparses and re-highlights that closed
@@ -606,24 +613,28 @@ measurable beside it.
   those spans, which would need a block's sanitized markup kept across reparses.
 
 **Verdict: the page-side transcript path was the problem, and the fix above
-clears it — nothing in the transcript path is a problem at any measured size.**
-Before it, a 500-entry reconnect took 16.3s to paint in Chromium and every
-streamed delta cost 10ms; at 5,000 entries 50,000 events cost 56.9s in Node at
-1.14ms per event and 1.38ms per live delta. After it, a 20,000-entry session
-paints a full 200,001-event replay in 12.56s and streams at a median of 11.80 /
-31.56 / 89.32µs per live delta, with the retention cap bounding the DOM and the
-mirrors' memory at about 0.4 kB per transcript entry at 20,000. The remaining
-cost in the PWA's rendering was the full markdown-and-highlight reparse of a
-streamed reply with a large code block; an unfinished fence now renders plain
-until it closes, which took a streamed 200-line block from 2,935.40ms over 223
-ticks (median 12.92ms) to 216.03ms (median 0.52ms) with one highlight at close.
-Not measured here: the browser's paint and layout cost of scrolling or resizing,
-a real tab's memory (the heap figures are Node's after a forced GC), touch and
-wheel input latency, hardware slower than this machine, and any loaded run (the
-machine was idle under `gatr perf`). The 20,000-entry replay through the item
-layer before the fix and a 5,000-entry Chromium replay before it were not run —
-tens of minutes each at the measured per-event cost — and their per-event costs
-were measured instead.
+clears it — the quadratic sweep and the streamed block's per-tick re-highlight
+are gone, and nothing else in the transcript path is a problem at any measured
+size.** Before it, a 500-entry reconnect took 16.3s to paint in Chromium and
+every streamed delta cost 10ms; at 5,000 entries 50,000 events cost 56.9s in
+Node at 1.14ms per event and 1.38ms per live delta. After it, a 20,000-entry
+session paints a full 200,001-event replay in 12.56s and streams at a median of
+11.80 / 31.56 / 89.32µs per live delta, with the retention cap bounding the DOM
+and the mirrors' memory at about 0.4 kB per transcript entry at 20,000. The
+remaining cost in the PWA's rendering was the full markdown-and-highlight
+reparse of a streamed reply with a large code block; an unfinished fence now
+renders plain until it closes, which took a streamed 200-line block from
+2,935.40ms over 223 ticks (median 12.92ms) to 216.03ms (median 0.52ms) with one
+highlight at close. One cost is left, bounded by the block rather than growing
+with the reply: a closed large block is reparsed on every tick while prose
+streams after it, at that block's own render (24.82ms per tick at 200 lines,
+recorded above). Not measured here: the browser's paint and layout cost of
+scrolling or resizing, a real tab's memory (the heap figures are Node's after a
+forced GC), touch and wheel input latency, hardware slower than this machine,
+and any loaded run (the machine was idle under `gatr perf`). The 20,000-entry
+replay through the item layer before the fix and a 5,000-entry Chromium replay
+before it were not run — tens of minutes each at the measured per-event cost —
+and their per-event costs were measured instead.
 
 ## Hub under several sessions
 

@@ -155,6 +155,10 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+// True while `markdownParser.parse` runs for a streaming render: the code
+// renderer is one module-level callback and every parse here is synchronous.
+let streamingParse = false;
+
 const markdownParser = new Marked();
 markdownParser.use({
   gfm: true,
@@ -168,10 +172,6 @@ markdownParser.use({
     },
   },
 });
-
-// True while `markdownParser.parse` runs for a streaming render: the code
-// renderer is one module-level callback and every parse here is synchronous.
-let streamingParse = false;
 
 const cache = new Map();
 const stats = {
