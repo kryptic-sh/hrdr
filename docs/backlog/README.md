@@ -30,7 +30,6 @@ TUI front-end/UI polish mixed in.
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
 - [Transcript core Slice 2 rest: hub on `SessionStore`](../plan/transcript-core.md)
-- [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)

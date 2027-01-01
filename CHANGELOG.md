@@ -20,6 +20,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Hub durable store:** `hrdr hub` persists node sessions and transcripts under
+  `--state-dir <DIR>`, `$HRDR_HUB_STATE_DIR` or `[hub] state_dir`
+  (`<state-dir>/nodes/<node-partition>/sessions/<cwd-slug>/<sanitized-id>.json`
+  and `.jsonl`, hub-only state under `<state-dir>/hub/`); a symlink, file or
+  group-/world-writable state dir is refused before the hub accepts a
+  connection, a restarted hub continues each transcript's sequence above the
+  file's highest, dropped durable writes are counted as
+  `durable_writes_dropped`, and child-session events stay out of the durable
+  files (`crates/hrdr-agent`, `docs/hub.md`, `docs/configuration.md`).
 - **One-command screenshot refresh:** `scripts/screenshots.sh` regenerates
   `docs/images/tui.png`, `docs/images/sub-agents.png` and `docs/images/hub.png`
   from a scripted TUI demo session and the hub's Playwright capture, and all
@@ -68,6 +77,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Status bar right side keeps the context gauge rightmost:** hrdr reorders
+  hudr's default right side to `TokensIn, TokensOut, Quota, Context` and puts
+  the sandbox badge (YOLO/READ/WRITE) before the quota bars, so a badge whose
+  label changes width no longer moves the context usage; a custom layout or
+  `preset = "two-line"` is left alone (`crates/hrdr-tui`,
+  `docs/status-line.md`).
 - **TUI live panels bounded and scrollable:** the todo, sub-agent and
   background-command panels cap at `LIVE_PANEL_MAX_ROWS` rows behind a
   `{panel} {first}–{last} of {total}` header, scroll under a mouse wheel over
@@ -107,6 +122,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Full-page modals hide the composer and take its input:** while a popup,
+  selector, login modal or the `ask` page owns the page the input pane is not
+  drawn, a paste no longer reaches the editor (the login key field excepted),
+  and clicks, wheel and drags only reach the modal — the status bar's
+  background-command count stays live under the notice popup (`crates/hrdr-tui`,
+  `docs/tui.md`).
 - **TUI working status row above queued prompts:** a prompt queued while a turn
   runs renders below the working status row; the todo, sub-agent and background
   panels stay below both (`crates/hrdr-tui`, `docs/tui.md`).
