@@ -60,8 +60,8 @@ pub(crate) enum BlockKind {
     /// A listed activity section's own body: its member rows, the gap rows
     /// between them and the bodies opened under a row. One surface
     /// ([`Theme::activity_bg`]) for the whole expanded region, so it reads as
-    /// one block instead of as the transcript around it. The collapsed summary
-    /// line is not one: it stays on the page like the model's output.
+    /// one block instead of as the transcript around it. The summary line is
+    /// not one: it stays on the page like the model's output.
     ActivityBody,
 }
 
@@ -106,10 +106,10 @@ impl BlockKind {
 /// The model text and a summary line are the untinted page blocks. Two untinted
 /// blocks keep a single blank gap row between them: normally the follower's top
 /// pad, but a summary line takes it as its own bottom pad — so a hover over the
-/// summary covers pad + text + pad — and the block beneath drops its top pad.
-/// A listed section's separator row is the same gap row, underneath the
-/// section's own surface. The compact layout style has no gap rows at all, so
-/// the role changes nothing there: every block is its body alone.
+/// summary covers pad + text + pad — and the untinted block beneath drops its
+/// top pad. A listed section's separator row is the same gap row, underneath
+/// the section's own surface. The compact layout style has no gap rows at all,
+/// so the role changes nothing there: every block is its body alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum BlockRole {
     /// An activity section's summary line or a folded thought: it keeps its
@@ -126,16 +126,16 @@ pub(crate) enum BlockRole {
     ListRow,
     /// The blank row after a member row of a listed section: the gap row
     /// between two rows, and between the last row and the block that follows.
-    /// It is its own gap, so the block above it drops its bottom pad and the
-    /// block below drops its top pad.
+    /// It is its own gap, so the block above it drops its bottom pad and an
+    /// untinted block below drops its top pad.
     ListSeparator,
 }
 
 impl BlockRole {
     /// Whether this block owns the blank gap row below it: a summary line keeps
     /// it as its bottom pad, and a listed section's separator row is it — in
-    /// both cases the block below drops its top pad instead of adding a second
-    /// blank row, and the block above drops its bottom pad for it.
+    /// both cases an untinted block below drops its top pad instead of adding a
+    /// second blank row, and the block above drops its bottom pad for it.
     pub(crate) fn owns_gap_row(self) -> bool {
         matches!(self, BlockRole::Summary | BlockRole::ListSeparator)
     }

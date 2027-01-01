@@ -748,7 +748,9 @@ pub(super) fn pack_loader_segments(segments: &[String], width: usize) -> Vec<Str
 /// as a transcript block would: a **tinted** surface above gets a separator
 /// between its pad and the panel's own — the merge `flush` breaks between two
 /// tinted blocks with one — while an **untinted** surface already supplies the
-/// blank row in its bottom pad. The loader's own top is exactly one blank row
+/// blank row in its bottom pad. A listed activity section's trailing gap row is
+/// reported untinted whatever its surface: it is that blank row itself, so no
+/// separator stacks on it. The loader's own top is exactly one blank row
 /// off the surface above either way (the separator when that surface is tinted
 /// or absent, the block's own pad when it is untinted); it has no bottom pad,
 /// so the panels below it still get the separator. Either way the panel's bg

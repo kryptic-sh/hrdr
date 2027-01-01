@@ -51,11 +51,11 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   them and any member body opened under a row — wears the theme's own surface
   (`Theme::activity_bg`, palette key `bg_activity`; `BlockKind::ActivityBody` in
   `ui/block.rs`), distinct from the transcript page and from the members' own
-  block backgrounds, so it reads as one delimited block; the collapsed summary
-  line stays on the page, and a separator row is the region's own blank
-  separation (the row or body above drops its bottom pad for it and the block
-  below its top pad). A blank separator row stands between member rows: clicking
-  it folds the list (`ChunkTarget::ActivityListGap`), while blank rows inside an
+  block backgrounds, so it reads as one delimited block; the summary line stays
+  on the page, and a separator row is the region's own blank separation (the row
+  or body above drops its bottom pad for it and an untinted block below drops
+  its top pad). A blank separator row stands between member rows: clicking it
+  folds the list (`ChunkTarget::ActivityListGap`), while blank rows inside an
   open member body never do. Clicking the summary again folds the list and
   closes the bodies it held open, pinning the summary row where it was. Any
   click in a listed section, or a toggle from the keyboard, sets the keyboard
@@ -126,11 +126,12 @@ the probe; `:` is a no-op by design (ex commands are the host's).
 - **A summary block carries its own bottom pad row** (owner, 2027-01-01). Every
   untinted block wears one blank pad row above and below (`render_block_padded`,
   `BlockRole` in `ui/block.rs`) in the comfy layout style; two untinted blocks
-  share a single gap row, so a block that follows an untinted summary drops its
-  top pad and the summary keeps its own bottom pad — the hover highlight covers
-  the summary's text and both of its pad rows. Model text blocks stay on the
-  page background (no tint, no left bar), and a zero-row block is transparent to
-  the rule: the block after it sees the same predecessor.
+  share a single gap row, so an untinted block that follows an untinted summary
+  drops its top pad and the summary keeps its own bottom pad — the hover
+  highlight covers the summary's text and both of its pad rows. Model text
+  blocks stay on the page background (no tint, no left bar), and a zero-row
+  block is transparent to the rule: the block after it sees the same
+  predecessor.
 - **Layout style: `comfy` (default) and `compact`** (owner, 2027-01-01). The
   vertical padding is decided in one seam — `flush` in `ui/assembly.rs`
   (`Neighbours`, `VerticalPad`) and `layout_pad` in `ui/block.rs` — and the

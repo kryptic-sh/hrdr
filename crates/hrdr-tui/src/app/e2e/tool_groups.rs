@@ -2523,3 +2523,135 @@ async fn collapsing_while_following_stays_at_the_bottom() {
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     assert_eq!(h.app.scroll_offset, 0, "still following after collapsing");
 }
+
+/// A listed activity section's trailing gap row is the region's own blank
+/// separation, so the live panels below it — the loader, the todo list and the
+/// sub-agent list — sit directly under it: the gap row wears the section's
+/// surface, the panel keeps its own top pad, and no blank page row stacks
+/// between them.
+#[tokio::test]
+async fn a_listed_sections_trailing_gap_row_separates_it_from_every_panel() {
+    const WIDTH: u16 = 80;
+    const HEIGHT: u16 = 24;
+
+    let listed_section = |h: &mut Harness| {
+        h.app
+            .transcript_mut()
+            .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+        let thought = Entry::now(EntryKind::Reasoning {
+            text: "THOUGHT-BODY".into(),
+            took_ms: Some(5_000),
+        });
+        let head = thought.id();
+        h.app.push_entry(thought);
+        h.app.active_tool_groups_mut().insert(head);
+        h.app.invalidate_transcript_view();
+    };
+    let render = |h: &mut Harness| -> (Vec<String>, Vec<Color>) {
+        let mut term = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..HEIGHT)
+            .map(|y| {
+                (0..WIDTH - 1)
+                    .filter_map(|x| {
+                        buf.cell(Position::new(x, y))
+                            .map(|c| c.symbol().to_string())
+                    })
+                    .collect()
+            })
+            .collect();
+        let bgs: Vec<Color> = (0..HEIGHT)
+            .map(|y| buf.cell(Position::new(2, y)).unwrap().bg)
+            .collect();
+        (rows, bgs)
+    };
+    let row_of = |rows: &[String], needle: &str| -> usize {
+        rows.iter()
+            .position(|row| row.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} renders:\n{}", rows.join("\n")))
+    };
+
+    // The todo panel: the gap row, the panel's own top pad, then its content.
+    let mut h = Harness::new(vec![]).await;
+    listed_section(&mut h);
+    *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
+        content: "SHIP IT NOW".to_string(),
+        id: 7,
+        status: "in_progress".to_string(),
+        evidence: None,
+        waits_on: None,
+    }];
+    let section_bg = h.app.theme.activity_bg;
+    let user_bg = h.app.theme.user_bg;
+    let (rows, bgs) = render(&mut h);
+    let screen = rows.join("\n");
+    let member_y = row_of(&rows, "THOUGHT-BODY");
+    let todo_y = row_of(&rows, "SHIP IT NOW");
+    assert!(
+        rows[member_y + 1].trim().is_empty() && bgs[member_y + 1] == section_bg,
+        "the trailing gap row is blank on the section surface:\n{screen}"
+    );
+    assert_eq!(
+        todo_y,
+        member_y + 3,
+        "the todo panel sits one gap row and its own top pad below the member \
+         row, with no separator stacked on the gap:\n{screen}"
+    );
+    assert!(
+        without_bar(&rows[member_y + 2]).is_empty() && bgs[member_y + 2] == user_bg,
+        "the row under the gap is the panel's own top pad, not a page \
+         separator:\n{screen}"
+    );
+
+    // The loader: the same gap row, then the loader's single row.
+    let mut h = Harness::new(vec![]).await;
+    listed_section(&mut h);
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    let (rows, bgs) = render(&mut h);
+    let screen = rows.join("\n");
+    let member_y = row_of(&rows, "THOUGHT-BODY");
+    assert!(
+        rows[member_y + 1].trim().is_empty() && bgs[member_y + 1] == section_bg,
+        "the trailing gap row is blank on the section surface:\n{screen}"
+    );
+    let loader_y = (member_y + 2..HEIGHT as usize)
+        .find(|&y| !rows[y].trim().is_empty())
+        .unwrap_or_else(|| panic!("the loader renders:\n{screen}"));
+    assert_eq!(
+        loader_y,
+        member_y + 2,
+        "the loader sits straight under the gap row:\n{screen}"
+    );
+
+    // The sub-agent panel: the gap row, the panel's own top pad, then its row.
+    let mut h = Harness::new(vec![]).await;
+    listed_section(&mut h);
+    let sub_key = h.app.registry.next_id();
+    register_subagent_with_tool(&mut h.app, sub_key, "sub-call", "ok");
+    let (rows, bgs) = render(&mut h);
+    let screen = rows.join("\n");
+    let member_y = row_of(&rows, "THOUGHT-BODY");
+    let panel_y = row_of(&rows, "· main");
+    let agent_y = row_of(&rows, "subagent · sub");
+    assert!(
+        rows[member_y + 1].trim().is_empty() && bgs[member_y + 1] == section_bg,
+        "the trailing gap row is blank on the section surface:\n{screen}"
+    );
+    assert_eq!(
+        panel_y,
+        member_y + 3,
+        "the sub-agent panel sits one gap row and its own top pad below the \
+         member row:\n{screen}"
+    );
+    assert_eq!(
+        agent_y,
+        panel_y + 1,
+        "the delegated agent's row follows the pinned main row:\n{screen}"
+    );
+    assert!(
+        without_bar(&rows[member_y + 2]).is_empty() && bgs[member_y + 2] == user_bg,
+        "the row under the gap is the panel's own top pad, not a page \
+         separator:\n{screen}"
+    );
+}

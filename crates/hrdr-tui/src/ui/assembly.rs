@@ -539,8 +539,8 @@ struct BlockChrome<'a> {
 /// and whether a separator follows it.
 #[derive(Clone, Copy)]
 struct Neighbours {
-    /// The block above owns the gap row below it: a block here drops its top
-    /// pad for it.
+    /// The block above owns the gap row below it: an untinted block here drops
+    /// its top pad for it.
     prev_gap_row: bool,
     /// The block below is a listed section's gap row: this block drops its
     /// bottom pad for it and gets no separator row of its own.
@@ -553,8 +553,8 @@ struct Neighbours {
 ///
 /// `neighbours` carries the background of the block that follows, if any, and
 /// whether the block before this one owns the gap row below it (an untinted
-/// summary line, or a listed section's gap row) — a block here drops its top
-/// pad for it, and drops its bottom pad for a gap row that follows it.
+/// summary line, or a listed section's gap row) — an untinted block here drops
+/// its top pad for it, and drops its bottom pad for a gap row that follows it.
 /// Every block carries a blank padded row above and below in the comfy layout
 /// style, so the gap between two blocks is tuned by what sits on either side:
 ///
@@ -1145,11 +1145,17 @@ fn assemble_transcript(
     let queued_bg = queued.then(|| BlockKind::Queued.bg(theme));
     // The surface the live panels sit off: the trailing separator a queued
     // block leaves (Reset), else the last rendered block's background — or
-    // nothing when the transcript rendered no blocks.
+    // nothing when the transcript rendered no blocks. A listed section's
+    // trailing gap row is reported as untinted whatever its surface: it is the
+    // region's own blank separation, so the panels sit straight under it with
+    // no separator row stacked on top.
     let panel_above = if queued {
         Some(Color::Reset)
     } else {
-        pending.as_ref().map(|b| b.kind.bg(theme))
+        pending.as_ref().map(|b| match b.role {
+            BlockRole::ListSeparator => Color::Reset,
+            _ => b.kind.bg(theme),
+        })
     };
     finalize_block(&mut blocks, pending.take(), queued_bg, false);
 
