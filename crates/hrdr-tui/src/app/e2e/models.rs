@@ -695,3 +695,329 @@ async fn model_selector_is_a_full_page_closed_by_its_close_button() {
     );
     assert!(!h.render().contains("Search"), "the page is gone");
 }
+
+/// Following the focused agent's model: the theme a provider picks, made at
+/// the harness's pinned truecolour depth.
+fn theme_user(spec: &str) -> ratatui::style::Color {
+    crate::theme::Theme::load(Some(spec), hrdr_app::ColorDepth::TrueColor).user
+}
+
+/// A finished sub-agent on `provider://model`, registered the way a delegated
+/// run lands in the registry: releasable, so a test can watch the pane it is
+/// focused on fall back to main once the release lands.
+fn finished_subagent_entry(key: u64, provider: &str, model: &str) -> hrdr_agent::AgentEntry {
+    hrdr_agent::AgentEntry {
+        bg_id: Some(1),
+        label: "explorer".to_string(),
+        model: model.to_string(),
+        provider: Some(provider.to_string()),
+        delivered: true,
+        ..subagent_entry(key, "call-1".to_string(), false)
+    }
+}
+
+/// With `follow_model_theme` on, the theme is picked at startup: an explicit
+/// `[model_themes]` rule for the launch model beats the configured `theme`,
+/// and with no rule at all the configured `theme` stays — the harness launches
+/// on `local://test-model`, which names no harness palette.
+#[tokio::test]
+async fn following_a_model_theme_applies_at_startup() {
+    let h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| {
+            ui.follow_model_theme = true;
+            ui.theme = Some("nord".to_string());
+            ui.model_themes
+                .insert("local://test-model".to_string(), "dracula".to_string());
+        },
+    )
+    .await;
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("dracula"),
+        "the [model_themes] rule for the launch model is applied at startup"
+    );
+
+    let h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| {
+            ui.follow_model_theme = true;
+            ui.theme = Some("nord".to_string());
+        },
+    )
+    .await;
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("nord"),
+        "no rule and no provider palette keeps the configured theme"
+    );
+}
+
+/// With `follow_model_theme` on, focusing a pane whose agent runs on another
+/// provider wears that provider's harness theme, and focusing back restores the
+/// configured one.
+#[tokio::test]
+async fn following_the_model_switches_the_theme_with_the_focus() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    let configured = theme_user("");
+    assert_eq!(h.app.theme.user, configured, "the default theme at launch");
+
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    assert_eq!(
+        h.app.theme.user, configured,
+        "still on main's pane: nothing moved yet"
+    );
+
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("claude"),
+        "the claude agent's pane wears the claude theme"
+    );
+
+    h.app.focus_pane(hrdr_app::PaneId::MAIN);
+    assert_eq!(
+        h.app.theme.user, configured,
+        "focusing back to main restores the configured theme"
+    );
+}
+
+/// With `follow_model_theme` off — the default — a focus change onto another
+/// provider's agent leaves the theme alone.
+#[tokio::test]
+async fn following_off_leaves_the_theme_alone_on_focus_change() {
+    let mut h = Harness::new(vec![]).await;
+    assert!(!h.app.follow_model_theme, "off by default");
+    let configured = h.app.theme.user;
+
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user, configured,
+        "following is off, so the focus change changes nothing"
+    );
+}
+
+/// A manual `/theme <spec>` pick stops following for the session — explicit
+/// user intent wins over the automatic switch — says so, and the next focus
+/// change does not undo the pick.
+#[tokio::test]
+async fn a_manual_theme_pick_stops_following_the_model() {
+    let _env = isolated_data_home();
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("claude"),
+        "following is on and picks the claude theme"
+    );
+
+    h.submit("/theme nord").await;
+    assert_eq!(h.app.theme.user, theme_user("nord"), "the pick wins");
+    assert!(
+        !h.app.follow_model_theme,
+        "a manual pick turns following off for the session"
+    );
+    let toasts: Vec<String> = h.app.toasts.history().map(|t| t.display_body()).collect();
+    assert!(
+        toasts.iter().any(|t| t.contains("following off")),
+        "the reader is told following stopped: {toasts:?}"
+    );
+
+    // The next focus change does not take the screen back.
+    h.app.focus_pane(hrdr_app::PaneId::MAIN);
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("nord"),
+        "the pick outlives a focus change"
+    );
+}
+
+/// A pane released under the reader is a focus change too: with following on,
+/// the fall back to main — a sub-agent with no persisted transcript, so no
+/// restored row to land on — wears main's theme again instead of keeping the
+/// released agent's.
+#[tokio::test]
+async fn a_released_pane_falling_back_to_main_rethemes_when_following() {
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    let configured = theme_user("");
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("claude"),
+        "focused on the claude agent"
+    );
+
+    // The sub-agent is released while its pane is on screen. Its entry names
+    // no transcript, so the fallback has no restored row to show and the pane
+    // sync moves the focus to main.
+    assert_eq!(
+        h.app.registry.release(1, false),
+        hrdr_agent::ReleaseOutcome::Released
+    );
+    h.app.sync_panes();
+    assert_eq!(
+        h.app.panes.active(),
+        hrdr_app::PaneId::MAIN,
+        "the focus fell back to main"
+    );
+    assert_eq!(
+        h.app.theme.user, configured,
+        "falling back to main wears main's (configured) theme again"
+    );
+}
+
+/// The stop a manual pick asks for is for the session: a config reload that
+/// still asks for following — the file, the env, a launch flag — does not turn
+/// it back on behind the user's back.
+#[tokio::test]
+async fn a_config_reload_keeps_a_manual_pick_following_off() {
+    let _env = isolated_data_home();
+    let mut h = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.follow_model_theme = true,
+    )
+    .await;
+    // The file asks for following as well: what a `/reload` reads back.
+    let path = hrdr_agent::config_file_path().expect("a private config path");
+    std::fs::create_dir_all(path.parent().expect("the config has a directory"))
+        .expect("the config directory is creatable");
+    std::fs::write(&path, "follow_model_theme = true\n").expect("the config is written");
+
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("claude"),
+        "following is on and picks the claude theme"
+    );
+
+    h.submit("/theme nord").await;
+    assert!(!h.app.follow_model_theme, "the pick stops following");
+
+    // A reload reads `follow_model_theme = true` from the file again.
+    h.submit("/reload").await;
+    let (ui, _) = hrdr_app::UiConfig::load_diagnosed();
+    assert!(
+        ui.follow_model_theme,
+        "the reloaded config still asks for following"
+    );
+    assert!(
+        !h.app.follow_model_theme,
+        "the manual pick stopped it for the session, reload or not"
+    );
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("nord"),
+        "and the picked theme stays on screen"
+    );
+
+    // Nor does a focus change after the reload take the screen back.
+    h.app.focus_pane(hrdr_app::PaneId::MAIN);
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("nord"),
+        "the pick outlives the reload and a focus change"
+    );
+}
+
+/// A manual pick in a session that was not following has nothing to stop: the
+/// stop is not latched, so a config that later turns `follow_model_theme` on
+/// takes effect at the next reload.
+#[tokio::test]
+async fn a_pick_with_following_off_does_not_block_a_later_follow() {
+    let _env = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    assert!(!h.app.follow_model_theme, "off by default");
+    let path = hrdr_agent::config_file_path().expect("a private config path");
+    std::fs::create_dir_all(path.parent().expect("the config has a directory"))
+        .expect("the config directory is creatable");
+    std::fs::write(&path, "follow_model_theme = true\n").expect("the config is written");
+
+    h.app
+        .registry
+        .register(finished_subagent_entry(1, "claude", "claude-sonnet-4"));
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    assert_eq!(
+        h.app.theme.user,
+        theme_user(""),
+        "following is off: the focus change leaves the theme alone"
+    );
+
+    // A pick with nothing to stop: it applies, and says nothing about following.
+    h.submit("/theme nord").await;
+    assert_eq!(h.app.theme.user, theme_user("nord"), "the pick applies");
+    let toasts: Vec<String> = h.app.toasts.history().map(|t| t.display_body()).collect();
+    assert!(
+        !toasts.iter().any(|t| t.contains("following off")),
+        "nothing was stopped, so nothing is announced: {toasts:?}"
+    );
+
+    // The reload turns following on: the earlier pick stopped nothing.
+    h.submit("/reload").await;
+    assert!(
+        h.app.follow_model_theme,
+        "a session that was not following had no stop to latch"
+    );
+    assert_eq!(
+        h.app.theme.user,
+        theme_user("claude"),
+        "the focused claude agent's theme follows on the reload"
+    );
+}

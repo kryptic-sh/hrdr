@@ -436,7 +436,11 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     }
     fn set_theme(&mut self, path: Option<String>) {
         self.app.theme = Theme::load(path.as_deref(), self.app.color_depth);
+        self.app.theme_spec = path;
         crate::ui::clear_transcript_cache();
+        // An explicit `/theme <spec>` outranks following the model: stop it for
+        // this session and say so.
+        self.app.stop_following_model_theme();
     }
     fn unpersist_setting(&mut self, key: &str) {
         // The TUI version also suppresses the config hot-reload it would cause.

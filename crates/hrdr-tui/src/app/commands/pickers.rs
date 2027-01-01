@@ -293,7 +293,11 @@ impl super::App {
             return;
         };
         self.theme = crate::theme::Theme::load(Some(&c.spec), self.color_depth);
+        self.theme_spec = Some(c.spec.clone());
         crate::ui::clear_transcript_cache();
+        // A picker choice is a manual pick like `/theme <name>`: it stops the
+        // model's theme from taking the screen back.
+        self.stop_following_model_theme();
         self.persist_setting("theme", hrdr_agent::ConfigValue::Str(&c.spec));
         self.system(format!("theme → {} ({})", c.name, c.source));
     }

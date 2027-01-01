@@ -116,7 +116,7 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
 - **Reply** — `/export [--json] [file]`, `/usage` (alias `/cost`; session &
   provider usage, quotas and balances; the agent reads the same provider cards,
   as the page last collected them, through the read-only `agent_usage` tool)
-- **Appearance** — `/theme` (picker with live preview; 5 built-in palettes +
+- **Appearance** — `/theme` (picker with live preview; 10 built-in palettes +
   `~/.config/hrdr/themes/*.toml`), `/statusbar [none|truncate|wrap]`,
   `/todo-ttl [turns]` (alias `/todos`; config `todo_ttl`, `$HRDR_TODO_TTL`; the
   TODO panel's active-row cap is `todo_panel_max_items`,
@@ -152,30 +152,36 @@ never there.
 ## Theme
 
 The TUI colors come from an [hjkl](https://github.com/kryptic-sh/hjkl) theme.
-Five popular palettes ship baked into the binary — `tokyonight` (the default),
-`catppuccin-mocha`, `dracula`, `gruvbox-dark`, and `nord` — and `/theme` opens a
-picker over them plus any TOMLs in `~/.config/hrdr/themes/`, live-previewing the
-highlighted theme (Enter applies + persists, Esc restores).
-`--theme <name-or-path>` (or `theme = "..."` in config / `$HRDR_THEME`) sets one
-directly: a built-in name or the path of an hjkl theme TOML (palette + `[ui]`
-styles). hrdr maps the theme's palette onto its chat roles — user prompt,
-assistant text, `faint` decoration (borders, separators, the scrollbar, rules,
-blank cells and art), `muted` secondary text (tool output, diff context, todos,
-hints, labels, timestamps, system lines), the tool/loader accent, and
-success/error — so any hjkl theme works. `muted` is **calculated**, not looked
-up: the theme's faint colour (or its background, when it names no faint colour)
-is mixed toward its text colour until the pair clears a contrast ratio of 4.5
-(WCAG 2 AA text) on every surface muted text is drawn on — the page background
-plus the block backgrounds — so a user's own theme, light or dark, needs no new
-key to stay readable. Sent and received peer message blocks wear their own
-surfaces and left bars (`bg_peer_sent`, `bg_peer_received`, `border_peer_sent`,
-`border_peer_received`). A theme that omits them gets backgrounds blended from
-the command background toward the theme's two accents, and bars taken from those
-accents (with a distinct fallback for the received direction when both accents
-resolve to the same colour). A theme that names no colours at all gets the
-terminal's grey for text and `DarkGray` for decoration. A theme without
-`foreground`, or with neither a dim colour nor a background, gets the terminal's
-grey.
+Ten palettes ship baked into the binary: five popular ones — `tokyonight` (the
+default), `catppuccin-mocha`, `dracula`, `gruvbox-dark`, and `nord` — and five
+modelled on the big AI harnesses — `claude` (Claude Code's warm terracotta),
+`codex` (Codex CLI's restrained monochrome, blue accent), `opencode` (a dark
+neutral shell with a muted teal accent), `agy` (Antigravity/Gemini CLI's blue
+and violet) and `grok` (near-black paper, high-contrast text, neutral accent).
+Only `codex`'s accent is transcribed from its harness's source (ChatGPT Blue
+200, `#63a8f8`); the other four are faithful approximations, and each TOML says
+so. `/theme` opens a picker over them plus any TOMLs in
+`~/.config/hrdr/themes/`, live-previewing the highlighted theme (Enter applies
+and persists, Esc restores). `--theme <name-or-path>` (or `theme = "..."` in
+config / `$HRDR_THEME`) sets one directly: a built-in name or the path of an
+hjkl theme TOML (palette + `[ui]` styles). hrdr maps the theme's palette onto
+its chat roles — user prompt, assistant text, `faint` decoration (borders,
+separators, the scrollbar, rules, blank cells and art), `muted` secondary text
+(tool output, diff context, todos, hints, labels, timestamps, system lines), the
+tool/loader accent, and success/error — so any hjkl theme works. `muted` is
+**calculated**, not looked up: the theme's faint colour (or its background, when
+it names no faint colour) is mixed toward its text colour until the pair clears
+a contrast ratio of 4.5 (WCAG 2 AA text) on every surface muted text is drawn on
+— the page background plus the block backgrounds — so a user's own theme, light
+or dark, needs no new key to stay readable. Sent and received peer message
+blocks wear their own surfaces and left bars (`bg_peer_sent`,
+`bg_peer_received`, `border_peer_sent`, `border_peer_received`). A theme that
+omits them gets backgrounds blended from the command background toward the
+theme's two accents, and bars taken from those accents (with a distinct fallback
+for the received direction when both accents resolve to the same colour). A
+theme that names no colours at all gets the terminal's grey for text and
+`DarkGray` for decoration. A theme without `foreground`, or with neither a dim
+colour nor a background, gets the terminal's grey.
 
 The calculation follows the colour depth the frame is painted at: at 256 colours
 each colour is measured as the palette entry it maps to, while at 16 colours the
@@ -202,6 +208,41 @@ Configuration (CLI flags override env):
 (There is no `HRDR_BASE_URL`: the endpoint is a property of the provider — a
 built-in preset or a `[providers.<name>]` table — and nothing outside a provider
 definition can move it.)
+
+### Following the focused agent's model
+
+`follow_model_theme` (boolean, default `false`; `$HRDR_FOLLOW_MODEL_THEME`,
+`--follow-model-theme` / `--no-follow-model-theme`) makes the theme follow the
+focused agent. It is decided at startup and again whenever focus changes — the
+main pane or a focused sub-agent pane — and nothing else: a `/model` switch or
+an auto-resume adoption re-themes on the next focus change, not on the spot. A
+manual `/theme <spec>` pick, or a picker pick, turns following off for the
+session and says so in a notice — a config reload does not turn it back on:
+explicit user intent wins over the automatic switch.
+
+The theme comes from the first rule that matches the focused agent's
+`provider://model`:
+
+1. An explicit entry in the `[model_themes]` table — keyed by
+   `provider://model`, a bare model id, or a provider name (in that precedence;
+   provider keys fold their aliases, so `opencode = "…"` matches a `zen` agent,
+   and when two keys fold onto one provider the alphabetically first key wins),
+   mapped to any theme spec the `theme` key accepts; a value that is not a
+   string is ignored.
+2. The provider's harness palette: `claude` (with `anthropic`) → `claude`;
+   `openai` (with `chatgpt`, `codex`, `openai-oauth`) → `codex`; `zen` and `go`
+   (OpenCode's endpoints — `opencode`, `opencode-zen`, `opencode-go`) →
+   `opencode`; `gemini`/`agy`/`antigravity` → `agy`; `grok`/`xai` → `grok`.
+3. The configured `theme` — or the baked-in default when none is set.
+
+```toml
+follow_model_theme = true
+
+[model_themes]
+claude = "claude" # a provider name
+"claude://claude-opus-4" = "gruvbox-dark" # provider://model
+gpt-5 = "nord" # a bare model id
+```
 
 ## Terminal capability
 

@@ -263,6 +263,19 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   therefore shown in the sub-agent's pane. Telling them apart needs per-process
   write attribution the file watcher does not provide; the guess stays.
 
+- **Following the focused agent's model with a theme** (2027-01-01). With
+  `follow_model_theme` on (off by default), the theme is decided at startup and
+  again whenever focus changes — `App::focus_pane`, and the pane sync's two
+  fallbacks (a restored row, and a released pane yielding the focus to main) —
+  through one function, `App::apply_focused_theme`, which makes the theme for
+  the current colour depth and drops the transcript cache. The focused pane's
+  agent picks the theme: a `[model_themes]` rule for its `provider://model`,
+  then its provider's harness palette, else the configured `theme`. A `/model`
+  switch and an auto-resume adoption are not focus changes, so they re-theme on
+  the next focus change. A manual `/theme <spec>` pick turns following off for
+  the session, with a notice, and a config reload keeps it off. The rules are in
+  [tui-guide.md](tui-guide.md#following-the-focused-agents-model).
+
 - **Plain editor: a draft ending in `\` does not submit on Enter** (kept
   2026-12-23). `pending_backslash` in `hrdr-editor/src/plain.rs` is true when
   the char immediately before the cursor is a backslash, so `\`+Enter inserts a

@@ -59,6 +59,22 @@ pub(super) struct Cli {
     #[arg(long, global = true)]
     theme: Option<String>,
 
+    /// Follow the focused agent's model with a matching theme (default: off).
+    #[arg(
+        long = "follow-model-theme",
+        global = true,
+        conflicts_with = "no_follow_model_theme"
+    )]
+    follow_model_theme: bool,
+
+    /// Don't follow the focused agent's model with a theme: the default.
+    #[arg(
+        long = "no-follow-model-theme",
+        global = true,
+        conflicts_with = "follow_model_theme"
+    )]
+    no_follow_model_theme: bool,
+
     /// Reasoning effort for reasoning models: minimal, low, medium, or high
     /// (sent as `reasoning_effort`; other values are status-bar labels only).
     #[arg(long, global = true)]
@@ -383,6 +399,10 @@ fn ui_launch_overrides(cli: &Cli) -> hrdr_app::UiLaunchOverrides {
     hrdr_app::UiLaunchOverrides {
         vim_mode: cli.vim.then_some(true),
         theme: cli.theme.clone(),
+        follow_model_theme: cli
+            .follow_model_theme
+            .then_some(true)
+            .or(cli.no_follow_model_theme.then_some(false)),
         auto_resume: cli.no_auto_resume.then_some(false),
         bell: cli.no_bell.then_some(false),
         thinking: cli.thinking.then_some(true),
@@ -1450,6 +1470,46 @@ mod retention_cli_tests {
         // Both spellings at once is refused rather than one silently winning.
         assert!(
             Cli::try_parse_from(["hrdr", "--statusline-padded", "--no-statusline-padded"]).is_err()
+        );
+    }
+
+    /// `--follow-model-theme` and its negative are real flags: the positive
+    /// turns model theme following on, `--no-follow-model-theme` turns a
+    /// configured on back off, neither leaves a configured value alone, and the
+    /// pair cannot both be given.
+    #[test]
+    fn follow_model_theme_flags_parse_and_round_trip_into_ui_config() {
+        let cli = Cli::try_parse_from(["hrdr", "--follow-model-theme"]).unwrap();
+        let mut ui = UiConfig::default();
+        assert!(!ui.follow_model_theme, "off is the default");
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
+        assert!(ui.follow_model_theme);
+        assert_eq!(overrides.follow_model_theme, Some(true));
+
+        // A configured on is turned back off by the negative flag.
+        let mut ui = UiConfig {
+            follow_model_theme: true,
+            ..Default::default()
+        };
+        let cli = Cli::try_parse_from(["hrdr", "--no-follow-model-theme"]).unwrap();
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
+        assert!(!ui.follow_model_theme);
+        assert_eq!(overrides.follow_model_theme, Some(false));
+
+        // Omitted flags leave the configured value alone.
+        let mut ui = UiConfig {
+            follow_model_theme: true,
+            ..Default::default()
+        };
+        let cli = Cli::try_parse_from(["hrdr"]).unwrap();
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
+        assert!(ui.follow_model_theme);
+        assert_eq!(overrides.follow_model_theme, None);
+
+        // Both spellings at once is refused rather than one silently winning.
+        assert!(
+            Cli::try_parse_from(["hrdr", "--follow-model-theme", "--no-follow-model-theme"])
+                .is_err()
         );
     }
 

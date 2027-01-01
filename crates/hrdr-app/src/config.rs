@@ -19,6 +19,8 @@
 
 use hrdr_agent::parse_env_bool;
 
+use std::collections::BTreeMap;
+
 use crate::display::{
     ColorDepth,
     ColorMode,
@@ -50,6 +52,16 @@ pub struct UiConfig {
     pub vim_mode: bool,
     /// Path to an hjkl theme TOML; `None` uses the bundled default.
     pub theme: Option<String>,
+    /// Follow the focused agent's model with a matching theme: at startup and
+    /// whenever focus changes, apply the theme for the focused agent's provider
+    /// (or its `[model_themes]` rule), falling back to `theme`. Off by default,
+    /// and a manual `/theme <spec>` pick turns it off for the session. CLI
+    /// `--follow-model-theme`.
+    pub follow_model_theme: bool,
+    /// `[model_themes]` overrides for [`Self::follow_model_theme`]: a key naming
+    /// a provider (`claude`), a `provider://model`, or a bare model id, mapped
+    /// to a theme spec. An explicit entry wins over the provider default.
+    pub model_themes: BTreeMap<String, String>,
     /// Icon set for the TUI: `nerd` (default), `unicode`, or `ascii`. `None`
     /// resolves to nerd (there's no portable way to probe the terminal font).
     pub icons: Option<String>,
@@ -112,6 +124,8 @@ impl Default for UiConfig {
         Self {
             vim_mode: false,
             theme: None,
+            follow_model_theme: false,
+            model_themes: BTreeMap::new(),
             icons: None,
             glyph_mode: None,
             color: None,
@@ -140,6 +154,7 @@ impl Default for UiConfig {
 pub struct UiLaunchOverrides {
     pub vim_mode: Option<bool>,
     pub theme: Option<String>,
+    pub follow_model_theme: Option<bool>,
     pub auto_resume: Option<bool>,
     pub bell: Option<bool>,
     pub thinking: Option<bool>,
@@ -168,6 +183,9 @@ impl UiLaunchOverrides {
         }
         if let Some(t) = &self.theme {
             ui.theme = Some(t.clone());
+        }
+        if let Some(follow) = self.follow_model_theme {
+            ui.follow_model_theme = follow;
         }
         if let Some(auto_resume) = self.auto_resume {
             ui.auto_resume = auto_resume;
@@ -258,6 +276,9 @@ impl LaunchOverrides {
 struct UiFileConfig {
     vim: Option<bool>,
     theme: Option<String>,
+    follow_model_theme: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_model_themes")]
+    model_themes: Option<BTreeMap<String, String>>,
     icons: Option<String>,
     glyph_mode: Option<String>,
     #[serde(default, deserialize_with = "deserialize_string_or_int")]
@@ -295,6 +316,29 @@ where
     Ok(value.map(|value| match value {
         StringOrInt::String(text) => text,
         StringOrInt::Integer(n) => n.to_string(),
+    }))
+}
+
+/// `Option<BTreeMap<String, String>>` for `[model_themes]`, keeping only the
+/// table's string-valued keys: one rule with a non-string value (`gpt-5 = 5`)
+/// must not fail the document — `read_config_file` reads a failed parse as "no
+/// file at all", silently dropping every other UI key with it. A value that is
+/// not a table reads as no rules. The agent's own read of the file already
+/// treats the table as opaque TOML, so both readers still accept the file.
+fn deserialize_model_themes<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<toml::Value> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(value.map(|value| {
+        value
+            .as_table()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| value.as_str().map(|v| (key.clone(), v.to_string())))
+            .collect()
     }))
 }
 
@@ -422,6 +466,12 @@ impl UiConfig {
         if let Some(v) = fc.theme {
             self.theme = Some(v);
         }
+        if let Some(v) = fc.follow_model_theme {
+            self.follow_model_theme = v;
+        }
+        if let Some(v) = fc.model_themes {
+            self.model_themes = v;
+        }
         if let Some(v) = fc.icons {
             self.icons = Some(v);
         }
@@ -483,6 +533,11 @@ impl UiConfig {
 type UiEnvSetter = fn(&mut UiConfig, String);
 const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
     ("HRDR_THEME", |c, v| c.theme = Some(v)),
+    ("HRDR_FOLLOW_MODEL_THEME", |c, v| {
+        if let Some(b) = parse_env_bool(&v) {
+            c.follow_model_theme = b;
+        }
+    }),
     ("HRDR_ICONS", |c, v| c.icons = Some(v)),
     ("HRDR_GLYPH_MODE", |c, v| c.glyph_mode = Some(v)),
     ("HRDR_COLOR", |c, v| c.color = Some(v)),
@@ -639,6 +694,8 @@ mod tests {
         let mut d = UiConfig::default();
         d.apply_file(UiFileConfig::default());
         assert!(!d.vim_mode);
+        assert!(!d.follow_model_theme, "model theme following is opt-in");
+        assert!(d.model_themes.is_empty(), "no rules by default");
         assert!(d.bell && d.auto_resume);
         assert!(!d.thinking);
         assert_eq!(d.glyph_mode, None);
@@ -929,6 +986,85 @@ mod tests {
         );
     }
 
+    /// `follow_model_theme` and `[model_themes]` are real config items: off and
+    /// empty by default, set by the file and `HRDR_FOLLOW_MODEL_THEME` (env
+    /// outranks the file), and the boolean round-trips through `persist_setting`
+    /// without disturbing the table beside it.
+    #[test]
+    fn follow_model_theme_and_model_themes_parse_persist_and_round_trip() {
+        const VAR: &str = "HRDR_FOLLOW_MODEL_THEME";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = RestoreEnv {
+            name: VAR,
+            previous: std::env::var_os(VAR),
+        };
+
+        // Off by default, with no rules.
+        let d = UiConfig::default();
+        assert!(!d.follow_model_theme, "following is opt-in");
+        assert!(d.model_themes.is_empty());
+
+        hrdr_test_support::with_test_env(|_| {
+            // SAFETY: this test holds ENV_LOCK for its whole body, and `_restore`
+            // puts the variable back even if an assertion below panics.
+            unsafe { std::env::remove_var(VAR) };
+            let path = hrdr_agent::config_file_path().expect("a private config path");
+            std::fs::create_dir_all(path.parent().expect("the config has a directory"))
+                .expect("the config directory is creatable");
+            std::fs::write(
+                &path,
+                "follow_model_theme = true\n\
+                 [model_themes]\n\
+                 claude = \"nord\"\n\
+                 \"claude://claude-opus-4\" = \"dracula\"\n",
+            )
+            .expect("the config is written");
+
+            let (cfg, warnings) = UiConfig::load_diagnosed();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert!(cfg.follow_model_theme, "the file turns following on");
+            assert_eq!(
+                cfg.model_themes.get("claude").map(String::as_str),
+                Some("nord")
+            );
+            assert_eq!(
+                cfg.model_themes
+                    .get("claude://claude-opus-4")
+                    .map(String::as_str),
+                Some("dracula")
+            );
+
+            // The env var outranks the file, both ways round.
+            // SAFETY: as above.
+            unsafe { std::env::set_var(VAR, "false") };
+            let (cfg, _) = UiConfig::load_diagnosed();
+            assert!(!cfg.follow_model_theme, "an explicit false wins");
+            // SAFETY: as above.
+            unsafe { std::env::set_var(VAR, "1") };
+            let (cfg, _) = UiConfig::load_diagnosed();
+            assert!(cfg.follow_model_theme);
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(VAR) };
+
+            // Persisting the key round-trips and leaves the table in place.
+            hrdr_agent::persist_setting(
+                "follow_model_theme",
+                hrdr_agent::ConfigValue::Bool(false),
+                true,
+            )
+            .expect("persisted");
+            let (cfg, _) = UiConfig::load_diagnosed();
+            assert!(!cfg.follow_model_theme, "the persisted false reads back");
+            assert_eq!(
+                cfg.model_themes.get("claude").map(String::as_str),
+                Some("nord"),
+                "the [model_themes] table survives the write"
+            );
+        });
+    }
+
     /// An explicit mode is a decision for this run: it ignores the environment
     /// (including `NO_COLOR` and `TERM=dumb`), while `auto` obeys it.
     #[test]
@@ -998,6 +1134,8 @@ mod tests {
         const UI_KEYS: &str = r#"
             vim = true
             theme = "tokyonight"
+            follow_model_theme = true
+            model_themes = { "claude" = "claude", "claude://claude-opus-4" = "dracula", "gpt-5" = 5 }
             icons = "nerd"
             glyph_mode = "auto"
             color = "always"
@@ -1019,6 +1157,16 @@ mod tests {
         let mut cfg = UiConfig::default();
         cfg.apply_file(ui);
         assert_eq!(cfg.statusbar.as_deref(), Some("truncate"));
+        assert!(cfg.follow_model_theme);
+        assert_eq!(
+            cfg.model_themes.get("claude").map(String::as_str),
+            Some("claude")
+        );
+        assert!(
+            !cfg.model_themes.contains_key("gpt-5"),
+            "a non-string rule is skipped, not fatal: {:?}",
+            cfg.model_themes
+        );
         assert_eq!(cfg.glyph_mode.as_deref(), Some("auto"));
         assert_eq!(cfg.color.as_deref(), Some("always"));
         assert_eq!(cfg.statusbar_renderer.as_deref(), Some("hudr"));
@@ -1054,6 +1202,43 @@ mod tests {
             !hrdr_agent::config_file_errors(&path).is_empty(),
             "a typo must still fail loudly"
         );
+    }
+
+    /// A `[model_themes]` rule whose value is not a string is skipped rather
+    /// than failing the document: `read_config_file` reads a failed parse as
+    /// "no file at all", so one bad rule would take every other UI key with it.
+    #[test]
+    fn a_non_string_model_themes_value_does_not_drop_the_rest_of_the_ui_config() {
+        let fc: UiFileConfig = toml::from_str(
+            "theme = \"claude\"\nfollow_model_theme = true\n\
+             [model_themes]\nclaude = \"nord\"\ngpt-5 = 5\n",
+        )
+        .expect("a non-string rule is skipped, not fatal");
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(
+            cfg.theme.as_deref(),
+            Some("claude"),
+            "the neighbouring keys survive"
+        );
+        assert!(cfg.follow_model_theme);
+        assert_eq!(
+            cfg.model_themes.get("claude").map(String::as_str),
+            Some("nord")
+        );
+        assert!(
+            !cfg.model_themes.contains_key("gpt-5"),
+            "the non-string rule is skipped: {:?}",
+            cfg.model_themes
+        );
+
+        // A `model_themes` that is not a table at all reads as no rules.
+        let fc: UiFileConfig =
+            toml::from_str("theme = \"claude\"\nmodel_themes = 5\n").expect("still parses");
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.theme.as_deref(), Some("claude"));
+        assert!(cfg.model_themes.is_empty(), "{:?}", cfg.model_themes);
     }
 
     #[test]
@@ -1247,6 +1432,7 @@ mod tests {
         let overrides = UiLaunchOverrides {
             vim_mode: Some(true),
             theme: Some("cli-theme".to_string()),
+            follow_model_theme: Some(true),
             auto_resume: Some(false),
             bell: Some(false),
             thinking: Some(true),
@@ -1265,6 +1451,10 @@ mod tests {
 
         assert!(ui.vim_mode);
         assert_eq!(ui.theme.as_deref(), Some("cli-theme"));
+        assert!(
+            ui.follow_model_theme,
+            "--follow-model-theme outranks the file"
+        );
         assert!(!ui.auto_resume);
         assert!(!ui.bell);
         assert!(ui.thinking);

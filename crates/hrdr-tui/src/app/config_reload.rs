@@ -144,9 +144,6 @@ impl App {
         // a `glyph_mode`/`color` edit takes effect without a restart.
         let glyphs = ui.glyphs();
         let color_depth = ui.color_depth();
-        // The derived colours were calculated for the old depth; a reload that
-        // changes the depth makes the theme again.
-        self.theme = Theme::load(ui.theme.as_deref(), color_depth);
         if glyphs != self.glyphs || color_depth != self.color_depth {
             // ratatui only repaints cells a widget changed, and the previous
             // frame's substitutions are not things a widget knows about: a wide
@@ -156,6 +153,11 @@ impl App {
         }
         self.glyphs = glyphs;
         self.color_depth = color_depth;
+        // Following is re-decided against the reloaded file — the fallback
+        // theme, the switch and `[model_themes]` all move — and the theme is
+        // made again for the new depth, whose derived colours differ.
+        self.set_model_theme_config(&ui);
+        self.apply_focused_theme();
         // A `/theme` preview on screen covers the reloaded theme: Esc now
         // restores that one, and the preview is made again for this depth.
         if self.theme_original.is_some() {

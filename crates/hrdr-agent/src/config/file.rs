@@ -126,6 +126,12 @@ pub(crate) struct FileConfig {
     pub(crate) _ui_vim: Option<toml::Value>,
     #[serde(default, rename = "theme")]
     pub(crate) _ui_theme: Option<toml::Value>,
+    #[serde(default, rename = "follow_model_theme")]
+    pub(crate) _ui_follow_model_theme: Option<toml::Value>,
+    /// The `[model_themes]` table is the UI reader's too (the agent only has to
+    /// accept it).
+    #[serde(default, rename = "model_themes")]
+    pub(crate) _ui_model_themes: Option<toml::Value>,
     #[serde(default, rename = "icons")]
     pub(crate) _ui_icons: Option<toml::Value>,
     #[serde(default, rename = "glyph_mode")]

@@ -245,6 +245,10 @@ impl App {
             pending_reservation: None,
             editor,
             theme,
+            theme_spec: None,
+            follow_model_theme: false,
+            follow_model_theme_stopped: false,
+            model_themes: Default::default(),
             logo,
             header_anchor: Instant::now(),
             logo_visible: false,
@@ -425,6 +429,12 @@ impl App {
             should_quit: false,
             terminal_lost: Arc::new(AtomicBool::new(false)),
         };
+        // Take the model-theme settings (`follow_model_theme`, the fallback
+        // `theme` and `[model_themes]`) the one way every reload does, then
+        // make the theme: with following on, the focused agent's model picks it
+        // for the very first frame; with it off this is the configured theme.
+        app.set_model_theme_config(&ui);
+        app.apply_focused_theme();
         // The session's agent joins the registry alongside every delegated one, so
         // the frontend can build its view the same way for all of them.
         app.publish_main_agent();

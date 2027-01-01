@@ -104,6 +104,14 @@ impl App {
         } else if self.panes.active() != prev_active {
             self.clear_transcript_hits();
         }
+        // The focus can move without a keypress: a pane released under the
+        // reader falls back to main (`PaneSet::sync`) or to a restored row.
+        // That is a focus change like any other, so following the model takes
+        // it — `focus_pane` has already moved the focus by the time it syncs,
+        // so this only fires on the synchronous fallbacks.
+        if self.follow_model_theme && self.panes.active() != prev_active {
+            self.apply_focused_theme();
+        }
 
         let active = self.panes.active();
         self.active_subagent_identity = if active.is_main() {
@@ -172,6 +180,10 @@ impl App {
         self.sync_panes();
         self.clear_transcript_hits();
         crate::ui::clear_transcript_cache();
+        // Following the model: the focused agent's theme comes with the focus.
+        if self.follow_model_theme {
+            self.apply_focused_theme();
+        }
     }
 
     /// Run `f` with the locked agent, returning its result — or `None` if a turn

@@ -211,6 +211,36 @@ ask_user = true        # default; set false or $HRDR_ASK_USER=0 to omit the ask 
 max_ask_options = 5    # default ($HRDR_MAX_ASK_OPTIONS); clamped to 2..=9
 ```
 
+## Model theme following
+
+`follow_model_theme` (boolean, default `false`; `$HRDR_FOLLOW_MODEL_THEME`,
+`--follow-model-theme` / `--no-follow-model-theme`) makes the TUI theme follow
+the focused agent's model: the theme is decided at startup and again on every
+focus change, and a manual `/theme <spec>` pick turns following off for the
+session — a config reload keeps it off. The `[model_themes]` table overrides the
+provider default:
+
+```toml
+follow_model_theme = true
+
+[model_themes]
+claude = "claude"                          # a provider name
+"claude://claude-opus-4" = "gruvbox-dark"  # provider://model
+gpt-5 = "nord"                             # a bare model id
+```
+
+A key may be a provider name, a `provider://model`, or a bare model id, mapped
+to any theme spec the `theme` key accepts; an explicit entry wins over the
+provider's harness palette (`claude`/`anthropic` → `claude`; `openai` with
+`chatgpt`/`codex`/`openai-oauth` → `codex`; `zen`/`go`, OpenCode's endpoints
+spelled `opencode`/`opencode-zen`/`opencode-go` → `opencode`;
+`gemini`/`agy`/`antigravity` → `agy`; `grok`/`xai` → `grok`), and anything else
+keeps the configured `theme`. Provider keys fold their aliases, and two keys
+folding onto one provider (`opencode` and `zen`) resolve by key order — the
+alphabetically first wins; a `provider://model` key disambiguates. A value that
+is not a string is ignored. The full rules are in
+[tui-guide.md](tui-guide.md#following-the-focused-agents-model).
+
 ## MCP server caps
 
 `hrdr mcp` reads three flat keys alongside the rest of `config.toml`:

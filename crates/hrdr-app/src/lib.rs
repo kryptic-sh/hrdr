@@ -25,6 +25,7 @@ mod file_watch;
 mod format;
 mod history;
 mod login;
+mod model_theme;
 mod palette;
 mod pane;
 mod recovery;
@@ -56,6 +57,7 @@ pub use format::*;
 pub use history::*;
 pub use hrdr_transcript::highlight::*;
 pub use login::*;
+pub use model_theme::*;
 pub use palette::*;
 pub use pane::{
     PaneRow,

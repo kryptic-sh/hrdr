@@ -54,6 +54,7 @@ mod keys;
 mod main_session;
 mod messaging;
 mod messaging_tools;
+mod model_theme;
 mod mouse;
 mod panes;
 mod rebirth;
@@ -241,6 +242,18 @@ pub(crate) struct App {
     pub(crate) editor: Box<dyn TuiEditorEngine>,
     /// Resolved chat-UI colors (from an hjkl theme).
     pub(crate) theme: Theme,
+    /// The theme the config (or a launch flag) names — what the screen shows
+    /// when following a model's theme selects nothing. `None` = the default.
+    pub(crate) theme_spec: Option<String>,
+    /// Whether the focused agent's model picks the theme (`follow_model_theme`);
+    /// a manual `/theme` pick clears it for the session.
+    pub(crate) follow_model_theme: bool,
+    /// A manual `/theme` pick stopped a running follow for this session: a
+    /// config reload keeps it off, whatever the file says. Never set by a pick
+    /// in a session that was not following.
+    pub(crate) follow_model_theme_stopped: bool,
+    /// `[model_themes]` overrides consulted while following.
+    pub(crate) model_themes: std::collections::BTreeMap<String, String>,
     /// ASCII art the session header animates, owned by the caller of
     /// [`crate::run`] — the TUI embeds no logo of its own.
     pub(crate) logo: &'static str,
