@@ -202,7 +202,8 @@
   let sentPrompts = [];
   // The render items of the prompts queued behind the running turn, as the last
   // status reported them: the transcript's tail, each drawn with its badge
-  // (`setQueuedPrompts`).
+  // (`setQueuedPrompts`). `sent` is the page-sent prompt the item stands in for,
+  // when the page is what sent it.
   let queuedItems = [];
   let measureEpoch = $state(0);
   let measuredViewportWidth = 0;
@@ -1031,10 +1032,24 @@
   // when the POST answers, or the core's `user` entry for the `user_message`
   // echo draws it when that lands first (and the send then finds it already
   // drawn). A core entry for an already-drawn prompt binds to that one item.
+  // While the session's status reports the prompt queued, its queued item is
+  // the one row on the page: the POST's answer draws nothing, and the echo
+  // replaces the queued item with the prompt's own `user` item.
   function drawSentPrompt(sent, entryIndex) {
     if (sent.drawn) {
       bindEntryItem(entryIndex, sent.itemId);
       return;
+    }
+    if (sent.queuedItemId !== undefined) {
+      if (entryIndex === undefined) {
+        return;
+      }
+      const queued = queuedItems.findIndex(
+        (entry) => entry.item.id === sent.queuedItemId,
+      );
+      if (queued !== -1) {
+        dropQueuedEntry(queued);
+      }
     }
     sent.drawn = true;
     clearCommandNotes(transcriptItems);
@@ -1088,27 +1103,74 @@
     clearTranscriptNotice();
   }
 
+  // The page-sent prompt a queued entry reports, if the page sent it: the same
+  // claim `addUserEntryItem` makes on the echo, so one prompt is drawn once.
+  function queuedSentFor(prompt) {
+    if (!prompt.user) {
+      return null;
+    }
+    return (
+      sentPrompts.find(
+        (entry) => !entry.echoed && entry.text === prompt.text,
+      ) || null
+    );
+  }
+
+  // Take a queued item off the page, releasing the send whose row it stood in
+  // for: that send's own `user` item waits for its echo again.
+  function dropQueuedEntry(index) {
+    const entry = queuedItems[index];
+    queuedItems.splice(index, 1);
+    dropItem(entry.item);
+    if (entry.sent && entry.sent.queuedItemId === entry.item.id) {
+      entry.sent.queuedItemId = undefined;
+    }
+  }
+
+  // The prompt a queued item stands in for is drawn as the queued item instead
+  // of the row the send put up optimistically: one prompt, one row.
+  function withdrawSentPrompt(sent, queuedItem) {
+    if (sent.drawn) {
+      const item = findItem(sent.itemId);
+      if (item) {
+        dropItem(item);
+      }
+    }
+    sent.drawn = false;
+    sent.itemId = undefined;
+    sent.queuedItemId = queuedItem.id;
+  }
+
   // The queued prompts as the status just reported them: the tail of the
   // transcript, one `queued` item each. The node states the whole queue every
   // time, so a prompt it no longer lists is gone — its turn started, or a cancel
-  // discarded it — and the ones it still lists keep their items.
+  // discarded it — and the ones it still lists keep their items. A prompt this
+  // page sent and the status reports queued is drawn as its queued item alone.
   function setQueuedPrompts(prompts) {
+    const wanted = prompts.map((prompt) => ({
+      prompt,
+      sent: queuedSentFor(prompt),
+    }));
     let keep = 0;
     while (
       keep < queuedItems.length &&
-      keep < prompts.length &&
-      queuedItems[keep].text === prompts[keep].text &&
-      queuedItems[keep].badge === prompts[keep].badge &&
-      queuedItems[keep].user === prompts[keep].user
+      keep < wanted.length &&
+      queuedItems[keep].item.text === wanted[keep].prompt.text &&
+      queuedItems[keep].item.badge === wanted[keep].prompt.badge &&
+      queuedItems[keep].item.user === wanted[keep].prompt.user
     ) {
       keep += 1;
     }
-    for (let index = queuedItems.length - 1; index >= keep; index -= 1) {
-      dropItem(queuedItems[index]);
+    while (queuedItems.length > keep) {
+      dropQueuedEntry(queuedItems.length - 1);
     }
-    queuedItems.length = keep;
-    for (let index = keep; index < prompts.length; index += 1) {
-      queuedItems.push(addItem({ type: "queued", ...prompts[index] }));
+    for (let index = keep; index < wanted.length; index += 1) {
+      const { prompt, sent } = wanted[index];
+      const item = addItem({ type: "queued", ...prompt });
+      queuedItems.push({ item, sent });
+      if (sent) {
+        withdrawSentPrompt(sent, item);
+      }
     }
   }
 
@@ -1146,6 +1208,11 @@
     // into the fresh stream, draws it again. A send still in flight keeps its
     // claim on the item.
     sentPrompts = sentPrompts.filter((sent) => !sent.drawn);
+    // The queued items went with the transcript; a send still waiting for its
+    // echo is drawn again when the fresh stream replays the queue or the echo.
+    for (const sent of sentPrompts) {
+      sent.queuedItemId = undefined;
+    }
   }
 
   function browserOffline() {
@@ -1917,8 +1984,15 @@
     showToast("");
     sending = true;
     // This prompt's own `user` item: the send draws it when the POST answers,
-    // or a `user_message` echo through the stream that arrived first.
-    const sent = { text, turnStartsBefore: turnStartCount, drawn: false };
+    // or a `user_message` echo through the stream that arrived first. A prompt
+    // the session queues behind its running turn is drawn as its queued item
+    // instead until that echo arrives (`setQueuedPrompts`).
+    const sent = {
+      text,
+      turnStartsBefore: turnStartCount,
+      drawn: false,
+      queuedItemId: undefined,
+    };
     sentPrompts.push(sent);
 
     try {

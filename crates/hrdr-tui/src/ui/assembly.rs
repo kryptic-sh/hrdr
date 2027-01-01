@@ -1411,7 +1411,10 @@ pub(super) fn transcript_chunks<'a>(
             // special delivery is not the user speaking: it takes the notice
             // surface and never the user-prompt styling. Peer messages and tool
             // reports label their provenance, while orchestrator instructions
-            // and harness notes use plain "Queued".
+            // and harness notes use plain "Queued". These are the page's words
+            // too minus the badge padding (`queuedBadgeLabel` in
+            // `crates/hrdr-agent/web/hub/src/lib/queued-prompts.js`), and each
+            // renderer's tests pin the words.
             let (kind, label) = if msg.from_user() {
                 (BlockKind::Queued, " Queued ")
             } else {

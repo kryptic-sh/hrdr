@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { describe, expect, it } from "vitest";
 import App from "../src/App.svelte";
 import {
@@ -75,6 +75,57 @@ describe("hub queued prompts", () => {
         "typed mid-turn",
       ]),
     );
+  });
+
+  it("draws a prompt sent from the page once while the session queues it, and as history when its turn starts", async () => {
+    const stream = controllableSse();
+    installPage(stream);
+    render(App);
+    await ready();
+
+    // Sent into a running turn: the POST answers, so the page draws the prompt
+    // at once, before the session's status has anything to say about it.
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "hello" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll(".msg-user")).map((el) =>
+          el.textContent.trim(),
+        ),
+      ).toEqual(["hello"]),
+    );
+
+    // The session queued it: the queued item is that prompt's one row now.
+    stream.push(
+      sseFrame(1, "status_update", {
+        run_state: "running",
+        queued: [{ text: "hello", origin: "user" }],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems()).toEqual([
+        { text: "hello", badge: "Queued", user: true },
+      ]),
+    );
+    expect(
+      Array.from(document.querySelectorAll(".msg-user")).map((el) =>
+        el.textContent.trim(),
+      ),
+    ).toEqual([]);
+
+    // Its turn starts and the echo names it as history: one `user` item again,
+    // and the queued item is gone.
+    stream.push(sseFrame(2, "user_message", { text: "hello" }));
+    stream.push(sseFrame(3, "status_update", { run_state: "running", queued: [] }));
+    await waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll(".msg-user")).map((el) =>
+          el.textContent.trim(),
+        ),
+      ).toEqual(["hello"]),
+    );
+    expect(queuedItems()).toEqual([]);
   });
 
   it("labels each origin its own way and keeps a peer or tool report out of the prompt look", async () => {
