@@ -1320,12 +1320,16 @@ directory's disk busy at the start; the after runs reported no disk requests. An
 `hrdr-agent` example probe drove the real `PaneSet::sync` and `Pane` API —
 100,000 `Steered` events recorded on a live sub-agent entry and synced into its
 pane, a restored run registered with 50,000 entries and synced, and 50,000 older
-entries (`"z"` × 80 bytes each) prepended; a `hrdr-tui` probe delivered
-`TurnMsg::TranscriptBackfill` with 50,000 older entries to the real `App`
-holding a 16-entry tail (`spawn_transcript_backfill`'s path exactly). Each row
-reports the transcript's entries, the sum of its entry content bytes, the
-`/proc/self/status` VmRSS delta around the call, and the call's time; rows are
-the three-run range.
+entries prepended into a sub-agent pane; a `hrdr-tui` probe delivered
+`TurnMsg::TranscriptBackfill` with the same 50,000 older entries to the real
+`App` holding the same 16-entry tail, with the default 500-entry cap
+(`spawn_transcript_backfill`'s path exactly). The synthetic entries are
+identical in both prepend probes: each older entry is `"older {i:06} "` (13
+bytes) plus 80 `"z"` bytes, 93 content bytes each, and each tail entry is
+`"tail {i:06}"`, 11 bytes. The replay entries are 93 bytes and the restored
+entries 96 bytes. Each row reports the transcript's entries, the sum of its
+entry content bytes, the `/proc/self/status` VmRSS delta around the call, and
+the call's time; rows are the three-run range.
 
 Before:
 
@@ -1347,22 +1351,28 @@ After:
   `Pane::append_transcript`, `apply`, `replace_transcript`, `prepend_transcript`
   and `PaneSet::sync`'s replay now evict through
   `hrdr_agent::scrollback_eviction` — the same window rule
-  `App::prune_scrollback` uses (keep the leading `Header`/`Notice` intro, keep
-  the newest `scrollback` entries) — so the cap is the existing UI `scrollback`
-  setting, defaulting to `hrdr_agent::DEFAULT_SCROLLBACK` (500) and handed to
+  `App::prune_scrollback` uses (keep the leading `Header`/`Notice` intro and the
+  newest non-intro entries after it, so at most `scrollback` entries remain; an
+  intro longer than the cap is kept whole and every non-intro entry is evicted)
+  — so the cap is the existing UI `scrollback` setting, defaulting to
+  `hrdr_agent::DEFAULT_SCROLLBACK` (500) and handed to
   `PaneSet::set_scrollback`. `App::scrollback` delegates to the pane set, so
   there is one knob. The main pane still caps itself in `App::prune_scrollback`
   because the frontend owns its intro block, the expansion state keyed to the
-  evicted entries and the render cache; a sub-agent pane has no intro and its
-  frontend view state is keyed by process-unique entry ids, so `Pane` enforces
-  its own cap. During a long replay the pane trims once it is past twice the
-  cap, so it never holds the whole backlog, and a drained transcript releases
-  its storage when its capacity is well past the entries it keeps: the
-  50,000-entry prepend paid +13.3–14.2MB RSS with the drained capacity kept,
-  against −13.1MB once the storage is released. The restored row's probe
-  registered its history directly, so its registry copy stayed 50,000 there; the
-  TUI caps the saved transcript before registering it (red proof below) and its
-  own backfill probe shows the storage released.
+  evicted entries and the render cache; a sub-agent pane has no intro, so `Pane`
+  enforces its own cap and reports an eviction to the frontend
+  (`PaneSet::take_transcript_evictions`), which clears the active pane's
+  index-keyed view state (the pending click-scroll pin, hit targets, the
+  activity cursor) because those indices shift. `open_entries`/`tool_groups` are
+  `EntryId`-keyed and need no re-anchoring. During a long replay the pane trims
+  once it is past twice the cap, so it never holds the whole backlog, and a
+  drained transcript releases its storage when its capacity is well past the
+  entries it keeps: the TUI backfill row above went from +8kB RSS to
+  −12,568–−12,616kB (its drained storage released), and the isolated sub-agent
+  prepend probe below measured VmRSS 13,144–13,148kB lower. The restored row's
+  probe registered its history directly, so its registry copy stayed 50,000
+  there; the TUI caps the saved transcript before registering it (red proof
+  below) and its own backfill probe shows the storage released.
 - **Fixed: backfill prepended without re-applying the cap.**
   `TurnMsg::TranscriptBackfill` now calls `App::prune_scrollback()` after
   `prepend_transcript`, and shifts `pending_scroll_entry` by the prepended
@@ -1376,7 +1386,9 @@ After:
   bounded as well as the pane.
 - **A sub-agent pane's own prepend is capped too.** Probed in isolation after
   the fix: 50,000 older entries into a sub-agent pane left 500 entries / 45,188
-  bytes with VmRSS 13,144–13,148kB lower, in 0.464–0.506ms against 0.484–0.524ms
+  bytes — the 16-entry tail (176 bytes) plus the 484 newest older entries (484 ×
+  93 = 45,012 bytes), the same synthetic entries and cap as the TUI backfill row
+  — with VmRSS 13,144–13,148kB lower, in 0.464–0.506ms against 0.484–0.524ms
   before.
 - **The replay's residual RSS is allocator retention, not live entries.** The
   live transcript is 500 entries after the replay, but a single-batch replay of
@@ -1391,9 +1403,13 @@ against 10; `a_restored_rows_history_is_capped_to_the_newest_entries` read 120
 against 20;
 `prepending_older_history_to_a_sub_agent_pane_keeps_the_newest_entries` kept all
 34 entries; `backfilling_older_history_keeps_the_transcript_bounded_and_newest`
-kept all 34 entries; and
+kept the whole backfill instead of the newest 10; and
 `restored_sub_agent_history_is_capped_at_the_scrollback_setting` read registry
-history `Some(60)` against `Some(10)`.
+history `Some(60)` against `Some(10)`. Separately, with the storage release
+disabled both capacity checks fail (`backfilling_older_history_...` read
+capacity 104 against the 64 bound), and with the eviction report disabled
+`a_pane_reports_its_transcript_eviction_once` and
+`sub_agent_pane_eviction_clears_index_keyed_pins` fail.
 
 **Verdict: the two unbounded transcript surfaces the item named are capped by
 the existing `scrollback` setting, and the measurement was the growth itself
