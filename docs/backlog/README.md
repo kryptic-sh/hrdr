@@ -28,7 +28,7 @@ TUI front-end/UI polish mixed in.
 - [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
-- [`ask` question queue: hub view, persistence and status](non-blocking-ask-queue.md)
+- [`ask` question queue: a status on each entry](non-blocking-ask-queue.md)
 - [One session seam](../plan/agent-seam.md)
 - [One unified message router](unified-message-router.md)
 - [Typed input queue: the remaining queued commands, cancel restore and peer order](input-queue.md)
