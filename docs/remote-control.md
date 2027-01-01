@@ -131,31 +131,31 @@ carrying `Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
 (no inline script/style, zero external origins; `'wasm-unsafe-eval'` allows only
 WebAssembly compilation, for the shared transcript core).
 
-Hub protocol v5: nodes and hubs speak `HUB_PROTOCOL_VERSION = 5`, the Noise IK
-prologue `hrdr-hub-v5`, and the Ed25519 command signing domain
-`hrdr-hub-command-v5`; nodes and hubs of every older version, v4 builds from
-main included, are incompatible and are refused at the handshake. v5 differs
-from v4 only in its commands: `prompt`, `cancel` and `ask_reply`, with no
-`steer`. Each node handle uploads events with a random `producer_epoch` and a
-`seq` starting at `1`, and the hub deduplicates replayed `(producer_epoch, seq)`
+Hub protocol v6: nodes and hubs speak `HUB_PROTOCOL_VERSION = 6`, the Noise IK
+prologue `hrdr-hub-v6`, and the Ed25519 command signing domain
+`hrdr-hub-command-v6`; nodes and hubs of every older version, v5 builds from
+main included, are incompatible and are refused at the handshake. v6 differs
+from v5 in one field: `HubEvent::StatusUpdate` also states what is queued behind
+the session's running turn (`queued: Vec<HubQueuedPrompt>`) — each prompt's
+display `text`, bounded by `HUB_EVENT_QUEUED_PROMPT_MAX_BYTES`, and its `origin`
+(`user`, `orchestrator`, `peer`, `tool` or `system`), with at most
+`HUB_EVENT_QUEUED_PROMPTS_MAX` of them, bounded like every other event field
+(`bound_hub_event`) so the widest status stays under `HUB_EVENT_MAX_BYTES`. It
+is a whole-queue snapshot carried beside `detail` and omitted from the JSON when
+empty. A field cannot be added within a version: `deny_unknown_fields` makes an
+unread field a decode error, and the node's reader would drop the whole link
+over it, so a bump makes a mismatched pair refuse each other at the handshake
+instead. What the page draws from the queue is [hub.md](hub.md#pwa-stack).
+
+Each node handle uploads events with a random `producer_epoch` and a `seq`
+starting at `1`, and the hub deduplicates replayed `(producer_epoch, seq)`
 uploads, detects producer gaps (inserting a hub `Notice`
 `"N event(s) did not reach the hub"` before the accepted event), and assigns
 each accepted event its own contiguous per-session log `seq` (starting at `1`)
 and random 32-hex `stream_epoch`. The hub keeps bounded producer epoch cursors
 per session so a reconnecting node reusing an old epoch/seq cannot reset the
-stream.
-
-`HubEvent::StatusUpdate` also states what is queued behind the session's running
-turn (`queued: Vec<HubQueuedPrompt>`): each prompt's display `text`, bounded by
-`HUB_EVENT_QUEUED_PROMPT_MAX_BYTES`, and its `origin` — `user`, `orchestrator`,
-`peer`, `tool` or `system` — with at most `HUB_EVENT_QUEUED_PROMPTS_MAX` of
-them, bounded like every other event field (`bound_hub_event`) so the widest
-status stays under `HUB_EVENT_MAX_BYTES`. It is a whole-queue snapshot carried
-beside `detail` and omitted from the JSON when empty, so it adds no frame and no
-per-prompt event: a node that never sends it is unaffected, and a peer build
-that predates the field refuses a status carrying it exactly as it refuses any
-field it does not know. What the page draws from it is
-[hub.md](hub.md#pwa-stack).
+stream. v5's commands are unchanged in v6: `prompt`, `cancel` and `ask_reply`,
+with no `steer`.
 
 Protocol v4 adds minimal view-only child (sub-agent) sessions. Nodes send
 `HubFrame::ChildRegister(HubChildRegistration)` (`child_id`, `label`,

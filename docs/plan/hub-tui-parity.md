@@ -12,7 +12,7 @@ decisions are at the end of the plan.
 **Hub on the session seam (owner, 2026-12-26).** [agent-seam](agent-seam.md)
 replaces TUI forwarding with one `SessionService`/`SessionHandle` seam:
 canonical stamped records with `AgentRef`, coalesced `State`, `Ask`/`AskClosed`
-and `Disconnected`, carried in one breaking hub protocol bump (after v5). The
+and `Disconnected`, carried in one breaking hub protocol bump (after v6). The
 hub is a network stack and a `SessionClient`; it never hosts agent sessions.
 Slices 3–5 (projection echoes, live state, stamps), 6a-2 TUI forwarding, most of
 Slice 9 TUI backfill and Slice 12 TUI command forwarding are replaced by the
@@ -32,8 +32,8 @@ backlog
 ([hub restart or `Reset` duplicates events](../backlog/hub-restart-reset-duplicate-events.md),
 [hub transcript not backfilled](../backlog/hub-durable-history.md)).
 
-The tree today (protocol v5, `HUB_PROTOCOL_VERSION = 5`, prologue `hrdr-hub-v5`,
-command domain `hrdr-hub-command-v5`; the variant lists below were checked
+The tree today (protocol v6, `HUB_PROTOCOL_VERSION = 6`, prologue `hrdr-hub-v6`,
+command domain `hrdr-hub-command-v6`; the variant lists below were checked
 against the tree on 2027-01-01):
 
 - `HubEvent` has `UserMessage`, `TextDelta`, `ReasoningDelta`, `ToolStart`,
@@ -90,7 +90,7 @@ tests; the coder–reviewer loop and full verification gate apply to each slice.
 ### Slice 3 — Superseded by the seam's hub protocol bump
 
 **Replaced:** protocol v4's canonical-entry events, per-field chunking and
-`HubEvent` projection are gone. One breaking bump after v5 carries canonical
+`HubEvent` projection are gone. One breaking bump after v6 carries canonical
 stamped `hrdr_transcript::Record` frames with `AgentRef`/child ids, coalesced
 `State`, `Ask`/`AskClosed` and `Disconnected`, with large tool payloads split
 into continuation records; hub `EventCursor` stays separate from `Event.seq`.
@@ -129,7 +129,7 @@ Slices 7/8/9. The implementation is split:
   session-switch clearing and shared outbox bounds. Tested in
   `crates/hrdr-agent/src/hub/{protocol,server,client}.rs`; README/changelog
   updated. The v4 bump landed under 6a-1 ahead of Slice 3's full entry wire; the
-  tree is now at v5.
+  tree is now at v6 (v6 added the queued-prompt status field only).
 - **6a-2 (deleted, 2026-12-26):** TUI forwarding is replaced by the host's
   all-agent `Record` stream with `AgentRef` and durable `SubagentId`
   ([agent-seam](agent-seam.md) slice 5.1). Child register/retire is driven by
@@ -440,7 +440,7 @@ lifecycle. The rules below are shared by all three.
   IPC refuses `Steer.attachments` outright
   (`crates/hrdr-agent/src/session_host/ipc.rs`), so a hub node client that
   reached the host over that IPC could not deliver them.
-- **The hub wire and HTTP surface.** `HUB_PROTOCOL_VERSION = 5`,
+- **The hub wire and HTTP surface.** `HUB_PROTOCOL_VERSION = 6`,
   `deny_unknown_fields` on every frame, event and command,
   `HubCommand::Prompt { text }` with no attachment field, `HubFrame` with no
   bulk or binary frame, caps `HUB_FRAME_MAX_BYTES` (2 MiB) and
@@ -493,13 +493,13 @@ lifecycle. The rules below are shared by all three.
   copy is a staging cache with a TTL, not the record.
 - **Protocol version.** The upload and download HTTP routes add no Noise wire
   change. Carrying references on a prompt does: `HubCommand::Prompt` gains them
-  in the seam's next breaking bump (**v6**, [agent-seam](agent-seam.md) slice
-  5.1), never as a field on v5 — `deny_unknown_fields` makes that a wire break
-  by definition. If 5.1 lands without prompt attachments, 15a adds the field
-  inside that same v6 bump; a separate v7 is not planned. Bulk delivery is a
-  second new v6 frame family (`HubFrame` attachment begin / chunk / end and the
-  node's per-attachment ack), never a field stretched past
-  `HUB_EVENT_MAX_BYTES`.
+  in the seam's next breaking bump ([agent-seam](agent-seam.md) slice 5.1),
+  never as a field on the current version — `deny_unknown_fields` makes that a
+  wire break by definition, which is why v6 was spent on the queued-prompt
+  status field alone. If 5.1 lands without prompt attachments, 15a adds the
+  field inside that same bump; a second bump is not planned. Bulk delivery is a
+  new frame family (`HubFrame` attachment begin / chunk / end and the node's
+  per-attachment ack), never a field stretched past `HUB_EVENT_MAX_BYTES`.
 - **Limits, named once.** `HUB_UPLOAD_MAX_BYTES` (per file, raw bytes),
   `HUB_UPLOAD_MAX_FILES` (per prompt), `HUB_UPLOAD_MAX_TOTAL_BYTES` (per session
   staging) and `HUB_UPLOAD_TTL_SECS` (staging sweep). The hub publishes them in

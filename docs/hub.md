@@ -246,7 +246,9 @@ harness.
   put up, whether a turn started the prompt or a cancel discarded it. The hub
   keeps that status in the session's live stream like any other event, so a page
   that connects later, or reconnects after a hub restart, replays the queue as
-  it stands. `src/lib/queued-prompts.js` words the badge per origin (`Queued`,
+  it stands; a node whose link comes back states its whole status again, so a
+  hub that restarted learns the queue without waiting for it to change.
+  `src/lib/queued-prompts.js` words the badge per origin (`Queued`,
   `Queued peer`, `Queued tool result`), and only the user's own prompt takes the
   prompt look: a peer's message or a tool's report draws as a notice, so a
   delivery the user did not write never reads as their own words. A prompt past
@@ -377,7 +379,7 @@ evicted, a skip means they were folded into the next one. The node's own resend
 outbox (`HUB_REPLAY_CAPACITY`) does not fold; see the
 [backlog item](backlog/hub-client-outbox-evicts-tool-events.md).
 
-Protocol `HUB_PROTOCOL_VERSION = 5` carries `stream_epoch`/`seq` cursors so a
+Protocol `HUB_PROTOCOL_VERSION = 6` carries `stream_epoch`/`seq` cursors so a
 reconnecting client detects a restarted log and sends `Last-Event-ID`; event
 uploads carry their own producer epoch/sequence and a `truncated` flag when a
 field was bounded (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`), and child

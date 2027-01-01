@@ -15,7 +15,7 @@ Scope to plan and deliver:
 - **Hub wire/API:** authenticated, bounded attachment upload from the PWA into
   the existing content-addressed attachment store; metadata on the prompt
   record; delivery to the model via the session seam/host under the same media
-  type, size and modality checks as the TUI; protocol bump if the current v5
+  type, size and modality checks as the TUI; protocol bump if the current v6
   wire needs new fields. Never accept hub-machine paths or raw bytes inside
   transcript JSON/SSE.
 - **PWA mobile/web UX:** file picker, camera capture where supported, clipboard

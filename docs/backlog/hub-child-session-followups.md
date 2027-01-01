@@ -10,7 +10,7 @@ durable child history and backfill
 prompt/cancel control (currently view-only). 6a-2 TUI forwarding is deleted by
 [agent-seam](../plan/agent-seam.md) slice 5.1: the host streams every agent's
 canonical records. Child identity is the durable `SubagentId`, not `task#N`. The
-protocol is v5 (`HUB_PROTOCOL_VERSION = 5`); re-plan on the
+protocol is v6 (`HUB_PROTOCOL_VERSION = 6`); re-plan on the
 [transcript-core](../plan/transcript-core.md) transcript core and
 [agent-seam](../plan/agent-seam.md) seam.
 
