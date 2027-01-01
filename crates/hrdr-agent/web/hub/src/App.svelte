@@ -228,9 +228,13 @@
   // The queue view above the composer draws it, and the ask cards settle
   // against it (`settleAskCards`).
   let openAsks = $state(null);
-  // Ask request ids with a reply on its way from this page, so the queue
-  // view's buttons wait for the answer instead of sending a second one.
-  let replyingRequests = $state({});
+  // Ask request ids this page has answered, or is answering, while the question
+  // is still in the queue. The queue view's buttons stay disabled for them
+  // until the node's next `ask_queue` drops the entry, so a second click cannot
+  // post a duplicate reply the node would refuse; `setOpenAsks` clears the mark
+  // with the entry, and a failed reply clears it so the question can be tried
+  // again.
+  let repliedRequests = $state({});
   let measureEpoch = $state(0);
   let measuredViewportWidth = 0;
   let lastObservedScrollTop = 0;
@@ -1235,9 +1239,19 @@
 
   // The open ask queue as an `ask_queue` event states it: the queue view draws
   // it, and the request ids it returns are what the ask cards settle against.
+  //
+  // A request whose question left the queue drops its reply mark with it, so
+  // the mark lives exactly as long as the entry does — a question the node has
+  // not yet dropped stays marked and cannot be answered twice.
   function setOpenAsks(ev) {
     openAsks = openAsksFrom(ev);
-    return openAsks.map((ask) => ask.requestId);
+    const open = new Set(openAsks.map((ask) => ask.requestId));
+    for (const requestId of Object.keys(repliedRequests)) {
+      if (!open.has(requestId)) {
+        delete repliedRequests[requestId];
+      }
+    }
+    return [...open];
   }
 
   // The transcript boundary: the render items, the shared core's state and view
@@ -1252,7 +1266,7 @@
     queuedItems = [];
     // The queue is the session's, so another session's stream states its own.
     openAsks = null;
-    replyingRequests = {};
+    repliedRequests = {};
     showPlaceholder = false;
     turnErrorShown = false;
     stickToBottom = true;
@@ -1529,10 +1543,17 @@
       showToast("Sub-agent transcripts are view only; reply not sent.");
       return;
     }
+    // One reply per question from this page: while the first is on its way, and
+    // after it landed but before the node's next `ask_queue` drops the entry, a
+    // second click would post a duplicate the node refuses.
+    if (repliedRequests[requestId] === true) {
+      return;
+    }
     let item = askCardFor(requestId, itemId);
     // The queue view draws a question that may have no card on the page, so a
-    // reply marks the request itself as well as its card.
-    replyingRequests[requestId] = true;
+    // reply marks the request itself as well as its card. The mark stays until
+    // the entry leaves the queue (`setOpenAsks`) or the reply fails.
+    repliedRequests[requestId] = true;
     if (item) {
       item.pending = true;
       item.status = "Sending reply…";
@@ -1550,7 +1571,6 @@
       if (!resp.ok || data.ok === false) {
         throw new Error(data.error || "HTTP " + resp.status);
       }
-      delete replyingRequests[requestId];
       item = askCardFor(requestId, itemId);
       if (item) {
         const dismissed = optionIdx === null && !chatAboutIt;
@@ -1564,7 +1584,9 @@
       }
       applyAskReplyResult(sessions, hubSessionId, true);
     } catch (err) {
-      delete replyingRequests[requestId];
+      // The question is still open: a failed reply releases the mark so the
+      // user can try again.
+      delete repliedRequests[requestId];
       if (err.message !== "unauthorized") {
         item = askCardFor(requestId, itemId);
         if (item) {
@@ -2666,7 +2688,7 @@
         asks={openAsks ?? []}
         answerable={askQueueBlocked === ""}
         cannotAnswer={askQueueBlocked}
-        pending={replyingRequests}
+        replied={repliedRequests}
         onAskReply={submitAskReply}
       />
 

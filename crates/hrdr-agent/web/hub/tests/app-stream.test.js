@@ -1336,6 +1336,82 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     stream.close();
   });
 
+  it("posts no second reply while the answered question is still in the queue", async () => {
+    capturePollTimer();
+    let listCalls = 0;
+    let streamCalls = 0;
+    const stream = controllableSse();
+    const replies = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+        }
+        return new Promise(() => {});
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      if (path === "/api/sessions/hs_a/ask/req1") {
+        replies.push({ path, body: JSON.parse(init.body) });
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      queueFrame(1, [
+        { request_id: "req1", question: "Ship it?", options: ["Yes", "No"] },
+      ]),
+    );
+    stream.push(promptFrame(2, "req1", "Ship it?", ["Yes", "No"]));
+    await waitFor(() =>
+      expect(document.querySelectorAll("#ask-queue .ask-queue-entry")).toHaveLength(
+        1,
+      ),
+    );
+
+    // The reply lands, but the node has not dropped the entry from the queue
+    // yet: its buttons must stay dead, so a second click cannot post a reply
+    // the node would refuse.
+    await fireEvent.click(
+      document.querySelector("#ask-queue .ask-queue-actions .btn"),
+    );
+    await waitFor(() => expect(replies).toHaveLength(1));
+    const entry = document.querySelector("#ask-queue .ask-queue-actions");
+    for (const button of entry.querySelectorAll("button")) {
+      expect(button).toBeDisabled();
+    }
+    await fireEvent.click(entry.querySelector("button"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(replies).toHaveLength(1);
+    expect(document.querySelector("#toast")).toHaveTextContent(/^$/);
+
+    // The queue drops it: the mark goes with the entry, and a question asked
+    // afterwards is answerable again.
+    stream.push(
+      queueFrame(3, [
+        { request_id: "req2", question: "And this?", options: ["C", "D"] },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelectorAll("#ask-queue .ask-queue-entry")[0],
+      ).toHaveAttribute("data-request-id", "req2"),
+    );
+    const next = document.querySelector(
+      "#ask-queue .ask-queue-entry[data-request-id='req2'] .ask-queue-actions",
+    );
+    for (const button of next.querySelectorAll("button")) {
+      expect(button).not.toBeDisabled();
+    }
+    stream.close();
+  });
+
   it("draws the whole open queue, counts it and answers any question from it", async () => {
     capturePollTimer();
     let listCalls = 0;

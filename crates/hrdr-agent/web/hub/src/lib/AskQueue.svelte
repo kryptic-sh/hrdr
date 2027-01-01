@@ -11,7 +11,7 @@
   // answered here, instead of offering buttons the hub would refuse.
   import { askQueueHead } from "./ask-queue.js";
 
-  let { asks, answerable, cannotAnswer, pending, onAskReply } = $props();
+  let { asks, answerable, cannotAnswer, replied, onAskReply } = $props();
 </script>
 
 {#if asks.length > 0}
@@ -26,20 +26,20 @@
               <button
                 type="button"
                 class="btn"
-                disabled={pending[ask.requestId] === true}
+                disabled={replied[ask.requestId] === true}
                 onclick={() => onAskReply(ask.requestId, idx, false, null)}
               >{String(idx + 1)}. {String(option)}</button>
             {/each}
             <button
               type="button"
               class="btn"
-              disabled={pending[ask.requestId] === true}
+              disabled={replied[ask.requestId] === true}
               onclick={() => onAskReply(ask.requestId, null, true, null)}
             >Chat about it</button>
             <button
               type="button"
               class="btn"
-              disabled={pending[ask.requestId] === true}
+              disabled={replied[ask.requestId] === true}
               onclick={() => onAskReply(ask.requestId, null, false, null)}
             >Dismiss</button>
           </div>
