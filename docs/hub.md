@@ -95,29 +95,40 @@ harness.
   in full, and the summary counts only settled work, so it is empty until a
   member finishes and never animates.
 - **A card per tool.** A tool entry draws through its own renderer, not one
-  generic card: `src/lib/tools/view.js` maps `{ name, args, result, done, ok }`
-  — the whole of what the core's `EntryKind::Tool` gives the page
-  (`toolRenderFields` in `src/lib/transcript-core-view.js`) — onto a card
-  family, and a pure per-family parser beside it turns the tool's own arg and
-  result text into the card's detail (`shell`, `read`/`write`, `edit`/`replace`
-  diff and `[lsp]` diagnostics, `grep`/`find` matches, `ls`/`tree`, `git` status
-  and log, the todo list diff, the goal tools' state, `agent`, `fetch`/`search`
-  outside the untrusted envelope, `memory_*`, `ask`, and the generic key/value
-  card for any other tool). A call whose args are not the JSON object its family
-  reads — bare string args, an ACP title — falls back rather than drawing an
-  empty card: `shell` reads the string as its command, and every other family
-  hands the call to the generic card. `todo_list`, `todo_create` and
-  `todo_update` render as a visual list diff against the call's own args: items
-  the call added carry a `NEW` badge, cancelled ones are struck through with a
-  `−` marker, items a `todo_update` named show what changed
-  (`status → completed`, `reworded`, its link), and the rest stay plain. Every
-  card keeps the TUI's information — headline, ok/running/error badge, the last
-  lines of a failure in the header, bounded output behind a show-more control,
-  colour-classified diff lines — with the phone's 44px header and control
-  targets and 12px text floor. Content stays escaped text: a link is drawn only
-  through `safeUrl`, which accepts an absolute `http(s)` URL and refuses
-  everything else, and an arg row is clipped to one line rather than dumping raw
-  JSON.
+  generic card: `src/lib/tools/view.js` takes the page's render item for it —
+  `{ name, args, result, status }`, the whole of what the core's
+  `EntryKind::Tool` gives the page (`toolRenderFields` in
+  `src/lib/transcript-core-view.js`) — and maps it onto a card family, and a
+  pure per-family parser beside it turns the tool's own arg and result text into
+  the card's detail (`shell`, `read`/`write`, `edit`/`replace` diff and `[lsp]`
+  diagnostics — `[lsp]` from `edit`, `[<rel>] [lsp]` from `replace` —
+  `grep`/`find` matches, `ls`/`tree`, `git` status and log, the todo list diff,
+  the goal tools' state, `agent`, `fetch`/`search` outside the untrusted
+  envelope, whose closing tag must carry the nonce its opening tag named,
+  `memory_*`, `ask`, and the generic key/value card for any other tool). A call
+  whose args are a non-empty string that is not the JSON object its family reads
+  — bare string args, an ACP title — falls back rather than drawing an empty
+  card: `shell` reads the string as its command, and every other family hands
+  the call to the generic card; a call with no args at all keeps its own family,
+  and `git status` is read as change rows only when the call asked for
+  `--short`/`-s`/`--porcelain`, so prose and a `##` branch header stay output.
+  `todo_list`, `todo_create` and `todo_update` render as a visual list diff
+  against the call's own args: items the call added carry a `NEW` badge,
+  cancelled ones are struck through with a `−` marker, items a `todo_update`
+  named show what changed (`status → completed`, `reworded`, its link), and the
+  rest stay plain. Every card keeps the TUI's information — headline, an
+  ok/running/error badge, the last lines of a failure in the header,
+  colour-classified diff lines, and a failed call's own error text in place of
+  an empty state — with the phone's 44px header and control targets and 12px
+  text floor. What is cut behind a show-more control is what can grow without
+  bound from one call: a tool's output, a file's body, a patch (`edit`,
+  `replace`, `git diff`), a directory tree and a generic tool's argument list;
+  the row lists a card draws whole are `git status` rows, `grep` groups, todo
+  rows, `ls` entries and search hits, whose containers scroll instead. Content
+  stays escaped text: a link is drawn only through `safeUrl`, which accepts an
+  absolute `http(s)` URL and refuses everything else, a headline goes through
+  the same label sanitizer `toolHeadline` uses, and an arg row is clipped to one
+  line rather than dumping raw JSON.
 - **What stays bespoke.** Markdown parsing, sanitization and cache, scroll
   windowing and retention, scroll anchoring, the turn dividers, usage pills, ask
   cards, the `transcript-notice` item, the queued-prompt marker, the sent-prompt
