@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{
     AtomicU64,
     Ordering,
@@ -92,6 +93,114 @@ impl ShellCommandType {
             ShellCommandType::Verify => "verify",
         }
     }
+}
+
+/// Longest command text a compact display row carries, in characters; the row's
+/// own columns cut it further.
+const COMPACT_COMMAND_MAX_CHARS: usize = 40;
+
+/// A background row's label in its compact display form, for the live panel and
+/// the `/background` list: the `<type>: ` prefix is kept and the command after it
+/// is compacted ([`compact_command`]). [`BackgroundTask::label`] itself stays
+/// full for the detail popup and the opened pane.
+pub fn compact_background_label(label: &str) -> String {
+    compact_background_label_with_home(label, crate::sandbox::home_dir().as_deref())
+}
+
+/// [`compact_background_label`] over an explicit home directory.
+fn compact_background_label_with_home(label: &str, home: Option<&Path>) -> String {
+    match label.split_once(": ") {
+        Some((kind, command)) => format!("{kind}: {}", compact_command_with_home(command, home)),
+        None => compact_command_with_home(label, home),
+    }
+}
+
+/// A command in its compact display form: the script's own name when the
+/// command runs one (`python3 /a/b/watch.py --repo x` → `watch.py --repo x`),
+/// else the command's first words, cut to [`COMPACT_COMMAND_MAX_CHARS`]. The
+/// home directory is shortened to `~` ([`shorten_home`]).
+pub fn compact_command(command: &str) -> String {
+    compact_command_with_home(command, crate::sandbox::home_dir().as_deref())
+}
+
+/// [`compact_command`] over an explicit home directory.
+fn compact_command_with_home(command: &str, home: Option<&Path>) -> String {
+    let shortened = shorten_home_with(command, home);
+    let mut words = shortened.split_whitespace();
+    let Some(first) = words.next() else {
+        return String::new();
+    };
+    // A script path in the second word is what the command runs: its own name
+    // says more than the interpreter in front of it and the absolute path do.
+    let (head, second) = match (path_basename(first), words.next()) {
+        (Some(name), Some(second)) => (name, Some(path_basename(second).unwrap_or(second))),
+        (None, Some(second)) => match path_basename(second) {
+            Some(name) => (name, None),
+            None => (first, Some(second)),
+        },
+        (_, None) => (path_basename(first).unwrap_or(first), None),
+    };
+    let mut compact = [head, second.unwrap_or_default()]
+        .into_iter()
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for word in words {
+        compact.push(' ');
+        compact.push_str(word);
+    }
+    crate::output::truncate_inline(&compact, COMPACT_COMMAND_MAX_CHARS)
+}
+
+/// `word`'s own file name when it names a path (it has a separator and a name
+/// after it), so `~/bin/run.sh` shows as `run.sh`.
+fn path_basename(word: &str) -> Option<&str> {
+    let name = word.rsplit(['/', '\\']).next()?;
+    (!name.is_empty() && name.len() < word.len()).then_some(name)
+}
+
+/// `text` with the home directory shortened to `~`, so a row reads
+/// `~/.cache/x` instead of `/home/me/.cache/x`. Only a whole path component
+/// matches: `/home/me` shortens, `/home/me2` does not.
+pub fn shorten_home(text: &str) -> String {
+    shorten_home_with(text, crate::sandbox::home_dir().as_deref())
+}
+
+/// [`shorten_home`] over an explicit home directory.
+fn shorten_home_with(text: &str, home: Option<&Path>) -> String {
+    let Some(home) = home
+        .and_then(Path::to_str)
+        .map(|home| home.trim_end_matches(['/', '\\']))
+        .filter(|home| !home.is_empty())
+    else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(home) {
+        let (before, matched) = rest.split_at(at);
+        let after = &matched[home.len()..];
+        let boundary_before = before
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_path_name_char(c));
+        let boundary_after = after.chars().next().is_none_or(|c| !is_path_name_char(c));
+        out.push_str(before);
+        if boundary_before && boundary_after {
+            out.push('~');
+        } else {
+            out.push_str(home);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether `c` can be part of a path's own name, which decides where a home
+/// directory match may start and end.
+fn is_path_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~')
 }
 
 /// Which producer a [`BackgroundTask`] entry belongs to. One variant per kind
@@ -687,5 +796,95 @@ mod tests {
             .await
             .expect("the last completion releases the wait");
         assert!(waitouts.is_empty());
+    }
+
+    /// A watch's absolute script path compacts to the script's own name, so the
+    /// panel and the `/background` list show what is running rather than the
+    /// whole command line; a path outside those first words has its home
+    /// directory shortened to `~`.
+    #[test]
+    fn a_compact_command_names_the_script_and_shortens_the_home_directory() {
+        let home = Some(Path::new("/home/me"));
+        assert_eq!(
+            compact_command_with_home(
+                "python3 /home/me/.cache/hrdr-issue-watch/watch_issue.py --repo x",
+                home
+            ),
+            "watch_issue.py --repo x"
+        );
+        assert_eq!(
+            compact_command_with_home("/home/me/bin/run.sh --flag", home),
+            "run.sh --flag"
+        );
+        assert_eq!(
+            compact_command_with_home("cargo watch -x test", home),
+            "cargo watch -x test"
+        );
+        assert_eq!(
+            compact_command_with_home("python3 watch_issue.py --repo /home/me/x", home),
+            "python3 watch_issue.py --repo ~/x"
+        );
+        assert_eq!(compact_command_with_home("", home), "");
+    }
+
+    /// A long command keeps its first words, cut to the row's budget with an
+    /// ellipsis.
+    #[test]
+    fn a_long_compact_command_keeps_its_first_words() {
+        let long = format!("cargo test {}", "x".repeat(80));
+        let compact = compact_command_with_home(&long, None);
+        assert!(compact.starts_with("cargo test xxxx"), "{compact}");
+        assert!(compact.ends_with('…'), "{compact}");
+        assert_eq!(
+            compact.chars().count(),
+            COMPACT_COMMAND_MAX_CHARS + 1,
+            "{compact}"
+        );
+    }
+
+    /// The `<type>: ` prefix stays, and the command after it is the compact
+    /// form; the full label the detail popup shows is not touched here.
+    #[test]
+    fn a_compact_label_keeps_its_command_type_prefix() {
+        let home = Some(Path::new("/home/me"));
+        assert_eq!(
+            compact_background_label_with_home(
+                "watch: python3 /home/me/.cache/w/watch_prs.py",
+                home
+            ),
+            "watch: watch_prs.py"
+        );
+        assert_eq!(
+            compact_background_label_with_home("shell: cargo test --workspace", home),
+            "shell: cargo test --workspace"
+        );
+        assert_eq!(
+            compact_background_label_with_home("verify: cargo test -p hrdr-app", home),
+            "verify: cargo test -p hrdr-app"
+        );
+        assert_eq!(
+            compact_background_label_with_home("watch: listen", home),
+            "watch: listen"
+        );
+    }
+
+    /// The home directory shortens only as a whole path component: a sibling
+    /// directory that merely starts with the same name is left as it is.
+    #[test]
+    fn the_home_directory_shortens_only_as_a_whole_path_component() {
+        let home = Some(Path::new("/home/me/"));
+        assert_eq!(shorten_home_with("/home/me/x", home), "~/x");
+        assert_eq!(shorten_home_with("/home/me", home), "~");
+        assert_eq!(shorten_home_with("/home/me2/x", home), "/home/me2/x");
+        assert_eq!(shorten_home_with("see /home/me", home), "see ~");
+        assert_eq!(
+            shorten_home_with("\"/home/me/a\":\"/home/me/b\"", home),
+            "\"~/a\":\"~/b\""
+        );
+        assert_eq!(shorten_home_with("/home/me/x", None), "/home/me/x");
+        assert_eq!(
+            shorten_home_with("/home/me/x", Some(Path::new(""))),
+            "/home/me/x"
+        );
     }
 }

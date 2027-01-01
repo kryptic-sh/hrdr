@@ -73,8 +73,11 @@ pub use background::{
     ParkWaitOuts,
     ShellCommandType,
     cancel_background_task,
+    compact_background_label,
+    compact_command,
     report_is_owed,
     report_owed_to_model,
+    shorten_home,
     stop_repeating_watches,
 };
 pub(crate) use file_read::list_open_dir;

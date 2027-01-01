@@ -119,7 +119,7 @@ pub fn deliver_watch_run(
         kind: crate::BackgroundKind::WatchRun { watch },
         label: format!(
             "watch #{watch} run {run_number}: {}",
-            command_preview(command)
+            crate::background::compact_command(command)
         ),
         done: true,
         result: Some(report),
@@ -128,4 +128,48 @@ pub fn deliver_watch_run(
         ..Default::default()
     });
     Some(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
+
+    use super::*;
+    use crate::{
+        BackgroundKind,
+        BackgroundTask,
+        ToolContext,
+    };
+
+    /// The row a reported run gets names the script that ran, not the whole
+    /// absolute command line the watch was started with.
+    #[test]
+    fn a_watch_runs_report_row_carries_the_compact_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path());
+        ctx.background_tasks = Arc::new(Mutex::new(vec![BackgroundTask {
+            id: 3,
+            label: "watch: listen".to_string(),
+            ..Default::default()
+        }]));
+
+        let _removed = deliver_watch_run(
+            &ctx,
+            3,
+            1,
+            "python3 /opt/watch/watch_issue.py --repo x",
+            "output".to_string(),
+        )
+        .expect("the watch is still listening");
+
+        let tasks = ctx.background_tasks.lock().unwrap();
+        let row = tasks
+            .iter()
+            .find(|task| task.kind == BackgroundKind::WatchRun { watch: 3 })
+            .expect("the run has a row of its own");
+        assert_eq!(row.label, "watch #3 run 1: watch_issue.py --repo x");
+    }
 }
