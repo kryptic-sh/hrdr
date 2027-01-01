@@ -28,6 +28,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Non-blocking `ask` question queue:** the `ask` tool now queues a question
+  (`question#N`) and returns at once, so the turn carries on; the answer reaches
+  the asking agent later as a message naming the question. The TUI question page
+  (`crates/hrdr-tui/src/app/ask.rs`) shows the open queue and lets each question
+  be answered any time, with or without a turn in flight, titled `question#N`
+  for a queued question and `approval` for a blocking approval; guardrail
+  approvals and ACP provider permissions still block the tool call that needs
+  them. An answer a delegated agent may not receive is reported as a notice
+  rather than dropped, and a host-started turn now reaches the TUI
+  (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-tui`,
+  `crates/hrdr-app`).
 - **`hrdr acp` tools, plans, usage and guardrail approvals:** the ACP server
   streams `tool_call` and `tool_call_update` (ACP kinds mapped from hrdr's tool
   names, `rawInput`, file locations, accumulated display-clean output) and
