@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { highlight_code, initSync } from "../wasm/transcript_core.js";
 import {
   HIGHLIGHT_THEME,
@@ -140,6 +140,42 @@ describe("hub code-block highlighting", () => {
         "pre > code",
       );
       expect(code.textContent).toBe(partial);
+    }
+  });
+
+  it("falls back to plain text when the highlighter answers with no text", () => {
+    for (const answer of [
+      '{"lines":[]}',
+      '{"lines":[[]]}',
+      '{"lines":[[{"fg":"#c0c5ce","text":"other"}]]}',
+      '{"lines":[[{"fg":"red","text":"fn main() {\\n    let x = 1;\\n}\\n"}]]}',
+    ]) {
+      setCodeHighlighter(() => answer);
+      const code = asDom(renderMarkdown(fenced("rust", RUST))).querySelector(
+        "pre > code",
+      );
+      expect(code.querySelector("span"), answer).toBeNull();
+      expect(code.textContent, answer).toBe(RUST);
+    }
+  });
+
+  it("reports a failing highlighter once until another one is installed", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      setCodeHighlighter(() => {
+        throw new Error("boom");
+      });
+      renderMarkdown(fenced("rust", RUST));
+      renderMarkdown(fenced("rust", RUST));
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      setCodeHighlighter(() => {
+        throw new Error("boom again");
+      });
+      renderMarkdown(fenced("rust", RUST));
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
     }
   });
 

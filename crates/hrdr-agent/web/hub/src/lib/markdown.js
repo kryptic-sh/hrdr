@@ -157,19 +157,25 @@ function escapeHtml(text) {
     .replace(/'/g, "&#39;");
 }
 
-/** `rows` of `{ fg, text }` spans as `hl-*` markup, or null when a colour is unusable. */
-function highlightSpans(rows) {
+/**
+ * `rows` of `{ fg, text }` spans as `hl-*` markup, or null when a colour is
+ * unusable or the rows do not spell out `body` (an empty or short answer from
+ * the highlighter must not cost the block its text).
+ */
+function highlightSpans(rows, body) {
   let html = "";
+  let text = "";
   for (const row of rows) {
     for (const span of row) {
       if (!span || !HIGHLIGHT_COLOR_RE.test(span.fg)) {
         return null;
       }
-      const text = escapeHtml(String(span.text ?? ""));
-      html += `<span class="hl-${span.fg.slice(1)}">${text}</span>`;
+      const piece = String(span.text ?? "");
+      text += piece;
+      html += `<span class="hl-${span.fg.slice(1)}">${escapeHtml(piece)}</span>`;
     }
   }
-  return html;
+  return text === body ? html : null;
 }
 
 /**
@@ -183,7 +189,8 @@ function renderCodeBlock(language, body) {
     ? ` class="language-${language}"`
     : "";
   const block = highlightBlock(language, body);
-  const content = block === null || block.plain ? null : highlightSpans(block.rows);
+  const content =
+    block === null || block.plain ? null : highlightSpans(block.rows, body);
   return `<pre><code${langClass}>${content === null ? escapeHtml(body) : content}</code></pre>\n`;
 }
 

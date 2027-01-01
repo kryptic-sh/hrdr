@@ -164,8 +164,9 @@ stays with each renderer. "Hub-only" is network-stack state.
   (`{"lines":[[{"fg":"#rrggbb","text":"…"}]],"plain":false}`, with `plain` true
   when no grammar claimed the block) and a JS `Error` for a theme other than
   `"dark"`/`"light"`. It holds no highlighting logic of its own. The hub's
-  `tests/highlight.test.js` loads the built module under Node and drives the
-  Markdown renderer with it.
+  `tests/highlight.test.js` loads the built module in its jsdom test (the
+  renderer needs a DOM for `DOMPurify`) and drives the Markdown renderer with
+  it.
 
 ### `crates/hrdr-agent/src/transcript_log.rs`
 
@@ -367,7 +368,7 @@ five folds): 160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes),
 `wasm32-unknown-unknown` with its `fancy-regex` engine, and its bundled syntax
 set is a compressed grammar dump the module carries. Adding `highlight` to
 `hrdr-transcript` took the artifact from 254,317 to 1,812,602 bytes wasm
-(814,581 bytes gzip -9) and the JS glue from 12,517 to 14,456 bytes (3,417 bytes
+(814,565 bytes gzip -9) and the JS glue from 12,517 to 14,456 bytes (3,417 bytes
 gzip -9), which is why the `.wasm` budget in `scripts/build-wasm.mjs` is 2 MiB.
 Dropping syntect's unused `plist-load`/`yaml-load`/`html` features saved 3 KB —
 the engine and the grammar dump are the size, not the loaders. The grammar set

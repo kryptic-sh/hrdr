@@ -523,11 +523,25 @@ fn the_wasm_highlight_export_maps_themes_and_refuses_unknown_ones() {
     let dark = highlight_code("rust", code, "dark").expect("the exported function highlights");
     let light = highlight_code("rust", code, "light").expect("the light theme highlights");
     assert_ne!(dark, light, "the theme selector changes the colours");
-    assert_eq!(
-        parse(&light),
-        parse(&highlight_code_json("rust", code, "light").expect("same rows")),
-        "the export returns what the native path returns"
-    );
+    let light = parse(&light);
+    assert_eq!(light["plain"], false, "a rust block is not plain text");
+    let rows = light["lines"].as_array().expect("lines array");
+    let text: String = rows
+        .iter()
+        .flat_map(|line| line.as_array().expect("row of spans"))
+        .map(|span| span["text"].as_str().expect("span text"))
+        .collect();
+    assert_eq!(text, code, "the light theme keeps the block's text");
+    for span in rows
+        .iter()
+        .flat_map(|line| line.as_array().expect("row of spans"))
+    {
+        let fg = span["fg"].as_str().expect("span colour");
+        assert!(
+            fg.len() == 7 && fg.starts_with('#'),
+            "a light-theme colour crossed as {fg:?}"
+        );
+    }
 
     let err =
         highlight_code_json(code, code, "solarized").expect_err("an unknown theme is refused");

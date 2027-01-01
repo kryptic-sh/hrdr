@@ -70,7 +70,7 @@ pub enum BridgeError {
     FallbackTime(String),
     /// The highlight theme was neither `"dark"` nor `"light"`.
     Theme(String),
-    /// The view or patch could not be serialized.
+    /// A transcript view, patch or highlight payload could not be serialized.
     ViewJson(serde_json::Error),
 }
 
@@ -83,7 +83,7 @@ impl fmt::Display for BridgeError {
                 f,
                 "unknown highlight theme {name:?}: expected \"dark\" or \"light\""
             ),
-            Self::ViewJson(err) => write!(f, "serializing transcript view failed: {err}"),
+            Self::ViewJson(err) => write!(f, "serializing transcript output failed: {err}"),
         }
     }
 }

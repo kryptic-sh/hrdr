@@ -77,8 +77,11 @@ pub fn panel_bg_rgb(theme: HighlightTheme) -> (u8, u8, u8) {
 /// A 24-bit colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HighlightColor {
+    /// Red channel, `0..=255`.
     pub r: u8,
+    /// Green channel, `0..=255`.
     pub g: u8,
+    /// Blue channel, `0..=255`.
     pub b: u8,
 }
 
