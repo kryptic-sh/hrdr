@@ -21,6 +21,7 @@ TUI front-end/UI polish mixed in.
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
 - [The running-turn line only says "writing / running tools / waiting"](tui-running-line-descriptive.md)
+- [The activity summary line shows a spinner and in-progress work](tui-activity-summary-completed-only.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
@@ -174,6 +175,7 @@ TUI front-end/UI polish mixed in.
 
 ## TUI and editor
 
+- [The activity summary line shows a spinner and in-progress work](tui-activity-summary-completed-only.md)
 - [The running-turn line only says "writing / running tools / waiting"](tui-running-line-descriptive.md)
 - [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
 - [TUI output that could read better: a polish pass over the formatters](tui-output-polish-pass.md)
