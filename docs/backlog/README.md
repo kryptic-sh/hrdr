@@ -136,6 +136,7 @@ goes into the work queue or its area section at the right priority position.
 
 - [Removed `MessageOrigin` variants break old session files on read](legacy-origin-variant-aliases.md)
 - [A session or run snapshot fails as a whole on one unreadable record](tolerant-session-reads-with-warnings.md)
+- [A unit `MessageOrigin::Summary` cannot load as the current newtype variant](legacy-summary-origin-shape.md)
 - [Long-running session memory growth](session-memory-growth.md)
 - [Run state split across overlapping fields](background-task-state-enums.md)
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
