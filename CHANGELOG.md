@@ -83,6 +83,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first column instead of on the row's last cell, and the input box grows by the
   cursor's row when the text ends exactly at the right edge
   (`crates/hrdr-editor`).
+- Theme following now re-applies as soon as the focused agent's
+  `provider://model` changes — a `/model` switch or an auto-resume adoption
+  re-themes on the spot — instead of waiting for the next focus change
+  (`crates/hrdr-tui`).
 - The hub's update banner now prints each build identity with its commit cut to
   7 characters (`0.39.0+4f2a1c9 → 0.40.0+9b7e3d1`) so it fits a phone screen;
   the `X-Hrdr-Version` header, the build comparison and the tracked state keep
