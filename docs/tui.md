@@ -743,6 +743,13 @@ Leaving the conversation (`/resume`, `/new`) or jailing the session stops or
 drops its commands and names them. Quitting gives up a resume still pending and
 delivers first.
 
+A `!command` typed while the session's agent is busy waits its turn on the input
+queue instead of being refused (`QueuedCommand::Shell`, run by
+`App::run_due_input` as the turn ends). A submitted draft is split by line first
+(`hrdr_agent::split_draft`): each line starting with `/`, `!` or `:!` is one
+item, each run of other lines one message, and the items submit in the order
+written.
+
 A running `!command` is nothing the model waits on: it arms no idle nudge, holds
 back no turn-end nudge, peer message or retry of a failed turn, and a todo
 cannot wait on it. An ACP backend keeps its own history, so the next ACP prompt
