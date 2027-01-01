@@ -102,18 +102,20 @@ pub struct ActivityToolCount {
 }
 
 impl ActivityToolCount {
-    /// The summary phrase for this tool family's settled calls (`ran 2
-    /// commands`, `read 1 file`, `searched for 2 patterns`, or `{name} {count}`
-    /// for an unrecognised tool).
+    /// The summary phrase for this tool family's settled calls (`Ran 2
+    /// commands`, `Read 1 file`, `Searched for 2 patterns`, or `{name} {count}`
+    /// for an unrecognised tool). Each segment is capitalised as its own
+    /// statement; an unmapped tool keeps its own spelling.
     pub fn text(&self) -> String {
         match tool_action(&self.name) {
             Some(action) => {
                 let noun = action.noun_for(self.count);
-                if action.has_for {
+                let phrase = if action.has_for {
                     format!("{} for {} {noun}", action.past, self.count)
                 } else {
                     format!("{} {} {noun}", action.past, self.count)
-                }
+                };
+                crate::capitalize_first(&phrase)
             }
             None => format!("{} {}", self.name, self.count),
         }
@@ -157,7 +159,8 @@ pub enum ActivityMark {
 impl ActivitySummary {
     /// The summary's ` · `-joined segments: the aggregate thinking time of the
     /// settled thoughts, and one past-tense count per tool family with a
-    /// settled call. Empty until a member settles.
+    /// settled call, each segment capitalised as its own statement. Empty until
+    /// a member settles.
     pub fn sections(&self) -> Vec<String> {
         let mut sections = Vec::new();
         if let Some(ms) = self.thought_ms {
@@ -175,7 +178,8 @@ impl ActivitySummary {
     }
 
     /// The collapsed summary as one line (` · `-joined segments); empty until a
-    /// member settles.
+    /// member settles. Reports only what has settled — a running member's live
+    /// tail is the renderer's to add.
     pub fn text(&self) -> String {
         self.sections().join(" · ")
     }
@@ -561,9 +565,10 @@ fn file_path_arg(name: &str, args: &str) -> Option<String> {
     })
 }
 
-/// What one tool family is called in prose: `ran 2 commands` once settled,
-/// `running` while a call is in flight, and the "for" in `searching for 2
-/// patterns`. Unmapped tools have none — their own name stands in for the verb.
+/// What one tool family is called in prose: `ran 2 commands` once settled (the
+/// count text capitalises the past-tense segment), `running` while a call is in
+/// flight, and the "for" in `searching for 2 patterns`. Unmapped tools have
+/// none — their own name stands in for the verb.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolAction {
     /// Past tense, for a settled call: `ran`, `read`.
@@ -584,9 +589,10 @@ impl ToolAction {
     }
 }
 
-/// The words for one tool family, or `None` for a tool with no mapping. Shared
-/// by the collapsed activity summary and every row that names a running tool,
-/// so a tool is called the same thing everywhere.
+/// The words for one tool family, or `None` for a tool with no mapping (an MCP
+/// tool, say). Covers every built-in tool and is shared by the collapsed
+/// activity summary, the summary line's live tail and every row that names a
+/// running tool, so a tool is called the same thing everywhere.
 pub fn tool_action(name: &str) -> Option<ToolAction> {
     let action = |past, progressive, noun, has_for| {
         Some(ToolAction {
@@ -608,20 +614,54 @@ pub fn tool_action(name: &str) -> Option<ToolAction> {
         "skill" => action("loaded", "loading", "skill", false),
         "grep" | "find" => action("searched", "searching", "pattern", true),
         "ls" | "tree" => action("listed", "listing", "directory", false),
+        "memory_view" => action("read", "reading", "memory", false),
+        "memory_write" => action("created", "saving", "memory", false),
+        "memory_edit" => action("updated", "editing", "memory", false),
+        "memory_delete" => action("deleted", "deleting", "memory", false),
+        "memory_search" => action("searched", "searching", "memory", false),
+        "todo_list" => action("read", "reading", "todo list", false),
+        "todo_create" => action("created", "creating", "todo item", false),
+        "todo_update" => action("updated", "updating", "todo item", false),
+        "goal_set" => action("set", "setting", "goal", false),
+        "goal_show" => action("checked", "checking", "goal", false),
+        "goal_pause" => action("paused", "pausing", "goal", false),
+        "goal_resume" => action("resumed", "resuming", "goal", false),
+        "goal_clear" => action("cleared", "clearing", "goal", false),
+        "ask" => action("asked", "asking", "question", false),
+        "agent" => action("delegated", "starting", "sub-agent", false),
+        "agent_release" => action("released", "releasing", "sub-agent", false),
+        "agent_cancel" => action("cancelled", "cancelling", "sub-agent", false),
+        "agent_usage" => action("checked", "checking", "usage report", false),
+        "agent_peer_access" => action("granted", "granting", "peer access", false),
+        "session_list" => action("listed", "listing", "session", false),
+        "session_message" => action("messaged", "messaging", "peer", false),
+        "session_rename" => action("renamed", "renaming", "session", false),
+        "fetch" => action("fetched", "fetching", "page", false),
+        "search" => action("searched", "searching", "query", true),
+        "models" => action("listed", "listing", "model", false),
+        "rebirth" => action("restarted", "restarting", "session", false),
+        "nurture_arm" => action("armed", "arming", "watch", false),
+        "nurture_poll" => action("polled", "polling", "watch", false),
+        "nurture_status" => action("checked", "checking", "watch", false),
+        "nurture_ack" => action("acknowledged", "acknowledging", "watch event", false),
         _ => None,
     }
 }
 
-/// The noun pluralized for `n` (1 stays singular; `directory` → `directories`).
+/// The noun pluralized for `n` (1 stays singular; `directory` → `directories`,
+/// `watch` → `watches`; an uncountable noun ending in `s`, like `peer access`,
+/// stays as written).
 fn plural(noun: &str, n: usize) -> String {
-    if n == 1 {
+    if n == 1 || noun.ends_with('s') {
         return noun.to_string();
     }
     if let Some(stem) = noun.strip_suffix('y') {
-        format!("{stem}ies")
-    } else {
-        format!("{noun}s")
+        return format!("{stem}ies");
     }
+    if noun.ends_with("ch") || noun.ends_with("sh") || noun.ends_with('x') || noun.ends_with('z') {
+        return format!("{noun}es");
+    }
+    format!("{noun}s")
 }
 
 /// `92_000` ms → `1m 32s`, `9_500` → `10s`, `7_200_000` → `2h` — the compound
@@ -741,7 +781,7 @@ mod tests {
     fn a_single_tool_and_multiple_tools_summarize_counts() {
         let single = activity_sections(&[shell("a", "ls", true, true)]);
         assert_eq!(single.len(), 1);
-        assert_eq!(single[0].text(), "ran 1 command");
+        assert_eq!(single[0].text(), "Ran 1 command");
 
         let many = activity_sections(&[
             shell("a", "ls", true, true),
@@ -766,7 +806,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(section.text(), "ran 1 command · read 2 files");
+        assert_eq!(section.text(), "Ran 1 command · Read 2 files");
     }
 
     #[test]
@@ -880,7 +920,7 @@ mod tests {
         );
         assert_eq!(
             section.text(),
-            "read 2 files · wrote 1 file · ran 2 commands · searched for 1 pattern · searched for 1 pattern · listed 1 directory · listed 1 directory · mcp__files__stat 2"
+            "Read 2 files · Wrote 1 file · Ran 2 commands · Searched for 1 pattern · Searched for 1 pattern · Listed 1 directory · Listed 1 directory · mcp__files__stat 2"
         );
     }
 
@@ -941,7 +981,7 @@ mod tests {
         assert_eq!(section.summary.thought_ms, Some(3_000));
         assert_eq!(
             section.text(),
-            "Thought for 3s · ran 2 commands · read 1 file"
+            "Thought for 3s · Ran 2 commands · Read 1 file"
         );
     }
 
@@ -1037,7 +1077,7 @@ mod tests {
         assert_eq!(section.end, 10);
         assert_eq!(section.members, vec![0, 7, 9]);
         assert_eq!(section.absorbed_assistants, 4);
-        assert_eq!(section.text(), "ran 2 commands · read 1 file");
+        assert_eq!(section.text(), "Ran 2 commands · Read 1 file");
     }
 
     #[test]
@@ -1112,7 +1152,7 @@ mod tests {
             "a mid-section thought is settled, not still streaming"
         );
         assert_eq!(section.summary.thought_ms, None);
-        assert_eq!(section.text(), "Thought · ran 1 command");
+        assert_eq!(section.text(), "Thought · Ran 1 command");
         assert_eq!(section.summary.mark(), ActivityMark::Ok);
     }
 
@@ -1151,7 +1191,7 @@ mod tests {
         assert!(!section.summary.all_ok);
         assert_eq!(
             section.text(),
-            "ran 1 command",
+            "Ran 1 command",
             "only the settled call is counted"
         );
         assert_eq!(section.summary.mark(), ActivityMark::Failed);
@@ -1164,7 +1204,7 @@ mod tests {
         assert!(section.summary.all_ok, "a running call is not failed yet");
         assert_eq!(
             section.text(),
-            "read 1 file",
+            "Read 1 file",
             "the call in flight is left out of the summary"
         );
         assert_eq!(section.summary.mark(), ActivityMark::Ok, "the read settled");
@@ -1173,7 +1213,7 @@ mod tests {
             *done = true;
         }
         let section = &activity_sections(&transcript)[0];
-        assert_eq!(section.text(), "ran 1 command · read 1 file");
+        assert_eq!(section.text(), "Ran 1 command · Read 1 file");
 
         if let EntryKind::Tool { ok, .. } = &mut transcript[0].kind {
             *ok = false;
@@ -1211,7 +1251,7 @@ mod tests {
         let section = &activity_sections(&transcript)[0];
         assert_eq!(
             section.text(),
-            "Thought for 2s · ran 1 command · read 1 file",
+            "Thought for 2s · Ran 1 command · Read 1 file",
             "the grep in flight is left out and nothing reads as progressive"
         );
         assert!(
@@ -1382,7 +1422,7 @@ mod tests {
         assert_eq!(delta.sections[0].head, 2);
         assert_eq!(
             delta.sections[0].summary.text(),
-            "read 1 file",
+            "Read 1 file",
             "the settled call is now in the summary"
         );
     }
@@ -1458,7 +1498,7 @@ mod tests {
             delta.sections[0].summary.has_settled_thoughts,
             "the thought is no longer the tail, so it stopped streaming"
         );
-        assert_eq!(delta.sections[0].summary.text(), "Thought · ran 1 command");
+        assert_eq!(delta.sections[0].summary.text(), "Thought · Ran 1 command");
         assert_eq!(delta.sections[0].members, vec![0, 1]);
     }
 
@@ -1549,5 +1589,181 @@ mod tests {
             Some("replacing")
         );
         assert_eq!(tool_action("task"), None);
+    }
+
+    /// One tool family's settled count text at 1 and at 2 calls.
+    fn count_text(name: &str, count: usize) -> String {
+        ActivityToolCount {
+            name: name.to_string(),
+            count,
+            distinct_paths: false,
+        }
+        .text()
+    }
+
+    /// Every built-in tool reads as an English past-tense count, singular and
+    /// plural — none falls back to `{name} {count}`. The list is the built-in
+    /// tool registry plus the agent's own tools; an MCP or other unmapped tool
+    /// keeps its own name.
+    #[test]
+    fn every_builtin_tool_reads_as_an_english_count() {
+        // (tool name, one settled call, two settled calls).
+        let builtins = [
+            ("shell", "Ran 1 command", "Ran 2 commands"),
+            ("read", "Read 1 file", "Read 2 files"),
+            ("write", "Wrote 1 file", "Wrote 2 files"),
+            ("edit", "Edited 1 file", "Edited 2 files"),
+            ("replace", "Replaced 1 file", "Replaced 2 files"),
+            ("command", "Loaded 1 command", "Loaded 2 commands"),
+            ("skill", "Loaded 1 skill", "Loaded 2 skills"),
+            ("grep", "Searched for 1 pattern", "Searched for 2 patterns"),
+            ("find", "Searched for 1 pattern", "Searched for 2 patterns"),
+            ("ls", "Listed 1 directory", "Listed 2 directories"),
+            ("tree", "Listed 1 directory", "Listed 2 directories"),
+            ("memory_view", "Read 1 memory", "Read 2 memories"),
+            ("memory_write", "Created 1 memory", "Created 2 memories"),
+            ("memory_edit", "Updated 1 memory", "Updated 2 memories"),
+            ("memory_delete", "Deleted 1 memory", "Deleted 2 memories"),
+            ("memory_search", "Searched 1 memory", "Searched 2 memories"),
+            ("todo_list", "Read 1 todo list", "Read 2 todo lists"),
+            ("todo_create", "Created 1 todo item", "Created 2 todo items"),
+            ("todo_update", "Updated 1 todo item", "Updated 2 todo items"),
+            ("goal_set", "Set 1 goal", "Set 2 goals"),
+            ("goal_show", "Checked 1 goal", "Checked 2 goals"),
+            ("goal_pause", "Paused 1 goal", "Paused 2 goals"),
+            ("goal_resume", "Resumed 1 goal", "Resumed 2 goals"),
+            ("goal_clear", "Cleared 1 goal", "Cleared 2 goals"),
+            ("ask", "Asked 1 question", "Asked 2 questions"),
+            ("agent", "Delegated 1 sub-agent", "Delegated 2 sub-agents"),
+            (
+                "agent_release",
+                "Released 1 sub-agent",
+                "Released 2 sub-agents",
+            ),
+            (
+                "agent_cancel",
+                "Cancelled 1 sub-agent",
+                "Cancelled 2 sub-agents",
+            ),
+            (
+                "agent_usage",
+                "Checked 1 usage report",
+                "Checked 2 usage reports",
+            ),
+            (
+                "agent_peer_access",
+                "Granted 1 peer access",
+                "Granted 2 peer access",
+            ),
+            ("session_list", "Listed 1 session", "Listed 2 sessions"),
+            ("session_message", "Messaged 1 peer", "Messaged 2 peers"),
+            ("session_rename", "Renamed 1 session", "Renamed 2 sessions"),
+            ("fetch", "Fetched 1 page", "Fetched 2 pages"),
+            ("search", "Searched for 1 query", "Searched for 2 queries"),
+            ("models", "Listed 1 model", "Listed 2 models"),
+            ("rebirth", "Restarted 1 session", "Restarted 2 sessions"),
+            ("nurture_arm", "Armed 1 watch", "Armed 2 watches"),
+            ("nurture_poll", "Polled 1 watch", "Polled 2 watches"),
+            ("nurture_status", "Checked 1 watch", "Checked 2 watches"),
+            (
+                "nurture_ack",
+                "Acknowledged 1 watch event",
+                "Acknowledged 2 watch events",
+            ),
+        ];
+        for (name, one, two) in builtins {
+            assert!(tool_action(name).is_some(), "{name} is mapped");
+            assert_eq!(count_text(name, 1), one, "{name} at one call");
+            assert_eq!(count_text(name, 2), two, "{name} at two calls");
+        }
+        assert_eq!(
+            count_text("mcp__files__stat", 2),
+            "mcp__files__stat 2",
+            "an unmapped tool keeps its own name and count"
+        );
+    }
+
+    /// The live phrase's words come from the same table: every mapped built-in
+    /// has a progressive verb and a countable noun the turn status and the
+    /// summary tail both read.
+    #[test]
+    fn the_verb_table_gives_every_live_phrase_its_words() {
+        for name in [
+            "memory_view",
+            "memory_write",
+            "memory_edit",
+            "memory_delete",
+            "memory_search",
+            "todo_list",
+            "todo_create",
+            "todo_update",
+            "goal_set",
+            "goal_show",
+            "goal_pause",
+            "goal_resume",
+            "goal_clear",
+            "ask",
+            "agent",
+            "agent_release",
+            "agent_cancel",
+            "agent_usage",
+            "agent_peer_access",
+            "session_list",
+            "session_message",
+            "session_rename",
+            "fetch",
+            "search",
+            "models",
+            "rebirth",
+            "nurture_arm",
+            "nurture_poll",
+            "nurture_status",
+            "nurture_ack",
+        ] {
+            let action = tool_action(name).unwrap_or_else(|| panic!("{name} is mapped"));
+            assert!(!action.progressive.is_empty(), "{name} progressive");
+            assert!(!action.noun.is_empty(), "{name} noun");
+        }
+        let edit = tool_action("memory_edit").expect("memory_edit is mapped");
+        assert_eq!(edit.past, "updated");
+        assert_eq!(edit.progressive, "editing");
+        assert_eq!(edit.noun_for(1), "memory");
+        assert_eq!(edit.noun_for(2), "memories");
+        let agent = tool_action("agent").expect("agent is mapped");
+        assert_eq!(agent.past, "delegated");
+        assert_eq!(agent.progressive, "starting");
+        assert_eq!(agent.noun_for(2), "sub-agents");
+    }
+
+    /// Each summary segment is capitalised as its own statement, the thought
+    /// first and the settled tool counts after it.
+    #[test]
+    fn each_summary_segment_is_capitalised_as_its_own_statement() {
+        let transcript = vec![
+            thought("plan", Some(1_000)),
+            tool(
+                "m1",
+                "memory_write",
+                serde_json::json!({ "content": "x" }),
+                true,
+                true,
+            ),
+            tool("m2", "memory_write", serde_json::json!({}), true, true),
+            tool("m3", "memory_edit", serde_json::json!({}), true, true),
+            shell("s1", "ls", true, true),
+            read("r1", "a.rs"),
+            tool(
+                "mcp",
+                "mcp__files__stat",
+                serde_json::json!({ "path": "a.rs" }),
+                true,
+                true,
+            ),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert_eq!(
+            section.text(),
+            "Thought for 1s · Created 2 memories · Updated 1 memory · Ran 1 command · Read 1 file · mcp__files__stat 1"
+        );
     }
 }

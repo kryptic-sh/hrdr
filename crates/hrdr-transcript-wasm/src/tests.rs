@@ -111,7 +111,7 @@ fn fold_projects_entries_sections_and_cost_over_the_json_boundary() {
     assert_eq!(sections[0]["absorbed_assistants"], 0);
     assert_eq!(sections[0]["has_tools"], true);
     assert_eq!(
-        sections[0]["summary_text"], "Thought for 1s · ran 1 command",
+        sections[0]["summary_text"], "Thought for 1s · Ran 1 command",
         "the section carries the core's rendered summary line"
     );
     assert_eq!(
@@ -815,13 +815,13 @@ fn each_section_carries_the_core_summary_line_settled_only() {
         json!({ "tool_end": { "id": "r2", "name": "read", "result": "x", "ok": true } }),
     );
     assert_eq!(
-        patch["sections"][0]["summary_text"], "read 1 file",
+        patch["sections"][0]["summary_text"], "Read 1 file",
         "distinct paths are counted and the verb settles with the call"
     );
 
     let view = parse(&state.view().expect("view serializes"));
     assert_eq!(
-        view["sections"][1]["summary_text"], "read 1 file",
+        view["sections"][1]["summary_text"], "Read 1 file",
         "the folded view carries the same summary line as the patches"
     );
     assert_eq!(

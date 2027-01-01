@@ -159,7 +159,21 @@ stays with each renderer. "Hub-only" is network-stack state.
   (`NothingSettled`, `Ok`, `Failed`). A member still in flight contributes
   nothing and the summary takes no wall-clock input, so neither renderer
   animates or ticks the summary line; in the TUI, live state lives on each
-  member's own row and on the running-turn working row.
+  member's own row, on the turn status row and on the summary line's live tail,
+  which the renderer derives rather than the summary.
+- **Built (2027-01-02):** every built-in tool has an English count.
+  `tool_action` maps each built-in tool's name to a past-tense verb and a
+  countable noun (with `has_for` for the "searching for" family), so
+  `ActivityToolCount::text()` reads `Ran 2 commands`, `Updated 1 memory`,
+  `Delegated 1 sub-agent` instead of falling back to `{name} {count}`; an
+  unmapped tool (an MCP tool) still reads `{name} {count}`. Each summary segment
+  is capitalised as its own statement (`capitalize_first` in `label.rs`).
+  `ActivitySummary` stays deterministic — it counts settled members only and
+  takes no clock — so the in-flight tail of an updating section is renderer
+  state: the TUI's `section_live_phrase` (`ui/working_line.rs`) reads the same
+  `tool_action` progressive verb and noun plus `hrdr_app::tool_display`.
+  `summary_text` crosses the WASM bridge with the capitalised wording, and the
+  golden parity fixtures pin it.
 - **Built (2027-01-01):** `ActivitySectionState` — the three-state expansion
   model (`Collapsed`, `Listed`, `MemberOpen`) with its transitions (`of`,
   `is_listed`, `has_open_member`, `summary_toggled`, `member_toggled`), which
@@ -240,7 +254,7 @@ stays with each renderer. "Hub-only" is network-stack state.
     re-deriving it from the summary counts. The summary counts only what has
     settled, so `summary_text` is empty until a member finishes and never reads
     the wall clock; live state (the spinner, a running member's own row and the
-    running-turn working row) is the renderer's. That grew the artifact to
+    running-turn turn status row) is the renderer's. That grew the artifact to
     1,817,034 bytes wasm with the JS glue unchanged at 14,456 bytes (no export
     changed). The hub stamps each event's envelope `ts` in unix seconds
     (`unix_now_secs()` in `crates/hrdr-agent/src/hub/client.rs`), so a hub-timed

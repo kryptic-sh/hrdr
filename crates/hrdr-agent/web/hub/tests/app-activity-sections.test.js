@@ -83,7 +83,7 @@ describe('hub PWA activity sections from the shared core', () => {
     const section = document.querySelector('.activity-section');
     const summary = section.querySelector('.activity-summary');
     // The summary line is the core's (`ActivitySection::text`), not the page's.
-    expect(summary).toHaveTextContent('Thought for 0s · ran 1 command');
+    expect(summary).toHaveTextContent('Thought for 0s · Ran 1 command');
     // A section arrives collapsed, as the TUI's does: the summary line alone.
     expect(summary).toHaveAttribute('aria-expanded', 'false');
     expect(section.querySelector('.activity-members')).toBeNull();
@@ -128,7 +128,7 @@ describe('hub PWA activity sections from the shared core', () => {
     );
     await waitFor(() =>
       expect(document.querySelector('.activity-summary')).toHaveTextContent(
-        'read 1 file'
+        'Read 1 file'
       )
     );
     const summary = document.querySelector('.activity-summary');
@@ -192,7 +192,7 @@ describe('hub PWA activity sections from the shared core', () => {
     );
     await waitFor(() =>
       expect(document.querySelector('.activity-summary')).toHaveTextContent(
-        'read 2 files'
+        'Read 2 files'
       )
     );
     expect(summary).toHaveAttribute('aria-expanded', 'true');
@@ -266,7 +266,7 @@ describe('hub PWA activity sections from the shared core', () => {
     );
     await waitFor(() =>
       expect(document.querySelector('.activity-summary')).toHaveTextContent(
-        'read 2 files'
+        'Read 2 files'
       )
     );
     expect(
@@ -326,7 +326,7 @@ describe('hub PWA activity sections from the shared core', () => {
     const summaries = Array.from(
       document.querySelectorAll('.activity-summary')
     ).map((node) => node.textContent.trim());
-    expect(summaries).toEqual(['ran 1 command', 'ran 1 command']);
+    expect(summaries).toEqual(['Ran 1 command', 'Ran 1 command']);
     // Each section starts collapsed; the edit call is a row of its own.
     await fireEvent.click(document.querySelectorAll('.activity-summary')[0]);
     await fireEvent.click(document.querySelectorAll('.activity-summary')[1]);
@@ -376,7 +376,7 @@ describe('hub PWA activity sections from the shared core', () => {
     );
     await waitFor(() =>
       expect(document.querySelector('.activity-summary')).toHaveTextContent(
-        'read 2 files'
+        'Read 2 files'
       )
     );
     await fireEvent.click(document.querySelector('.activity-summary'));
@@ -503,14 +503,14 @@ describe('hub PWA activity sections from the shared core', () => {
     render(App);
     await waitFor(() =>
       expect(document.querySelector('.activity-summary')).toHaveTextContent(
-        'Thought for 0s · ran 1 command'
+        'Thought for 0s · Ran 1 command'
       )
     );
     await fireEvent.click(document.querySelector('.activity-summary'));
     await waitFor(() => expect(renderedRows()).toEqual(liveRows));
     expect(liveRows).toHaveLength(5);
     expect(liveRows[0]).toBe('Turn started');
-    expect(liveRows[1]).toContain('Thought for 0s · ran 1 command');
+    expect(liveRows[1]).toContain('Thought for 0s · Ran 1 command');
     expect(liveRows[1]).toContain('think');
     expect(liveRows[1]).toContain('shell');
     expect(liveRows[2]).toBe('Hello world');
@@ -529,7 +529,7 @@ describe('hub PWA activity sections from the shared core', () => {
         envelopes.map((envelope) => ({ event: envelope.event, envelope }))
       );
       expect(folded.sections.map((section) => section.summary_text)).toEqual([
-        'Thought for 0s · ran 1 command',
+        'Thought for 0s · Ran 1 command',
       ]);
       expect(folded.sections[0].members).toEqual([0, 1]);
       expect(folded.entries.map((entry) => entry.kind)).toEqual([
@@ -591,7 +591,7 @@ describe('hub PWA activity sections from the shared core', () => {
       )
     );
     expect(document.querySelector('.activity-summary')).toHaveTextContent(
-      'Thought for 0s · read 1 file'
+      'Thought for 0s · Read 1 file'
     );
     await fireEvent.click(document.querySelector('.activity-summary'));
     expect(

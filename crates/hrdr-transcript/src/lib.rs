@@ -62,6 +62,7 @@ pub use harness::{
 };
 pub use label::{
     DISPLAY_LABEL_MAX_CHARS,
+    capitalize_first,
     first_content_line,
     sanitize_display_label,
 };

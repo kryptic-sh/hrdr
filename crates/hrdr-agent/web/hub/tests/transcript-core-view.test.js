@@ -148,7 +148,7 @@ describe("the PWA's transcript through the shared core", () => {
       expect(folded.sections).toHaveLength(1);
       expect(folded.sections[0].members).toEqual([0, 1]);
       expect(folded.sections[0].summary_text).toBe(
-        "Thought for 1s · read 1 file",
+        "Thought for 1s · Read 1 file",
       );
     } finally {
       live.free();

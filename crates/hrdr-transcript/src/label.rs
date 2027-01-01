@@ -31,6 +31,18 @@ pub fn first_content_line(raw: &str) -> Option<String> {
     raw.lines().map(clean_line).find(|line| !line.is_empty())
 }
 
+/// Upper-case the first character of `text`, leaving the rest as written. A
+/// summary segment leads its own sentence (`ran 1 command` → `Ran 1 command`)
+/// while the same words stay lowercase inside a phrase (`spinner running a
+/// command`).
+pub fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// One line of text stripped of control characters and invisible/bidi
 /// formatting marks, then trimmed — the filter both label helpers share.
 fn clean_line(line: &str) -> String {
@@ -99,5 +111,15 @@ mod tests {
         assert_eq!(first_content_line("   \n\t\n"), None);
         let long = "x".repeat(DISPLAY_LABEL_MAX_CHARS + 20);
         assert_eq!(first_content_line(&long), Some(long));
+    }
+
+    /// Only the first character is upper-cased; the rest of the text is left as
+    /// written, and an empty string stays empty.
+    #[test]
+    fn capitalizing_a_segment_leaves_the_rest_as_written() {
+        assert_eq!(capitalize_first("ran 1 command"), "Ran 1 command");
+        assert_eq!(capitalize_first("read src/lib.rs"), "Read src/lib.rs");
+        assert_eq!(capitalize_first("Thought for 2s"), "Thought for 2s");
+        assert_eq!(capitalize_first(""), "");
     }
 }

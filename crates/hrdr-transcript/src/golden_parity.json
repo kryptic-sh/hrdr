@@ -16,7 +16,7 @@
           {"kind": "assistant", "data": "All done.", "time": 1700000002, "seq": 5, "first_at_ms": 1700000002000}
         ],
         "sections": [
-          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":1000,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"}
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":1000,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · Read 1 file"}
         ]
       }
     },
@@ -43,7 +43,7 @@
           {"kind": "tool", "data": {"args":"{\"command\":\"cargo fmtv\"}","done":true,"id":"c5","name":"shell","ok":true,"result":""}, "time": 1700000011, "seq": 9, "first_at_ms": 1700000011000}
         ],
         "sections": [
-          {"head": 0, "end": 5, "members": [0,1,2,3,4], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":false,"thought_ms":null,"tools":[{"count":2,"distinct_paths":true,"name":"read"},{"count":2,"distinct_paths":false,"name":"shell"}]}, "summary_text": "read 2 files · ran 2 commands"}
+          {"head": 0, "end": 5, "members": [0,1,2,3,4], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":false,"thought_ms":null,"tools":[{"count":2,"distinct_paths":true,"name":"read"},{"count":2,"distinct_paths":false,"name":"shell"}]}, "summary_text": "Read 2 files · Ran 2 commands"}
         ]
       }
     },
@@ -61,7 +61,7 @@
           {"kind": "tool", "data": {"args":"{\"pattern\":\"fn main\"}","done":true,"id":"c2","name":"grep","ok":false,"result":"boom"}, "time": 1700000020, "seq": 3, "first_at_ms": 1700000020200}
         ],
         "sections": [
-          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":false,"has_settled_thoughts":false,"thought_ms":null,"tools":[{"count":1,"distinct_paths":true,"name":"read"},{"count":1,"distinct_paths":false,"name":"grep"}]}, "summary_text": "read 1 file · searched for 1 pattern"}
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":false,"has_settled_thoughts":false,"thought_ms":null,"tools":[{"count":1,"distinct_paths":true,"name":"read"},{"count":1,"distinct_paths":false,"name":"grep"}]}, "summary_text": "Read 1 file · Searched for 1 pattern"}
         ]
       }
     },
@@ -107,7 +107,7 @@
           {"kind": "assistant", "data": "done", "time": 1700000041, "seq": 9, "first_at_ms": 1700000041100}
         ],
         "sections": [
-          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":200,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"},
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":200,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · Read 1 file"},
           {"head": 3, "end": 4, "members": [3], "absorbed_assistants": 0, "has_tools": false, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":300,"tools":[]}, "summary_text": "Thought for 1s"}
         ]
       }
@@ -132,7 +132,7 @@
           {"kind": "assistant", "data": "answer", "time": 1700000050, "seq": 7, "first_at_ms": 1700000050500}
         ],
         "sections": [
-          {"head": 0, "end": 4, "members": [0,2], "absorbed_assistants": 1, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":150,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"}
+          {"head": 0, "end": 4, "members": [0,2], "absorbed_assistants": 1, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":150,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · Read 1 file"}
         ]
       }
     },
@@ -160,8 +160,8 @@
           {"kind": "assistant", "data": "The tests pass.", "time": 1700000061, "seq": 9, "first_at_ms": 1700000061800}
         ],
         "sections": [
-          {"head": 1, "end": 3, "members": [1,2], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":false,"has_settled_thoughts":true,"thought_ms":100,"tools":[{"count":1,"distinct_paths":false,"name":"shell"}]}, "summary_text": "Thought for 1s · ran 1 command"},
-          {"head": 4, "end": 6, "members": [4,5], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":200,"tools":[{"count":1,"distinct_paths":false,"name":"shell"}]}, "summary_text": "Thought for 1s · ran 1 command"}
+          {"head": 1, "end": 3, "members": [1,2], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":false,"has_settled_thoughts":true,"thought_ms":100,"tools":[{"count":1,"distinct_paths":false,"name":"shell"}]}, "summary_text": "Thought for 1s · Ran 1 command"},
+          {"head": 4, "end": 6, "members": [4,5], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":200,"tools":[{"count":1,"distinct_paths":false,"name":"shell"}]}, "summary_text": "Thought for 1s · Ran 1 command"}
         ]
       }
     },
@@ -185,7 +185,7 @@
           {"kind": "assistant", "data": "done", "time": 1700000071, "seq": 7, "first_at_ms": 1700000071300}
         ],
         "sections": [
-          {"head": 0, "end": 4, "members": [0,1,2,3], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":500,"tools":[{"count":1,"distinct_paths":true,"name":"read"},{"count":1,"distinct_paths":false,"name":"grep"}]}, "summary_text": "Thought for 1s · read 1 file · searched for 1 pattern"}
+          {"head": 0, "end": 4, "members": [0,1,2,3], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":500,"tools":[{"count":1,"distinct_paths":true,"name":"read"},{"count":1,"distinct_paths":false,"name":"grep"}]}, "summary_text": "Thought for 1s · Read 1 file · Searched for 1 pattern"}
         ]
       }
     },
@@ -221,7 +221,7 @@
           {"kind": "assistant", "data": "Done.", "time": 1700000000}
         ],
         "sections": [
-          {"head": 1, "end": 3, "members": [1,2], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":null,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought · read 1 file"}
+          {"head": 1, "end": 3, "members": [1,2], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":null,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought · Read 1 file"}
         ],
         "skipped": 0, "cost": null
       }
@@ -244,7 +244,7 @@
           {"kind": "assistant", "data": "Done.", "time": 1700000090, "seq": 4, "first_at_ms": 1700000090800}
         ],
         "sections": [
-          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":500,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · read 1 file"}
+          {"head": 0, "end": 2, "members": [0,1], "absorbed_assistants": 0, "has_tools": true, "summary": {"all_ok":true,"has_settled_thoughts":true,"thought_ms":500,"tools":[{"count":1,"distinct_paths":true,"name":"read"}]}, "summary_text": "Thought for 1s · Read 1 file"}
         ],
         "skipped": 1, "cost": {"cost_micro_usd":750000}
       }
