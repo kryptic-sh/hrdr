@@ -57,12 +57,14 @@ harness.
   highlighted by its info string through the shared core (`src/lib/highlight.js`
   installs the WASM module's `highlight_code` export with `setCodeHighlighter`):
   each span is a `<span class="hl-<rrggbb>">` whose colour is a rule in
-  `src/app.css` for the `dark` theme the hub's styles use, a block no grammar
-  claims (an unknown or absent language) renders as plain escaped text, and both
-  paths keep the block's text byte for byte, so a streaming block grows without
+  `src/app.css` for the one `dark` theme the hub's styles use, a block no
+  grammar claims (an unknown or absent language whose first line matches no
+  grammar either; [transcript-core](transcript-core.md) lists the info strings
+  the bundled set does not claim) renders as plain escaped text, and both paths
+  keep the block's text byte for byte, so a streaming block grows without
   reflowing. Until a highlighter is installed — the PWA loader that installs it
   is [transcript-core](transcript-core.md) Slice 4 S4-B — blocks render plain.
-  Markdown renders for assistant/user/reasoning/ notice/error entries; tool
+  Markdown renders for assistant/user/reasoning/notice/error entries; tool
   args/output/result, usage, turn dividers, ask cards and `transcript-notice`
   stay preformatted. Closed entries parse through a per-entry LRU cache
   (`MARKDOWN_CACHE_LIMIT = 200`); a streaming entry coalesces deltas onto one

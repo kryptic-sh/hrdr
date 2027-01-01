@@ -106,10 +106,11 @@ pub struct HighlightSpan {
 pub type HlLine = Vec<HighlightSpan>;
 
 /// Highlight a whole code block in one shot: `lang` is the fence's info string
-/// (an unknown or empty one falls back to plain text) and each row of spans
-/// belongs to one line of `content`, including an unterminated last line.
-/// Callers that highlight the same growing block on every frame want a
-/// [`HighlightCache`] instead.
+/// and each row of spans belongs to one line of `content`, including an
+/// unterminated last line. The grammar comes from `lang`, else from the
+/// block's first line, else plain text (see [`has_grammar`]). Callers that
+/// highlight the same growing block on every frame want a [`HighlightCache`]
+/// instead.
 pub fn highlight_code(lang: &str, content: &str, theme: HighlightTheme) -> Vec<HlLine> {
     HighlightCache::new(theme).highlight(lang, content)
 }
@@ -336,6 +337,33 @@ mod tests {
         assert!(!has_grammar("", RUST));
         assert!(!has_grammar("not-a-real-language", RUST));
         assert!(has_grammar("rust", RUST));
+    }
+
+    #[test]
+    fn the_dark_theme_foregrounds_match_the_hub_stylesheet_palette() {
+        // Every foreground the dark theme sets for a scope, plus its default
+        // foreground. The hub's `src/app.css` carries one `.hl-<rrggbb>` rule per
+        // entry, so a syntect theme upgrade that changes the palette fails here
+        // first; add the rule beside the others when this list moves.
+        let theme = HighlightTheme::Dark.theme();
+        let mut colors: Vec<String> = theme
+            .scopes
+            .iter()
+            .filter_map(|item| item.style.foreground)
+            .chain(theme.settings.foreground)
+            .map(|c| format!("{:02x}{:02x}{:02x}", c.r, c.g, c.b))
+            .collect();
+        colors.sort();
+        colors.dedup();
+        assert_eq!(
+            colors,
+            [
+                "2b303b", "4f5b66", "565656", "65737e", "8fa1b3", "967efb", "96b5b4", "a3be8c",
+                "a6e22e", "ab7967", "b48ead", "bf616a", "c0c5ce", "d08770", "ebcb8b", "eff1f5",
+                "f92672",
+            ]
+            .map(String::from)
+        );
     }
 
     #[test]

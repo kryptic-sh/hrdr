@@ -29,7 +29,34 @@ const SAMPLES = {
   go: 'package main\nfunc main() { x := 1 }\n',
   diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
   sql: "SELECT a FROM t WHERE b = 'c' AND d > 2;\n",
+  // Embedded tags are the base0F scopes the rest of the samples never reach.
+  php: "<?php echo 1; ?>\n",
+  asp: "<% x = 1 %>\n",
 };
+
+// Every foreground base16-ocean.dark sets for a scope, which is what
+// `src/app.css` must carry a `.hl-<rrggbb>` rule for (the Rust core test
+// `the_dark_theme_foregrounds_match_the_hub_stylesheet_palette` pins the theme
+// side of this list).
+const DARK_PALETTE = [
+  "2b303b",
+  "4f5b66",
+  "565656",
+  "65737e",
+  "8fa1b3",
+  "967efb",
+  "96b5b4",
+  "a3be8c",
+  "a6e22e",
+  "ab7967",
+  "b48ead",
+  "bf616a",
+  "c0c5ce",
+  "d08770",
+  "ebcb8b",
+  "eff1f5",
+  "f92672",
+];
 
 function asDom(html) {
   const root = document.createElement("div");
@@ -141,7 +168,7 @@ describe("hub code-block highlighting", () => {
     const defined = new Set(
       Array.from(css.matchAll(/\.hl-([0-9a-f]{6})\b/g), (match) => match[1]),
     );
-    expect(defined.size).toBeGreaterThan(0);
+    expect([...defined].sort()).toEqual(DARK_PALETTE);
 
     for (const [lang, body] of Object.entries(SAMPLES)) {
       const block = highlightBlock(lang, body, HIGHLIGHT_THEME);

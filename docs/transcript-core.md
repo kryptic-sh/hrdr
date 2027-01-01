@@ -161,7 +161,7 @@ stays with each renderer. "Hub-only" is network-stack state.
 - **Built (2027-01-01):** the bridge also exports the free function
   `highlight_code(lang, code, theme)` over the core's shared highlighter: rows
   of styled spans as JSON
-  (`{"lines":[[{"fg":"#rrggbb","text":"…"}]],"plain": false}`, with `plain` true
+  (`{"lines":[[{"fg":"#rrggbb","text":"…"}]],"plain":false}`, with `plain` true
   when no grammar claimed the block) and a JS `Error` for a theme other than
   `"dark"`/`"light"`. It holds no highlighting logic of its own. The hub's
   `tests/highlight.test.js` loads the built module under Node and drives the
@@ -371,8 +371,12 @@ set is a compressed grammar dump the module carries. Adding `highlight` to
 gzip -9), which is why the `.wasm` budget in `scripts/build-wasm.mjs` is 2 MiB.
 Dropping syntect's unused `plist-load`/`yaml-load`/`html` features saved 3 KB —
 the engine and the grammar dump are the size, not the loaders. The grammar set
-is syntect's default; it has no TOML or TypeScript grammar, so those fences
-render plain.
+is syntect's default, so an info string it does not claim — `ts`, `tsx`, `toml`,
+`csharp`, `shell`, `console`, `text` — renders plain (`cs`, `sh` and `bash` are
+claimed and do highlight). The export is stateless: every `highlight_code` call
+builds a fresh `HighlightCache`, so a streaming hub block is highlighted from
+its first line again on each reparse, and the TUI's incremental cache is not
+shared across wasm calls. A stateful handle for that is not built.
 
 ### Browser: CSP and MIME
 

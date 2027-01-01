@@ -229,9 +229,11 @@ slice 2.
   `scripts/check-build.mjs` (copy or import into `dist/assets/`), `build.rs`
   embedding and service-worker cache/versioning, the PWA adapter loader with
   explicit load/compile failure semantics (no silent fallback to a second JS
-  implementation), and the browser/Playwright tests (loads WASM and renders a
-  fixture, offline/reload, explicit failure when the module cannot load),
-  respecting the bounded-size/ latency check.
+  implementation), installing the shared code highlighter (`setCodeHighlighter`
+  from `src/lib/highlight.js`) once the module loads with a browser test that a
+  fenced block renders coloured spans, and the browser/Playwright tests (loads
+  WASM and renders a fixture, offline/reload, explicit failure when the module
+  cannot load), respecting the bounded-size/ latency check.
 
 **Done when** the same Rust core runs in the PWA via WASM with a verified,
 reproducible embedded artifact and explicit failure semantics.
