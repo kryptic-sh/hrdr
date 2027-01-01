@@ -109,7 +109,6 @@ TUI front-end/UI polish mixed in.
 - [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
 - [Command Code cache-auto](command-code-cache-auto.md)
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)
-- [ACP client session `cwd` carries host path separators](acp-client-cwd-path-separators.md)
 - [Live-provider smoke tests: image/PDF and head-only summarization left](live-provider-smoke-tests.md)
 - [Native `gemini://` API-key provider](native-gemini-provider.md)
 - [OAuth refresh-save failure is silent; drop unused re-exports](oauth-refresh-save-warning-and-reexport-removal.md)
