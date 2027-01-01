@@ -375,7 +375,9 @@ pub use config::{
     ConfigValue,
     DEFAULT_ASK_USER,
     DEFAULT_AUTO_COMPACT,
+    DEFAULT_AUTO_COMPACT_PERCENT,
     DEFAULT_AUTO_COMPACT_SIZE_FLOOR,
+    DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW,
     DEFAULT_BASE_URL,
     DEFAULT_COMPACTION_RESERVED,
     // Constants
@@ -880,8 +882,10 @@ pub struct Agent {
     /// Compact proactively when the context fills ([`AgentConfig::auto_compact`]).
     auto_compact: bool,
     /// Configured proactive-compaction size ([`AgentConfig::auto_compact_size`]):
-    /// a share of the window or an absolute count. `None` keeps the
-    /// context-full trigger.
+    /// a share of the window or an absolute count. `None` leaves the threshold to
+    /// the policy's default — the share on a window of at least
+    /// [`DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`] tokens, the context-full trigger
+    /// below it.
     auto_compact_size: Option<AutoCompactSize>,
     /// The decision an unusable or clamped `auto_compact_size` notice was last
     /// reported for — window, reserve and floor — so a model switch or a

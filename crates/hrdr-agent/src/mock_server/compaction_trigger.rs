@@ -640,6 +640,87 @@ async fn a_failed_self_compaction_is_re_probed_once_the_context_grows() {
     );
 }
 
+/// The default share compacts an agent that configured no `auto_compact_size`,
+/// and reports it the way a turn with nothing set always has: the summary's own
+/// notice, never "auto_compact_size = 70% …" — a setting the user never made,
+/// whose threshold on a small window is not even the one compaction fired at.
+#[tokio::test]
+async fn the_default_share_compacts_without_naming_a_setting() {
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("s1", "Summary of the conversation so far."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("s2", "Summary of the conversation so far."),
+            stop_chunk("s2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    // One window below the default share's minimum and one at it: the notice
+    // must not name a setting in either.
+    for window in [128_000, 200_000] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+        assert_eq!(agent.auto_compact_size, None, "nothing is configured");
+        agent.client.set_params(hrdr_llm::RequestParams {
+            max_tokens: Some(1_024),
+            ..Default::default()
+        });
+        agent.context_window = Some(window);
+        agent.context_window_probed = true;
+        agent.compaction_tail_turns = 1;
+        agent.preserve_recent_tokens = 0;
+        for i in 0..8 {
+            Arc::make_mut(&mut agent.messages)
+                .push(ChatMessage::user(format!("turn {i} {}", "x".repeat(8_000))));
+            Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!(
+                "reply {i} {}",
+                "y".repeat(8_000)
+            )));
+        }
+        let fire_at = crate::CompactionPolicy {
+            enabled: true,
+            size: agent.auto_compact_size,
+            window: agent.context_window,
+            reserved: agent.compaction_reserved,
+            floor: crate::auto_compact_floor(agent.preserve_recent_tokens),
+        }
+        .fire_at()
+        .expect("the default resolves against the window");
+        agent.last_prompt_tokens = Some(fire_at);
+
+        let tool_tokens = crate::compaction::estimate_tokens_in_tools(&agent.tools.defs());
+        let mut notices = Vec::new();
+        agent
+            .maybe_self_compact(tool_tokens, &mut |event| {
+                if let AgentEvent::Notice(notice) = event {
+                    notices.push(notice);
+                }
+            })
+            .await;
+
+        assert_eq!(
+            notices.len(),
+            1,
+            "window {window}: one summary notice: {notices:?}"
+        );
+        assert!(
+            notices[0].starts_with("context was filling up"),
+            "window {window}: the summary's own notice: {notices:?}"
+        );
+        assert!(
+            !notices
+                .iter()
+                .any(|notice| notice.contains("auto_compact_size")),
+            "window {window}: the user configured nothing to be told about: {notices:?}"
+        );
+    }
+}
+
 async fn assert_proactive_compaction_precedes_request(last_prompt_tokens: Option<u32>) {
     let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = bodies.clone();

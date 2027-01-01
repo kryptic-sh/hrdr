@@ -145,11 +145,28 @@ pub fn diff_kind_slot(kind: crate::DiffLineKind) -> ThemeSlot {
 pub enum CtxLevel {
     /// Comfortable (green).
     Ok,
-    /// Getting full (amber, ≥70%).
+    /// Getting close to the auto-compact threshold (amber: from
+    /// [`CTX_WARN_PERCENT`] of that threshold, or with auto-compaction off from
+    /// [`CTX_WARN_WINDOW_PERCENT`] of the window).
     Warn,
     /// At/over the auto-compact threshold (red).
     Critical,
 }
+
+/// Where the amber band starts, as a percentage of the red line
+/// ([`StatusInputs::auto_compact_at`]) while auto-compaction is on.
+///
+/// A fraction of the window fixed in code would put the amber band on top of
+/// the red one under the default `auto_compact_size` (70% of the window), so the
+/// gauge would only ever show two bands; anchoring it to the red line keeps all
+/// three reachable whatever threshold the agent resolves.
+pub const CTX_WARN_PERCENT: u32 = 85;
+
+/// Where the amber band starts with auto-compaction off, as a percentage of the
+/// context window: no red line is in force to anchor it to — the agent still
+/// publishes a threshold, but nothing enforces it — so the band stays where it
+/// sat before the gauge followed the agent's threshold.
+pub const CTX_WARN_WINDOW_PERCENT: u32 = 70;
 
 /// One styled run of text within a status section.
 #[derive(Debug, Clone)]
@@ -302,15 +319,34 @@ pub fn status_sections(i: &StatusInputs) -> Vec<StatusSeg> {
             let frac = (i.ctx_used as f64 / w as f64).clamp(0.0, 1.0);
             // Fill color escalates with usage: green → amber → red at the
             // threshold the agent itself compacts at. The agent publishes the
-            // resolved figure (a configured `auto_compact_size` included), so
-            // the red line cannot drift from where compaction actually fires;
-            // fall back to the context-full trigger when it could not decide.
-            let critical_at = i
-                .auto_compact_at
-                .unwrap_or_else(|| crate::compaction_trigger(w, i.compaction_reserved));
-            let level = if i.auto_compact_enabled && i.ctx_used as u32 >= critical_at {
+            // resolved figure — the default 70% share and a configured
+            // `auto_compact_size` alike — so the red line cannot drift from where
+            // compaction actually fires; fall back to the context-full trigger
+            // when it could not decide. Amber sits at CTX_WARN_PERCENT of that
+            // line, so the three bands stay reachable whatever it resolves to.
+            //
+            // With auto-compaction off there is no red line in force — the
+            // published figure is then a threshold nothing enforces — so the
+            // amber band anchors to CTX_WARN_WINDOW_PERCENT of the window, where
+            // it sat before the gauge followed the agent's threshold.
+            let used_tokens = i.ctx_used as u32;
+            let (critical_at, warn_at) = if i.auto_compact_enabled {
+                let critical_at = i
+                    .auto_compact_at
+                    .unwrap_or_else(|| crate::compaction_trigger(w, i.compaction_reserved));
+                (
+                    Some(critical_at),
+                    u64::from(critical_at) * u64::from(CTX_WARN_PERCENT) / 100,
+                )
+            } else {
+                (
+                    None,
+                    u64::from(w) * u64::from(CTX_WARN_WINDOW_PERCENT) / 100,
+                )
+            };
+            let level = if critical_at.is_some_and(|at| used_tokens >= at) {
                 CtxLevel::Critical
-            } else if frac >= 0.70 {
+            } else if u64::from(used_tokens) >= warn_at {
                 CtxLevel::Warn
             } else {
                 CtxLevel::Ok
@@ -564,13 +600,22 @@ mod tests {
 
     /// The gauge's red line is the threshold the agent publishes, not the raw
     /// `window − reserved` figure: a configured `auto_compact_size` moves the
-    /// point where it turns red along with it.
+    /// point where it turns red along with it. The amber band sits at
+    /// [`CTX_WARN_PERCENT`] of that line so it does not collapse into the red one
+    /// under the default 70% share, and with auto-compaction off it goes back to
+    /// [`CTX_WARN_WINDOW_PERCENT`] of the window — the published figure is no
+    /// threshold in force then.
     #[test]
     fn the_context_gauge_is_critical_at_the_agents_published_threshold() {
-        let level_at = |used: usize| {
+        let level_at = |context_window: Option<u32>,
+                        auto_compact_at: Option<u32>,
+                        auto_compact_enabled: bool,
+                        used: usize| {
             let i = StatusInputs {
                 ctx_used: used,
-                auto_compact_at: Some(500),
+                context_window,
+                auto_compact_at,
+                auto_compact_enabled,
                 ..inputs()
             };
             status_sections(&i)
@@ -578,7 +623,34 @@ mod tests {
                 .find_map(|s| s.gauge.as_ref().map(|g| g.level))
                 .expect("the context gauge exists")
         };
-        assert_eq!(level_at(500), CtxLevel::Critical);
-        assert_eq!(level_at(499), CtxLevel::Ok);
+        let window = Some(1000);
+        let published = Some(500);
+        assert_eq!(level_at(window, published, true, 500), CtxLevel::Critical);
+        // 85% of the 500-token red line is 425.
+        assert_eq!(level_at(window, published, true, 499), CtxLevel::Warn);
+        assert_eq!(level_at(window, published, true, 425), CtxLevel::Warn);
+        assert_eq!(level_at(window, published, true, 424), CtxLevel::Ok);
+
+        // The three bands under the default share: 70% of a 200k window is the
+        // red line, so amber starts at 85% of that rather than at 70% of the
+        // window, where it would sit on top of the red one.
+        let big = Some(200_000);
+        let default_share = Some(140_000);
+        assert_eq!(
+            level_at(big, default_share, true, 140_000),
+            CtxLevel::Critical
+        );
+        assert_eq!(level_at(big, default_share, true, 139_999), CtxLevel::Warn);
+        assert_eq!(level_at(big, default_share, true, 119_000), CtxLevel::Warn);
+        assert_eq!(level_at(big, default_share, true, 118_999), CtxLevel::Ok);
+
+        // With auto-compaction off the published figure is not a threshold in
+        // force: nothing turns red, and amber sits at 70% of the window — 140k
+        // here, not the 85% of the published share that would have painted 119k
+        // amber.
+        assert_eq!(level_at(big, default_share, false, 119_000), CtxLevel::Ok);
+        assert_eq!(level_at(big, default_share, false, 139_999), CtxLevel::Ok);
+        assert_eq!(level_at(big, default_share, false, 140_000), CtxLevel::Warn);
+        assert_eq!(level_at(big, default_share, false, 199_999), CtxLevel::Warn);
     }
 }

@@ -53,6 +53,29 @@ live here:
 - Compaction **overrides no request parameter** (see the standing constraint
   above).
 
+## Default proactive-compaction threshold
+
+**Decided 2027-01-01.** With no `auto_compact_size` configured, hrdr fires
+proactive compaction at **70% of the model's context window**
+(`DEFAULT_AUTO_COMPACT_PERCENT`) on a model whose window is at least **200,000
+tokens** (`DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`). Below that window compaction
+keeps the context-full trigger (`context_window − compaction_reserved`): a 70%
+cut would give up too much of a small model's working room, and small local
+models typically run windows well under that size.
+
+The setting stays unset (`None`) in the config, so the share resolves against
+whatever window the agent has — a model switch moves it — and the two are
+distinguishable: any `auto_compact_size` actually set (`"70%"` included) is
+honoured exactly as written, on any window, while the default falls back to the
+context-full trigger on a small one. `auto_compact_size = "100%"` is the
+documented way back to the context-full trigger, and `auto_compact = false`
+turns compaction off.
+
+Resolved in `CompactionPolicy::default_threshold`; the published
+`auto_compact_at` gauge turns red, and the compaction notices read, at the same
+figure. The default share falls back silently when the floor rejects it — there
+is no configured value to report on.
+
 ## Whole-history summarization request
 
 The summarization request sends the whole history, not just the head. So the

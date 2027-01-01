@@ -527,11 +527,8 @@ fn publish_chrome_carries_the_agents_resolved_compaction_threshold() {
         agent.attach_live(live.clone(), MAIN_KEY);
         assert_eq!(
             published_at(&live),
-            Some(crate::compaction_trigger(
-                200_000,
-                crate::DEFAULT_COMPACTION_RESERVED
-            )),
-            "control: unset publishes the context-full trigger"
+            Some(140_000),
+            "control: the unconfigured default publishes 70% of the 200k window"
         );
         agent.set_auto_compact_size(Some(AutoCompactSize::Percent(50)));
     }
@@ -540,14 +537,11 @@ fn publish_chrome_carries_the_agents_resolved_compaction_threshold() {
         Some(100_000),
         "the setter republishes the resolved threshold for the gauge"
     );
-    // Unset uses the context-full trigger — the same fallback the gauge had
-    // before the agent published a resolved threshold at all.
+    // An unconfigured size publishes the default share of the window.
     assert_eq!(
         published(None),
-        Some(crate::compaction_trigger(
-            200_000,
-            crate::DEFAULT_COMPACTION_RESERVED
-        ))
+        Some(140_000),
+        "70% of the 200k window, the default the gauge draws"
     );
 }
 

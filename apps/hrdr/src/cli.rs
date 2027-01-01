@@ -94,7 +94,8 @@ pub(super) struct Cli {
 
     /// Where proactive compaction fires: a share of the model's context window
     /// (`50%`) or an absolute token count (`100000`). Unset leaves the configured
-    /// value in force, or the context-full trigger when none is set.
+    /// value in force, or — with nothing configured — fires at 70% of a window of
+    /// at least 200,000 tokens and at the context-full trigger below that.
     #[arg(
         long = "auto-compact-size",
         global = true,

@@ -239,10 +239,11 @@ fn should_auto_compact_fires_at_the_configured_size_on_both_sides() {
     assert!(should_auto_compact(Some(100_000), &configured));
     assert!(!should_auto_compact(Some(99_999), &configured));
 
-    // Unset keeps the context-full trigger.
-    let unset = policy(None, Some(200_000), 16_384, 16_384);
-    assert!(!should_auto_compact(Some(100_000), &unset));
-    assert!(should_auto_compact(Some(183_616), &unset));
+    // Unset on a window below the default share's minimum keeps the
+    // context-full trigger.
+    let unset = policy(None, Some(100_000), 16_384, 16_384);
+    assert!(!should_auto_compact(Some(83_615), &unset));
+    assert!(should_auto_compact(Some(83_616), &unset));
 }
 
 #[test]
@@ -326,7 +327,7 @@ fn a_refused_size_fires_at_the_context_full_trigger() {
     assert_eq!(
         policy(None, Some(64_000)).fire_at(),
         Some(48_000),
-        "unset keeps today's trigger"
+        "unset on a small window keeps the context-full trigger"
     );
 }
 
@@ -336,6 +337,87 @@ fn should_auto_compact_accepts_an_absolute_size_without_a_window() {
     assert_eq!(p.threshold(), Some(AutoCompactThreshold::At(50_000)));
     assert!(!should_auto_compact(Some(49_999), &p));
     assert!(should_auto_compact(Some(50_000), &p));
+}
+
+/// The default (`auto_compact_size` unset) fires at 70% of a large model's
+/// window — well below the context-full trigger — and resolves against whichever
+/// window the agent has, so a model switch moves the trigger with it.
+#[test]
+fn the_default_auto_compact_size_fires_at_seventy_percent_of_a_large_window() {
+    let default = crate::config::AgentConfig::default().auto_compact_size;
+    assert_eq!(
+        default, None,
+        "the default share is resolved against the window, not stored in the config"
+    );
+    let policy = |window: Option<u32>, floor: u32| CompactionPolicy {
+        enabled: true,
+        size: default,
+        window,
+        reserved: crate::DEFAULT_COMPACTION_RESERVED,
+        floor,
+    };
+    let floor = crate::auto_compact_floor(DEFAULT_PRESERVE_RECENT_TOKENS);
+
+    let window = 200_000;
+    let full = compaction_trigger(window, crate::DEFAULT_COMPACTION_RESERVED);
+    let p = policy(Some(window), floor);
+    assert_eq!(p.fire_at(), Some(140_000));
+    assert_eq!(p.threshold(), Some(AutoCompactThreshold::At(140_000)));
+    assert!(
+        140_000 < full,
+        "the default fires before the context-full trigger ({full})"
+    );
+    assert!(!should_auto_compact(Some(139_999), &p));
+    assert!(should_auto_compact(Some(140_000), &p));
+
+    // Resolved per the agent's own window: a switch to a model with twice the
+    // window moves the trigger with it, and an unknown window decides nothing.
+    assert_eq!(policy(Some(400_000), floor).fire_at(), Some(280_000));
+    assert_eq!(policy(None, floor).fire_at(), None);
+
+    // A floor the share cannot clear leaves compaction on the context-full
+    // trigger, as the same floor does for a configured size.
+    assert_eq!(policy(Some(200_000), 200_000).fire_at(), Some(full));
+}
+
+/// On a window below [`crate::DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`] the default
+/// falls back to the context-full trigger, while a size the user configured is
+/// honoured as written — `"70%"` on a 128k window fires at 89,600, not at the
+/// default's fallback.
+#[test]
+fn an_explicit_size_is_honoured_on_a_small_window() {
+    let window = 128_000;
+    let reserved = crate::DEFAULT_COMPACTION_RESERVED;
+    let full = compaction_trigger(window, reserved);
+    let policy = |size| CompactionPolicy {
+        enabled: true,
+        size,
+        window: Some(window),
+        reserved,
+        floor: crate::auto_compact_floor(DEFAULT_PRESERVE_RECENT_TOKENS),
+    };
+
+    let default = policy(None);
+    assert!(window < crate::DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW);
+    assert_eq!(default.threshold(), Some(AutoCompactThreshold::At(full)));
+    assert_eq!(default.fire_at(), Some(full));
+    assert!(!should_auto_compact(Some(full - 1), &default));
+    assert!(should_auto_compact(Some(full), &default));
+
+    // A configured share is used as written: 70% of 128k, and "100%" clamps to
+    // the context-full trigger rather than overriding it.
+    let configured = policy(Some(AutoCompactSize::Percent(70)));
+    assert_eq!(
+        configured.threshold(),
+        Some(AutoCompactThreshold::At(89_600))
+    );
+    assert_eq!(configured.fire_at(), Some(89_600));
+    assert!(should_auto_compact(Some(89_600), &configured));
+    assert!(!should_auto_compact(Some(89_599), &configured));
+    assert_eq!(
+        policy(Some(AutoCompactSize::Percent(100))).fire_at(),
+        Some(full)
+    );
 }
 
 /// A message of roughly `tokens` estimated size (~4 bytes per token).

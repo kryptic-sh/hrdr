@@ -18,6 +18,8 @@ use super::estimate::{
 };
 use crate::config::{
     AutoCompactSize,
+    DEFAULT_AUTO_COMPACT_PERCENT,
+    DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW,
     auto_compact_floor,
 };
 use crate::{
@@ -25,10 +27,13 @@ use crate::{
     AgentEvent,
 };
 
-/// The context-usage token count at which proactive compaction fires when no
-/// [`AutoCompactSize`] is configured: `context_window − reserved`. The reserve is
-/// clamped to a quarter of the window so a `reserved` larger than a small model's
-/// context still leaves a sane trigger (a trigger of 0 would compact every turn).
+/// The context-full trigger: `context_window − reserved`. It is what an agent
+/// that configured no [`AutoCompactSize`] fires at on a model under
+/// [`DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`], and where a configured size falls
+/// back to when it is clamped, below the floor, or has no room. The reserve is
+/// clamped to a quarter of the window so a `reserved` larger than a small
+/// model's context still leaves a sane trigger (a trigger of 0 would compact
+/// every turn).
 ///
 /// The agent resolves it through its [`CompactionPolicy`] and publishes the result
 /// as [`AgentEntry::auto_compact_at`](crate::AgentEntry::auto_compact_at), so a
@@ -156,21 +161,47 @@ pub struct CompactionPolicy {
 
 impl CompactionPolicy {
     /// Where this policy would compact, or `None` when it cannot decide yet (an
-    /// unset size and an unknown window) — the same "unknown means don't" rule
-    /// the context-full trigger has always had.
+    /// unknown window and nothing configured) — the same "unknown means don't"
+    /// rule the context-full trigger has always had.
+    ///
+    /// A configured size resolves through [`auto_compact_threshold`] exactly as
+    /// written. An unconfigured one (`None`) is the default share, resolved
+    /// against the window by `default_threshold`.
     pub fn threshold(&self) -> Option<AutoCompactThreshold> {
         match self.size {
-            None => self
-                .window
-                .filter(|window| *window > 0)
-                .map(|window| AutoCompactThreshold::At(compaction_trigger(window, self.reserved))),
             Some(size) => Some(auto_compact_threshold(
                 size,
                 self.window,
                 self.reserved,
                 self.floor,
             )),
+            None => self.default_threshold(),
         }
+    }
+
+    /// Where an unconfigured (`None`) policy fires: [`DEFAULT_AUTO_COMPACT_PERCENT`]
+    /// of the window on a model with at least
+    /// [`DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`] tokens of context, and the
+    /// context-full trigger below that window, where the share would give up too
+    /// much of a small model's working room.
+    ///
+    /// The share is judged by the same floor and clamping rules a configured size
+    /// gets, so a floor it cannot clear leaves compaction on the context-full
+    /// trigger — silently, since the user configured nothing to be told about.
+    fn default_threshold(&self) -> Option<AutoCompactThreshold> {
+        let window = self.window.filter(|window| *window > 0)?;
+        if window < DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW {
+            return Some(AutoCompactThreshold::At(compaction_trigger(
+                window,
+                self.reserved,
+            )));
+        }
+        Some(auto_compact_threshold(
+            AutoCompactSize::Percent(DEFAULT_AUTO_COMPACT_PERCENT),
+            Some(window),
+            self.reserved,
+            self.floor,
+        ))
     }
 }
 
@@ -340,7 +371,10 @@ impl Agent {
         // Report a configured size that cannot be used as written — clamped,
         // below the floor, or with no room — once per decision. The latch covers
         // every input to that decision (window, reserve, floor), so a model
-        // switch or a reload reports again exactly when the answer changes.
+        // switch or a reload reports again exactly when the answer changes. Only
+        // a configured size is reported: the default share (`None`) falls back to
+        // the context-full trigger silently, since the user set nothing to be
+        // told about.
         let noted = (policy.window, policy.reserved, policy.floor);
         if let Some(size) = self.auto_compact_size
             && self.auto_compact_size_noted != Some(noted)

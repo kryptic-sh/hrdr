@@ -145,14 +145,35 @@ pub const DEFAULT_RETENTION_PURGE_NAMED_SESSIONS: bool = false;
 /// (`0` disables the floor).
 pub const DEFAULT_RETENTION_KEEP_RECENT: usize = 10;
 
-/// Auto-compaction on by default. The *trigger point* is set by
-/// [`AgentConfig::compaction_reserved`], not by this toggle.
+/// Auto-compaction on by default. The *trigger point* is not this toggle: it is
+/// the `auto_compact_size` the user configured, or the default share of the
+/// model's window ([`DEFAULT_AUTO_COMPACT_PERCENT`]) — or, below
+/// [`DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`] with nothing configured, the
+/// context-full trigger from [`AgentConfig::compaction_reserved`].
 pub const DEFAULT_AUTO_COMPACT: bool = true;
 
-/// Default token buffer reserved below the context window before auto-compaction
-/// fires — compaction triggers once usage reaches `context_window − reserved`,
-/// leaving room for the next turn's output. Matches pi's `reserveTokens` default.
+/// Default token buffer reserved below the context window for the context-full
+/// trigger (`context_window − reserved`) — what compaction fires at when no
+/// default share applies, or a configured size is clamped, below the floor or has
+/// no room — leaving room for the next turn's output. Matches pi's
+/// `reserveTokens` default.
 pub const DEFAULT_COMPACTION_RESERVED: u32 = 16_384;
+
+/// The share of the context window the unconfigured default `auto_compact_size`
+/// fires at, on a model whose window is at least
+/// [`DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`] tokens.
+///
+/// `auto_compact = false` turns auto-compaction off altogether, and any
+/// `auto_compact_size` actually set (`HRDR_AUTO_COMPACT_SIZE`,
+/// `--auto-compact-size`, the config key) is used as written instead of this
+/// default — `"100%"` in particular clamps to the context-full trigger.
+pub const DEFAULT_AUTO_COMPACT_PERCENT: u8 = 70;
+
+/// The smallest context window the default share applies to. Below it a 70% cut
+/// would give up too much of a small model's working room, so compaction keeps
+/// the context-full trigger (`context_window − compaction_reserved`) there. An
+/// `auto_compact_size` the user set is honoured whatever the window.
+pub const DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW: u32 = 200_000;
 
 /// The smallest proactive-compaction threshold hrdr will accept
 /// (`auto_compact_size`). Below this a proactive pass has too little room to
@@ -543,23 +564,32 @@ pub struct AgentConfig {
     pub effort: Option<String>,
     /// Whether auto-compaction is enabled. Default [`DEFAULT_AUTO_COMPACT`].
     /// The *trigger point* is set by
-    /// [`auto_compact_size`](Self::auto_compact_size) (a configured share or
-    /// token count) or, when that is `None`, by
-    /// [`compaction_reserved`](Self::compaction_reserved) — this is a plain
+    /// [`auto_compact_size`](Self::auto_compact_size) — the value configured
+    /// there, or the default share it resolves to when unset — and falls back to
+    /// the context-full trigger from
+    /// [`compaction_reserved`](Self::compaction_reserved); this is a plain
     /// on/off toggle. For backward compatibility the config parser still
     /// accepts the old fractional spelling (`auto_compact = 0.85`): any number
     /// `> 0` reads as `true`, `0` as `false`.
     pub auto_compact: bool,
-    /// Token buffer reserved below the context window: auto-compaction fires when
-    /// usage reaches `context_window − compaction_reserved` (opencode's reserved
-    /// model). Default [`DEFAULT_COMPACTION_RESERVED`].
+    /// Token buffer reserved below the context window for the context-full
+    /// trigger: compaction fires when usage reaches
+    /// `context_window − compaction_reserved` — the fallback when no default
+    /// share applies, or a configured size is clamped or refused (opencode's
+    /// reserved model). Default [`DEFAULT_COMPACTION_RESERVED`].
     pub compaction_reserved: u32,
     /// Where proactive compaction fires: a share of the context window (`"50%"`)
-    /// or an absolute token count (`100000`). `None` — the default — keeps the
+    /// or an absolute token count (`100000`). `None` — the default — fires at
+    /// [`DEFAULT_AUTO_COMPACT_PERCENT`] of the model's window when that window is
+    /// at least [`DEFAULT_AUTO_COMPACT_SIZE_MIN_WINDOW`] tokens, and at the
     /// context-full trigger from
-    /// [`compaction_reserved`](Self::compaction_reserved). A configured size is
-    /// clamped to that trigger, and any value below [`auto_compact_floor`] is
-    /// ignored with a notice (compaction then keeps the context-full trigger).
+    /// [`compaction_reserved`](Self::compaction_reserved) below it. Any value set
+    /// here is used exactly as written, `"70%"` on a small model included: a
+    /// share above the context-full trigger (`"100%"`) is clamped to it, and a
+    /// value below [`auto_compact_floor`] is ignored with a notice (compaction
+    /// then keeps the context-full trigger). `auto_compact = false` turns
+    /// compaction off. The config key, `HRDR_AUTO_COMPACT_SIZE` and
+    /// `--auto-compact-size` all override the default.
     pub auto_compact_size: Option<AutoCompactSize>,
     /// Most read-only sub-agents that may run at once (`max_readonly_subagents`,
     /// `HRDR_MAX_READONLY_SUBAGENTS`, `--max-readonly-subagents`). `None` — the

@@ -44,7 +44,7 @@ fn session_scoped_features_do_not_leak_into_a_sub_agent() {
     assert_eq!(
         sub.auto_compact_size,
         Some(AutoCompactSize::Percent(50)),
-        "and at the size the user configured, not the context-full default"
+        "and at the size the user configured, not the default share"
     );
 }
 

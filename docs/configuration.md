@@ -25,8 +25,16 @@ max_bytes = 24576
 
 # Compaction: when context fills, summarize the old head and keep the recent tail.
 auto_compact = true            # on/off toggle (legacy 0<x≤1 still enables; 0 disables)
-auto_compact_size = "50%"      # fire at 50% of the model's window (or a token count); unset = context-full trigger
-compaction_reserved = 16384    # fire at context_window − this many tokens
+# auto_compact_size = "70%"    # where proactive compaction fires: a share of the window or a token
+                               # count. Leaving it unset is not the same as setting "70%": unset fires
+                               # at 70% of a window of at least 200000 tokens and at the context-full
+                               # trigger (context_window − compaction_reserved) below that, while any
+                               # value set is used exactly as written on any window ("100%" clamps to
+                               # that trigger). auto_compact = false turns compaction off;
+                               # $HRDR_AUTO_COMPACT_SIZE / --auto-compact-size override the default.
+compaction_reserved = 16384    # the context-full trigger: context_window − this many tokens, the
+                               # fallback when no default share applies or a configured size is
+                               # clamped or refused
 compaction_tail_turns = 2      # recent turns kept verbatim through a compaction
 preserve_recent_tokens = 8000  # …bounded by this token budget
 

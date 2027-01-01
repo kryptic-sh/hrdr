@@ -875,10 +875,36 @@ mod auto_compact_size_tests {
         );
     }
 
+    /// The setting is unset by default: the 70% share is the policy's default,
+    /// resolved against the model's window, so a configured `"70%"` stays a
+    /// configured value (and is honoured as written, whatever the window).
+    #[test]
+    fn auto_compact_size_is_unset_by_default() {
+        let default = AgentConfig::default();
+        assert_eq!(
+            default.auto_compact_size, None,
+            "nothing is configured, so the policy decides the default share"
+        );
+        assert_eq!(
+            crate::DEFAULT_AUTO_COMPACT_PERCENT,
+            70,
+            "which is 70% of the model's window"
+        );
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(toml::from_str("auto_compact_size = \"70%\"").unwrap());
+        assert_eq!(
+            cfg.auto_compact_size,
+            Some(AutoCompactSize::Percent(70)),
+            "a spelled-out 70% is a configured size, not the default"
+        );
+    }
+
     #[test]
     fn auto_compact_size_layers_onto_the_config() {
-        // Default: unset, so compaction keeps the context-full trigger.
+        // Default: unset; an empty config leaves it unset.
         let mut cfg = AgentConfig::default();
+        assert_eq!(cfg.auto_compact_size, None);
+        cfg.apply_file(toml::from_str("").unwrap());
         assert_eq!(cfg.auto_compact_size, None);
 
         // Config file: either spelling.
