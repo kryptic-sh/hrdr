@@ -3,11 +3,11 @@
 Raised 2027-01-01 by the owner.
 
 **Open:** the page used to move the viewport against a swipe. The correction a
-finger held back was applied at `touchend`, the momentum after it — reported
-only as scroll events — did not count as the reader's scroll, and the held
-deltas were summed across anchors that had moved, so the settled position
-overshot (`docs/hub.md`, "Windowing and benchmark", has what the fix does). Two
-things remain:
+finger held back was applied at `touchend`, and the momentum after it — reported
+only as scroll events — did not count as the reader's scroll, so rows measured
+above the reader moved the scroll position during the fling. Both are fixed
+(`docs/hub.md`, "Windowing and benchmark", says how the hold and the settled
+correction work). Two things remain:
 
 - **A check on a real phone.** The fix is proved in jsdom and in headless
   Chromium with the swipe driven as scroll events; neither runs a real inertial
@@ -20,7 +20,7 @@ things remain:
   page fighting the scroll; a better estimate or browser anchoring during a
   fling would remove it.
 
-**Evidence:** `src/lib/scroll-correction.js` (`createHeldCorrection`),
-`src/App.svelte` (`holdForTouchMomentum`, `applyHeldCorrection`),
-`tests/app-render-window.test.js` and `tests/e2e/hub-pwa.spec.js`
-(`crates/hrdr-agent/web/hub/`).
+**Evidence:** `src/lib/scroll-correction.js` (`createHeldCorrection`,
+`heldCorrectionFor`), `src/App.svelte` (`holdForTouchMomentum`,
+`applyHeldCorrection`), `tests/app-render-window.test.js` and
+`tests/e2e/hub-pwa.spec.js` (`crates/hrdr-agent/web/hub/`).

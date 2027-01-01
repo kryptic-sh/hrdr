@@ -316,16 +316,22 @@ harness.
   swipe keeps owning it after `touchend` and a touch `pointerup`: the browser
   runs the swipe on momentum and reports it only as scroll events, so the hold
   lasts until those stop for `TOUCH_MOMENTUM_QUIET_MS` (`holdForTouchMomentum`
-  in `src/App.svelte`), and a finger coming down ends it. Measurements that land
-  during the hold are not applied one by one: `createHeldCorrection` keeps the
-  layout they started from, and the settled scroll is corrected once against it
-  at the entry the reader stopped on, so a swipe's momentum is never moved by
-  the page's own corrections. `npm run bench:transcript`
-  (`scripts/bench-transcript.mjs`, run 2026-12-20, no DOM mount) measured a
-  2000-entry transcript with 20–28 mounted rows; 1300 streaming deltas cost
-  2792.34 ms naive parse-per-delta versus 201.08 ms debounced+cached (67
-  parses), and closed-entry cache lookups over 21 entries/11 calls cost 259.25
-  ms naive versus 22.39 ms cached. The script does not measure bundle sizes.
+  in `src/App.svelte`), a finger coming down ends it, a `touchcancel` or
+  `pointercancel` ends the gesture with no hold, and a scroll event within
+  `TOUCH_MOMENTUM_RECENT_MS` of the lift re-arms the hold for a fling a janky
+  frame let the quiet window outlast. Measurements that land during the hold are
+  not applied one by one: `createHeldCorrection` keeps the layout they started
+  from, and once the scroll settles `heldCorrectionFor` corrects once — anchored
+  on the entry at the top of the viewport in the current layout, by how much the
+  entries above it grew since the held layout — so a swipe's momentum is never
+  moved by the page's own corrections. A trim drops a held layout: it re-indexes
+  the entries and writes its own anchored scroll position.
+  `npm run bench:transcript` (`scripts/bench-transcript.mjs`, run 2026-12-20, no
+  DOM mount) measured a 2000-entry transcript with 20–28 mounted rows; 1300
+  streaming deltas cost 2792.34 ms naive parse-per-delta versus 201.08 ms
+  debounced+cached (67 parses), and closed-entry cache lookups over 21
+  entries/11 calls cost 259.25 ms naive versus 22.39 ms cached. The script does
+  not measure bundle sizes.
 - **User prompts in the transcript.** Every prompt that becomes a user turn is a
   stored `HubEvent::UserMessage` in the session's stream: the TUI forwards each
   `AgentEvent::Steered` — the one event every user turn passes through, typed

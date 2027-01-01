@@ -65,6 +65,7 @@
     createHeldCorrection,
     createMicrotaskBatcher,
     correctionFor,
+    heldCorrectionFor,
   } from "./lib/scroll-correction.js";
   import {
     applyWaitingTitle,
@@ -260,6 +261,11 @@
   // reader's, so a correction waits for it as it waits for a finger.
   let touchMomentum = false;
   let touchMomentumTimer = null;
+  // A fling reports itself only as scroll events, and one janky frame can leave
+  // a gap longer than the quiet window mid-fling: a scroll event this soon
+  // after the touch that started it re-arms the hold.
+  let touchRecently = false;
+  let recentTouchTimer = null;
   let pendingAnchor = null;
   let pendingAnchorTimer = null;
   let programmaticScrollTop = null;
@@ -661,6 +667,7 @@
     userGestureActive = false;
     // A reset transcript has nothing left to hold a correction against.
     stopTouchMomentum();
+    clearRecentTouch();
     heldCorrection.drop();
   }
 
@@ -688,6 +695,9 @@
   // on corrections lasts until those stop for TOUCH_MOMENTUM_QUIET_MS. A finger
   // coming down ends it: touching the scroller halts the fling.
   const TOUCH_MOMENTUM_QUIET_MS = 150;
+  // How long after a touch its fling may still be reporting itself, for the
+  // frame that janked past the quiet window.
+  const TOUCH_MOMENTUM_RECENT_MS = 1000;
 
   function stopTouchMomentum() {
     if (touchMomentumTimer !== null) {
@@ -695,6 +705,25 @@
       touchMomentumTimer = null;
     }
     touchMomentum = false;
+  }
+
+  function clearRecentTouch() {
+    if (recentTouchTimer !== null) {
+      clearTimeout(recentTouchTimer);
+      recentTouchTimer = null;
+    }
+    touchRecently = false;
+  }
+
+  function noteTouch() {
+    touchRecently = true;
+    if (recentTouchTimer !== null) {
+      clearTimeout(recentTouchTimer);
+    }
+    recentTouchTimer = setTimeout(() => {
+      recentTouchTimer = null;
+      touchRecently = false;
+    }, TOUCH_MOMENTUM_RECENT_MS);
   }
 
   function holdForTouchMomentum() {
@@ -768,10 +797,27 @@
       clearPointerSafetyTimer();
       if (event.pointerType === "touch") {
         // A touch pointer's lift leaves the swipe running on momentum.
+        noteTouch();
         holdForTouchMomentum();
       } else {
         applyHeldCorrection();
       }
+      if (userGestureActive) {
+        endUserGestureSoon(150);
+      }
+    }
+  }
+
+  // A cancelled pointer ends the gesture with no momentum behind it.
+  function handleTranscriptPointerCancel(event) {
+    const key = pointerKey(event);
+    const removed = activePointers.delete(key);
+    if (removed && activePointers.size === 0) {
+      clearPointerSafetyTimer();
+      if (event.pointerType === "touch") {
+        noteTouch();
+      }
+      applyHeldCorrection();
       if (userGestureActive) {
         endUserGestureSoon(150);
       }
@@ -813,7 +859,18 @@
 
   function handleTranscriptTouchEnd() {
     touchGestureActive = false;
+    noteTouch();
     holdForTouchMomentum();
+    if (userGestureActive) {
+      endUserGestureSoon(120);
+    }
+  }
+
+  // A cancelled touch ends the gesture with no momentum behind it.
+  function handleTranscriptTouchCancel() {
+    touchGestureActive = false;
+    noteTouch();
+    applyHeldCorrection();
     if (userGestureActive) {
       endUserGestureSoon(120);
     }
@@ -858,8 +915,9 @@
     if (isProgrammatic) {
       return;
     }
-    if (touchMomentum) {
-      // The swipe is still running: this is the browser reporting momentum.
+    if (touchMomentum || touchRecently) {
+      // The swipe is still running: this is the browser reporting momentum,
+      // possibly after a frame long enough for the quiet window to pass.
       holdForTouchMomentum();
     }
     if (userGestureActive && activePointers.size > 0) {
@@ -902,7 +960,7 @@
       ["touchstart", handleTranscriptTouchStart],
       ["touchmove", handleTranscriptTouchMove],
       ["touchend", handleTranscriptTouchEnd],
-      ["touchcancel", handleTranscriptTouchEnd],
+      ["touchcancel", handleTranscriptTouchCancel],
       ["keydown", handleTranscriptKeydown],
       ["keyup", handleTranscriptKeyup],
       ["pointerdown", handleTranscriptPointerDown],
@@ -913,7 +971,7 @@
     const windowListeners = [
       ["pointermove", handleTranscriptPointerMove],
       ["pointerup", handleTranscriptPointerUp],
-      ["pointercancel", handleTranscriptPointerUp],
+      ["pointercancel", handleTranscriptPointerCancel],
     ];
     for (const [type, handler] of windowListeners) {
       window.addEventListener(type, handler, { passive: true });
@@ -975,12 +1033,13 @@
     return activePointers.size > 0 || touchGestureActive || touchMomentum;
   }
 
-  // Apply the correction a gesture held back, once the scroll has settled. It
-  // is computed against the layout the held measurements started from and the
-  // position the reader stopped at, so a measurement that landed above the
-  // entry they stopped on counts and one below it does not.
+  // Apply the correction a gesture held back, once the scroll has settled. The
+  // anchor is the entry at the top of the viewport in the layout as it stands,
+  // at the position the reader stopped at, and the delta is how much the
+  // entries above it grew since the held layout: moving by it puts that entry
+  // back where the held layout had it.
   function applyHeldCorrection() {
-    if (userScrollInFlight()) {
+    if (userScrollInFlight() || !transcriptEl) {
       return;
     }
     if (stickToBottom) {
@@ -988,15 +1047,10 @@
       return;
     }
     const before = heldCorrection.take();
-    if (!before || !transcriptEl) {
+    if (!before) {
       return;
     }
-    // A trim during the hold re-indexed the entries and anchored the scroll for
-    // the rows it removed, so the held layout no longer describes them.
-    if (before.length > transcriptItems.length) {
-      return;
-    }
-    const correction = correctionFor(
+    const correction = heldCorrectionFor(
       before,
       currentItemHeights(),
       transcriptEl.scrollTop,
@@ -1092,6 +1146,9 @@
       return;
     }
     const removed = transcriptItems.splice(0, overflow);
+    // A held layout indexes the entries that were spliced away, and the anchor
+    // written below has already accounted for the height they carried.
+    heldCorrection.drop();
     const removedIds = new Set();
     let removedHeight = 0;
     for (const item of removed) {

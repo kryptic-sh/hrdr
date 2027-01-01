@@ -22,6 +22,33 @@ export function correctionFor(beforeHeights, afterHeights, scrollTop, items) {
   return { delta, itemId: items[anchor.index].id, offset: anchor.offset };
 }
 
+// The correction for a scroll that was held while measurements landed: the
+// anchor is the entry at the top of the viewport in the CURRENT layout, at the
+// position the reader actually stopped at, and the delta is how much the
+// entries above it grew since the held layout — so moving the scroll position
+// by it puts that entry back at the offset the held layout gave it. Anchoring
+// on the held layout instead would pick the entry that was at the top before
+// the measurements, which a swipe that carried the reader far leaves entries
+// away, and move the reader there. `null` when nothing above the anchor grew.
+export function heldCorrectionFor(
+  beforeHeights,
+  afterHeights,
+  scrollTop,
+  items,
+) {
+  const anchor = captureAnchor(afterHeights, scrollTop);
+  if (!anchor || anchor.index >= items.length) {
+    return null;
+  }
+  const delta =
+    totalHeightBefore(afterHeights, anchor.index) -
+    totalHeightBefore(beforeHeights, anchor.index);
+  if (Math.abs(delta) <= 0.5) {
+    return null;
+  }
+  return { delta, itemId: items[anchor.index].id, offset: anchor.offset };
+}
+
 // Collects the measurements of one microtask batch and flushes them once, so a
 // burst of mounting rows (one ResizeObserver delivery, or the burst that
 // follows a stream frame) corrects with one walk of the height list instead of

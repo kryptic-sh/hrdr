@@ -3,6 +3,7 @@ import {
   createHeldCorrection,
   createMicrotaskBatcher,
   correctionFor,
+  heldCorrectionFor,
 } from "../src/lib/scroll-correction.js";
 
 describe("correctionFor", () => {
@@ -109,18 +110,48 @@ describe("createHeldCorrection", () => {
     correction.hold(restarted);
     expect(correction.take()).toBe(restarted);
   });
+});
 
-  it("counts only the measurements above the entry the swipe stopped on", () => {
-    // A fast swipe passes entries 3 and 4 — both measured taller than their
-    // estimate — and stops with entry 3 at the top of the viewport. Only the
-    // growth above entry 3 may move the scroll position: entry 3's own growth
-    // is below the reader's top edge, and the old delta sum counted it too.
-    const items = Array.from({ length: 4 }, (_, index) => ({
-      id: "item-" + (index + 1),
-    }));
+describe("heldCorrectionFor", () => {
+  const items = Array.from({ length: 6 }, (_, index) => ({
+    id: "item-" + (index + 1),
+  }));
+
+  it("anchors on the entry at the top of the viewport now, not the held layout's", () => {
+    // Held at the estimate; entries 1 and 2 measured 150 while the swipe ran,
+    // and the reader stopped at 200. The layout as it stands has entry 2 at
+    // the top edge (it spans 150..300), with entry 1 alone above it, so the
+    // correction is entry 1's growth.
+    const started = [72, 72, 72, 72, 72, 72];
+    const settled = [150, 150, 72, 72, 72, 72];
+    expect(heldCorrectionFor(started, settled, 200, items)).toEqual({
+      delta: 78,
+      itemId: "item-2",
+      offset: -50,
+    });
+    // The held layout's entry at that position is entry 3, which is entries
+    // away from the reader now and would move them by twice as much.
+    expect(correctionFor(started, settled, 200, items)).toEqual({
+      delta: 156,
+      itemId: "item-3",
+      offset: -56,
+    });
+  });
+
+  it("reports nothing when only entries at or below the top edge grew", () => {
+    const started = [72, 72, 72, 72, 72, 72];
+    const settled = [72, 72, 300, 300, 72, 72];
+    expect(heldCorrectionFor(started, settled, 144, items)).toBeNull();
+  });
+
+  it("counts an entry appended during the hold as height above the reader", () => {
+    // Four entries held; the reader scrolled into the two that arrived since.
     const started = [72, 72, 72, 72];
-    const settled = [72, 200, 150, 72];
-    const correction = correctionFor(started, settled, 144, items);
-    expect(correction).toEqual({ delta: 128, itemId: "item-3", offset: 0 });
+    const settled = [72, 72, 72, 72, 72, 72];
+    expect(heldCorrectionFor(started, settled, 400, items)).toEqual({
+      delta: 72,
+      itemId: "item-6",
+      offset: -40,
+    });
   });
 });
