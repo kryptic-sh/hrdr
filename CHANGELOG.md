@@ -104,6 +104,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The live background panel, the `/background` list and a watch run's own label
+  now lay a row out in columns: a muted `spinner #id` column, a compact label (a
+  script's basename when an interpreter runs it, `$HOME` shortened to `~`)
+  padded to its own column, and the last log line as a muted preview with its
+  whitespace collapsed; the label, owner and preview are sanitized, and the
+  headless notice chrome line drops control characters too. A running command's
+  stored label stays full for the detail popup (`crates/hrdr-tools`,
+  `crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
 - The hub PWA now folds and renders its transcript through the shared
   `hrdr-transcript` core loaded as WebAssembly: entries, activity sections and
   each section's summary line (`summary_text`) come from the core and the page

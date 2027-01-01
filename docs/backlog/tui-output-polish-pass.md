@@ -3,16 +3,17 @@
 2027-01-01
 
 Owner ask (2027-01-01): "look at any other output that looks not as good as it
-could be and add it to our backlog of ux fixes" — alongside the background-row
-layout item (`tui-background-rows-layout.md`) and the tool-line/question-page
-item (`tui-tool-lines-and-questions.md`), the spots seen reading the formatters:
+could be and add it to our backlog of ux fixes" — alongside the
+tool-line/question-page item (`tui-tool-lines-and-questions.md`), the spots seen
+reading the formatters:
 
 - **Absolute home paths everywhere.** Watch labels, background notices and
   several tool/notice lines print `/home/<user>/…` verbatim
   (`BackgroundTask.label` carries the whole command; `worker.rs`'s "Started
-  background task #N (label) …" repeats it). Shorten `$HOME` to `~` on display
-  (the same way the status bar shows the folder basename), keeping the full path
-  in the detail view.
+  background task #N (label) …" repeats it). The live background panel, the
+  `/background` list and a watch run's label shorten it now
+  (`hrdr_tools::shorten_home`); the `worker.rs` notice still prints the full
+  path.
 - **Watch/background notices are a paragraph.**
   `Started background task #N (label) — it runs concurrently in the background. Use …`
   and the watch-run footline (`[watch #N is still listening …]`) are long
