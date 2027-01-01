@@ -42,6 +42,48 @@ turn status remains the one animated bottom line; the summary line need not
 animate (it may show the in-flight tail in the accent colour, settled counts
 muted).
 
+**Look and feel (decided by the assistant at the owner's request, 2027-01-02)**
+
+- **Summary line, mode 1 (closed / settled):** unchanged — the settled mark (`✓`
+  success, `✗` error, `·` nothing settled yet) then the muted `·`-joined
+  past-tense counts:
+  `✓ Thought for 3s · agent_release 2 · todo_update 1 · memory_view 1`.
+- **Summary line, mode 2 (updating):** the same settled part, then one extra
+  final segment for the in-flight member, in `theme.accent` **bold**, introduced
+  by `▸` and ending in `…`:
+  `✓ Thought for 3s · agent_release 2 · todo_update 1 · memory_view 1 · ▸ Editing a memory…`
+  When that member settles the live segment is replaced by its past-tense count
+  in the muted settled style: `… · memory_view 1 · memory_edit 1`. Mode 2 shows
+  only when a member is actually in flight (a running tool or a streaming
+  thought); while the turn is only waiting for the model or writing text with no
+  member in flight the summary stays in mode 1 — the turn status row says
+  `waiting for <model>…` there.
+- **The live phrase** is the shared present-tense wording the turn status
+  already uses (`crates/hrdr-tui/src/ui/working_line.rs` `tool_words`, built on
+  `hrdr_transcript::tool_action`'s `progressive` + `noun` and
+  `hrdr_app::tool_display`'s headline), capitalised with a leading `▸` and a
+  trailing `…`: a described shell call reads
+  `▸ Running "run the session tests"…`, an edit `▸ Editing src/lib.rs…`, an
+  unmapped tool `▸ Running <name>…` unless it gets a phrase below; a streaming
+  thought reads `▸ Thinking…`.
+- **Extend the phrase table** (one shared helper, so the turn status benefits
+  too) with human phrasing for the common tools `tool_action` does not name:
+  `memory_view` → `Reading a memory…`, `memory_write` → `Saving a memory…`,
+  `memory_edit` → `Editing a memory…`, `todo_update` →
+  `Updating the todo list…`, `ask` → `Asking the user…`, agent spawn →
+  `Starting a sub-agent…`, `agent_release`/`agent_cancel`/`agent_usage` →
+  `Managing sub-agents…`. Anything else falls back to `▸ Running <name>…`.
+- **Width:** the settled segments pack first through `pack_loader_segments`; the
+  live segment is always kept (never dropped) and wraps to its own row when it
+  does not fit; on a row too narrow for the full phrase it truncates its tail
+  rather than losing the verb.
+- **Expanded (listed) summary:** the live segment stays on the summary header
+  line in listed mode too, so the block's header always names the current item;
+  the member rows themselves are unchanged (the running member row already wears
+  the spinner and warning colour).
+- **No new animation:** the summary line does not pulse; the pulse stays on the
+  turn status row and the running member row's spinner as today.
+
 **What it would take:** the summary model has to expose the in-flight tail of a
 section (the running member and a present-tense label for it): today
 `hrdr_transcript::activity`'s `ActivitySummary` counts settled members only
