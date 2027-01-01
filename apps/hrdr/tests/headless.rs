@@ -2121,7 +2121,7 @@ fn a_malformed_checkout_agent_does_not_stop_an_untrusted_jail_run_or_models() {
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
         agents.join("broken.md"),
-        "---\nprovider: openrouter\nmodel: openrouter://deepseek/deepseek-chat\n---\nBROKEN_CHECKOUT_AGENT\n",
+        "---\nprovider: openrouter\nmodel: ://\n---\nBROKEN_CHECKOUT_AGENT\n",
     )
     .unwrap();
 
@@ -2140,7 +2140,7 @@ fn a_malformed_checkout_agent_does_not_stop_an_untrusted_jail_run_or_models() {
     );
     assert!(stdout.contains("jailed ok"), "run completed: {stdout}");
     assert!(
-        !stderr.contains("old split provider/model keys"),
+        !stderr.contains("agent 'broken': model"),
         "the malformed checkout agent was not read: {stderr}"
     );
 
@@ -2159,7 +2159,7 @@ fn a_malformed_checkout_agent_does_not_stop_an_untrusted_jail_run_or_models() {
     );
     assert!(stdout.contains("mock-model"), "models listed: {stdout}");
     assert!(
-        !stderr.contains("old split provider/model keys"),
+        !stderr.contains("agent 'broken': model"),
         "the malformed checkout agent was not read by models: {stderr}"
     );
 }
