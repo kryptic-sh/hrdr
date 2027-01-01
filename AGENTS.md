@@ -523,6 +523,14 @@ sit as the tip CI runs on. (Owner, 2027-01-01.)
   the worktree (`git worktree remove .worktrees/<name>`), delete the merged
   branch, and leave no stale worktree branches.
 
+### README screenshots
+
+- A change that alters the TUI's look or behaviour updates the screenshots in
+  `README.md` (`docs/images/tui.png`, `docs/images/sub-agents.png`) in the same
+  change, so the page shows what hrdr looks like now. Keep each image's alt text
+  and the sentence around it true to what the screenshot shows too. (Owner,
+  2027-01-01.)
+
 ### Read before you change
 
 - [docs/architecture.md](docs/architecture.md): before changing crate ownership,
