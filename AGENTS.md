@@ -486,8 +486,11 @@ user-facing slice (still as soon as one lands), and a local
 drain runs only the light gates on its landed slices and the batched
 `CHANGELOG`/`docs/backlog/README.md` commits. Do not wait on GitHub CI per
 batch: full CI is verified at release cuts. Batch the `CHANGELOG` `[Unreleased]`
-entries and the `docs/backlog/README.md` lines in the main session, and cut a
-release (`BCTP`) every 2 batches.
+entries and the `docs/backlog/README.md` lines in the main session.
+
+**Releases are held (owner, 2027-01-02):** no release cut (`BCTP`) and no tag is
+made for now, at the boundary or otherwise — slices keep landing on `main` and
+`[Unreleased]` keeps accumulating. A cut resumes only when the owner says so.
 
 ### Release cuts happen on main while the batch runs
 
