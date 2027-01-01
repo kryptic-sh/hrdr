@@ -990,6 +990,78 @@ async fn a_queued_prompt_reaches_the_hub_and_leaves_when_the_turn_drains_it() {
     );
 }
 
+/// A link that drops and comes back re-states the session's status: a hub that
+/// restarted has a fresh record and an empty stream, so the node says what it
+/// has again instead of leaving the page without its queued prompt until the
+/// next change.
+#[tokio::test]
+async fn a_returning_hub_link_states_the_queued_prompt_again() {
+    use hrdr_agent::hub::HubCommand;
+    use hrdr_agent::hub::HubEvent;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "slow_marker".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("queued reply".to_string()),
+    ])
+    .await;
+    let marker = h._tmp.path().join("hub-queued-reconnect-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_secs(5),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("start slow");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+    let req = hub.send(HubCommand::Prompt {
+        text: "queued across a reconnect".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "busy prompt queued: {err:?}");
+    h.render();
+    let carried = |upload: &hrdr_agent::hub::HubEventUpload| matches!(&upload.event, HubEvent::StatusUpdate { queued, .. } if !queued.is_empty());
+    wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::StatusUpdate { queued, .. } if !queued.is_empty()),
+    )
+    .await;
+
+    // The link drops while the prompt still waits on the node's queue. The
+    // replayed outbox brings the status back once on the new link; the node's
+    // own re-statement is the second, and is what a hub with a fresh record
+    // relies on.
+    hub.drop_link();
+    let mut stated = 0;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            h.render();
+            while let Ok(upload) = hub.event_rx.try_recv() {
+                if carried(&upload) {
+                    stated += 1;
+                    if stated == 2 {
+                        return;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the node states its queue again on the returning link");
+}
+
 #[tokio::test]
 async fn hub_prompt_starts_an_idle_turn_and_queues_while_busy_without_touching_composer() {
     use hrdr_agent::hub::HubCommand;

@@ -144,16 +144,40 @@ impl App {
         self.hub_synced = Some(snapshot);
     }
 
-    /// Publish the queued prompts to the hub when the queue changed.
+    /// Publish the queued prompts to the hub when the queue changed, and state
+    /// the whole status again when the link comes back.
     ///
     /// The main pane's pending list is the one queue — the same list the TUI
     /// draws its `Queued` blocks from — so a prompt sent mid-turn and the drain
     /// at the next round boundary reach the hub with no second copy of the queue
     /// here. Called for every pane sync, which is where that list is refreshed;
     /// a queue that did not move (the common case) sends nothing.
+    ///
+    /// A hub that restarted, or a link that dropped and returned, has a fresh
+    /// record and an empty stream: what the node last said — its queue and its
+    /// failed-turn note — would be missing from it until the next change, so a
+    /// link that comes back clears the synced snapshot and states it again.
     pub(super) fn sync_hub_queued(&mut self) {
+        let link_status = self
+            .hub_client
+            .as_ref()
+            .map(hrdr_agent::hub::HubClientHandle::status);
+        let link_back = matches!(
+            (&self.hub_link_status, &link_status),
+            (
+                Some(
+                    hrdr_agent::hub::HubConnectionStatus::Reconnecting { .. }
+                        | hrdr_agent::hub::HubConnectionStatus::Disconnected
+                ),
+                Some(hrdr_agent::hub::HubConnectionStatus::Connected),
+            )
+        );
+        self.hub_link_status = link_status;
         if self.hub_client.is_none() {
             return;
+        }
+        if link_back {
+            self.hub_synced = None;
         }
         let pending = &self.panes.main().pending;
         let synced = self.hub_synced.as_ref().is_some_and(|snapshot| {

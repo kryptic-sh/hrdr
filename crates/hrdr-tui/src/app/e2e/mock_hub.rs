@@ -18,6 +18,8 @@ pub(super) struct TestHub {
         tokio::sync::watch::Receiver<Vec<hrdr_agent::hub::HubSessionRegistration>>,
     /// Flips to `true` when the client's connection closes (its reader hits EOF).
     connection_closed_rx: tokio::sync::watch::Receiver<bool>,
+    /// Asks the mock hub to drop the current link, the way a hub restart would.
+    drop_link_tx: mpsc::UnboundedSender<()>,
     next_id: u32,
     task: tokio::task::JoinHandle<()>,
 }
@@ -59,98 +61,120 @@ impl TestHub {
         let noise_keypair = key.noise_keypair();
         let task_registrations_rx = registrations_rx.clone();
         let (accept_tx, mut accept_rx) = mpsc::unbounded_channel::<()>();
+        let (drop_link_tx, mut drop_link_rx) = mpsc::unbounded_channel::<()>();
 
         let task = tokio::spawn(async move {
-            let (sock, _) = listener.accept().await.expect("accept app connection");
-            let (stream, _) =
-                noise_accept_node(sock, &noise_keypair, |_| true, Duration::from_secs(10))
-                    .await
-                    .expect("accept Noise IK session");
-            let (mut reader, mut writer) = stream.into_split();
-            let reader_task = tokio::spawn(async move {
-                loop {
-                    match read_hub_frame(&mut reader, Duration::from_secs(60)).await {
-                        Ok(HubFrame::Register(reg)) => {
-                            registrations_tx.send_modify(|list| list.push(reg));
-                            let _ = accept_tx.send(());
-                        }
-                        Ok(HubFrame::CommandAck {
-                            request_id,
-                            ok,
-                            error,
-                        }) => {
-                            let _ = ack_tx.send((request_id, ok, error));
-                        }
-                        Ok(HubFrame::Event(env)) => {
-                            let _ = event_tx.send(env);
-                        }
-                        Ok(_) => {}
-                        Err(_) => {
-                            let _ = closed_tx.send(true);
-                            break;
-                        }
-                    }
-                }
-            });
             let mut reg_rx = task_registrations_rx;
+            // A hub that keeps listening is a hub a link can come back to: after
+            // a dropped link the client reconnects and is accepted here again.
             loop {
-                tokio::select! {
-                    accept = accept_rx.recv() => {
-                        if accept.is_none() {
-                            break;
-                        }
-                        if write_hub_frame(
-                            &mut writer,
-                            &HubFrame::RegisterAccepted,
-                            Duration::from_secs(5),
-                        )
+                let Ok((sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let Ok((stream, _)) =
+                    noise_accept_node(sock, &noise_keypair, |_| true, Duration::from_secs(10))
                         .await
-                        .is_err()
-                        {
-                            break;
+                else {
+                    continue;
+                };
+                let (mut reader, mut writer) = stream.into_split();
+                let registrations_tx = registrations_tx.clone();
+                let ack_tx = ack_tx.clone();
+                let event_tx = event_tx.clone();
+                let closed_tx = closed_tx.clone();
+                let accept_tx = accept_tx.clone();
+                let reader_task = tokio::spawn(async move {
+                    loop {
+                        match read_hub_frame(&mut reader, Duration::from_secs(60)).await {
+                            Ok(HubFrame::Register(reg)) => {
+                                registrations_tx.send_modify(|list| list.push(reg));
+                                let _ = accept_tx.send(());
+                            }
+                            Ok(HubFrame::CommandAck {
+                                request_id,
+                                ok,
+                                error,
+                            }) => {
+                                let _ = ack_tx.send((request_id, ok, error));
+                            }
+                            Ok(HubFrame::Event(env)) => {
+                                let _ = event_tx.send(env);
+                            }
+                            Ok(_) => {}
+                            Err(_) => {
+                                let _ = closed_tx.send(true);
+                                break;
+                            }
                         }
                     }
-                    maybe_cmd = cmd_rx.recv() => {
-                        let Some((request_id, session_override, command)) = maybe_cmd else {
+                });
+                loop {
+                    tokio::select! {
+                        accept = accept_rx.recv() => {
+                            if accept.is_none() {
+                                reader_task.abort();
+                                return;
+                            }
+                            if write_hub_frame(
+                                &mut writer,
+                                &HubFrame::RegisterAccepted,
+                                Duration::from_secs(5),
+                            )
+                            .await
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        _ = drop_link_rx.recv() => {
                             break;
-                        };
-                        let session = match session_override {
-                            Some(session) => session,
-                            None => loop {
-                                if let Some(session) = reg_rx
-                                    .borrow()
-                                    .last()
-                                    .map(|reg| reg.session_id.clone())
-                                {
-                                    break session;
-                                }
-                                if reg_rx.changed().await.is_err() {
-                                    reader_task.abort();
-                                    return;
-                                }
-                            },
-                        };
-                        let signed = SignedHubCommand::new_signed(
-                            &key,
-                            request_id,
-                            unix_now_secs(),
-                            session,
-                            command,
-                        );
-                        if write_hub_frame(
-                            &mut writer,
-                            &HubFrame::Command(signed),
-                            Duration::from_secs(5),
-                        )
-                        .await
-                        .is_err()
-                        {
-                            break;
+                        }
+                        maybe_cmd = cmd_rx.recv() => {
+                            let Some((request_id, session_override, command)) = maybe_cmd else {
+                                reader_task.abort();
+                                return;
+                            };
+                            let session = match session_override {
+                                Some(session) => session,
+                                None => loop {
+                                    if let Some(session) = reg_rx
+                                        .borrow()
+                                        .last()
+                                        .map(|reg| reg.session_id.clone())
+                                    {
+                                        break session;
+                                    }
+                                    if reg_rx.changed().await.is_err() {
+                                        reader_task.abort();
+                                        return;
+                                    }
+                                },
+                            };
+                            let signed = SignedHubCommand::new_signed(
+                                &key,
+                                request_id,
+                                unix_now_secs(),
+                                session,
+                                command,
+                            );
+                            if write_hub_frame(
+                                &mut writer,
+                                &HubFrame::Command(signed),
+                                Duration::from_secs(5),
+                            )
+                            .await
+                            .is_err()
+                            {
+                                break;
+                            }
                         }
                     }
                 }
+                // The link is gone (the client dropped it, a write failed, or a
+                // test asked for a restart): close it and accept the next one.
+                reader_task.abort();
+                drop(writer);
             }
-            reader_task.abort();
         });
 
         Self {
@@ -163,6 +187,7 @@ impl TestHub {
             event_rx,
             registrations_rx,
             connection_closed_rx,
+            drop_link_tx,
             next_id: 0,
             task,
         }
@@ -268,6 +293,12 @@ impl TestHub {
         })
         .await
         .expect("hub saw expected number of registrations");
+    }
+
+    /// Drop the current link the way a hub restart would: the client reconnects
+    /// on its own and this mock accepts it again.
+    pub(super) fn drop_link(&mut self) {
+        let _ = self.drop_link_tx.send(());
     }
 
     /// Wait until the hub sees the client's connection close (its reader hits

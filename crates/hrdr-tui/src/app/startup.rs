@@ -426,6 +426,7 @@ impl App {
             hub_generation: 0,
             pending_hub_disconnect: None,
             hub_synced: None,
+            hub_link_status: None,
             deferred_hub_connect: false,
             deferred_mcp_notices: Vec::new(),
             agent_generation: 0,
