@@ -1324,3 +1324,59 @@ test("nests a sub-agent under its parent and views its transcript alone", async 
   await expect(page.getByText("main reply")).toBeVisible();
   await expect(page.locator("#prompt-input")).toBeEnabled();
 });
+
+test("shows the open ask queue, counts it and answers a question behind the front", async ({
+  page,
+  context,
+}) => {
+  await setAuthTokenCookie(context, "good-token");
+  const answerPaths = [];
+  const frames = [
+    sseFrame(1, "ask_queue", {
+      asks: [
+        { request_id: "req1", question: "First?", options: ["A", "B"] },
+        { request_id: "req2", question: "Second?", options: ["C", "D"] },
+      ],
+    }),
+    sseFrame(2, "ask_prompt", {
+      request_id: "req1",
+      question: "First?",
+      options: ["A", "B"],
+    }),
+  ];
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession({ run_state: "running" })]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: frames.join(""),
+      });
+    }
+    if (pathname.startsWith("/api/sessions/hs_a/ask/")) {
+      answerPaths.push(pathname);
+      return respondJson(route, { ok: true });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  const queue = page.locator("#ask-queue");
+  await expect(queue).toHaveCount(1);
+  await expect(queue.locator(".ask-queue-head")).toHaveText("Question · 2 open");
+  const entries = queue.locator(".ask-queue-entry");
+  await expect(entries).toHaveCount(2);
+  await expect(entries.nth(0)).toContainText("First?");
+  await expect(entries.nth(1)).toContainText("Second?");
+
+  // The front question's card carries its own buttons, and the question waiting
+  // behind it is answerable from the queue: its reply names its own request id.
+  await expect(page.locator(".interactive-card .interactive-actions .btn")).toHaveCount(4);
+  await entries.nth(1).locator(".ask-queue-actions .btn").first().click();
+  await expect.poll(() => answerPaths).toEqual(["/api/sessions/hs_a/ask/req2"]);
+});

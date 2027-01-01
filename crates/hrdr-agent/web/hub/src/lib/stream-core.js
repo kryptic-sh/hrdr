@@ -208,79 +208,44 @@ export function askOutcomeLabel(outcome, answeredText) {
   return "";
 }
 
-// Settle the ask cards against the session's run state, which `source` says
-// arrived from: the ordered "stream" or the possibly stale list. What a card
-// IS lives in its `outcome` (`null` while open, else "here", "elsewhere" or
-// "gone") and the label is derived from it — the status text is never read
-// back.
+// Settle the ask cards against the session's open ask queue — the request ids
+// the last `ask_queue` event stated (`openAsksFrom` in `src/lib/ask-queue.js`)
+// — and the run state, which only words a close.
 //
-// Only a definite state settles anything: the latest question closes when the
-// session runs again (`elsewhere`) or the turn is over (`gone`), and an older
-// question is gone as soon as a newer one exists. An offline or unknown state
-// — a dropped node, a halted stream, no session — knows nothing and leaves
-// every card as it is. A card whose reply is on its way owns itself until the
-// answer lands, and an answer from this page is final.
-//
-// A card also remembers whether its close is final: a close by the stream is
-// final (the stream is ordered, so a later `waiting_ask` never reopens it),
-// while a close by the list may be reopened, since the list can be stale. A
-// stream event makes an existing close final at any definite state of the
-// stream but `waiting_ask`, where a list-closed card is reopened instead.
-export function settleAskCards(items, runState, source) {
-  if (!Array.isArray(items)) {
+// The queue is the truth about what is still open: a queued question outlives
+// the turn that asked it, so a run state that drops to `idle` when that turn
+// ends says nothing about it, and closing a card on it left the question
+// unanswerable on the page. A card is open while its request id is in the
+// queue, and a card answered on this page (`outcome === "here"`) or with a
+// reply on its way (`pending`) owns itself until that lands. A card that left
+// the queue closes: "Answered elsewhere" when the session moved on, "No longer
+// open" when it did not. An unknown queue — `null`, before the first
+// `ask_queue` — leaves every card as it is.
+export function settleAskCards(items, openIds, runState) {
+  if (!Array.isArray(items) || !Array.isArray(openIds)) {
     return false;
   }
-  if (
-    runState !== "running" &&
-    runState !== "idle" &&
-    runState !== "waiting_ask"
-  ) {
-    return false;
-  }
-  let latestIndex = -1;
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    if (item && item.type === "ask") {
-      latestIndex = index;
-    }
-  }
-  if (latestIndex < 0) {
-    return false;
-  }
+  const open = new Set(openIds);
+  const movedOn = runState === "running" || runState === "waiting_ask";
   let changed = false;
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    if (!item || item.type !== "ask") {
+  for (const item of items) {
+    if (!item || item.type !== "ask" || item.pending || item.outcome === "here") {
       continue;
     }
-    if (item.pending || item.outcome === "here") {
-      continue;
-    }
-    const isLatest = index === latestIndex;
-    if (isLatest && runState === "waiting_ask") {
-      if (item.outcome !== null && !item.final) {
+    if (open.has(item.requestId)) {
+      if (item.outcome !== null) {
         item.outcome = null;
         item.status = "";
         changed = true;
       }
       continue;
     }
-    // A card a state already closed keeps the label it was given; a stream
-    // event makes that close final at any definite state but `waiting_ask`,
-    // only a return to `waiting_ask` reopens a list-closed card.
     if (item.outcome !== null) {
-      if (source === "stream" && !item.final) {
-        item.final = true;
-        changed = true;
-      }
       continue;
     }
-    const outcome = !isLatest || runState === "idle" ? "gone" : "elsewhere";
+    const outcome = movedOn ? "elsewhere" : "gone";
     item.outcome = outcome;
     item.status = askOutcomeLabel(outcome);
-    if (source === "stream") {
-      item.final = true;
-    }
     changed = true;
   }
   return changed;

@@ -57,6 +57,8 @@
   import { CoreTranscript } from "./lib/transcript-core-view.js";
   import { createTranscriptItems } from "./lib/transcript-items.js";
   import { queuedPromptsFrom } from "./lib/queued-prompts.js";
+  import { openAsksFrom } from "./lib/ask-queue.js";
+  import AskQueue from "./lib/AskQueue.svelte";
   import { createPendingCoreEvents } from "./lib/pending-core-events.js";
   import { holdRowFocus } from "./lib/row-focus.js";
   import {
@@ -221,6 +223,14 @@
   // (`setQueuedPrompts`). `sent` is the page-sent prompt the item stands in for,
   // when the page is what sent it.
   let queuedItems = [];
+  // The session's open ask queue, as the last `ask_queue` event stated it:
+  // null until one arrives, since an unknown queue says nothing about a card.
+  // The queue view above the composer draws it, and the ask cards settle
+  // against it (`settleAskCards`).
+  let openAsks = $state(null);
+  // Ask request ids with a reply on its way from this page, so the queue
+  // view's buttons wait for the answer instead of sending a second one.
+  let replyingRequests = $state({});
   let measureEpoch = $state(0);
   let measuredViewportWidth = 0;
   let lastObservedScrollTop = 0;
@@ -295,6 +305,21 @@
   // the way back to the parent.
   let selectedIsChild = $derived(isChildSession(selectedSession));
   let promptDisabled = $derived(!selectedSession || isOffline || selectedIsChild);
+  // The open ask queue the cards settle against: null while no `ask_queue` has
+  // said what is open, which leaves every card as it is.
+  let openAskIds = $derived(
+    openAsks === null ? null : openAsks.map((ask) => ask.requestId),
+  );
+  // Why the queue view cannot take an answer here, or "" when it can: a
+  // sub-agent's session is view only and the hub refuses its commands, and an
+  // offline session has no node to carry the reply to.
+  let askQueueBlocked = $derived(
+    selectedIsChild
+      ? "Sub-agent transcripts are view only; this question cannot be answered here."
+      : isOffline
+        ? "This session is offline; this question cannot be answered here."
+        : "",
+  );
   let waitingTurn = $derived(
     !isOffline && !selectedIsChild && selectedSession?.run_state === "idle"
       ? failedTurn
@@ -1208,6 +1233,13 @@
     }
   }
 
+  // The open ask queue as an `ask_queue` event states it: the queue view draws
+  // it, and the request ids it returns are what the ask cards settle against.
+  function setOpenAsks(ev) {
+    openAsks = openAsksFrom(ev);
+    return openAsks.map((ask) => ask.requestId);
+  }
+
   // The transcript boundary: the render items, the shared core's state and view
   // and the page's maps over them go, so the stream that follows is folded into
   // an empty transcript. The stream cursor is the caller's — a session switch
@@ -1218,6 +1250,9 @@
     clearTranscriptNotice();
     transcriptItems = [];
     queuedItems = [];
+    // The queue is the session's, so another session's stream states its own.
+    openAsks = null;
+    replyingRequests = {};
     showPlaceholder = false;
     turnErrorShown = false;
     stickToBottom = true;
@@ -1475,6 +1510,18 @@
     });
   }
 
+  // The ask card a question is drawn by, if it has one: the card names the
+  // request id it was opened for, and the queue view answers by that same id.
+  function askCardFor(requestId, itemId) {
+    if (itemId) {
+      return transcriptItems.find((candidate) => candidate.id === itemId);
+    }
+    return transcriptItems.find(
+      (candidate) =>
+        candidate.type === "ask" && candidate.requestId === requestId,
+    );
+  }
+
   async function submitAskReply(requestId, optionIdx, chatAboutIt, itemId) {
     const hubSessionId = selectedHubSessionId;
     if (!hubSessionId) return;
@@ -1482,7 +1529,10 @@
       showToast("Sub-agent transcripts are view only; reply not sent.");
       return;
     }
-    let item = transcriptItems.find((candidate) => candidate.id === itemId);
+    let item = askCardFor(requestId, itemId);
+    // The queue view draws a question that may have no card on the page, so a
+    // reply marks the request itself as well as its card.
+    replyingRequests[requestId] = true;
     if (item) {
       item.pending = true;
       item.status = "Sending reply…";
@@ -1500,7 +1550,8 @@
       if (!resp.ok || data.ok === false) {
         throw new Error(data.error || "HTTP " + resp.status);
       }
-      item = transcriptItems.find((candidate) => candidate.id === itemId);
+      delete replyingRequests[requestId];
+      item = askCardFor(requestId, itemId);
       if (item) {
         const dismissed = optionIdx === null && !chatAboutIt;
         const optionText =
@@ -1513,25 +1564,27 @@
       }
       applyAskReplyResult(sessions, hubSessionId, true);
     } catch (err) {
+      delete replyingRequests[requestId];
       if (err.message !== "unauthorized") {
-        item = transcriptItems.find((candidate) => candidate.id === itemId);
+        item = askCardFor(requestId, itemId);
         if (item) {
           // A failed reply opens the card again: the question was never
           // answered, whatever the state said while the reply was in flight.
           item.outcome = null;
           item.status = "Failed: " + err.message;
           item.pending = false;
+        } else {
+          // A question drawn only by the queue view has no card to say so.
+          showToast("Failed: " + err.message);
         }
-        // A newer question may be open by now: settle again so the failed
-        // card closes if it is no longer the latest. The state read here is
-        // the session list's, so a close it makes may still be reopened.
-        // Only while this page still shows the session the reply was sent
-        // to: after a switch the cards belong to another session, whose own
-        // stream and list settle them.
+        // Settle again: the question the reply named is still in the queue, so
+        // its card stays open, and any that left closes. Only while this page
+        // still shows the session the reply went to — after a switch the cards
+        // belong to another session, whose own stream settles them.
         if (selectedHubSessionId === hubSessionId) {
           const sess = getSelectedSession();
           if (sess) {
-            settleAskCards(transcriptItems, sess.run_state, "list");
+            settleAskCards(transcriptItems, openAskIds, sess.run_state);
           }
         }
       }
@@ -1685,7 +1738,7 @@
           syncSelectedSession();
         }
         if (sess) {
-          settleAskCards(transcriptItems, sess.run_state, "stream");
+          settleAskCards(transcriptItems, openAskIds, sess.run_state);
         }
         break;
       }
@@ -1697,7 +1750,7 @@
           syncSelectedSession();
         }
         if (sess) {
-          settleAskCards(transcriptItems, sess.run_state, "stream");
+          settleAskCards(transcriptItems, openAskIds, sess.run_state);
         }
         failedTurn = failedTurnNote(ev);
         // The queue the session states: what is drawn under the transcript
@@ -1721,7 +1774,18 @@
         }
         renderAskCard(ev);
         if (sess) {
-          settleAskCards(transcriptItems, sess.run_state, "stream");
+          settleAskCards(transcriptItems, openAskIds, sess.run_state);
+        }
+        break;
+      }
+      case "ask_queue": {
+        // The session's open queue, stated whole: the queue view draws it and
+        // the cards settle against its request ids, so a question whose turn
+        // has ended is still open and answerable.
+        const open = setOpenAsks(ev);
+        const sess = getSelectedSession();
+        if (sess) {
+          settleAskCards(transcriptItems, open, sess.run_state);
         }
         break;
       }
@@ -1746,7 +1810,7 @@
           syncSelectedSession();
         }
         if (sess) {
-          settleAskCards(transcriptItems, sess.run_state, "stream");
+          settleAskCards(transcriptItems, openAskIds, sess.run_state);
         }
         break;
       }
@@ -1995,17 +2059,18 @@
     } else if (plan.action === "keep") {
       hideTranscriptNotice();
     }
-    // An offline or halted stream knows nothing about the session's state;
-    // pass an empty one so open questions stay as they are. This settles from
-    // the list, which may be stale; a stream event settles again from the
-    // ordered stream.
+    // The list says nothing about the open queue — the stream states that — so
+    // this settles against the queue already known and only words a close with
+    // the run state the list reports. An offline or halted stream knows nothing
+    // about the session's state, so an empty one leaves a close as "No longer
+    // open".
     const settleState =
       plan.action === "offline" || plan.action === "halted"
         ? ""
         : plan.session
           ? plan.session.run_state
           : "";
-    settleAskCards(transcriptItems, settleState, "list");
+    settleAskCards(transcriptItems, openAskIds, settleState);
   }
 
   function selectSession(hubSessionId) {
@@ -2594,6 +2659,16 @@
       <div id="toast" class={["toast", { visible: toastMessage !== "" }]} role="alert">
         {toastMessage}
       </div>
+
+      <!-- The session's open ask queue: every question still waiting, the way
+           the TUI's ask page shows the front of its queue and counts the rest. -->
+      <AskQueue
+        asks={openAsks ?? []}
+        answerable={askQueueBlocked === ""}
+        cannotAnswer={askQueueBlocked}
+        pending={replyingRequests}
+        onAskReply={submitAskReply}
+      />
 
       <form id="composer-form" class="composer" onsubmit={handleComposerSubmit}>
         <textarea

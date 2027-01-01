@@ -1244,7 +1244,178 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     );
   });
 
-  it("keeps the first card's label through the next question's status and ask", async () => {
+  // The open ask queue as the node states it (`ask_queue`), and the card the
+  // ask prompt opens for its front question.
+  const queueFrame = (seq, asks) => sseFrame(seq, "ask_queue", { asks });
+  const promptFrame = (seq, requestId, question, options = ["A", "B"]) =>
+    sseFrame(seq, "ask_prompt", { request_id: requestId, question, options });
+
+  it("keeps a question open and answerable after the turn that asked it ended", async () => {
+    capturePollTimer();
+    let listCalls = 0;
+    let streamCalls = 0;
+    const stream = controllableSse();
+    const replies = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        // The boot list lands; a refresh a status update starts never answers,
+        // so only the stream settles the cards.
+        if (listCalls === 1) {
+          return jsonResponse([makeSession({ run_state: "running" })]);
+        }
+        return new Promise(() => {});
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      if (path === "/api/sessions/hs_a/ask/req1") {
+        replies.push({ path, body: JSON.parse(init.body) });
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    // A queued question: the queue states it and the prompt opens its card.
+    stream.push(
+      queueFrame(1, [
+        { request_id: "req1", question: "Ship it?", options: ["Yes", "No"] },
+      ]),
+    );
+    stream.push(promptFrame(2, "req1", "Ship it?", ["Yes", "No"]));
+    await waitFor(() =>
+      expect(document.querySelectorAll(".interactive-card")).toHaveLength(1),
+    );
+
+    // The turn that asked ends while the question still waits: the run state
+    // drops to idle and the card must not close on it.
+    stream.push(sseFrame(3, "turn_end", {}));
+    await waitFor(() =>
+      expect(document.querySelector("#active-sub")).toHaveTextContent("idle"),
+    );
+    const card = document.querySelectorAll(".interactive-card")[0];
+    expect(card.querySelector(".interactive-status")).toHaveTextContent("");
+    for (const button of card.querySelectorAll("button")) {
+      expect(button).not.toBeDisabled();
+    }
+
+    // Answering it from the queue view marks the card it belongs to.
+    await fireEvent.click(
+      document.querySelector("#ask-queue .ask-queue-actions .btn"),
+    );
+    await waitFor(() =>
+      expect(replies).toEqual([
+        {
+          path: "/api/sessions/hs_a/ask/req1",
+          body: { option: 0, chat_about_it: false },
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        document
+          .querySelectorAll(".interactive-card")[0]
+          .querySelector(".interactive-status"),
+      ).toHaveTextContent("Answered here: Yes"),
+    );
+
+    // The node states the queue without it: the entry leaves the view and the
+    // card keeps the answer it was given here.
+    stream.push(queueFrame(4, []));
+    await waitFor(() =>
+      expect(document.querySelectorAll("#ask-queue")).toHaveLength(0),
+    );
+    expect(
+      document
+        .querySelectorAll(".interactive-card")[0]
+        .querySelector(".interactive-status"),
+    ).toHaveTextContent("Answered here: Yes");
+    stream.close();
+  });
+
+  it("draws the whole open queue, counts it and answers any question from it", async () => {
+    capturePollTimer();
+    let listCalls = 0;
+    let streamCalls = 0;
+    const stream = controllableSse();
+    const replies = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return jsonResponse([makeSession({ run_state: "running" })]);
+        }
+        return new Promise(() => {});
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      if (path.startsWith("/api/sessions/hs_a/ask/")) {
+        replies.push({ path, body: JSON.parse(init.body) });
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      queueFrame(1, [
+        { request_id: "req1", question: "First?", options: ["A", "B"] },
+        { request_id: "req2", question: "Second?", options: ["C", "D"] },
+      ]),
+    );
+    stream.push(promptFrame(2, "req1", "First?"));
+    await waitFor(() =>
+      expect(document.querySelectorAll("#ask-queue .ask-queue-entry")).toHaveLength(2),
+    );
+
+    const queue = document.querySelector("#ask-queue");
+    expect(queue.querySelector(".ask-queue-head")).toHaveTextContent(
+      "Question · 2 open",
+    );
+    const entries = queue.querySelectorAll(".ask-queue-entry");
+    expect(entries[0]).toHaveAttribute("data-request-id", "req1");
+    expect(entries[1]).toHaveAttribute("data-request-id", "req2");
+    expect(entries[1]).toHaveTextContent("Second?");
+
+    // A question waiting behind the front answers its own request id.
+    await fireEvent.click(entries[1].querySelector(".ask-queue-actions .btn"));
+    await waitFor(() =>
+      expect(replies).toEqual([
+        {
+          path: "/api/sessions/hs_a/ask/req2",
+          body: { option: 0, chat_about_it: false },
+        },
+      ]),
+    );
+
+    // The node states the queue without it: the entry leaves the view, the
+    // count goes with it, and the question still open stays answerable.
+    stream.push(
+      queueFrame(3, [
+        { request_id: "req1", question: "First?", options: ["A", "B"] },
+      ]),
+    );
+    await waitFor(() =>
+      expect(document.querySelectorAll("#ask-queue .ask-queue-entry")).toHaveLength(1),
+    );
+    expect(
+      document.querySelector("#ask-queue .ask-queue-head"),
+    ).toHaveTextContent(/^Question$/);
+    const card = document.querySelectorAll(".interactive-card")[0];
+    expect(card.querySelector(".interactive-status")).toHaveTextContent("");
+    for (const button of card.querySelectorAll("button")) {
+      expect(button).not.toBeDisabled();
+    }
+    stream.close();
+  });
+
+  it("closes a card whose question left the queue and keeps the one still in it", async () => {
     capturePollTimer();
     let listCalls = 0;
     let streamCalls = 0;
@@ -1253,10 +1424,8 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       if (path === "/api/auth") return authResponse("bearer");
       if (path === "/api/sessions") {
         listCalls += 1;
-        // The boot list lands; a refresh a status update triggers never
-        // answers, so only the stream events settle the cards.
         if (listCalls === 1) {
-          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+          return jsonResponse([makeSession({ run_state: "running" })]);
         }
         return new Promise(() => {});
       }
@@ -1269,121 +1438,102 @@ describe("Svelte hub PWA stream rendering and actions", () => {
 
     render(App);
     stream.push(
-      sseFrame(1, "ask_prompt", {
-        request_id: "req1",
-        question: "First?",
-        options: ["A", "B"],
-      }),
+      queueFrame(1, [
+        { request_id: "req1", question: "First?", options: ["A", "B"] },
+        { request_id: "req2", question: "Second?", options: ["C", "D"] },
+      ]),
     );
-    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
+    stream.push(promptFrame(2, "req1", "First?"));
+    await waitFor(() =>
+      expect(document.querySelectorAll(".interactive-card")).toHaveLength(1),
+    );
 
-    // Another page answers question 1: the session runs again.
-    stream.push(sseFrame(2, "status_update", { run_state: "running" }));
+    // The front question is answered on another client: the node states a
+    // queue without it, and the session runs on.
+    stream.push(sseFrame(3, "status_update", { run_state: "running" }));
+    stream.push(
+      queueFrame(4, [
+        { request_id: "req2", question: "Second?", options: ["C", "D"] },
+      ]),
+    );
     await waitFor(() => {
       const first = document.querySelectorAll(".interactive-card")[0];
       expect(first.querySelector(".interactive-status")).toHaveTextContent(
         "Answered elsewhere",
       );
     });
-
-    // The TUI announces question 2 with a status first…
-    stream.push(
-      sseFrame(3, "status_update", { run_state: "waiting_ask", detail: "asking" }),
-    );
-    await waitFor(() =>
-      expect(screen.getByText("Status (waiting_ask): asking")).toBeInTheDocument(),
-    );
-    // …and in between, card 1 keeps its label and its buttons stay disabled.
     const first = document.querySelectorAll(".interactive-card")[0];
-    expect(first.querySelector(".interactive-status")).toHaveTextContent(
-      "Answered elsewhere",
-    );
     for (const button of first.querySelectorAll("button")) {
       expect(button).toBeDisabled();
     }
-
-    // Then the ask itself: question 2 opens, card 1 still keeps its label.
-    stream.push(
-      sseFrame(4, "ask_prompt", {
-        request_id: "req2",
-        question: "Second?",
-        options: ["A", "B"],
-      }),
-    );
-    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
-    const cards = document.querySelectorAll(".interactive-card");
-    expect(cards).toHaveLength(2);
-    expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
-      "Answered elsewhere",
-    );
-    for (const button of cards[0].querySelectorAll("button")) {
-      expect(button).toBeDisabled();
-    }
-    for (const button of cards[1].querySelectorAll("button")) {
-      expect(button).not.toBeDisabled();
-    }
+    // The question behind it is the one still open, in the queue view.
+    const entries = document.querySelectorAll("#ask-queue .ask-queue-entry");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toHaveAttribute("data-request-id", "req2");
     stream.close();
   });
 
-  it("settles a failed reply's card when a newer question is open", async () => {
+  it("reopens the card whose reply failed while its question is still in the queue", async () => {
     capturePollTimer();
     let failAsk;
     const replyResult = new Promise((resolve) => {
       failAsk = resolve;
     });
+    let listCalls = 0;
     let streamCalls = 0;
     const stream = controllableSse();
     installFetch((path) => {
       if (path === "/api/auth") return authResponse("bearer");
-      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+        }
+        return new Promise(() => {});
+      }
       if (path === "/api/sessions/hs_a/stream") {
         streamCalls += 1;
         return streamCalls === 1 ? stream.response : hangingStreamResponse();
       }
       if (path === "/api/sessions/hs_a/ask/req1") return replyResult;
-      if (path === "/api/sessions/hs_a/ask/req2") return jsonResponse({ ok: true });
       throw new Error("unexpected fetch " + path);
     });
 
     render(App);
     stream.push(
-      sseFrame(1, "ask_prompt", {
-        request_id: "req1",
-        question: "First?",
-        options: ["A", "B"],
-      }),
+      queueFrame(1, [
+        { request_id: "req1", question: "First?", options: ["A", "B"] },
+      ]),
     );
-    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
-
-    // The reply to question 1 stays in flight.
-    await fireEvent.click(screen.getByRole("button", { name: "1. A" }));
-    await waitFor(() => expect(screen.getByText("Sending reply…")).toBeInTheDocument());
-
-    // Question 2 opens while it is in flight.
-    stream.push(
-      sseFrame(2, "ask_prompt", {
-        request_id: "req2",
-        question: "Second?",
-        options: ["A", "B"],
-      }),
+    stream.push(promptFrame(2, "req1", "First?"));
+    await waitFor(() =>
+      expect(document.querySelectorAll(".interactive-card")).toHaveLength(1),
     );
-    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
 
-    // The reply fails now: the failed card is no longer the latest question,
-    // so it settles instead of reopening beside question 2.
-    failAsk(jsonResponse({ ok: false, error: "nope" }));
-    await waitFor(() => {
-      const cards = document.querySelectorAll(".interactive-card");
-      expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
-        "No longer open",
-      );
-    });
-    const cards = document.querySelectorAll(".interactive-card");
-    expect(cards).toHaveLength(2);
-    for (const button of cards[0].querySelectorAll("button")) {
+    // The reply stays in flight: the card owns itself and its buttons wait.
+    await fireEvent.click(
+      document.querySelector(".interactive-card .interactive-actions .btn"),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Sending reply…")).toBeInTheDocument(),
+    );
+    for (const button of document
+      .querySelectorAll(".interactive-card")[0]
+      .querySelectorAll("button")) {
       expect(button).toBeDisabled();
     }
-    for (const button of cards[1].querySelectorAll("button")) {
+
+    // The reply fails, and the question is still in the queue: the card opens
+    // again, answerable, with the failure on it.
+    failAsk(jsonResponse({ ok: false, error: "nope" }));
+    await waitFor(() => {
+      const card = document.querySelectorAll(".interactive-card")[0];
+      expect(card.querySelector(".interactive-status")).toHaveTextContent(
+        "Failed: nope",
+      );
+    });
+    const card = document.querySelectorAll(".interactive-card")[0];
+    for (const button of card.querySelectorAll("button")) {
       expect(button).not.toBeDisabled();
     }
     stream.close();
@@ -1478,15 +1628,11 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     const cards = document.querySelectorAll(".interactive-card");
     expect(cards).toHaveLength(1);
     expect(cards[0].querySelector(".interactive-status")).toHaveTextContent("");
-    for (const button of cards[0].querySelectorAll("button")) {
-      expect(button).not.toBeDisabled();
-    }
   });
 
-  it("keeps a card answered elsewhere closed while the list settles waiting_ask before the next ask", async () => {
+  it("says plainly that an offline session's open question cannot be answered here", async () => {
     capturePollTimer();
     let listCalls = 0;
-    const listResolvers = [];
     let streamCalls = 0;
     const stream = controllableSse();
     installFetch((path) => {
@@ -1494,188 +1640,11 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       if (path === "/api/sessions") {
         listCalls += 1;
         if (listCalls === 1) {
-          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+          return jsonResponse([makeSession({ run_state: "running" })]);
         }
-        // A refresh a status update starts answers only when the test says
-        // so; its rename marks the response that actually landed.
-        return new Promise((resolve) => listResolvers.push(resolve));
-      }
-      if (path === "/api/sessions/hs_a/stream") {
-        streamCalls += 1;
-        return streamCalls === 1 ? stream.response : hangingStreamResponse();
-      }
-      throw new Error("unexpected fetch " + path);
-    });
-
-    render(App);
-    stream.push(
-      sseFrame(1, "ask_prompt", {
-        request_id: "req1",
-        question: "First?",
-        options: ["A", "B"],
-      }),
-    );
-    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
-
-    // Another page answers question 1: the session runs again and the card
-    // closes on the stream event, which is final.
-    stream.push(sseFrame(2, "status_update", { run_state: "running" }));
-    await waitFor(() => {
-      const first = document.querySelectorAll(".interactive-card")[0];
-      expect(first.querySelector(".interactive-status")).toHaveTextContent(
-        "Answered elsewhere",
-      );
-    });
-
-    // Question 2 opens in the TUI: its status precedes its ask, and the list
-    // refresh both statuses started answers with `waiting_ask` while card 1
-    // is still the latest card on the page.
-    stream.push(
-      sseFrame(3, "status_update", {
-        run_state: "waiting_ask",
-        detail: "asking",
-      }),
-    );
-    await waitFor(() =>
-      expect(screen.getByText("Status (waiting_ask): asking")).toBeInTheDocument(),
-    );
-    // Resolve each refresh the two statuses started: the first response is
-    // dropped for the second status's invalidate and reruns the fetch, so
-    // round after round of resolve-and-flush until the renamed response has
-    // landed (the interval waitFor would poll with is captured above).
-    for (let round = 0; round < 5; round += 1) {
-      while (listResolvers.length > 0) {
-        listResolvers.shift()(
-          jsonResponse([
-            makeSession({ run_state: "waiting_ask", session_name: "renamed" }),
-          ]),
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (
-        document
-          .querySelector("#active-title")
-          .textContent.includes("renamed")
-      ) {
-        break;
-      }
-    }
-    expect(document.querySelector("#active-title")).toHaveTextContent(
-      "renamed",
-    );
-
-    // The list response cannot reopen what the stream closed.
-    const first = document.querySelectorAll(".interactive-card")[0];
-    expect(first.querySelector(".interactive-status")).toHaveTextContent(
-      "Answered elsewhere",
-    );
-    for (const button of first.querySelectorAll("button")) {
-      expect(button).toBeDisabled();
-    }
-
-    // Then the ask itself: question 2 opens beside the still-closed card 1.
-    stream.push(
-      sseFrame(4, "ask_prompt", {
-        request_id: "req2",
-        question: "Second?",
-        options: ["A", "B"],
-      }),
-    );
-    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
-    const cards = document.querySelectorAll(".interactive-card");
-    expect(cards).toHaveLength(2);
-    expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
-      "Answered elsewhere",
-    );
-    for (const button of cards[1].querySelectorAll("button")) {
-      expect(button).not.toBeDisabled();
-    }
-    stream.close();
-  });
-
-  it("reopens a card the list closed so the open question can still be answered", async () => {
-    capturePollTimer();
-    let listState = "waiting_ask";
-    let streamCalls = 0;
-    const stream = controllableSse();
-    const askReplies = [];
-    installFetch((path, init) => {
-      if (path === "/api/auth") return authResponse("bearer");
-      if (path === "/api/sessions") {
-        return jsonResponse([makeSession({ run_state: listState })]);
-      }
-      if (path === "/api/sessions/hs_a/stream") {
-        streamCalls += 1;
-        return streamCalls === 1 ? stream.response : hangingStreamResponse();
-      }
-      if (path === "/api/sessions/hs_a/ask/req1") {
-        askReplies.push(JSON.parse(init.body));
-        return jsonResponse({ ok: true });
-      }
-      throw new Error("unexpected fetch " + path);
-    });
-
-    render(App);
-    stream.push(
-      sseFrame(1, "ask_prompt", {
-        request_id: "req1",
-        question: "First?",
-        options: ["A", "B"],
-      }),
-    );
-    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
-
-    // A list response captured before the question opened lands after it and
-    // says running: the list closes a card it cannot know is still open.
-    listState = "running";
-    await fireEvent.click(document.querySelector("#refresh-btn"));
-    await waitFor(() => {
-      const first = document.querySelectorAll(".interactive-card")[0];
-      expect(first.querySelector(".interactive-status")).toHaveTextContent(
-        "Answered elsewhere",
-      );
-    });
-
-    // The next list says waiting_ask again: the card is open and answerable.
-    listState = "waiting_ask";
-    await fireEvent.click(document.querySelector("#refresh-btn"));
-    await waitFor(() => {
-      const first = document.querySelectorAll(".interactive-card")[0];
-      expect(first.querySelector(".interactive-status")).toHaveTextContent("");
-      for (const button of first.querySelectorAll("button")) {
-        expect(button).not.toBeDisabled();
-      }
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "1. A" }));
-    await waitFor(() =>
-      expect(
-        document
-          .querySelectorAll(".interactive-card")[0]
-          .querySelector(".interactive-status"),
-      ).toHaveTextContent("Answered here: A"),
-    );
-    expect(askReplies).toEqual([{ option: 0, chat_about_it: false }]);
-    stream.close();
-  });
-
-  it("makes a card final when a stream event agrees with the list's close", async () => {
-    capturePollTimer();
-    let listCalls = 0;
-    let listState = "waiting_ask";
-    let streamCalls = 0;
-    const stream = controllableSse();
-    installFetch((path) => {
-      if (path === "/api/auth") return authResponse("bearer");
-      if (path === "/api/sessions") {
-        listCalls += 1;
-        if (listCalls === 1) {
-          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
-        }
-        // Every list response after the boot renames the session, so the
-        // title shows which response has actually been applied.
+        // The node dropped away with its question still open.
         return jsonResponse([
-          makeSession({ run_state: listState, session_name: "state-" + listState }),
+          makeSession({ connected: false, run_state: "offline" }),
         ]);
       }
       if (path === "/api/sessions/hs_a/stream") {
@@ -1687,67 +1656,70 @@ describe("Svelte hub PWA stream rendering and actions", () => {
 
     render(App);
     stream.push(
-      sseFrame(1, "ask_prompt", {
-        request_id: "req1",
-        question: "First?",
-        options: ["A", "B"],
-      }),
+      queueFrame(1, [
+        { request_id: "req1", question: "Ship it?", options: ["Yes", "No"] },
+      ]),
     );
-    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
-
-    // A stale list response closes the card: list-closed, not yet final.
-    listState = "running";
-    await fireEvent.click(document.querySelector("#refresh-btn"));
+    stream.push(promptFrame(2, "req1", "Ship it?", ["Yes", "No"]));
     await waitFor(() =>
-      expect(document.querySelector("#active-title")).toHaveTextContent(
-        "state-running",
-      ),
+      expect(document.querySelectorAll("#ask-queue .ask-queue-entry")).toHaveLength(1),
     );
     expect(
-      document
-        .querySelectorAll(".interactive-card")[0]
-        .querySelector(".interactive-status"),
-    ).toHaveTextContent("Answered elsewhere");
+      document.querySelectorAll("#ask-queue .ask-queue-actions"),
+    ).toHaveLength(1);
 
-    // The stream then says the same, which makes the close final.
-    stream.push(
-      sseFrame(2, "status_update", { run_state: "running", detail: "moving" }),
-    );
+    await fireEvent.click(document.querySelector("#refresh-btn"));
     await waitFor(() =>
-      expect(screen.getByText("Status (running): moving")).toBeInTheDocument(),
-    );
-
-    // A later `waiting_ask`, from the stream and from the list response it
-    // brings, cannot reopen the card the event finalized.
-    listState = "waiting_ask";
-    stream.push(sseFrame(3, "status_update", { run_state: "waiting_ask" }));
-    await waitFor(() =>
-      expect(document.querySelector("#active-title")).toHaveTextContent(
-        "state-waiting_ask",
+      expect(
+        document.querySelector("#ask-queue .ask-queue-note"),
+      ).toHaveTextContent(
+        "This session is offline; this question cannot be answered here.",
       ),
     );
-    const first = document.querySelectorAll(".interactive-card")[0];
-    expect(first.querySelector(".interactive-status")).toHaveTextContent(
-      "Answered elsewhere",
-    );
-    for (const button of first.querySelectorAll("button")) {
-      expect(button).toBeDisabled();
-    }
+    expect(document.querySelector("#ask-queue .ask-queue-actions")).toBeNull();
+    expect(document.querySelector("#ask-queue")).toHaveTextContent("Ship it?");
+    stream.close();
+  });
 
-    // Then the ask itself: question 2 opens beside the final card 1.
+  it("says plainly that a sub-agent session's open question cannot be answered here", async () => {
+    capturePollTimer();
+    let streamCalls = 0;
+    const stream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        return jsonResponse([
+          makeSession({
+            hub_session_id: "hs_kid",
+            session_id: "sess-kid",
+            session_name: "kid",
+            parent_hub_session_id: "hs_parent",
+            run_state: "running",
+          }),
+        ]);
+      }
+      if (path === "/api/sessions/hs_kid/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
     stream.push(
-      sseFrame(4, "ask_prompt", {
-        request_id: "req2",
-        question: "Second?",
-        options: ["A", "B"],
-      }),
+      queueFrame(1, [
+        { request_id: "req1", question: "Ship it?", options: ["Yes", "No"] },
+      ]),
     );
-    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
-    const cards = document.querySelectorAll(".interactive-card");
-    expect(cards).toHaveLength(2);
-    expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
-      "Answered elsewhere",
+    stream.push(promptFrame(2, "req1", "Ship it?", ["Yes", "No"]));
+    await waitFor(() =>
+      expect(
+        document.querySelector("#ask-queue .ask-queue-note"),
+      ).toHaveTextContent(
+        "Sub-agent transcripts are view only; this question cannot be answered here.",
+      ),
     );
+    expect(document.querySelector("#ask-queue .ask-queue-actions")).toBeNull();
     stream.close();
   });
 });
