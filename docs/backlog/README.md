@@ -171,6 +171,7 @@ goes into the work queue or its area section at the right priority position.
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
+- [A TUI resume does not re-apply the persisted agent profile](tui-resume-does-not-reapply-agent-profile.md)
 
 ## Testing and flakes
 
