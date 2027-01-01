@@ -90,6 +90,13 @@ session's last save is written, also when none is pending behind it.
   `transcript_dir`/`cwd` went from absolute `PathBuf` to session-relative and
   refused every existing session file at rebirth; a test that loads a file
   written in the previous shape is part of such a change.
+- Owner direction (2027-01-01): a read should warn and load what it can instead
+  of failing the whole file on one unreadable field, variant or record. The
+  `.jsonl` trail already skips a bad line; the `.json` snapshot graph does not
+  yet — see
+  [tolerant-session-reads-with-warnings.md](backlog/tolerant-session-reads-with-warnings.md).
+  Tolerance never accepts a value that resolves outside its session: warn and
+  drop that instead.
 
 ## On-disk layout
 
