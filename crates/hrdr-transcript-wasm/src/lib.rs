@@ -58,11 +58,11 @@
 //!   may have changed is sent.
 //!
 //! Each section crosses as the core's [`ActivitySection`] plus `summary_text`,
-//! the core's own collapsed summary line (`ActivitySection::text(None)`: the
-//! settled thinking time and the tool/file phrases). A renderer paints that line
-//! and adds its own live "Thinking for Ns" while `summary.thinking_running`,
-//! from `summary.thinking_since_ms` and the wall clock — the core never reads
-//! one, so a section's summary text is the settled form.
+//! the core's own collapsed summary line (`ActivitySection::text()`: the
+//! settled thinking time and the tool/file phrases). The summary counts only
+//! settled work, so it is empty until a member finishes and no renderer ticks
+//! it; live state belongs to a member's own row and the running-turn working
+//! row.
 //!
 //! A streamed text, reasoning or tool-output chunk therefore arrives as its
 //! `delta` alone, never as a re-sent entry. After every patch is applied the
