@@ -533,21 +533,29 @@ impl Mailbox {
     ///
     /// `None` while anything is queued (it runs first) or nothing is held.
     pub fn take_due_command(&self) -> Option<crate::QueuedCommand> {
+        self.take_due_command_when(|_| true)
+    }
+
+    /// Take the held command that is due, as [`Self::take_due_command`] does,
+    /// only while `can_run` accepts it. A refused command is put back at the
+    /// head of the held part unchanged, with the input held behind it still
+    /// behind it, and nothing is taken: the caller asks again once the command
+    /// can run.
+    pub fn take_due_command_when(
+        &self,
+        can_run: impl Fn(&crate::QueuedCommand) -> bool,
+    ) -> Option<crate::QueuedCommand> {
         let mut state = self.lock();
         if !state.queue.is_empty() {
             return None;
         }
-        let command = match state.held.pop_front() {
-            Some(Held::Command(command)) => command,
-            // Empty, or (never, while the held part is headed by a command) a
-            // message, which stays where it was.
-            other => {
-                if let Some(item) = other {
-                    state.held.push_front(item);
-                }
-                return None;
-            }
+        let Some(Held::Command(command)) = state.held.pop_front() else {
+            return None;
         };
+        if !can_run(&command) {
+            state.held.push_front(Held::Command(command));
+            return None;
+        }
         while let Some(Held::Message(_)) = state.held.front() {
             if let Some(Held::Message(envelope)) = state.held.pop_front() {
                 state.queue.push_back(*envelope);

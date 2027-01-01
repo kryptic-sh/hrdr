@@ -70,8 +70,8 @@ pub enum InputRefused {
 
 /// A command queued on a busy agent, run in submission order against the
 /// messages around it ([`InputQueue::queue_command`]). Every variant names the
-/// agent it is for by its durable identity, [`AgentRef`]: the agent on screen
-/// when it was typed, which need not be the queue's own.
+/// agent it is for by its durable identity, [`AgentRef`]; for `/compact` that is
+/// the agent on screen when it was typed, which need not be the queue's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueuedCommand {
     /// `/compact`: summarize `agent`'s context, the summary steered by
@@ -82,10 +82,12 @@ pub enum QueuedCommand {
         agent: AgentRef,
         instructions: Option<String>,
     },
-    /// A `!command` / `:!command` shell escape typed while `agent` was busy: it
-    /// waits behind what was submitted before it instead of running detached at
-    /// once, and the frontend runs it when it comes due. `command` is the
-    /// command line with its escape prefix already stripped.
+    /// A `!command` / `:!command` shell escape typed while the session's agent
+    /// was busy: it waits behind what was submitted before it instead of running
+    /// detached at once, and the frontend runs it when it comes due. `command`
+    /// is the command line with its escape prefix already stripped. `agent` is
+    /// the session's ([`AgentRef::Main`]): a `!command` runs in the session's
+    /// shell rather than an agent's, and the frontend reads no agent from it.
     Shell { agent: AgentRef, command: String },
 }
 
@@ -215,6 +217,14 @@ impl InputQueue<'_> {
     /// ([`Due::Command`]), and the messages held behind it are queued to follow
     /// it.
     pub fn take_due(&self) -> Option<Due> {
+        self.take_due_when(|_| true)
+    }
+
+    /// [`Self::take_due`], leaving a due command `can_run` refuses on the queue:
+    /// it keeps its place at the head, with the messages held behind it still
+    /// behind it, and `None` comes back, so the caller asks again once the
+    /// command can run. `can_run` never decides about a message.
+    pub fn take_due_when(&self, can_run: impl Fn(&QueuedCommand) -> bool) -> Option<Due> {
         self.registry.with(|entries| {
             let entry = entries.iter().find(|e| e.key == self.key)?;
             if entry.running || entry.compacting {
@@ -223,7 +233,10 @@ impl InputQueue<'_> {
             if !entry.mailbox.is_empty() {
                 return Some(Due::Turn);
             }
-            entry.mailbox.take_due_command().map(Due::Command)
+            entry
+                .mailbox
+                .take_due_command_when(can_run)
+                .map(Due::Command)
         })
     }
 }
@@ -617,6 +630,45 @@ mod tests {
             Some(Due::Turn),
             "the message held behind them follows"
         );
+    }
+
+    /// A command the caller cannot run yet keeps its place at the head of the
+    /// held part, with the messages held behind it still behind it, and runs
+    /// when the caller can run it.
+    #[test]
+    fn a_command_that_cannot_run_yet_keeps_its_place_on_the_queue() {
+        let live = idle_main();
+        let queue = live.input_queue(MAIN_KEY);
+        live.begin_turn(MAIN_KEY);
+        let shell = |command: &str| QueuedCommand::Shell {
+            agent: AgentRef::Main,
+            command: command.to_string(),
+        };
+        queue.queue_command(shell("make")).unwrap();
+        queue.submit(Steer::plain("after the escape")).unwrap();
+        live.end_turn(MAIN_KEY);
+
+        assert_eq!(
+            queue.take_due_when(|_| false),
+            None,
+            "nothing is handed back while the command cannot run"
+        );
+        assert_eq!(queue.queued_commands(), 1, "the command is still queued");
+        assert!(
+            drainable(&live).is_empty(),
+            "and the message held behind it waits with it"
+        );
+        assert_eq!(
+            queue.take_due_when(|_| true),
+            Some(Due::Command(shell("make"))),
+            "it kept its place at the head"
+        );
+        assert_eq!(
+            queue.take_due(),
+            Some(Due::Turn),
+            "then the message follows"
+        );
+        assert_eq!(drainable(&live), vec!["after the escape"]);
     }
 
     /// Taking the newest message back reaches past the command, and a cancel's

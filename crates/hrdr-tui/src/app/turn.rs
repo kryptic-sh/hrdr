@@ -179,15 +179,29 @@ impl App {
     /// `/compact`, alone, once the messages queued before it have had theirs.
     /// Nothing while the agent, or this frontend's own task slot, is busy.
     ///
+    /// A `!command` runs detached, but only one at a time: one due while another
+    /// still runs keeps its place on the queue, and the idle pass asks again
+    /// when that one ends ([`Self::maybe_deliver_background`]).
+    ///
     /// A queued `/compact` refused when it comes due (its pane's agent was
-    /// released since) starts nothing and sends no `TurnMsg`, so nothing would
-    /// ask again: the queue is asked again at once, and the messages it
-    /// released get their turn.
+    /// released since) says so and starts nothing, and sends no `TurnMsg`, so
+    /// nothing would ask again: the queue is asked again at once, and the
+    /// messages it released get their turn.
     pub(super) fn run_due_input(&mut self) {
         if self.turn_handle.is_some() {
             return;
         }
-        while let Some(due) = self.registry.input_queue(hrdr_agent::MAIN_KEY).take_due() {
+        loop {
+            let shell_running = self.user_command_running();
+            let due = self
+                .registry
+                .input_queue(hrdr_agent::MAIN_KEY)
+                .take_due_when(|command| {
+                    !(shell_running && matches!(command, hrdr_agent::QueuedCommand::Shell { .. }))
+                });
+            let Some(due) = due else {
+                return;
+            };
             let started = match due {
                 hrdr_agent::Due::Turn => {
                     self.launch_turn();
@@ -199,9 +213,12 @@ impl App {
                 }) => match self.registry.key_for_agent_ref(&agent) {
                     Some(key) => self.spawn_compaction_for(hrdr_app::PaneId(key), instructions),
                     // The agent it named was released since it was queued: nothing
-                    // to summarize, and no `TurnMsg` will settle it — ask the queue
-                    // again (the loop below) for what it released.
-                    None => false,
+                    // to summarize, so say so, and no `TurnMsg` will settle it —
+                    // ask the queue again (the loop below) for what it released.
+                    None => {
+                        self.system(super::panes::RELEASED_AGENT_NOTICE);
+                        false
+                    }
                 },
                 hrdr_agent::Due::Command(hrdr_agent::QueuedCommand::Shell { command, .. }) => {
                     self.run_queued_shell(&command);
@@ -304,6 +321,11 @@ impl App {
         // A sub-agent's compaction leaves this agent idle, but has the one slot.
         if ready && self.turn_handle.is_none() {
             self.launch_turn();
+        }
+        // A queued `!command` could not start while the one ahead of it still
+        // ran: with none running now, the queue may reach it.
+        if self.queued_commands() > 0 && !self.user_command_running() {
+            self.run_due_input();
         }
     }
 

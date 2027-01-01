@@ -424,6 +424,58 @@ async fn a_second_bang_command_while_one_runs_leaves_no_phantom_block() {
     assert!(accepted, "a new !command is accepted once the slot is free");
 }
 
+/// Two `!command`s queued behind a turn run one after the other: the second is
+/// not refused when the first starts, and starts itself when the first ends.
+#[tokio::test]
+async fn two_queued_bang_commands_run_one_after_the_other() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let labels = |h: &Harness| -> Vec<String> {
+        h.app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+            .map(|t| t.label.clone())
+            .collect()
+    };
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app.editor.set_content("!sleep 1\n!echo second-escape");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.queued_commands(), 2, "both escapes wait on the queue");
+    assert!(
+        labels(&h).is_empty(),
+        "neither ran while the turn was in flight"
+    );
+
+    // The turn ends: the first runs, and the second keeps its place behind it.
+    h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
+    h.app.run_due_input();
+    assert_eq!(labels(&h), ["shell: sleep 1"], "the first escape started");
+    assert_eq!(
+        h.app.queued_commands(),
+        1,
+        "the second is still queued, not refused and lost"
+    );
+
+    let first = command_ids(&h)[0];
+    wait_for_background_entry(&h, first, "the first escape never finished", |t| t.done).await;
+
+    // The idle pass sees the slot free and runs what was queued behind it.
+    h.app.start_due_turns(std::time::Instant::now());
+    assert_eq!(
+        labels(&h),
+        ["shell: sleep 1", "shell: echo second-escape"],
+        "the second escape started once the first ended"
+    );
+    assert_eq!(h.app.queued_commands(), 0, "nothing is left queued");
+    assert!(!h.app.running(), "neither escape starts a model turn");
+}
+
 /// **`!command` runs as the user, with no OS confinement — and nothing else does.**
 ///
 /// The relief valve the whole design now leans on. With escalation removed this is

@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// The line a conversation-scoped action says when the agent it names is gone:
+/// it finished and was released while the action waited its turn, so there is
+/// nothing left to act on.
+pub(crate) const RELEASED_AGENT_NOTICE: &str =
+    "that agent has finished and been released, so there is nothing to act on";
+
 impl App {
     /// The main agent's state: its name, model, endpoint, history, transcript and
     /// token counters — and the payload the session file stores.
@@ -239,7 +245,7 @@ impl App {
                 None => hrdr_app::VIEW_ONLY_PANE_MSG.to_string(),
             }
         } else {
-            "that agent has finished and been released, so there is nothing to act on".to_string()
+            RELEASED_AGENT_NOTICE.to_string()
         }
     }
 

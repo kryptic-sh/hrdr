@@ -388,6 +388,18 @@ async fn a_refused_queued_compact_does_not_strand_the_messages_behind_it() {
     h.wait_for("the turn's end", |msg| matches!(msg, TurnMsg::Done(_)))
         .await;
     assert!(
+        h.app
+            .toasts
+            .history()
+            .any(|toast| toast.body.contains("finished and been released")),
+        "the dropped /compact says why: {:?}",
+        h.app
+            .toasts
+            .history()
+            .map(|toast| toast.body.clone())
+            .collect::<Vec<_>>()
+    );
+    assert!(
         h.app.running() && !h.app.turn_handle_is_compaction(),
         "the held message opens a turn"
     );
