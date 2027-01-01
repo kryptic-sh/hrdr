@@ -18,7 +18,11 @@ reason, as the sections here do. The first candidate, running the TUI/render off
 the main thread, was measured on 2027-01-01 and declined — see Frame cost under
 load below. The second, the hub under load and its memory growth, was measured
 on 2027-01-01 and is in Hub cost under load below; it named a memory-ceiling
-decision that is on the backlog.
+decision that is on the backlog. The third, the hub PWA's own transcript path on
+the client once it folds and renders through the shared core, was measured the
+same day and is in Hub PWA transcript cost below: it named one quadratic sweep
+in the page's item layer, which is fixed, and one remaining cost in the streamed
+markdown reparse, which is on the backlog.
 
 ## Frame cost
 
@@ -282,6 +286,149 @@ full cap, and any under-load run (the machine was idle under `gatr perf`). No
 profiler was run: these are release-mode timings from the probes, with
 `gatr perf` used as the measurement lock.
 
+## Hub PWA transcript cost
+
+The performance slot's third candidate: the hub PWA's transcript path on the
+client now that it folds and renders through the shared core (Slice 6 part 1,
+`3b407c9` — `src/lib/transcript-items.js`, `src/lib/transcript-core-view.js`,
+`App.svelte`, the checked-in `wasm/transcript_core_bg.wasm`). Measured on
+2027-01-01 on Linux x86_64 (32 cores), each run under the `gatr perf` lock with
+no other job running, by two throwaway probes (deleted): a Node probe driving
+the checked-in wasm through `CoreTranscript.applyHubEvent` into the real
+`createTranscriptItems` over a page harness that mirrors App.svelte's item
+bookkeeping (`addItem`/`trimTranscript` at `MAX_RETAINED_ITEMS`, the linear
+`findItem` id scan) plus the app's two `$derived` window recomputations per
+patch, with no Svelte proxy and no DOM; and a headless Chromium (Playwright
+1.66.1) probe serving the built `dist/` and a mock hub, pushing the same stream
+into the real page and timing in-page from the SSE response to the last item
+painted. The stream is the one Hub cost under load above uses: a repeating
+two-entry cycle of a tool call (`ToolStart`, two `ToolOutput` chunks, `ToolEnd`)
+and an assistant reply of 16 text deltas, 10 events per entry. Replay rows are
+single runs; live rows are medians over 100 text deltas appended to the tail
+assistant entry after the replay. The Chromium probe ends its replay with one
+extra marker `text_delta` whose painted appearance stops the clock, so a
+20,000-entry replay there is 200,001 events.
+
+Before the fix (the tree at `0450b99` plus the probes), the page's item layer
+took almost all of the replay, mostly in one function:
+
+| entries | events  | replay (Node) | per event  | wasm `apply` | page items  | live delta | `findItem` calls / item scans per event |
+| ------- | ------- | ------------- | ---------- | ------------ | ----------- | ---------- | --------------------------------------- |
+| 500     | 5,000   | 562.27ms      | 112.45µs   | 31.13ms      | 514.46ms    | 315.11µs   | 134.03 / 22,318.97                      |
+| 5000    | 50,000  | 56,939.25ms   | 1,138.78µs | 345.60ms     | 56,024.75ms | 1,375.83µs | 454.56 / 217,582.74                     |
+| 20000   | 200,000 | —             | —          | —            | —           | 1,394.97µs | —                                       |
+
+The 20,000 row's live cost was measured on a core-only prime (the core fed
+`apply` alone, its view seeding `coreView`, the retained item window built from
+the tail sections and rows); a full 200,000-event replay through the item layer
+was not run before the fix, as at the measured per-event cost it takes tens of
+minutes. In Chromium at 500 entries — the size the hub's default replay ring
+sends a reconnecting page — the stream took 16,269.8ms to paint (3.25ms per
+event), 100 text deltas cost 10.55ms each, 100 `tool_output` chunks 10.06ms each
+and one delta 71.3ms to its painted markdown.
+
+- **The cost was `syncSectionItems` re-reading every cached section's item on
+  every patch.** `sectionItem(section.head)` resolves an item id through the
+  page's `findItem`, a linear scan of `transcriptItems` from its end, so the
+  sweep cost `cached sections × retained items` per patch and the retention cap
+  did not bound it: measured alone it was 260.23µs at 500 entries and 1,218.48µs
+  at 5,000 (the probe's `syncSweepUs`), against wasm `apply` at 4.57µs (500) and
+  6.90µs (5,000) per live delta. Svelte's `$state` proxy over `transcriptItems`
+  multiplies every read in that scan, which is why the same 110µs-per-event path
+  is 3.25ms per event in the browser. The core replaces its cached section list
+  only from the patch's `sections_from` on (`activity_sections_delta`: every
+  section ending before `earliest_dirty` is untouched), so the fix is
+  `syncSectionItems(from)` walking `coreView.sections.slice(from)` alone. A
+  patch now resolves 4.5 items and scans 6.9 of them instead of 134 / 22,319 at
+  500 entries and 455 / 217,583 at 5,000, and `tests/transcript-items.test.js`
+  asserts the count is the same at 4 and at 40 cached sections.
+
+After the fix, on this tree:
+
+| entries | events  | replay (Node)         | per event          | wasm `apply` | page items | live delta | retained state heap |
+| ------- | ------- | --------------------- | ------------------ | ------------ | ---------- | ---------- | ------------------- |
+| 500     | 5,000   | 55.14ms               | 11.03µs            | 30.26ms      | 8.66ms     | 11.80µs    | 649.59 kB           |
+| 5000    | 50,000  | 1,122.97ms            | 22.46µs            | 297.78ms     | 301.59ms   | 31.56µs    | 2,516.01 kB         |
+| 20000   | 200,000 | 12,556.8ms (Chromium) | 62.78µs (Chromium) | —            | —          | 89.32µs    | 7,686.34 kB         |
+
+The Node 20,000 row is the core-only prime, as above; its replay figure is
+headless Chromium on the rebuilt `dist/`, from stream response to last item
+painted. Chromium's own replay rows: 500 entries 159.4ms to painted (0.03ms per
+event), 5,000 entries 1,844.6ms (0.04ms), 20,000 entries 12,556.8ms (0.06ms). A
+live delta at 500 / 5,000 / 20,000 entries: 100 text deltas 0.62 / 0.63 / 0.69ms
+each (that burst includes the one 60ms `STREAM_MARKDOWN_INTERVAL_MS` debounced
+markdown parse, so the deltas' own cost is 0.02 / 0.03 / 0.09ms), 100
+`tool_output` chunks 0.01 / 0.02 / 0.05ms each, and one delta to its painted
+markdown 60.8 / 60.8 / 60.9ms — the debounce alone, the parse no longer
+measurable beside it.
+
+- **What is left per event is flat and small.** Per live delta, the means of the
+  three buckets the probe timed over the 100 deltas (which sum to 11.89 / 31.81
+  / 99.65µs, above the median totals in the table because the distribution is
+  skewed right):
+
+  | entries | live delta (median) | wasm `apply` | page items | derived window maps |
+  | ------- | ------------------- | ------------ | ---------- | ------------------- |
+  | 500     | 11.80µs             | 4.57µs       | 1.82µs     | 5.50µs              |
+  | 5000    | 31.56µs             | 6.90µs       | 12.68µs    | 12.23µs             |
+  | 20000   | 89.32µs             | 13.60µs      | 61.03µs    | 25.02µs             |
+
+  The `sectionMemberOf` scan of all cached sections, measured on its own, is
+  0.57 / 5.33 / 26.71µs at 250 / 2,500 / 10,000 sections. The 20,000 row comes
+  from the core-only prime, so that row's buckets and these scan figures are
+  separate measurements and do not subtract into one another. Over a replay the
+  same buckets average 6.05 / 5.96µs of wasm `apply` and 1.73 / 6.03µs of page
+  items per event at 500 / 5,000 entries (the replay mixes cheaper tool events
+  in with the text deltas). A 20,000-entry session therefore replays 200,001
+  events to a painted transcript in 12.56s and streams at a median of 11.80 /
+  31.56 / 89.32µs per live delta.
+
+- **Retention bounds the DOM and the items, not the transcript mirror.**
+  `transcriptItems` holds `MAX_RETAINED_ITEMS` items with `entryItems` /
+  `sectionItems` pruned with them (1000 items, 500 section items and 500 members
+  at both 5,000 and 20,000 entries), while `coreView.entries` /
+  `coreView.sections` follow the whole transcript (500 / 250, 5,000 / 2,500,
+  20,000 / 10,000) — the page's live JS heap with the replay done and a forced
+  GC was 649.59 kB / 2,516.01 kB / 7,686.34 kB, which is 1.30 / 0.50 / 0.38 kB
+  per entry: a fixed baseline plus a per-entry term, about 0.4 kB per entry at
+  20,000, beside the wasm module's own state. Nothing is retained past the
+  transcript and the core's patch indices name the mirror's indices, so trimming
+  it is not available.
+- **The one real cost left is the tool's own reply rendering: a streamed
+  markdown reparse re-highlights the whole code block from scratch.** The
+  streaming entry reparses on its timer and `highlight_code` (the wasm export)
+  builds a fresh `HighlightCache` per call with no stateful handle (see
+  [transcript-core](transcript-core.md)). In jsdom with the shared highlighter
+  installed, `renderMarkdown` of a fenced `rust` block costs 7.14ms at 10 lines,
+  20.96ms at 50, 71.63ms at 200 and 182.05ms at 500, against 0.94 / 2.60 / 7.92
+  / 22.49ms for the same line count of prose; `highlight_code` alone is 0.86 /
+  4.13 / 16.16 / 39.84ms, so most of the block's cost is marked and DOMPurify
+  walking the highlighter's spans. In Chromium one delta carrying a 200-line
+  fenced block takes 148ms from write to painted, against 110ms for 200 lines of
+  prose and 60.8ms for a delta with no markdown work. A 200-line block streamed
+  in 16-character chunks paid 119 reparses for 4,317.37ms of parse time (median
+  36.97ms, max 73.18ms) in jsdom — the main thread is pinned while such a block
+  arrives. That is
+  [hub-pwa-streamed-code-block-reparse](backlog/hub-pwa-streamed-code-block-reparse.md).
+
+**Verdict: the page-side transcript path was the problem, and the fix above
+clears it — nothing in the transcript path is a problem at any measured size.**
+Before it, a 500-entry reconnect took 16.3s to paint in Chromium and every
+streamed delta cost 10ms; at 5,000 entries 50,000 events cost 56.9s in Node at
+1.14ms per event and 1.38ms per live delta. After it, a 20,000-entry session
+paints a full 200,001-event replay in 12.56s and streams at a median of 11.80 /
+31.56 / 89.32µs per live delta, with the retention cap bounding the DOM and the
+mirrors' memory at about 0.4 kB per transcript entry at 20,000. The remaining
+cost in the PWA's rendering is the full markdown-and-highlight reparse of a
+streamed reply with a large code block, which is a decision on the backlog. Not
+measured here: the browser's paint and layout cost of scrolling or resizing, a
+real tab's memory (the heap figures are Node's after a forced GC), touch and
+wheel input latency, hardware slower than this machine, and any loaded run (the
+machine was idle under `gatr perf`). The 20,000-entry replay through the item
+layer before the fix and a 5,000-entry Chromium replay before it were not run —
+tens of minutes each at the measured per-event cost — and their per-event costs
+were measured instead.
+
 ## Known per-frame costs
 
 **Recorded items confirmed still present:** the per-frame full-transcript layout
@@ -358,6 +505,27 @@ weighed then.
   only.
 
 ## Declined and disproved optimizations
+
+- **Declined 2027-01-01 — indexing the page's item ids (`findItem`) instead of
+  scanning `transcriptItems` (measured).** The linear id scan is what made the
+  page's `syncSectionItems` sweep quadratic; with the sweep bounded to the
+  core's replaced section tail, a patch resolves 4.5 item ids and scans 6.9
+  items (134 / 22,319 at 500 entries and 455 / 217,583 at 5,000 before), 1.82µs
+  of the 11.89µs live delta at 500 entries. A map from item id to item would
+  need maintenance at every removal site — `trimTranscript`, `dropItem`,
+  `detachItem`, a member leaving its section — where a stale entry would hand
+  back a dropped item; revisit only if `MAX_RETAINED_ITEMS` or the cached
+  section count grows by an order of magnitude. Method and numbers: Hub PWA
+  transcript cost above.
+
+- **Declined 2027-01-01 — indexing the entry-to-section lookup
+  (`sectionMemberOf`) (measured).** It scans the cached sections linearly: 0.57
+  / 5.33 / 26.71µs at 250 / 2,500 / 10,000 cached sections, so a live text delta
+  in a 20,000-entry session costs 89.32µs in all, of which 26.71µs is that scan.
+  A ranged index would have to stay in step with the section tail the core
+  replaces on every patch, for a per-delta cost already under 0.1ms at 20,000
+  entries; revisit with transcripts an order of magnitude larger or a measured
+  stutter. Method and numbers: Hub PWA transcript cost above.
 
 - **Declined 2027-01-01 — running the TUI/render off the main thread, or one
   worker per transcript (measured).** A thread split would move what costs

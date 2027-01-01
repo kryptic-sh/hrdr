@@ -83,6 +83,7 @@ TUI front-end/UI polish mixed in.
 - [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [More UX points on the hub page](hub-page-ux-points.md)
+- [A streamed reply with a large code block reparses and re-highlights in full every 60ms](hub-pwa-streamed-code-block-reparse.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
