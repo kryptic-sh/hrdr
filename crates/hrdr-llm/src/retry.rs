@@ -592,6 +592,17 @@ fn absolute_delay(rest: &str, now: u64) -> Option<Duration> {
     Some(Duration::from_secs(at.saturating_sub(now)))
 }
 
+/// The delay a header value names — delta-seconds (`30`), a duration (`1s`,
+/// `6m0s`, `1.5 seconds`) or an absolute time — for a provider's own rate-limit
+/// reset header. `None` when it is absent or names no future time.
+pub(crate) fn header_delay(raw: &str) -> Option<Duration> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    absolute_delay(raw, crate::client::now_unix()).or_else(|| relative_delay(raw, true))
+}
+
 /// The relative delay `rest` starts with: one or more `<number><unit>` parts
 /// (`12s`, `1.5 seconds`, `7m12s`), each unit from [`DELAY_UNITS`]. A bare
 /// number is seconds only when `bare_is_secs`; an unknown unit word is no delay.

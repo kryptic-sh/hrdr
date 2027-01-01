@@ -21,6 +21,7 @@ mod codex_quota;
 pub mod fs;
 mod go_quota;
 pub mod media;
+mod pacing;
 mod pdf;
 mod quota;
 mod ratelimit;
@@ -59,6 +60,15 @@ pub use media::{
     MediaType,
     TokenTarget,
     sha256_hex,
+};
+pub use pacing::{
+    AdmissionGuard,
+    DEFAULT_MAX_CONCURRENT_REQUESTS,
+    DEFAULT_RATE_LIMIT_COOLDOWN,
+    GatePolicy,
+    ProviderGate,
+    ProviderKey,
+    gate_for,
 };
 pub use quota::{
     QuotaMeter,

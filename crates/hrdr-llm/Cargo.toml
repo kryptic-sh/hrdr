@@ -46,3 +46,8 @@ futures-util.workspace = true
 # Sandboxes $HOME + the XDG roots before ANY test in this crate runs (ctor, no opt-in).
 hrdr-test-support.workspace = true
 tempfile.workspace = true
+# `tokio::time::pause`/`advance` for the pacing tests (src/pacing.rs): the gate
+# waits out cool-downs and rate-limit windows, and a test that sleeps through
+# them is a test nobody runs. A feature of the tokio already in the tree, not a
+# new crate.
+tokio = { workspace = true, features = ["test-util"] }
