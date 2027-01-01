@@ -21,10 +21,7 @@ TUI front-end/UI polish mixed in.
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The `/usage` page shows no graphs](usage-page-graphs.md)
 - [Show the session name on the right of the input box](session-name-in-input-padding.md)
-- [The hub update banner prints full commit hashes](hub-update-banner-short-hashes.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
-- [A screenshots doc showcasing the TUI and the hub](screenshots-doc.md)
-- [The statusline e2e row comparison fails when the cwd line wraps](statusline-e2e-row-differs-when-cwd-wraps.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
@@ -215,6 +212,7 @@ TUI front-end/UI polish mixed in.
 - [Rebirth e2e test fails under thread-parallel `cargo test`](rebirth-e2e-test-thread-parallel-flake.md)
 - [Tests that a slow machine can turn red, or green for nothing](short-limits-in-tests.md)
 - [One shared env lock for tests](test-env-locks.md)
+- [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
 - [Vim halves of completion tests do not press Enter in the popup](vim-tests-of-enter-in-the-popup.md)
 

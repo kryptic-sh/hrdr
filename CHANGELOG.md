@@ -68,6 +68,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first column instead of on the row's last cell, and the input box grows by the
   cursor's row when the text ends exactly at the right edge
   (`crates/hrdr-editor`).
+- The hub's update banner now prints each build identity with its commit cut to
+  7 characters (`0.39.0+4f2a1c9 → 0.40.0+9b7e3d1`) so it fits a phone screen;
+  the `X-Hrdr-Version` header, the build comparison and the tracked state keep
+  the exact strings (`crates/hrdr-agent`).
 - The todo tools accept any number of `in_progress` items: `todo_create` and
   `todo_update` no longer refuse a second one, and the tool descriptions, the
   prompt's todo section and `docs/tools.md` say so (`crates/hrdr-tools`,
