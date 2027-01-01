@@ -1,67 +1,15 @@
 // Pure tool-card presentation helpers for the hub PWA transcript.
+//
+// The per-tool view models live beside this module in `lib/tools/`; what stays
+// here is the headline, the error tail and the diff lines every card shares.
 
-import { sanitizeDisplayLabel, shellDescription } from './presentation.js';
+import { sanitizeDisplayLabel, shellDescription } from "./presentation.js";
+import { argString, parseArgs, pathArg, pathLabel } from "./tools/args.js";
+import { classifyDiffLine, editDiff } from "./tools/diff.js";
 
-// Keep in sync with TOOL_PATH_ARG_KEYS in
-// crates/hrdr-agent/src/transcript.rs.
-const PATH_ARG_KEYS = [
-  'file_path',
-  'filepath',
-  'file',
-  'filename',
-  'file_name',
-  'path_to_file',
-];
+export { classifyDiffLine };
+
 const ERROR_TAIL_MAX_LINES = 3;
-
-function parseArgs(raw) {
-  if (raw === null || raw === undefined) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(String(raw));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function argString(parsed, key) {
-  const value = parsed[key];
-  return typeof value === 'string' ? value : '';
-}
-
-function pathArg(parsed, name) {
-  const direct = argString(parsed, 'path');
-  if (direct.trim()) {
-    return direct;
-  }
-  if (name === 'read' || name === 'write' || name === 'edit') {
-    for (const key of PATH_ARG_KEYS) {
-      const value = argString(parsed, key);
-      if (value.trim()) {
-        return value;
-      }
-    }
-  }
-  return '';
-}
-
-function pathLabel(parsed, name, fallback) {
-  let label = pathArg(parsed, name);
-  if (
-    !label &&
-    (name === 'read' ||
-      name === 'write' ||
-      name === 'edit' ||
-      name === 'replace')
-  ) {
-    label = sanitizeDisplayLabel(argString(parsed, 'title'));
-  }
-  return sanitizeDisplayLabel(label || fallback);
-}
 
 function readSummary(parsed, name) {
   let summary = pathLabel(parsed, name, '?');
@@ -181,67 +129,6 @@ export function toolErrorTail(item) {
   return lines.slice(-ERROR_TAIL_MAX_LINES).join('\n');
 }
 
-export function classifyDiffLine(line) {
-  if (line.startsWith('+++')) {
-    return 'file-add';
-  }
-  if (line.startsWith('---')) {
-    return 'file-remove';
-  }
-  if (line.startsWith('@@')) {
-    return 'hunk';
-  }
-  if (line.startsWith('+')) {
-    return 'add';
-  }
-  if (line.startsWith('-')) {
-    return 'remove';
-  }
-  return 'context';
-}
-
-function hasUnifiedDiff(lines) {
-  return (
-    lines.some((line) => line.startsWith('@@')) ||
-    (lines.some((line) => line.startsWith('--- ')) &&
-      lines.some((line) => line.startsWith('+++ ')))
-  );
-}
-
-function splitLines(text) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
-  if (lines.length > 0 && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-  return lines;
-}
-
-function argDiffLines(parsed) {
-  const oldText =
-    typeof parsed.old_string === 'string'
-      ? parsed.old_string
-      : typeof parsed.old === 'string'
-        ? parsed.old
-        : null;
-  const newText =
-    typeof parsed.new_string === 'string'
-      ? parsed.new_string
-      : typeof parsed.new === 'string'
-        ? parsed.new
-        : null;
-  if (oldText === null && newText === null) {
-    return null;
-  }
-  const lines = [];
-  for (const line of oldText === null ? [] : splitLines(oldText)) {
-    lines.push({ kind: 'remove', text: '-' + line });
-  }
-  for (const line of newText === null ? [] : splitLines(newText)) {
-    lines.push({ kind: 'add', text: '+' + line });
-  }
-  return lines.length > 0 ? lines : null;
-}
-
 // A coloured diff for `edit`/`replace`: the unified diff in the result, or the
 // old/new strings from the args while the call is still running or when the
 // result is absent. A failed call's error text is never rendered as a diff.
@@ -250,19 +137,6 @@ export function toolDiffLines(item) {
   if (name !== 'edit' && name !== 'replace') {
     return null;
   }
-  if (item.status === 'err') {
-    return null;
-  }
-  const body = toolBodyText(item);
-  if (body) {
-    const lines = splitLines(body);
-    if (hasUnifiedDiff(lines)) {
-      return lines.map((line) => ({
-        kind: classifyDiffLine(line),
-        text: line,
-      }));
-    }
-  }
-  const parsed = parseArgs(item.args);
-  return parsed ? argDiffLines(parsed) : null;
+  return editDiff(item)?.lines ?? null;
 }
+

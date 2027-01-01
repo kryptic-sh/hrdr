@@ -83,10 +83,12 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(screen.getByText("Hello world")).toBeInTheDocument();
     expect(screen.getByText("plan")).toBeInTheDocument();
     expect(screen.getByText("read")).toBeInTheDocument();
-    expect(screen.getAllByText("Args").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('{"path":"x"}')).toBeInTheDocument();
+    // A `read` call draws its own card: the path as the headline and the file's
+    // content in the content block, not the raw args JSON.
+    expect(document.querySelector(".tool-headline")).toHaveTextContent('x');
+    expect(screen.getByText("Content")).toBeInTheDocument();
+    expect(screen.queryByText('{"path":"x"}')).toBeNull();
     // The core's tool entry holds the end's result, not the chunks it streamed.
-    expect(screen.getByText("Result")).toBeInTheDocument();
     expect(screen.getByText("contents")).toBeInTheDocument();
     expect(document.querySelector(".tool-badge")).toHaveTextContent("ok");
     expect(screen.getByText("heads up")).toBeInTheDocument();
@@ -776,12 +778,12 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     );
     expect(names).toEqual(["shell", "read"]);
     expect(document.querySelector(".tool-headline")).toHaveTextContent("echo hi");
-    expect(screen.getByText('{"command":"echo hi"}')).toBeInTheDocument();
+    expect(document.querySelector(".tool-terminal")).toHaveTextContent("echo hi");
     expect(screen.getByText("r0 r1 r2")).toBeInTheDocument();
     expect(screen.getByText("r3 r4")).toBeInTheDocument();
   });
 
-  it("shows a shell description as the card label and folds its raw args behind it", async () => {
+  it("shows a shell description as the card label and its command in the terminal block", async () => {
     capturePollTimer();
     const long = "x".repeat(80);
     installFetch((path) => {
@@ -827,23 +829,19 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     await waitFor(() => expect(document.querySelectorAll(".tool-card").length).toBe(5));
     const cards = Array.from(document.querySelectorAll(".tool-card"));
     expect(cards[0].querySelector(".tool-headline")).toHaveTextContent("a[2Jb");
-    expect(cards[0].querySelector(".tool-pre")).toHaveTextContent('"command":"cargo test"');
+    expect(cards[0].querySelector(".tool-terminal")).toHaveTextContent("cargo test");
     expect(cards[0].open).toBe(false);
     expect(cards[2].querySelector(".tool-headline")).toHaveTextContent("x".repeat(60));
     expect(cards[1].querySelector(".tool-headline")).toHaveTextContent("ls");
-    expect(cards[1].querySelector(".tool-pre")).toHaveTextContent('{"command":"ls"}');
-    for (const card of [cards[3], cards[4]]) {
-      expect(card.querySelector(".tool-headline")).not.toBeNull();
-      expect(card.querySelector(".tool-label")).toHaveTextContent("Args");
-    }
+    expect(cards[1].querySelector(".tool-terminal")).toHaveTextContent("ls");
     expect(cards[3].querySelector(".tool-headline")).toHaveTextContent("date");
     expect(cards[4].querySelector(".tool-headline")).toHaveTextContent("whoami");
-    expect(cards[3].querySelector(".tool-pre").textContent).toBe(
-      JSON.stringify({ command: "date", description: "" }),
-    );
-    expect(cards[4].querySelector(".tool-pre").textContent).toBe(
-      JSON.stringify({ command: "whoami", description: "   \t\n  " }),
-    );
+    expect(cards[3].querySelector(".tool-terminal").textContent).toBe("$ date");
+    expect(cards[4].querySelector(".tool-terminal").textContent).toBe("$ whoami");
+    // The raw args JSON the old card dumped is drawn nowhere.
+    for (const card of cards) {
+      expect(card.textContent).not.toContain('{"command"');
+    }
   });
 
   const twoSessionsFetch = (onPrompt) => (path, init) => {

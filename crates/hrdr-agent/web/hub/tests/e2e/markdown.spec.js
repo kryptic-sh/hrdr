@@ -227,10 +227,11 @@ test("renders sanitized markdown constructs and neutralizes XSS payloads", async
 
   const tool = page.locator(".tool-card");
   // The shared core's tool entry holds one result: the call's end replaced the
-  // chunk it streamed.
-  await expect(tool.locator(".tool-pre")).toHaveCount(2);
-  await expect(tool.locator(".tool-pre").nth(0)).toHaveText("**args**");
-  await expect(tool.locator(".tool-pre").nth(1)).toHaveText("# result");
+  // chunk it streamed. Args that are not a JSON object fall back to the generic
+  // card, whose arg line stays escaped text.
+  await expect(tool.locator(".tool-pre")).toHaveCount(1);
+  await expect(tool.locator(".tool-pre").nth(0)).toHaveText("# result");
+  await expect(tool.locator(".generic-value")).toHaveText("**args**");
   await expect(tool.locator("strong")).toHaveCount(0);
   await expect(tool.locator("b")).toHaveCount(0);
 

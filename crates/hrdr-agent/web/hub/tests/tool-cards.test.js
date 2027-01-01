@@ -27,7 +27,7 @@ describe('TranscriptItem tool cards', () => {
   });
 
   it('starts as one summary line and opens on a tap', async () => {
-    const view = renderItem({ result: 'file body' });
+    const view = renderItem({ result: '1: file body' });
     const card = view.container.querySelector('details.tool-card');
     expect(card).not.toBeNull();
     expect(card.open).toBe(false);
@@ -37,8 +37,11 @@ describe('TranscriptItem tool cards', () => {
     expect(view.container.querySelector('.tool-headline')).toHaveTextContent(
       'src/app.rs'
     );
-    expect(view.container.querySelector('.tool-pre')).toHaveTextContent(
-      '{"path":"src/app.rs"}'
+    expect(view.container.querySelector('.tool-label')).toHaveTextContent(
+      'Content'
+    );
+    expect(view.container.querySelector('.code-text')).toHaveTextContent(
+      'file body'
     );
     const summary = view.container.querySelector('summary.tool-head');
     await fireEvent.click(summary);
@@ -47,20 +50,21 @@ describe('TranscriptItem tool cards', () => {
     expect(card.open).toBe(false);
   });
 
-  it("shows a shell call's output once", () => {
+  it("draws a shell call's command and output once each", () => {
     const view = renderItem({
       name: 'shell',
       args: '{"command":"echo hi"}',
       result: 'same line\n',
     });
     const pres = Array.from(view.container.querySelectorAll('.tool-pre'));
-    expect(pres).toHaveLength(2);
-    expect(pres[0]).toHaveTextContent('{"command":"echo hi"}');
-    expect(pres[1]).toHaveTextContent('same line');
-    expect(view.container.querySelectorAll('.tool-pre')[1].textContent).toBe(
-      'same line\n'
+    expect(pres).toHaveLength(1);
+    expect(view.container.querySelector('.tool-terminal')).toHaveTextContent(
+      '$ echo hi'
     );
+    expect(pres[0]).toHaveTextContent('same line');
+    expect(pres[0].textContent).toBe('same line');
     expect(view.container.textContent.match(/same line/g)).toHaveLength(1);
+    expect(view.container.textContent).not.toContain('{"command"');
     expect(screen.queryByText('Result')).not.toBeInTheDocument();
   });
 

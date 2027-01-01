@@ -190,8 +190,12 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
       (pre) => pre.textContent,
     );
     // The core's tool entry holds one result: the call's end replaced the
-    // chunks it streamed.
-    expect(preTexts).toEqual(["**args** <img src=x>", "<b>result</b>"]);
+    // chunks it streamed. Args that are not a JSON object fall back to the
+    // generic card, whose one clipped arg line stays escaped text.
+    expect(preTexts).toEqual(["<b>result</b>"]);
+    expect(tool.querySelector(".generic-value")).toHaveTextContent(
+      "**args** <img src=x>",
+    );
     expect(tool.querySelector("strong")).toBeNull();
     expect(tool.querySelector("img")).toBeNull();
     expect(tool.querySelector("h1")).toBeNull();

@@ -1,11 +1,7 @@
 <script>
   import ActivitySection from "./ActivitySection.svelte";
   import MarkdownText from "./MarkdownText.svelte";
-  import {
-    toolDiffLines,
-    toolErrorTail,
-    toolHeadline,
-  } from "./tool-display.js";
+  import ToolCard from "./tools/ToolCard.svelte";
 
   let {
     item,
@@ -13,10 +9,6 @@
     onToggleActivity = () => {},
     streaming = false,
   } = $props();
-
-  let headline = $derived(item.headline || toolHeadline(item.name, item.args));
-  let errorTail = $derived(toolErrorTail(item));
-  let diff = $derived(toolDiffLines(item));
 </script>
 
 {#if item.type === "activity"}
@@ -35,48 +27,7 @@
     </div>
   </details>
 {:else if item.type === "tool"}
-  <details class="tool-card">
-    <summary class="tool-head">
-      <span class="tool-summary-line">
-        <span class="tool-name">{item.name || "tool"}</span>
-        {#if headline}
-          <span class="tool-headline">{headline}</span>
-        {/if}
-        <span class={"tool-badge " + item.status}>
-          {item.status === "running" ? "running" : item.status === "ok" ? "ok" : "error"}
-        </span>
-      </span>
-      {#if errorTail}
-        <span class="tool-error-tail">{errorTail}</span>
-      {/if}
-    </summary>
-    {#if item.args !== null && item.args !== undefined}
-      <div class="tool-section">
-        <div class="tool-label">Args</div>
-        <pre class="tool-pre">{item.args}</pre>
-      </div>
-    {/if}
-    {#if item.name === "shell"}
-      {#if item.result}
-        <div class="tool-section">
-          <div class="tool-label">Output</div>
-          <pre class="tool-pre">{item.result}</pre>
-        </div>
-      {/if}
-    {:else}
-      {#if diff}
-        <div class="tool-section">
-          <div class="tool-label">Diff</div>
-          <pre class="tool-pre tool-diff">{#each diff as line, index (index)}<span class={"diff-line diff-" + line.kind}>{line.text}</span>{/each}</pre>
-        </div>
-      {:else if item.result}
-        <div class="tool-section">
-          <div class="tool-label">Result</div>
-          <pre class="tool-pre">{item.result}</pre>
-        </div>
-      {/if}
-    {/if}
-  </details>
+  <ToolCard {item} />
 {:else if item.type === "ask"}
   <div class="interactive-card">
     <div class="interactive-title">Question</div>

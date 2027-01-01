@@ -795,3 +795,93 @@ test("the composer grows with its text up to the max height", async ({
   await expect.poll(height).toBeLessThanOrEqual(narrowHeight - 1);
   await expect.poll(interiorScroll).toBeLessThanOrEqual(1);
 });
+
+test("a tool card stays touch-sized and readable on a phone", async ({
+  page,
+  context,
+}) => {
+  await setAuthCookie(context, "good-token");
+  const evidence = "cargo test -p hrdr-agent: 42 passed";
+  await mockSignedInHub(page, {
+    frames: [
+      sseFrame(1, "turn_start"),
+      sseFrame(2, "tool_start", {
+        id: "t1",
+        name: "todo_update",
+        args: JSON.stringify({ updates: [{ id: 2, status: "completed" }] }),
+      }),
+      sseFrame(3, "tool_end", {
+        id: "t1",
+        name: "todo_update",
+        ok: true,
+        result:
+          "Updated #2.\n#1 ✗ dropped\n#2 ✓ shipped\n    ↳ " + evidence + "\n",
+      }),
+      sseFrame(4, "tool_start", { id: "t2", name: "shell", args: JSON.stringify({ command: "seq 30" }) }),
+      sseFrame(5, "tool_end", {
+        id: "t2",
+        name: "shell",
+        ok: true,
+        result: Array.from({ length: 30 }, (_, i) => "row " + String(i)).join("\n"),
+      }),
+    ],
+  });
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await page.goto("/");
+  await expect(page.locator(".tool-card")).toHaveCount(2);
+
+  for (const viewport of PHONE_VIEWPORTS) {
+    await page.setViewportSize(viewport);
+    const widths = await page
+      .locator(".tool-card")
+      .evaluateAll((cards) =>
+        cards.map((card) => {
+          const box = card.getBoundingClientRect();
+          const transcript = document
+            .querySelector(".transcript")
+            .getBoundingClientRect();
+          return { width: box.width, right: box.right, limit: transcript.right };
+        }),
+      );
+    expect(widths.length).toBe(2);
+    for (const box of widths) {
+      expect(box.right, `card fits ${viewport.width}px`).toBeLessThanOrEqual(
+        box.limit + BOX_TOLERANCE_PX,
+      );
+      expect(box.width).toBeGreaterThan(200);
+    }
+    const headHeights = await page
+      .locator(".tool-head")
+      .evaluateAll((heads) => heads.map((head) => head.getBoundingClientRect().height));
+    for (const height of headHeights) {
+      expect(height, `header target at ${viewport.width}px`).toBeGreaterThanOrEqual(
+        44 - BOX_TOLERANCE_PX,
+      );
+    }
+  }
+
+  // The card opens on a tap and its controls are touch-sized too.
+  const shell = page.locator('.tool-card[data-tool="shell"]');
+  await shell.locator(".tool-head").click();
+  await expect(shell).toHaveAttribute("open");
+  const more = shell.locator(".tool-more");
+  expect((await more.boundingBox()).height).toBeGreaterThanOrEqual(
+    44 - BOX_TOLERANCE_PX,
+  );
+  await more.click();
+  await expect(shell.locator(".tool-pre")).toContainText("row 29");
+
+  // The todo diff keeps its strike-through and its 12px secondary text.
+  const todo = page.locator('.tool-card[data-tool="todo"]');
+  await todo.locator(".tool-head").click();
+  await expect(todo.locator(".todo-removed .todo-content")).toHaveCSS(
+    "text-decoration-line",
+    "line-through",
+  );
+  const floors = await page.evaluate(() => ({
+    chip: parseFloat(getComputedStyle(document.querySelector(".tool-chip")).fontSize),
+    note: parseFloat(getComputedStyle(document.querySelector(".tool-evidence, .todo-evidence")).fontSize),
+  }));
+  expect(floors.chip).toBeGreaterThanOrEqual(12);
+  expect(floors.note).toBeGreaterThanOrEqual(12);
+});

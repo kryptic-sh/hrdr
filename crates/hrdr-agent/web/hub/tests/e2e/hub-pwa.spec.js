@@ -131,7 +131,8 @@ test("renders live transcript, tool cards, ask replies, prompts and cancel", asy
   await expect(page.locator(".reasoning-body")).toHaveText("think it through");
   await expect(page.getByText("missed 5 events")).toBeVisible();
   await expect(page.locator(".tool-card")).toContainText("read");
-  await expect(page.locator(".tool-card")).toContainText('{"path":"README.md"}');
+  await expect(page.locator(".tool-card .tool-headline")).toHaveText("README.md");
+  await expect(page.locator(".tool-card")).not.toContainText('{"path"');
   // The shared core's tool entry holds the call's end result, not the chunks
   // it streamed before it.
   await expect(page.locator(".tool-card")).toContainText("file body");
@@ -1074,4 +1075,99 @@ test("shows the update banner when the hub build changes and reloads onto the ne
     ).length,
   ).toBeGreaterThan(0);
   expect(pageErrors).toEqual([]);
+});
+
+test("draws a card per tool, with a todo list diff and bounded output", async ({
+  page,
+  context,
+}) => {
+  await setAuthTokenCookie(context, "good-token");
+  const longOutput = Array.from({ length: 30 }, (_, i) => "row " + String(i)).join("\n");
+  const frames = [
+    sseFrame(1, "turn_start"),
+    sseFrame(2, "tool_start", {
+      id: "t1",
+      name: "todo_update",
+      args: JSON.stringify({
+        updates: [{ id: 2, status: "cancelled" }],
+      }),
+    }),
+    sseFrame(3, "tool_end", {
+      id: "t1",
+      name: "todo_update",
+      ok: true,
+      result:
+        "Updated #2.\n#1 ✓ shipped\n    ↳ cargo test: 4 passed\n#2 ✗ dropped\n#3   still open\n",
+    }),
+    sseFrame(4, "tool_start", {
+      id: "t2",
+      name: "shell",
+      args: JSON.stringify({ command: "seq 30" }),
+    }),
+    sseFrame(5, "tool_end", { id: "t2", name: "shell", ok: true, result: longOutput }),
+    sseFrame(6, "tool_start", {
+      id: "t3",
+      name: "mcp__github__list_issues",
+      args: JSON.stringify({ state: "open", per_page: 30 }),
+    }),
+    sseFrame(7, "tool_end", {
+      id: "t3",
+      name: "mcp__github__list_issues",
+      ok: true,
+      result: "three issues",
+    }),
+  ];
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession({ run_state: "idle" })]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: frames.join(""),
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  const cards = page.locator(".tool-card");
+  await expect(cards).toHaveCount(3);
+
+  // The todo card draws the list diff: cancelled struck through, completed with
+  // its evidence, the unchanged row plain.
+  const todo = page.locator('.tool-card[data-tool="todo"]');
+  await todo.locator("summary").click();
+  await expect(todo).toHaveAttribute("open");
+  await expect(todo.locator(".todo-removed .todo-content")).toHaveText("dropped");
+  await expect(todo.locator(".todo-removed .todo-content")).toHaveCSS(
+    "text-decoration-line",
+    "line-through",
+  );
+  await expect(todo.locator(".todo-removed .todo-changes")).toHaveText(
+    "status → cancelled",
+  );
+  await expect(todo.locator(".todo-evidence")).toContainText("cargo test: 4 passed");
+  await expect(todo.locator(".todo-unchanged .todo-content")).toHaveText([
+    "shipped",
+    "still open",
+  ]);
+
+  // A long shell output is cut at the card's limit and opened by its reader.
+  const shell = page.locator('.tool-card[data-tool="shell"]');
+  await shell.locator("summary").click();
+  await expect(shell.locator(".tool-pre")).not.toContainText("row 29");
+  await shell.locator(".tool-more").click();
+  await expect(shell.locator(".tool-pre")).toContainText("row 29");
+
+  // An unknown tool shows key/value arg rows, never the raw JSON.
+  const generic = page.locator('.tool-card[data-tool="generic"]');
+  await generic.locator("summary").click();
+  await expect(generic.locator(".generic-arg")).toHaveCount(2);
+  await expect(generic).toContainText("per_page");
+  await expect(generic).not.toContainText('{"state"');
+  await expect(generic.locator(".tool-pre")).toHaveText("three issues");
 });

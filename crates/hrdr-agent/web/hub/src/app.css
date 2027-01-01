@@ -906,6 +906,391 @@
       color: var(--accent);
     }
 
+    /* Per-tool card anatomy: icon, chips, actions and the shared body blocks. */
+
+    .tool-icon {
+      flex-shrink: 0;
+      font-size: 12px;
+      line-height: 1;
+    }
+
+    .tool-chip {
+      flex-shrink: 0;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .tool-chip.chip-add { color: var(--green); border-color: rgba(63, 185, 80, 0.45); }
+    .tool-chip.chip-remove { color: var(--red); border-color: rgba(248, 81, 73, 0.45); }
+
+    .tool-actions {
+      display: flex;
+      justify-content: flex-end;
+      padding: 6px 12px;
+      border-top: 1px solid rgba(48, 54, 61, 0.6);
+    }
+
+    .tool-copy,
+    .tool-more,
+    .match-file {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 3px 8px;
+      cursor: pointer;
+    }
+
+    .tool-copy:disabled { opacity: 0.5; cursor: default; }
+
+    .tool-more { margin-top: 6px; }
+
+    .tool-empty,
+    .tool-note {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .tool-summary-text {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .tool-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .tool-pre-error { color: #ff7b72; }
+
+    .tool-terminal {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .terminal-line { display: block; }
+
+    .terminal-prompt { color: var(--green); }
+
+    .tool-code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      max-height: 320px;
+      overflow: auto;
+    }
+
+    .code-line {
+      display: flex;
+      gap: 8px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .code-no {
+      flex-shrink: 0;
+      min-width: 3ch;
+      text-align: right;
+      color: var(--text-dim);
+      user-select: none;
+    }
+
+    .code-text { flex: 1; min-width: 0; }
+
+    .tool-lsp-pre { color: var(--amber); }
+
+    .tool-pattern {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    /* grep / find */
+
+    .match-group { margin-bottom: 6px; }
+
+    .match-file {
+      display: inline-block;
+      background: none;
+      border: none;
+      padding: 2px 0;
+      color: var(--accent);
+      text-align: left;
+    }
+
+    .match-count {
+      color: var(--text-dim);
+    }
+
+    .match-row {
+      display: flex;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .match-row-context { color: var(--text-dim); }
+
+    .match-line {
+      flex-shrink: 0;
+      min-width: 3ch;
+      text-align: right;
+      color: var(--text-dim);
+    }
+
+    .match-text { flex: 1; min-width: 0; }
+
+    /* ls / tree */
+
+    .dir-root {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      margin-bottom: 2px;
+    }
+
+    .dir-row {
+      display: flex;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      padding-left: calc(var(--depth, 0) * 14px);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .dir-mark { color: var(--text-dim); flex-shrink: 0; }
+    .dir-dir .dir-name { color: var(--accent); }
+    .dir-file .dir-name { color: var(--text-muted); }
+    .dir-link .dir-name { color: var(--green); }
+    .dir-note .dir-name { color: var(--text-dim); }
+
+    /* git */
+
+    .git-group { margin-bottom: 6px; }
+
+    .git-group-label {
+      font-size: 10px;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .git-row,
+    .git-commit {
+      display: flex;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .git-code,
+    .git-sha {
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .git-path,
+    .git-subject { flex: 1; min-width: 0; word-break: break-word; }
+
+    .git-author { color: var(--text-dim); flex-shrink: 0; }
+
+    .git-staged .git-code { color: var(--green); }
+    .git-unstaged .git-code { color: var(--amber); }
+    .git-untracked .git-code { color: var(--text-dim); }
+
+    /* todo list diff */
+
+    .todo-title {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .todo-row {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+
+    .todo-mark { width: 1ch; flex-shrink: 0; }
+    .todo-id { color: var(--text-dim); flex-shrink: 0; }
+    .todo-status { flex-shrink: 0; }
+    .todo-content { flex: 1; min-width: 0; word-break: break-word; }
+
+    .todo-status[data-status="completed"] { color: var(--green); }
+    .todo-status[data-status="in_progress"] { color: var(--accent); }
+    .todo-status[data-status="cancelled"] { color: var(--red); }
+
+    .todo-added .todo-mark,
+    .todo-added .todo-content { color: var(--green); }
+
+    .todo-removed .todo-mark { color: var(--red); }
+
+    .todo-removed .todo-content {
+      color: var(--text-dim);
+      text-decoration: line-through;
+    }
+
+    .todo-changed .todo-mark { color: var(--amber); }
+
+    .todo-badge {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 8px;
+      border: 1px solid rgba(63, 185, 80, 0.45);
+      color: var(--green);
+    }
+
+    .todo-chip,
+    .todo-changes {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .todo-evidence {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      padding-left: 3ch;
+      word-break: break-word;
+    }
+
+    /* web fetch / search */
+
+    .web-link,
+    .web-hit-title {
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .web-url {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .web-hit {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .web-hit-index {
+      flex-shrink: 0;
+      color: var(--text-dim);
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .web-hit-body { flex: 1; min-width: 0; }
+
+    .web-hit-domain {
+      display: block;
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .web-hit-snippet {
+      font-size: 12px;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    /* goal, agent, memory, ask-as-a-tool and the generic card */
+
+    .goal-text {
+      font-size: 13px;
+      color: var(--text);
+      font-weight: 600;
+      word-break: break-word;
+    }
+
+    .goal-reason,
+    .memory-description,
+    .tool-question-text {
+      font-size: 12px;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .agent-prompt {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .tool-options {
+      list-style: none;
+      margin: 6px 0 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tool-option {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 6px 10px;
+      font-size: 12px;
+      color: var(--text);
+    }
+
+    .generic-args {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .generic-arg {
+      display: flex;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .generic-key {
+      flex-shrink: 0;
+      color: var(--text-dim);
+    }
+
+    .generic-value {
+      flex: 1;
+      min-width: 0;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
     .notice-card {
       background: rgba(210, 153, 34, 0.09);
       border: 1px solid rgba(210, 153, 34, 0.35);
@@ -1199,10 +1584,34 @@
       .tool-badge,
       .tool-error-tail,
       .tool-label,
+      .tool-chip,
+      .tool-note,
+      .tool-empty,
+      .tool-more,
+      .tool-copy,
+      .tool-option,
+      .tool-summary-text,
+      .code-no,
+      .match-file,
+      .match-line,
+      .dir-row,
+      .git-group-label,
+      .todo-badge,
+      .todo-chip,
+      .todo-changes,
+      .todo-evidence,
+      .web-hit-domain,
       .queued-badge,
       .usage-pill,
       .interactive-title {
         font-size: 12px;
+      }
+      /* A tool card's header and its controls are touch targets on a phone. */
+      .tool-head,
+      .tool-more,
+      .tool-copy,
+      .match-file {
+        min-height: 44px;
       }
     }
 
