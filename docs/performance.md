@@ -1360,19 +1360,21 @@ After:
   there is one knob. The main pane still caps itself in `App::prune_scrollback`
   because the frontend owns its intro block, the expansion state keyed to the
   evicted entries and the render cache; a sub-agent pane has no intro, so `Pane`
-  enforces its own cap and reports an eviction to the frontend
+  enforces its own cap and reports a sub-agent pane's eviction to the frontend
   (`PaneSet::take_transcript_evictions`), which clears the active pane's
   index-keyed view state (the pending click-scroll pin, hit targets, the
-  activity cursor) because those indices shift. `open_entries`/`tool_groups` are
-  `EntryId`-keyed and need no re-anchoring. During a long replay the pane trims
-  once it is past twice the cap, so it never holds the whole backlog, and a
-  drained transcript releases its storage when its capacity is well past the
-  entries it keeps: the TUI backfill row above went from +8kB RSS to
-  −12,568–−12,616kB (its drained storage released), and the isolated sub-agent
-  prepend probe below measured VmRSS 13,144–13,148kB lower. The restored row's
-  probe registered its history directly, so its registry copy stayed 50,000
-  there; the TUI caps the saved transcript before registering it (red proof
-  below) and its own backfill probe shows the storage released.
+  activity cursor) because those indices shift; the main pane's prune clears
+  that state itself in the same step and leaves no deferred report.
+  `open_entries`/`tool_groups` are `EntryId`-keyed and need no re-anchoring.
+  During a long replay the pane trims once it is past twice the cap, so it never
+  holds the whole backlog, and a drained transcript releases its storage when
+  its capacity is well past the entries it keeps: the TUI backfill row above
+  went from +8kB RSS to −12,568–−12,616kB (its drained storage released), and
+  the isolated sub-agent prepend probe below measured VmRSS 13,144–13,148kB
+  lower. The restored row's probe registered its history directly, so its
+  registry copy stayed 50,000 there; the TUI caps the saved transcript before
+  registering it (red proof below) and its own backfill probe shows the storage
+  released.
 - **Fixed: backfill prepended without re-applying the cap.**
   `TurnMsg::TranscriptBackfill` now calls `App::prune_scrollback()` after
   `prepend_transcript`, and shifts `pending_scroll_entry` by the prepended

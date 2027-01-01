@@ -172,11 +172,13 @@ impl App {
             });
         let evicted = self.panes.take_transcript_evictions();
         if evicted.contains(&self.panes.active()) {
-            // Entries evicting shifts every index after them: index-keyed view
-            // state (a pending click-scroll pin, hit targets, the activity
-            // cursor) is stale and must not be consumed against the shifted
-            // transcript. `open_entries`/`tool_groups` are `EntryId`-keyed and
-            // need no re-anchoring.
+            // A sub-agent pane's own cap evicted entries, shifting every index
+            // after them: index-keyed view state (a pending click-scroll pin,
+            // hit targets, the activity cursor) is stale and must not be
+            // consumed against the shifted transcript. The main pane's prune
+            // clears the same state at prune time (`App::prune_scrollback`),
+            // so it reports no deferred eviction. `open_entries`/`tool_groups`
+            // are `EntryId`-keyed and need no re-anchoring.
             self.clear_transcript_hits();
         }
         let panes = &self.panes;

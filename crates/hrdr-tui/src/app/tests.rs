@@ -2545,4 +2545,58 @@ fn sub_agent_pane_eviction_clears_index_keyed_pins() {
         "evicting an entry clears the shifted click pin"
     );
     assert!(app.pending_scroll_row.is_none(), "and its row");
+
+    // A sub-agent pane's own eviction still leaves a report to drain.
+    app.panes
+        .pane_mut(PaneId(key))
+        .expect("sub-agent pane")
+        .append_transcript(Entry::assistant("three"));
+    assert_eq!(
+        app.panes.take_transcript_evictions(),
+        vec![PaneId(key)],
+        "a sub-agent pane still reports its own eviction"
+    );
+}
+
+/// The main pane's prune clears its index-keyed view state at prune time
+/// (`App::prune_scrollback`), so it leaves no pending eviction report behind: a
+/// click pin set after the prune, before the next draw's sync, must survive
+/// rather than be dropped as stale.
+#[test]
+fn main_pane_prune_leaves_no_pending_eviction_to_drop_a_fresh_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentConfig {
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        scrollback: 5,
+        ..Default::default()
+    };
+    let mut app = App::new(config, ui, "logo").unwrap();
+    app.panes.main_mut().replace_transcript(
+        (0..8)
+            .map(|i| Entry::assistant(format!("entry {i}")))
+            .collect(),
+    );
+    app.prune_scrollback();
+    assert_eq!(app.transcript().len(), 5, "the main prune evicted entries");
+    // The click lands after the prune, against the post-prune indices.
+    app.pending_scroll_entry = Some(crate::ui::ChunkTarget::Entry(2));
+    app.pending_scroll_row = Some(1);
+    app.sync_panes();
+    assert_eq!(
+        app.pending_scroll_entry,
+        Some(crate::ui::ChunkTarget::Entry(2)),
+        "the main pane's prune left no pending eviction report to drop the fresh pin"
+    );
+    assert_eq!(app.pending_scroll_row, Some(1));
+    assert!(
+        app.panes.take_transcript_evictions().is_empty(),
+        "the main pane reports no eviction for the frontend to drain"
+    );
 }

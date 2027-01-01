@@ -145,9 +145,11 @@ pub struct Pane {
     /// by its frontend instead, which owns the intro block, the expansion state
     /// keyed to evicted entries and the render cache ([`scrollback_eviction`]).
     scrollback: usize,
-    /// Entries were evicted from the transcript's front since
-    /// [`Self::take_eviction`] last ran, so index-keyed view state on a
-    /// frontend is stale.
+    /// A sub-agent pane's own scrollback cap evicted entries from the
+    /// transcript's front since [`Self::take_eviction`] last ran, so index-keyed
+    /// view state on a frontend is stale. Only [`Self::evict_scrollback`] sets
+    /// it: the main pane's cap is pruned by its frontend, which clears that view
+    /// state in the same step (`App::prune_scrollback`).
     transcript_evicted: bool,
     /// How many of this agent's recorded events have been folded into the
     /// transcript above. [`PaneSet::sync`] replays the rest.
@@ -310,13 +312,17 @@ impl Pane {
     }
 
     /// Remove a range of entries. Index shifts make this a full invalidation.
+    ///
+    /// Deliberately does not set `transcript_evicted`: this is the main pane's
+    /// prune path (`App::prune_scrollback`), which clears its index-keyed view
+    /// state in the same step. A deferred flag would outlive that prune and
+    /// could drop a pin set against the post-prune indices before the next sync.
     pub fn prune_transcript(&mut self, range: std::ops::Range<usize>) {
         let end = range.end.min(self.state.transcript.len());
         if range.start < end {
             self.state.transcript.drain(range.start..end);
             let kept = self.state.transcript.len();
             shrink_transcript_storage(&mut self.state.transcript, kept);
-            self.transcript_evicted = true;
             self.record_mutation(TranscriptMutation::changed(0));
         }
     }
@@ -525,8 +531,10 @@ impl PaneSet {
     }
 
     /// Drain every pane's transcript-eviction flag, returning the panes whose
-    /// transcripts evicted entries from the front since this last ran — their
-    /// index-keyed view state (scroll pins, hit targets) no longer matches.
+    /// own scrollback cap evicted entries from the front since this last ran —
+    /// their index-keyed view state (scroll pins, hit targets) no longer
+    /// matches. The main pane prunes through its frontend and reports nothing
+    /// here: that prune clears the view state in the same step.
     pub fn take_transcript_evictions(&mut self) -> Vec<PaneId> {
         self.panes
             .iter_mut()
