@@ -84,6 +84,12 @@ session's last save is written, also when none is pending behind it.
 - Session and transcript persistence carry no removed fields and neither uses
   `deny_unknown_fields`, so an old file still loads. Relevant every time a
   record type loses a variant — as `Record::EscalationDecided` just did.
+- A persisted field's TYPE change is a format change: an old file must still
+  load, by migrating the old shape at the read, never by refusing it. Sessions
+  are data (see `SessionState`'s `Deserialize`). `PersistedSubagentRun`'s
+  `transcript_dir`/`cwd` went from absolute `PathBuf` to session-relative and
+  refused every existing session file at rebirth; a test that loads a file
+  written in the previous shape is part of such a change.
 
 ## On-disk layout
 

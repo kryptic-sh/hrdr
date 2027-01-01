@@ -629,6 +629,10 @@ link there for the full detail.
   Commands print their own status constantly, so a green exit code can hide a
   failure. hrdr's failing-result note reads the printed number and recognises
   only the shapes in `crates/hrdr-tools/src/tools/shell/echoed_status.rs`.
+- **Changing a persisted field's type is a format change.** An old session file
+  must still load: migrate the old shape at the read, and test a file written in
+  that shape — a reader that refuses it crashes rebirth on every existing
+  session. See [docs/sessions.md](docs/sessions.md#persistence-format).
 - **Prettier versions disagree.** Measured: 3.3.3 and 3.10.3 keep a blank line
   before a nested list that 3.8.3 removes, so mixing two churns every file they
   touch. Format with `npx --yes prettier --write`, never whatever `prettier` on
