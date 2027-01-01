@@ -159,12 +159,14 @@ impl App {
         };
         let welcome = if vim_mode {
             "hrdr ready (vim mode). Insert to type, Esc for Normal, Enter in Normal sends, \
-             Ctrl+G opens $EDITOR. Type @path to attach a file. /help for commands; \
-             /exit (Ctrl+C twice, or Ctrl+Q) to quit."
+             Ctrl+G opens $EDITOR. Type @path to attach a file. /login sets up a provider \
+             and its key; /model switches model or provider. /help for commands; /exit \
+             (Ctrl+C twice, or Ctrl+Q) to quit."
         } else {
             "hrdr ready. Type a message; Enter sends. Newline: Alt+Enter, Shift+Enter (on \
              terminals that report it), or a trailing backslash then Enter. Ctrl+G opens \
-             $EDITOR. Type @path to attach a file. /help for commands; /exit (Ctrl+C twice, \
+             $EDITOR. Type @path to attach a file. /login sets up a provider and its key; \
+             /model switches model or provider. /help for commands; /exit (Ctrl+C twice, \
              or Ctrl+Q) to quit. Submit while a reply runs to queue follow-ups; Up on an \
              empty box takes the last one back to edit."
         };

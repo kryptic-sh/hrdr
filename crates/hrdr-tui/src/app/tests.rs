@@ -2298,3 +2298,41 @@ fn a_cancel_reply_says_what_the_cancel_actually_did() {
     );
     assert!(note.is_some(), "and the model is told it did not finish");
 }
+
+/// A new session opens with a welcome that says how to get a provider and a
+/// model: `/login` and `/model` are named beside the keys, in both editors.
+#[test]
+fn the_welcome_text_names_login_and_model() {
+    let _data_home = super::e2e::isolated_data_home();
+    let tmp = tempfile::tempdir().unwrap();
+    for vim_mode in [false, true] {
+        let config = AgentConfig {
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::None,
+            ..Default::default()
+        };
+        let ui = hrdr_app::UiConfig {
+            vim_mode,
+            auto_resume: false, // never pick up the developer's real sessions
+            ..Default::default()
+        };
+        let app = App::new(config, ui, "logo").unwrap();
+        let welcome = app
+            .state()
+            .transcript
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("a welcome notice opens the session");
+        for named in ["/login", "/model", "/help", "/exit"] {
+            assert!(
+                welcome.contains(named),
+                "vim_mode={vim_mode}: {named} not named in {welcome}"
+            );
+        }
+    }
+}
