@@ -1,39 +1,31 @@
-# One typed input queue for slash commands and the owner's ordering rules
+# Typed input queue: the remaining queued commands, cancel restore and peer order
 
 Raised 2026-12-18.
 
-**Open:** two parts: slash commands bypass the input queue, and the owner's
-ordering rules for queued input (2026-12-18/21) are not all implemented.
+**Open:** slice 1 of [input-queue](../plan/input-queue.md) landed 2027-01-01, so
+the command classification, the line-split drafts and a queued `!command` are in
+place. What is still open about the queue:
 
-- `App::submit_input_routed` dispatches slash commands before the busy branch,
-  so `/model` opens the picker mid-turn but the switch is refused
-  (`busy_generic`); other commands that interact with the model or transcript
-  bypass the message queue and are refused instead of queued. Only messages and
-  `/compact` are in `InputQueue` today.
-- Cancel returns a queued user message to the input box and keeps special
-  deliveries queued, but still drops a queued command: `/compact <instructions>`
-  should come back as typed, in submission order, one item per line
+- **The other queued commands do not take the queue yet.** Only
+  `QueuedCommand::Compact` and `QueuedCommand::Shell` exist; `/new`, `/clear`,
+  `/resume`, `/init`, `/goal`, `/rename`, a picked `/model` switch and the
+  startup input held on the model picker are classified queued but still
+  dispatch from `App::handle_slash_origin` and refuse ad hoc when busy. Their
+  `QueuedCommand` variants and the removal of those busy refusals belong here,
+  with execution moving into `hrdr-agent` at [agent-seam](../plan/agent-seam.md)
+  slice 4.4 so the hub shares it.
+- **A cancel drops a queued command.** Cancel returns a queued user message to
+  the input box and keeps special deliveries queued, but still drops a queued
+  command. The owner's direction (2026-12-21) is that `/compact <instructions>`
+  comes back as typed, in submission order, one item per line
   (`App::cancel_model_turn`; check the hub's Cancel and `/clear` the same way).
-- A draft is split by line on submit: each line starting with `/`, `!` or `:!`
-  is one queued item, each run of other lines one message, order kept. The
-  owner's example: two message lines, `/some command`, `! some cli command`, one
-  more message line — four items: the two-line message, the command, the shell
-  escape, the last message. A `!` while a turn runs is queued in order like the
-  rest instead of running detached at once.
-- Messages never merge across a command (kept; `Mailbox::take_due_command`).
-- Peer messages wait behind a queued command too, so order is total
-  (`Mailbox::send` today lets a peer turn run first, and a steady peer stream
-  can starve the queued command).
+- **Peer messages skip the hold.** A peer delivery goes onto the queue behind a
+  queued command instead of waiting behind it, so a steady peer stream can take
+  a turn before the command. The owner's direction is that peers wait behind the
+  queued command too, so the order is total (`Mailbox::send`).
 
-**What it takes:** [input-queue](../plan/input-queue.md) slice 1 adds
-classification and `QueuedCommand` variants with `AgentRef`, splits drafts by
-line (`/`, `!`, `:!` items) with tests pinning the owner's four-item example and
-the round-trip, and updates the provisional notes in
-[messaging.md](../messaging.md#send-paths-and-their-checks); command execution
-moves into `hrdr-agent` and `CommandHost` becomes UI-only at
-[agent-seam](../plan/agent-seam.md) slice 4.4; cancellation returns restored
-items at [agent-seam](../plan/agent-seam.md) slice 1.
-
-**Evidence:** `crates/hrdr-tui/src/app/input.rs`, `interrupt.rs`,
-`crates/hrdr-agent/src/input_queue.rs`, `seam.rs` (`Mailbox`),
-`hrdr-app/src/commands/model.rs` (`ProviderSwitchError::Busy`).
+**Evidence:** `crates/hrdr-agent/src/input_queue.rs`, `seam.rs` (`Mailbox`),
+`crates/hrdr-tui/src/app/input.rs`, `interrupt.rs`,
+`hrdr-app/src/commands/model.rs` (`ProviderSwitchError::Busy`), and
+[messaging.md](../messaging.md#send-paths-and-their-checks) for the two
+behaviours still marked provisional.

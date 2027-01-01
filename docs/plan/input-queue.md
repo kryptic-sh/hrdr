@@ -1,14 +1,14 @@
 # One typed input queue for messages and commands
 
 Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
-Messages and a queued `/compact` go through `InputQueue` in `hrdr-agent` (see
-[messaging.md](../messaging.md), "Send Paths and Their Checks"); the other
-queued commands are left. Slice 2 (turn reservation in the host) landed with
-[agent-seam](agent-seam.md) slice 1 (2026-12-29); slice 1 (classification,
-queued `QueuedCommand` variants with `AgentRef`, line splitting) is not started,
-and its prerequisite [transcript-core](transcript-core.md) slice 2b landed
-2026-12-29. Slice list confirmed against the seam review. Direction recorded
-2026-12-18 and 2026-12-20.
+Slice 2 (turn reservation in the host) landed with [agent-seam](agent-seam.md)
+slice 1 (2026-12-29); slice 1 landed 2027-01-01 as far as the command
+classification, the `AgentRef`-named queued commands, the line-split drafts and
+the queued `!command` — what is left of it (the other queued commands' variants,
+cancel restore and peer order) is in the
+[backlog item](../backlog/input-queue.md). Its prerequisite
+[transcript-core](transcript-core.md) slice 2b landed 2026-12-29. Slice list
+confirmed against the seam review. Direction recorded 2026-12-18 and 2026-12-20.
 
 **Direction (owner):** every user message and every slash command that interacts
 with the model or the transcript goes through one queue, in submission order;
@@ -80,12 +80,18 @@ already reaches the model at the earliest point it can.
    items) in `Mailbox`/`InputQueue` and the TUI, with tests pinning the owner's
    four-item example and the round-trip, and the provisional notes in
    [messaging.md](../messaging.md#send-paths-and-their-checks) are updated.
-   **Done:** classification is recorded beside every command and enforced by the
-   walking test; busy commands run from the queue in order; every
-   `QueuedCommand` names an `AgentRef`. **Depends:**
-   [transcript-core](transcript-core.md) slice 2b (`AgentRef`) — done
-   2026-12-29. Prerequisite for [agent-seam](agent-seam.md) slice 4.4, which
-   moves command execution into `hrdr-agent` and makes `CommandHost` UI-only.
+   **Done (part, 2027-01-01):** classification is recorded beside every command
+   and enforced by the walking test; the line-split drafts and their round-trips
+   are pinned; `QueuedCommand::Compact` and `QueuedCommand::Shell` name an
+   `AgentRef` and a queued `!command` runs its own turn; the provisional notes
+   in [messaging.md](../messaging.md#send-paths-and-their-checks) are updated.
+   **Still open**, in the [backlog item](../backlog/input-queue.md): the other
+   queued commands' variants and the removal of their ad-hoc busy refusals,
+   cancel restoring a queued command to the composer, and peers waiting behind a
+   queued command. **Depends:** [transcript-core](transcript-core.md) slice 2b
+   (`AgentRef`) — done 2026-12-29. Prerequisite for [agent-seam](agent-seam.md)
+   slice 4.4, which moves command execution into `hrdr-agent` and makes
+   `CommandHost` UI-only.
 2. **Turn reservation folded into the seam.** — **done** (2026-12-29, with
    [agent-seam](agent-seam.md) slice 1). `submit` reserves and launches the turn
    atomically under the host's registry lock so two idle submits cannot both

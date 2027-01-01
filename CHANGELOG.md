@@ -28,6 +28,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Typed input queue, slice 1:** every registered slash command is now
+  classified instant or queued beside its definition (`SLASH_COMMANDS` in
+  `hrdr-app`, the `CommandTiming` type in `hrdr-agent`, held by a test that
+  walks the registry); `/model` stays instant so its picker opens at once. A
+  submitted draft splits by line (`hrdr_agent::split_draft`): each line starting
+  with `/`, `!` or `:!` is one item and each run of other lines one message,
+  submitted in the order written, and an item that fails stops the draft with
+  the lines after it returned to the composer (over the hub the reply names
+  them). A `!command` typed while the agent is busy now waits its own turn on
+  the queue instead of running detached or being refused, one at a time — a
+  second queued behind a running one keeps its place until the first ends — and
+  `QueuedCommand::Compact` names its agent by `AgentRef`; a queued `/compact`
+  whose agent was released says so instead of passing silently
+  (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
 - **Non-blocking `ask` question queue:** the `ask` tool now queues a question
   (`question#N`) and returns at once, so the turn carries on; the answer reaches
   the asking agent later as a message naming the question. The TUI question page

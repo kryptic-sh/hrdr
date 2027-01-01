@@ -33,7 +33,7 @@ TUI front-end/UI polish mixed in.
 - [`ask` question queue: hub view, persistence and status](non-blocking-ask-queue.md)
 - [One session seam](../plan/agent-seam.md)
 - [One unified message router](unified-message-router.md)
-- [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
+- [Typed input queue: the remaining queued commands, cancel restore and peer order](input-queue.md)
 - [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
 - [Hub child-session follow-ups (hub-tui-parity Slice 6)](hub-child-session-followups.md)
 - [Terminal migration from crossterm to ttyr](terminal-migration-ttyr.md)

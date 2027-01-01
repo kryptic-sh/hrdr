@@ -67,11 +67,12 @@ the build order below gives dependencies.
   carries attachments in session; slice 4 deletes
   `Transport`/`InProcess`/`Address`
 - [One typed input queue for messages and commands](input-queue.md) — **in
-  progress** — messages and a queued `/compact` go through `InputQueue` in
-  `hrdr-agent`; slice 2 (turn reservation in the host) landed with
-  [agent-seam](agent-seam.md) slice 1. Slice 1 remains: the command
-  classification, the ordered `QueuedCommand` variants with `AgentRef` and line
-  splitting; it is a prerequisite for [agent-seam](agent-seam.md) slice 4.4
+  progress** — slice 2 (turn reservation in the host) landed with
+  [agent-seam](agent-seam.md) slice 1; slice 1 (command classification, the
+  `AgentRef`-named queued commands, line-split drafts and the queued `!command`)
+  landed 2027-01-01, leaving the other queued commands' variants, cancel restore
+  and peer order in the [backlog item](../backlog/input-queue.md); it is a
+  prerequisite for [agent-seam](agent-seam.md) slice 4.4
 - [hrdr acp](hrdr-acp.md) — **in progress** — slices 1–3 (shared v1 wire, the
   minimal server on the seam, then tools, plans, usage and guardrail
   permissions) shipped 2026-12-30 and 2027-01-01; slices 4–6 remain. Its
