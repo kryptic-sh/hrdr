@@ -209,7 +209,6 @@ TUI front-end/UI polish mixed in.
 - [Rebirth e2e test fails under thread-parallel `cargo test`](rebirth-e2e-test-thread-parallel-flake.md)
 - [Tests that a slow machine can turn red, or green for nothing](short-limits-in-tests.md)
 - [One shared env lock for tests](test-env-locks.md)
-- [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
 - [Vim halves of completion tests do not press Enter in the popup](vim-tests-of-enter-in-the-popup.md)
 
