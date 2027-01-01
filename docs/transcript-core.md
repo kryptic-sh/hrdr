@@ -49,6 +49,19 @@ highlighting moved into the core (2027-01-01): it is a transcript concern one
 grammar set answers for both frontends, so `hrdr-transcript`'s `highlight`
 feature colours the spans and each renderer only paints them.
 
+**One-source-of-truth boundary (2027-01-02, Slice 7).** A new entry kind, a
+stat, a diff view, an ask card or a child transcript is added to
+`hrdr-transcript` first — the entry shape, the reducer rule, grouping, counts,
+timing, the serialized view and their tests — and only then rendered in each
+frontend: the TUI's blocks, the PWA's Svelte components and a future desktop or
+mobile shell all paint what the core reports. A renderer never derives section
+boundaries, tool/file counts, thinking time, an entry's stable identity or the
+expanded/collapsed transitions for itself: a renderer doing that arithmetic is
+the drift the [golden parity fixtures](#golden-parity-fixtures) exist to catch,
+and the fix belongs in the core. What stays with each renderer is listed under
+each frontend's **Bespoke** entry in the
+[behaviour inventory](#behaviour-inventory).
+
 **Considered and deferred:** a JavaScript/TypeScript transcript core shared only
 by the PWA does not unify the Rust TUI and leaves two implementations (rejected
 as a solution to drift; PWA-only rendering/scroll helpers remain acceptable); a
@@ -182,6 +195,11 @@ stays with each renderer. "Hub-only" is network-stack state.
   record written before continuations folds unchanged. The hub wire is not
   changed: `HubEvent` and `bound_hub_event`'s per-field truncation remain until
   the canonical-record protocol bump (`agent-seam` slice 5.1).
+- **Built (2027-01-02, Slice 7):** the golden parity fixture suite — the fixture
+  file and `parity_tests.rs` that folds it natively, pinning the view model
+  (entries, stable ids, thought timings, section boundaries, summary counts and
+  the summary line) for the same cases the hub PWA folds through the WASM module
+  and in Chromium; see [golden parity fixtures](#golden-parity-fixtures).
 - **Built (2027-01-01, Slice 4 S4-B part 1):** the incremental seams — the
   reducer's `EntryOp` (`Push`, `AppendText`, `AppendResult`, `SettleThought`,
   `Replace`) and `TranscriptMutation.ops`, the entry operations in the order the
@@ -356,6 +374,12 @@ stays with each renderer. "Hub-only" is network-stack state.
   transcript boundary rather than a second dedupe rule: `src/App.svelte` drops
   the core's state and the page's items and folds the hub's replay in again
   ([hub](hub.md#stream-replay)).
+- **The parity drift guard (2027-01-02, Slice 7):**
+  `tests/transcript-parity.test.js` (Vitest over the checked-in WASM module) and
+  `tests/e2e/transcript-parity.spec.js` (Chromium, the module `dist/` serves)
+  fold the shared golden fixtures from `hrdr-transcript` through
+  `tests/golden-parity.js` and compare the same expected views the core's own
+  test pins.
 
 ### Hub server and client (`crates/hrdr-agent/src/hub`)
 
@@ -373,6 +397,58 @@ stays with each renderer. "Hub-only" is network-stack state.
 
 The hub keeps no durable store today: nothing in `crates/hrdr-agent/src/hub`
 writes a file, and `hrdr hub` has no `--state-dir`.
+
+## Golden parity fixtures
+
+The drift guard for the boundary above (built 2027-01-02, Slice 7): one fixture
+file, `crates/hrdr-transcript/src/golden_parity.json`, holds the canonical input
+and the view the core must build from it, and every frontend's test folds the
+same cases and compares the whole view.
+
+Each case is either a live event log (`events`: canonical stamped `Event`s
+folded one at a time through `apply_event`) or a restored log (`records`:
+durable `Record` lines folded through `fold_lines` with `fallback_time_ms`),
+never both, and carries the `expected` view: the entries with their
+`seq`/`first_at_ms` identity and thought timings, the activity sections (`head`,
+`end`, `members`, `absorbed_assistants`, `has_tools`, the `summary` counts and
+`all_ok`) and the `summary_text` line the bridge carries. A restored case also
+pins the fold's `skipped` count and `cost`. The cases cover the unified
+thinking+tool section's edges: a thought and a file read in one section,
+repeated reads against counted shell calls (distinct paths versus calls), a
+failed call, a still-running call, `edit`/`replace` breaking a section, an empty
+delta and an absorbed empty assistant turn, assistant text splitting two
+sections, two thoughts' durations summed, a streaming tail thought that has not
+settled, and two restored logs (unstamped, with no thought timing; stamped, with
+a cost line and an unparsable line counted as skipped).
+
+Who folds them:
+
+- `crates/hrdr-transcript/src/parity_tests.rs`
+  (`cargo test -p hrdr-transcript parity_tests`) — the native core, which the
+  TUI renders from.
+- `crates/hrdr-agent/web/hub/tests/transcript-parity.test.js`
+  (`npm run test:parity`, and part of `npm test`) — the checked-in WASM module
+  under Node.
+- `crates/hrdr-agent/web/hub/tests/e2e/transcript-parity.spec.js` (part of
+  `npm run test:e2e`) — the same module as `dist/` serves it, compiled and
+  folded in headless Chromium.
+
+The hub's tests share `tests/golden-parity.js` (`readGoldenCases`, `foldCase`),
+and the browser spec runs that same `foldCase` inside the page, so the fold it
+compares cannot drift from the Node one. CI enforces them with the rest of the
+seam: `rust-checks` runs the workspace tests (the core's included), the wasm32
+check keeps `hrdr-transcript` and the bridge browser-buildable,
+`node scripts/check-wasm.mjs` fails on a stale or non-reproducible artifact,
+`npm run check:build` on a stale `dist`, and the `linux` job's
+`Transcript parity fixtures (native core and WASM)` step runs the native and
+Node halves together; the browser half rides the E2E step.
+
+**Adding a case:** append it to `golden_parity.json` with its `events` or
+`records`, and its `expected` view taken from the core — the native test prints
+the view it built when the expectation is missing or differs, so a case never
+gets an expectation guessed by hand — then add its name to `GUARDED_CASES` in
+`parity_tests.rs`. Nothing in the hub needs changing: both hub tests iterate
+whatever the file holds.
 
 ## Measurements
 

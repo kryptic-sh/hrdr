@@ -341,10 +341,10 @@ and restored by the other.
   rejoining; the details are in [transcript-core.md](../transcript-core.md). The
   hub wire is unchanged until the bump above, so the PWA still sees the
   truncated `ToolEnd.result`.
-- **Also open (Slice 7 owns it):** the shared golden fixture suite that makes CI
-  fail on any TUI/PWA divergence, and the live member-row state in the PWA's
-  activity list (a listed streaming member's own spinner and elapsed time; the
-  section summary itself stays settled).
+- **Also open (carried into Slice 7 below):** the live member-row state in the
+  PWA's activity list (a listed streaming member's own spinner and elapsed time;
+  the section summary itself stays settled). The golden fixture suite the note
+  also named landed with Slice 7.
 
 **Done when** the PWA renders from the shared Rust core view model, has no
 duplicated transcript behavior, and matches TUI group/summary results across
@@ -352,18 +352,39 @@ live, reconnect, reload and child-session cases.
 
 ### Slice 7 — Cross-UI parity enforcement and drift guard
 
-- Add a shared golden fixture suite (canonical event fixtures → core view model
-  → expected group boundaries, stable ids, timing summaries and tool/file
-  counts) consumed by native Rust tests and exposed through WASM to Vitest/
-  Playwright (and reusable by future desktop/mobile hub renderers), including
-  the exact unified thinking+tool section behavior and edge cases (multiple
-  thoughts, repeated tools, running/failed tools, edit/replace, empty markers,
-  assistant text boundaries, restored transcripts, missing timing).
-- Make CI enforce the core tests, WASM build/freshness, PWA verify and parity
-  fixtures together; document the one-source-of-truth boundary in code/docs so
-  future features (new entry kinds, stats, diff, ask cards, child transcripts)
-  add model/behavior to the core and only rendering to each UI.
-- Remove temporary compatibility shims and update changelog/plan status.
+- **Fixture suite (done 2027-01-02):** the shared golden fixtures
+  (`crates/hrdr-transcript/src/golden_parity.json`) hold canonical event logs
+  and durable record logs beside the view the core builds from them (entries
+  with their stable ids and thought timings, section boundaries, summary counts,
+  `summary_text`, and a restored fold's `skipped`/`cost`). They are folded
+  natively by `parity_tests.rs`, through the checked-in WASM module by the hub's
+  `tests/transcript-parity.test.js` (Vitest, `npm run test:parity`) and in
+  headless Chromium against the served `dist` module by
+  `tests/e2e/transcript-parity.spec.js`; the two hub tests share `foldCase` in
+  `tests/golden-parity.js`. The cases cover the unified thinking+tool section's
+  edges: thoughts and reads in one section, repeated reads (distinct paths)
+  against counted shell calls, a failed and a still-running call,
+  `edit`/`replace` breaking a section, an empty delta and an absorbed empty
+  assistant turn, assistant text splitting two sections, two thoughts' durations
+  summed, a streaming tail thought, and two restored logs (unstamped with no
+  timing, stamped with a cost and a skipped line).
+- **CI and the boundary (done 2027-01-02):** the `linux` job's
+  `Transcript parity fixtures (native core and WASM)` step runs the native and
+  Node halves together, beside the existing core tests (`rust-checks`), wasm32
+  check, `node scripts/check-wasm.mjs` freshness, `npm run check:build`,
+  `npm test` and `npm run test:e2e` (which carries the Chromium half). The
+  one-source-of-truth boundary and the fixtures are documented in
+  [transcript-core.md](../transcript-core.md#golden-parity-fixtures).
+- **Compatibility shims (none to remove):** the PWA's own JS folding and its
+  open-tail helpers went in Slice 6 part 1, and the `HubEvent` mapping in
+  `transcript-core-view.js` is not a shim — it stays until the canonical-record
+  protocol bump ([agent-seam](agent-seam.md) slice 5.1).
+- **Still open (carried from Slice 6's note):** the live member-row state in the
+  PWA's activity list — a listed streaming member's own spinner and elapsed
+  time, with the section summary itself staying settled. The core already
+  reports the member's live state without ticking the summary (a tool call with
+  `done: false`, a thought with `took_ms: None`); the rows and their clock are
+  rendering work in `ActivitySection.svelte`/`TranscriptItem.svelte`.
 
 **Done when** CI fails on any divergence between native TUI and WASM/PWA
 transcript structure or summaries, and the shared seam is documented and tested
