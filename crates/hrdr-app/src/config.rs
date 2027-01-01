@@ -7,8 +7,8 @@
 //! # Validation policy
 //!
 //! The enum-like display settings (`icons`, `glyph_mode`, `color`,
-//! `statusbar`, `statusbar_renderer`) are validated by [`UiConfig::validate`]:
-//! an unrecognized value produces a
+//! `statusbar`, `statusbar_renderer`, `layout`) are validated by
+//! [`UiConfig::validate`]: an unrecognized value produces a
 //! **warning** that names the valid options, rather than silently falling back
 //! to the default. These are cosmetic per-frontend preferences — a typo should
 //! not refuse to start the whole app — so they warn and default, unlike the
@@ -99,6 +99,10 @@ pub struct UiConfig {
     /// `true` is the padded style with a blank row either side. CLI
     /// `--statusline-padded`.
     pub statusline_padded: bool,
+    /// Transcript layout style: `comfy` (default; a blank pad row above and
+    /// below every block) or `compact` (no blank pad rows at all), see
+    /// [`LayoutStyle`]. CLI `--layout`.
+    pub layout: Option<String>,
     /// Ring the terminal bell when a turn finishes (after a short minimum
     /// duration, so quick turns stay quiet). Default `true`.
     pub bell: bool,
@@ -135,6 +139,7 @@ impl Default for UiConfig {
             statusline_command: None,
             statusline_interval_secs: 1,
             statusline_padded: false,
+            layout: None,
             bell: true,
             thinking: false,
             auto_resume: true,
@@ -170,6 +175,7 @@ pub struct UiLaunchOverrides {
     pub statusline_command: Option<String>,
     pub statusline_interval_secs: Option<u64>,
     pub statusline_padded: Option<bool>,
+    pub layout: Option<String>,
     pub todo_ttl: Option<u64>,
     pub todo_panel_max_items: Option<u16>,
 }
@@ -219,6 +225,9 @@ impl UiLaunchOverrides {
         }
         if let Some(padded) = self.statusline_padded {
             ui.statusline_padded = padded;
+        }
+        if let Some(style) = &self.layout {
+            ui.layout = Some(style.clone());
         }
         if let Some(n) = self.todo_ttl {
             ui.todo_ttl = n;
@@ -289,6 +298,7 @@ struct UiFileConfig {
     statusline_command: Option<String>,
     statusline_interval_secs: Option<u64>,
     statusline_padded: Option<bool>,
+    layout: Option<String>,
     bell: Option<bool>,
     thinking: Option<bool>,
     auto_resume: Option<bool>,
@@ -393,10 +403,10 @@ impl UiConfig {
     }
 
     /// Warn about unrecognized enum-like settings, naming the valid options for
-    /// each (`icons`, `glyph_mode`, `color`, `statusbar`,
-    /// `statusbar_renderer`). A warning, not an error: the setting falls back to
-    /// its default (see the config module docs). Checks the resolved value, so
-    /// it covers both the config file and `HRDR_*` env.
+    /// each (`icons`, `glyph_mode`, `color`, `statusbar`, `statusbar_renderer`,
+    /// `layout`). A warning, not an error: the setting falls back to its default
+    /// (see the config module docs). Checks the resolved value, so it covers
+    /// both the config file and `HRDR_*` env.
     pub fn validate(&self) -> Vec<String> {
         /// Recognized spellings for one setting, and the canonical options to
         /// print. `recognized` includes aliases the `from_config` mappings
@@ -456,6 +466,13 @@ impl UiConfig {
             &["hudr", "native"],
             "hudr, native",
         );
+        check(
+            &mut warnings,
+            "layout",
+            self.layout.as_deref(),
+            &["comfy", "compact"],
+            "comfy, compact",
+        );
         warnings
     }
 
@@ -498,6 +515,9 @@ impl UiConfig {
         }
         if let Some(v) = fc.statusline_padded {
             self.statusline_padded = v;
+        }
+        if let Some(v) = fc.layout {
+            self.layout = Some(v);
         }
         if let Some(v) = fc.bell {
             self.bell = v;
@@ -558,6 +578,7 @@ const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
             c.statusline_padded = b;
         }
     }),
+    ("HRDR_LAYOUT", |c, v| c.layout = Some(v)),
     ("HRDR_BELL", |c, v| {
         if let Some(b) = parse_env_bool(&v) {
             c.bell = b;
@@ -622,6 +643,51 @@ impl StatusBarMode {
     }
 }
 
+/// How much vertical space a transcript block takes: the layout style the TUI
+/// draws the transcript in.
+///
+/// `Comfy` is the default look: every block wears a blank pad row above and
+/// below its body (two untinted blocks share one gap row, and two tinted blocks
+/// get a separator row between them — see `BlockRole` in
+/// `crates/hrdr-tui/src/ui/block.rs`). `Compact` drops every blank pad row
+/// between blocks and the separator between two tinted ones, so more text fits
+/// on screen at once; the horizontal padding, the wrap width, the tints and the
+/// left bars are unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LayoutStyle {
+    /// The default style: a blank pad row above and below every block.
+    #[default]
+    Comfy,
+    /// No blank vertical pad rows at all.
+    Compact,
+}
+
+impl LayoutStyle {
+    /// Resolve from a config string; anything unrecognized (incl. `None`) is
+    /// `Comfy` — the default.
+    pub fn from_config(s: Option<&str>) -> Self {
+        s.and_then(Self::parse_config).unwrap_or_default()
+    }
+
+    /// Parse one config spelling, `None` when it names no style. A flag uses it
+    /// to refuse a typo rather than falling back to the default.
+    pub fn parse_config(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "comfy" => Some(Self::Comfy),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    /// Canonical config string, for persistence (round-trips `from_config`).
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            Self::Comfy => "comfy",
+            Self::Compact => "compact",
+        }
+    }
+}
+
 /// Which renderer draws the status row when no `statusline_command` is set.
 ///
 /// `statusline_command` outranks both: a custom line is painted whenever one
@@ -669,6 +735,7 @@ mod tests {
             todo_panel_max_items = 8
             statusline_command = "hudr --bar"
             statusline_interval_secs = 0
+            layout = "compact"
             # agent-side keys are ignored, not an error:
             model = "qwen3"
             temperature = 0.5
@@ -685,6 +752,11 @@ mod tests {
         assert_eq!(cfg.statusbar.as_deref(), Some("wrap"));
         assert_eq!(cfg.statusline_command.as_deref(), Some("hudr --bar"));
         assert_eq!(cfg.statusline_interval_secs, 0);
+        assert_eq!(cfg.layout.as_deref(), Some("compact"));
+        assert_eq!(
+            LayoutStyle::from_config(cfg.layout.as_deref()),
+            LayoutStyle::Compact
+        );
         assert!(!cfg.bell);
         assert!(cfg.thinking);
         assert!(!cfg.auto_resume);
@@ -707,6 +779,11 @@ mod tests {
         assert!(
             !d.statusline_padded,
             "the status line is snug unless asked otherwise"
+        );
+        assert_eq!(d.layout, None, "the comfy layout style is the default");
+        assert_eq!(
+            LayoutStyle::from_config(d.layout.as_deref()),
+            LayoutStyle::Comfy
         );
     }
 
@@ -869,6 +946,105 @@ mod tests {
         let (cfg, _) = UiConfig::load_diagnosed();
         assert_eq!(cfg.statusline_interval_secs, 1);
         assert_eq!(cfg.statusline_command, None);
+    }
+
+    /// `layout` is a real config item: the file and the env var both set it,
+    /// the env outranks the file, an absent key keeps the default (`comfy`),
+    /// and an unknown spelling warns naming both styles instead of refusing to
+    /// start (the policy every enum-like display setting follows).
+    #[test]
+    fn layout_comes_from_file_and_env_with_env_outranking_the_file() {
+        const VAR: &str = "HRDR_LAYOUT";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = RestoreEnv {
+            name: VAR,
+            previous: std::env::var_os(VAR),
+        };
+
+        // SAFETY: this test holds ENV_LOCK, and `_restore` puts the variable
+        // back even if an assertion below panics.
+        unsafe { std::env::remove_var(VAR) };
+        let mut cfg = UiConfig::default();
+        cfg.apply_env();
+        assert_eq!(cfg.layout, None, "an unset variable leaves it unset");
+        assert_eq!(
+            LayoutStyle::from_config(cfg.layout.as_deref()),
+            LayoutStyle::Comfy,
+            "the comfy style is the default"
+        );
+
+        // The file sets it.
+        let fc: UiFileConfig = toml::from_str("layout = \"compact\"").unwrap();
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.layout.as_deref(), Some("compact"));
+        assert_eq!(
+            LayoutStyle::from_config(cfg.layout.as_deref()),
+            LayoutStyle::Compact
+        );
+        assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+
+        // The env outranks the file: `apply_env` runs after `apply_file`, onto
+        // the same config.
+        // SAFETY: as above.
+        unsafe { std::env::set_var(VAR, "comfy") };
+        cfg.apply_env();
+        assert_eq!(
+            LayoutStyle::from_config(cfg.layout.as_deref()),
+            LayoutStyle::Comfy,
+            "the env outranks the file"
+        );
+
+        // …and the variable sets the style on its own.
+        // SAFETY: as above.
+        unsafe { std::env::set_var(VAR, " COMPACT ") };
+        let mut cfg = UiConfig::default();
+        cfg.apply_env();
+        assert_eq!(
+            LayoutStyle::from_config(cfg.layout.as_deref()),
+            LayoutStyle::Compact
+        );
+        assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+
+        // An unknown spelling resolves to comfy and is warned about, naming the
+        // valid styles.
+        // SAFETY: as above.
+        unsafe { std::env::set_var(VAR, "tight") };
+        let mut cfg = UiConfig::default();
+        cfg.apply_env();
+        assert_eq!(
+            LayoutStyle::from_config(cfg.layout.as_deref()),
+            LayoutStyle::Comfy
+        );
+        let warnings = cfg.validate();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("layout") && warnings[0].contains("comfy, compact"),
+            "{warnings:?}"
+        );
+    }
+
+    /// The two style names round-trip, the default is `comfy`, and only those
+    /// two spellings parse.
+    #[test]
+    fn layout_config_strings_round_trip_and_the_default_is_comfy() {
+        assert_eq!(LayoutStyle::default(), LayoutStyle::Comfy);
+        for style in [LayoutStyle::Comfy, LayoutStyle::Compact] {
+            assert_eq!(
+                LayoutStyle::from_config(Some(style.as_config_str())),
+                style,
+                "{style:?}"
+            );
+        }
+        assert_eq!(LayoutStyle::from_config(None), LayoutStyle::Comfy);
+        assert_eq!(
+            LayoutStyle::from_config(Some(" COMFY ")),
+            LayoutStyle::Comfy
+        );
+        assert_eq!(LayoutStyle::parse_config("tight"), None);
+        assert_eq!(LayoutStyle::from_config(Some("tight")), LayoutStyle::Comfy);
     }
 
     /// `statusline_padded` is a real config item: the file and the env var both
@@ -1145,6 +1321,7 @@ mod tests {
             statusline_command = "hudr"
             statusline_interval_secs = 2
             statusline_padded = true
+            layout = "compact"
             bell = true
             thinking = true
             auto_resume = true
@@ -1181,6 +1358,7 @@ mod tests {
         assert_eq!(cfg.statusline_command.as_deref(), Some("hudr"));
         assert_eq!(cfg.statusline_interval_secs, 2);
         assert!(cfg.statusline_padded);
+        assert_eq!(cfg.layout.as_deref(), Some("compact"));
         assert_eq!(cfg.todo_panel_max_items, 8);
         assert!(cfg.thinking);
 
@@ -1414,6 +1592,7 @@ mod tests {
             statusbar_renderer: Some("hudr".to_string()),
             statusline_command: Some("hudr".to_string()),
             statusline_interval_secs: 5,
+            layout: Some("comfy".to_string()),
             bell: true,
             thinking: false,
             auto_resume: true,
@@ -1426,6 +1605,7 @@ mod tests {
         UiLaunchOverrides::default().apply(&mut ui);
         assert_eq!(ui.theme.as_deref(), Some("file-theme"));
         assert_eq!(ui.statusline_command.as_deref(), Some("hudr"));
+        assert_eq!(ui.layout.as_deref(), Some("comfy"));
         assert_eq!(ui.todo_ttl, 12);
         assert_eq!(ui.todo_panel_max_items, 9);
 
@@ -1444,6 +1624,7 @@ mod tests {
             statusline_command: Some("custom-bar".to_string()),
             statusline_interval_secs: Some(0),
             statusline_padded: Some(true),
+            layout: Some("compact".to_string()),
             todo_ttl: Some(2),
             todo_panel_max_items: Some(0),
         };
@@ -1466,6 +1647,7 @@ mod tests {
         assert_eq!(ui.statusline_command.as_deref(), Some("custom-bar"));
         assert_eq!(ui.statusline_interval_secs, 0);
         assert!(ui.statusline_padded);
+        assert_eq!(ui.layout.as_deref(), Some("compact"));
         assert_eq!(ui.todo_ttl, 2);
         assert_eq!(
             ui.todo_panel_max_items, 1,

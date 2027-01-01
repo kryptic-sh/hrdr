@@ -272,6 +272,16 @@ pub(super) struct Cli {
     )]
     no_statusline_padded: bool,
 
+    /// Transcript layout style: comfy (default; a blank pad row above and below
+    /// every block) or compact (no blank pad rows at all).
+    #[arg(
+        long,
+        global = true,
+        value_name = "STYLE",
+        value_parser = parse_layout_flag
+    )]
+    layout: Option<String>,
+
     /// Turns a completed TODO item stays visible before it's pruned (default 5).
     #[arg(long, global = true)]
     todo_ttl: Option<u64>,
@@ -419,6 +429,7 @@ fn ui_launch_overrides(cli: &Cli) -> hrdr_app::UiLaunchOverrides {
             .statusline_padded
             .then_some(true)
             .or(cli.no_statusline_padded.then_some(false)),
+        layout: cli.layout.clone(),
         todo_ttl: cli.todo_ttl,
         todo_panel_max_items: cli.todo_panel_max_items,
     }
@@ -458,10 +469,20 @@ pub(super) fn apply_ui_flags(
         color: overrides.color.clone(),
         statusbar: overrides.statusbar.clone(),
         statusbar_renderer: overrides.statusbar_renderer.clone(),
+        layout: overrides.layout.clone(),
         ..ui.clone()
     }
     .validate();
     (overrides, warnings)
+}
+
+/// Parse `--layout` onto its canonical config spelling. A flag is an explicit
+/// choice for this run, so a value naming no style fails the launch with the
+/// valid styles instead of falling back to the default one.
+fn parse_layout_flag(value: &str) -> Result<String, String> {
+    hrdr_app::LayoutStyle::parse_config(value)
+        .map(|style| style.as_config_str().to_string())
+        .ok_or_else(|| format!("invalid layout {value:?} (valid: comfy, compact)"))
 }
 
 /// Shells `--completions` can generate for: clap_complete's five core shells
@@ -1532,6 +1553,54 @@ mod retention_cli_tests {
         // Omitted leaves the configured value alone.
         let cli = Cli::try_parse_from(["hrdr"]).unwrap();
         assert_eq!(cli.statusbar_renderer, None);
+    }
+
+    /// `--layout` takes one of the two style names, round-trips into the UI
+    /// config as the canonical spelling, outranks a value the loaded config
+    /// already carries, and refuses a typo rather than falling back.
+    #[test]
+    fn layout_flag_parses_round_trips_and_refuses_a_typo() {
+        // Omitted: the config's own value stands.
+        let cli = Cli::try_parse_from(["hrdr"]).unwrap();
+        assert_eq!(cli.layout, None);
+        let mut ui = UiConfig {
+            layout: Some("compact".to_string()),
+            ..Default::default()
+        };
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
+        assert_eq!(ui.layout.as_deref(), Some("compact"));
+        assert_eq!(overrides.layout, None);
+
+        // The flag outranks what the file and the environment resolved to.
+        let cli = Cli::try_parse_from(["hrdr", "--layout", "compact"]).unwrap();
+        let mut ui = UiConfig {
+            layout: Some("comfy".to_string()),
+            ..Default::default()
+        };
+        let (overrides, warnings) = super::apply_ui_flags(&mut ui, &cli);
+        assert_eq!(ui.layout.as_deref(), Some("compact"));
+        assert_eq!(overrides.layout.as_deref(), Some("compact"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // The style parser's case and padding apply, and the stored value is
+        // the canonical spelling.
+        let cli = Cli::try_parse_from(["hrdr", "--layout", " COMFY "]).unwrap();
+        let mut ui = UiConfig {
+            layout: Some("compact".to_string()),
+            ..Default::default()
+        };
+        super::apply_ui_flags(&mut ui, &cli);
+        assert_eq!(ui.layout.as_deref(), Some("comfy"));
+
+        // A value naming no style is refused by the flag itself, naming both.
+        let Err(err) = Cli::try_parse_from(["hrdr", "--layout", "tight"]) else {
+            panic!("a typo'd style must not parse");
+        };
+        let text = err.to_string();
+        assert!(
+            text.contains("comfy, compact"),
+            "the refusal names the valid styles: {text}"
+        );
     }
 
     /// The deprecated `--session-*-after` flags are GONE: only the
