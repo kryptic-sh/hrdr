@@ -93,7 +93,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
     let mailbox = hrdr_agent::Mailbox::new();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: 1,
-        bg_id: None,
+        bg_id: Some(1),
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
         profile: None,
@@ -487,7 +487,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
     let sub_agent = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: sub_key,
-        bg_id: None,
+        bg_id: Some(1),
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
         profile: None,

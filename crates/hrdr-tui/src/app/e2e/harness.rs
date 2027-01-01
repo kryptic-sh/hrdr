@@ -662,11 +662,14 @@ pub(super) fn screen_row_of(term: &Terminal<TestBackend>, needle: &str) -> Optio
 
 /// A delegated agent's registry entry, spawned by the `task` call `tool_id`:
 /// mid-run when `running`, otherwise finished.
+///
+/// It carries `bg_id` as a live delegated run does — the id its prompt routes
+/// by — so a fixture the test means to be reachable gets its messages.
 pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_agent::AgentEntry {
     let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
     hrdr_agent::AgentEntry {
         key,
-        bg_id: None,
+        bg_id: Some(key),
         tool_id: Some(tool_id),
         label: "sub".to_string(),
         profile: None,
