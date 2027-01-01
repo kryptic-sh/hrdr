@@ -24,7 +24,7 @@ fn path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
 
 /// Render `label` as [`wire_path`] does, taking Windows or not as an argument
 /// so the Windows rules are testable on every host.
-pub fn wire_path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
+fn wire_path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
     render_path(label, unix_style_paths, windows, Verbatim::Wire)
 }
 
@@ -171,24 +171,35 @@ mod tests {
         );
     }
 
-    /// A path another process opens keeps a volume-GUID verbatim path's native
-    /// separators, where a label shows `/`: `//?/…` is not a path the process
-    /// can open.
+    /// A wire path takes unix separators on Windows, as a display label does,
+    /// except for a verbatim path with no plain spelling: that one keeps the
+    /// native spelling a client can open, since `//?/…` is not a path it can.
+    /// Off Windows a backslash is part of the name and the path is unchanged.
     #[test]
-    fn wire_paths_keep_unplainable_verbatim_spellings() {
-        let input = r"\\?\Volume{01234567-0000-0000-0000-000000000000}\work\file.rs";
-        assert_eq!(wire_path_label(input, true, true), input);
+    fn wire_path_labels_render_windows_separators_unix_style() {
+        let volume_guid = r"\\?\Volume{01234567-0000-0000-0000-000000000000}\work";
+        for (input, windows, expected) in [
+            (r"C:\repo\project", true, "C:/repo/project"),
+            (r"C:\repo\project", false, r"C:\repo\project"),
+            (r"C:\repo/project", true, "C:/repo/project"),
+            (r"\\?\C:\repo\project", true, "C:/repo/project"),
+            (r"\\server\share\project", true, "//server/share/project"),
+            (volume_guid, true, volume_guid),
+            (volume_guid, false, volume_guid),
+            ("/repo/project", true, "/repo/project"),
+            ("/repo/project", false, "/repo/project"),
+        ] {
+            assert_eq!(
+                wire_path_label(input, true, windows),
+                expected,
+                "{input} (windows = {windows})"
+            );
+        }
+        // The display label still takes unix separators for the same path.
         assert_eq!(
-            path_label(input, true, true),
-            "//?/Volume{01234567-0000-0000-0000-000000000000}/work/file.rs"
+            path_label(volume_guid, true, true),
+            "//?/Volume{01234567-0000-0000-0000-000000000000}/work"
         );
-        // A verbatim prefix with a plain spelling comes off on the wire too.
-        assert_eq!(
-            wire_path_label(r"\\?\C:\work\file.rs", true, true),
-            "C:/work/file.rs"
-        );
-        // Off Windows the same spelling is a filename, not a prefix.
-        assert_eq!(wire_path_label(input, true, false), input);
     }
 
     #[test]

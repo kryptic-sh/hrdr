@@ -180,7 +180,6 @@ pub use paths::{
 pub use presentation::{
     display_path,
     wire_path,
-    wire_path_label,
 };
 pub use proc::{
     CommandEnvironment,

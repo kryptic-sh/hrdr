@@ -3061,33 +3061,6 @@ mod tests {
         server.await.expect("server task");
     }
 
-    /// The client's `cwd` takes the server's unix-style rendering: a Windows
-    /// host's separators become `/`, while off Windows a backslash is part of
-    /// the name and the path is unchanged. A verbatim path with no plain
-    /// spelling keeps its native separators, since `//?/…` is not a path an
-    /// agent can open.
-    #[test]
-    fn session_cwd_renders_windows_separators_unix_style() {
-        let volume_guid = r"\\?\Volume{01234567-0000-0000-0000-000000000000}\work";
-        for (input, windows, expected) in [
-            (r"C:\repo\project", true, "C:/repo/project"),
-            (r"C:\repo\project", false, r"C:\repo\project"),
-            (r"C:\repo/project", true, "C:/repo/project"),
-            (r"\\?\C:\repo\project", true, "C:/repo/project"),
-            (r"\\server\share\project", true, "//server/share/project"),
-            (volume_guid, true, volume_guid),
-            (volume_guid, false, volume_guid),
-            ("/repo/project", true, "/repo/project"),
-            ("/repo/project", false, "/repo/project"),
-        ] {
-            assert_eq!(
-                hrdr_tools::wire_path_label(input, true, windows),
-                expected,
-                "{input} (windows = {windows})"
-            );
-        }
-    }
-
     /// Every session request that carries a `cwd` sends the same unix-style
     /// rendering. `C:\repo\project` has separators on Windows only, so off
     /// Windows it is one name and is sent as it is.
