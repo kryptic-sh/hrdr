@@ -134,6 +134,15 @@ stays with each renderer. "Hub-only" is network-stack state.
   else plain text). `HighlightCache` keeps the incremental streaming path the
   TUI paints from. The TUI's `hrdr-app` re-exports these under its old path; the
   hub PWA gets the same spans through the WASM export.
+- **Built (2027-01-01, Slice 4 S4-B part 1):** the incremental seams — the
+  reducer's `EntryOp` (`Push`, `AppendText`, `AppendResult`, `SettleThought`,
+  `Replace`) and `TranscriptMutation.ops`, the entry operations in the order the
+  reducer applied them, beside `earliest_dirty`; `TranscriptMutation`'s
+  constructors `changed` and `settle_open_reasoning`, the latter folding a
+  row-less event's settle and reporting its `SettleThought` op
+  (`transcript.rs`); and `activity_sections_delta` with its
+  `ActivitySectionDelta { from, sections }`, the cached section tail a change
+  invalidated (`activity.rs`).
 
 ### `crates/hrdr-transcript-wasm/src/`
 
@@ -141,12 +150,13 @@ stays with each renderer. "Hub-only" is network-stack state.
   the `wasm-bindgen` bridge over `hrdr-transcript`, compiled as both `cdylib`
   and `rlib` and pinned to `wasm-bindgen =0.2.131`. `TranscriptState` holds the
   entries and the activity sections cached for them, and calls the core
-  (`apply_event`, `activity_sections_delta`, `fold_lines`); it carries no
-  transcript logic of its own. The JS-facing `Transcript` class exports `new`
-  (create), `apply(event_json)` (one stamped `Event` in, incremental patch JSON
-  out), `fold(jsonl, fallback_time_ms)` (canonical JSONL in, full view JSON out:
-  entries, sections, `skipped`, `cost`), `view()` (the full view, the snapshot a
-  cold load calls), and wasm-bindgen's generated `free()`.
+  (`apply_event`, `activity_sections`, `activity_sections_delta`, `fold_lines`);
+  it carries no transcript logic of its own. The JS-facing `Transcript` class
+  exports `new` (create), `apply(event_json)` (one stamped `Event` in,
+  incremental patch JSON out), `fold(jsonl, fallback_time_ms)` (canonical JSONL
+  in, full view JSON out: entries, sections, `skipped`, `cost`), `view()` (the
+  full view, the snapshot a cold load calls), and wasm-bindgen's generated
+  `free()`.
   - **The `apply` patch (S4-B part 1, 2027-01-01):** `earliest_dirty` (the
     earliest entry index the event changed, or `null`), `entry_ops` in
     application order — `push {index, entry}`, `append_text {index, delta}`,
@@ -154,8 +164,9 @@ stays with each renderer. "Hub-only" is network-stack state.
     `replace {index, entry}` — and `sections_from` plus `sections`, the activity
     sections replacing the consumer's cached list from `sections_from` on. A
     streamed text, reasoning or tool-output chunk therefore crosses as its delta
-    alone, and only the sections from the earliest changed one are serialized.
-    The core reports both seams: `TranscriptMutation.ops` (`EntryOp`) and
+    alone, and only the sections from the first section that may have changed
+    are serialized. The core reports both seams: `TranscriptMutation.ops`
+    (`EntryOp`) and
     `activity_sections_delta(&transcript, previous, earliest_dirty)`.
   - The host injects the fallback unix-millisecond time for legacy unstamped
     lines; the bridge never reads a clock. Invalid event JSON and a
@@ -368,16 +379,18 @@ S4-B wires it into `dist/assets`, `build.rs` embedding and the service worker
 alongside the PWA loader. `linux` CI installs the pinned toolchain and CLI and
 runs `node scripts/check-wasm.mjs`. Built size at S4-A: 254,317 bytes wasm
 (83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The S4-B
-part 1 rebuild (incremental `apply` patch) measures 1,814,049 bytes wasm and
-14,456 bytes JS glue — within the 2 MiB / 16 KiB budgets, and `check:wasm`
-reports it fresh and reproducible. The module embeds no machine-specific paths:
-the Cargo registry is remapped to `/cargo-home`, the workspace is relative, and
-the precompiled `std` contributes `/cargo/registry/…` (dlmalloc) and
-`/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0 fold sanity on
-a synthetic log (two reasoning chunks, a tool call with two output chunks, and a
-reply in two text chunks per turn; median of five folds): 160 records / 13,369
-JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049 in 3.64 ms (view
-146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041 bytes).
+part 1 rebuild (incremental `apply` patch) measures 1,814,028 bytes wasm against
+the 1,809,858 bytes of the artifact it replaces, the highlighter rebuild, with
+the JS glue unchanged at 14,456 bytes — within the 2 MiB / 16 KiB budgets, and
+`check:wasm` reports it fresh and reproducible. The module embeds no
+machine-specific paths: the Cargo registry is remapped to `/cargo-home`, the
+workspace is relative, and the precompiled `std` contributes `/cargo/registry/…`
+(dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0
+fold sanity on a synthetic log (two reasoning chunks, a tool call with two
+output chunks, and a reply in two text chunks per turn; median of five folds):
+160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049
+in 3.64 ms (view 146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041
+bytes).
 
 **The shared code highlighter's cost (2027-01-01):** syntect compiles for
 `wasm32-unknown-unknown` with its `fancy-regex` engine, and its bundled syntax
@@ -442,9 +455,9 @@ Settled by the evidence above:
   `TranscriptMutation` reports each entry change as an `EntryOp` (push, text or
   result append, thought settle, replace), so a streamed chunk crosses as its
   delta alone, and `activity_sections_delta` returns only the sections from the
-  earliest changed one on instead of recomputing and serializing all of them.
-  S4-A's patch re-sent the dirty entry tail and serialized every section on each
-  event (O(state) per event, quadratic over a live stream).
+  first one that may have changed on instead of recomputing and serializing all
+  of them. S4-A's patch re-sent the dirty entry tail and serialized every
+  section on each event (O(state) per event, quadratic over a live stream).
 - **Path style is data.** `tool_display` takes the agent machine's path style as
   an argument instead of reading `cfg!(windows)`.
 

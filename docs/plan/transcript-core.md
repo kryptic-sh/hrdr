@@ -221,21 +221,21 @@ slice 2.
 - **S4-B (remaining):** make the bridge's live `apply` patch incremental —
   **done 2027-01-01 (part 1):** `apply` now returns `entry_ops` (append
   operations for streamed text, reasoning and tool output, a settle and a
-  replace) plus `sections_from` with only the activity sections from the
-  earliest changed one on, backed by the core seams `TranscriptMutation.ops`
-  (`EntryOp`) and `activity_sections_delta`, with incrementality tests in both
-  crates and the rebuilt checked-in artifact; `earliest_dirty` stays. What
-  remains of S4-B: add `'wasm-unsafe-eval'` to the PWA's `script-src` and
-  `application/wasm` MIME serving (`build.rs`, `scripts/serve-dist.mjs`), wire
-  the artifact into `scripts/build.mjs` / `scripts/check-build.mjs` (copy or
-  import into `dist/assets/`), `build.rs` embedding and service-worker
-  cache/versioning, the PWA adapter loader with explicit load/compile failure
-  semantics (no silent fallback to a second JS implementation), installing the
-  shared code highlighter (`setCodeHighlighter` from `src/lib/highlight.js`)
-  once the module loads with a browser test that a fenced block renders coloured
-  spans, and the browser/Playwright tests (loads WASM and renders a fixture,
-  offline/reload, explicit failure when the module cannot load), respecting the
-  bounded-size/latency check.
+  replace) plus `sections_from` with only the activity sections from the first
+  one that may have changed on, backed by the core seams
+  `TranscriptMutation.ops` (`EntryOp`) and `activity_sections_delta`, with
+  incrementality tests in both crates and the rebuilt checked-in artifact;
+  `earliest_dirty` stays. What remains of S4-B: add `'wasm-unsafe-eval'` to the
+  PWA's `script-src` and `application/wasm` MIME serving (`build.rs`,
+  `scripts/serve-dist.mjs`), wire the artifact into `scripts/build.mjs` /
+  `scripts/check-build.mjs` (copy or import into `dist/assets/`), `build.rs`
+  embedding and service-worker cache/versioning, the PWA adapter loader with
+  explicit load/compile failure semantics (no silent fallback to a second JS
+  implementation), installing the shared code highlighter (`setCodeHighlighter`
+  from `src/lib/highlight.js`) once the module loads with a browser test that a
+  fenced block renders coloured spans, and the browser/Playwright tests (loads
+  WASM and renders a fixture, offline/reload, explicit failure when the module
+  cannot load), respecting the bounded-size/latency check.
 
 **Done when** the same Rust core runs in the PWA via WASM with a verified,
 reproducible embedded artifact and explicit failure semantics.
