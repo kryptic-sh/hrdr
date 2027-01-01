@@ -16,6 +16,7 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [The TUI draws queued messages above the working status row](tui-working-status-above-queued.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
