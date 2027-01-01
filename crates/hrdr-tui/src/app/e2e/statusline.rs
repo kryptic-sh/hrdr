@@ -601,19 +601,21 @@ async fn the_status_row_is_flush_against_the_input_box_unless_padded() {
 
 /// A conversation that overflows the padded viewport is pinned to its newest
 /// row rather than its oldest: `scroll_offset == 0` follows the bottom, so the
-/// two rows the padded style takes scroll the transcript's first row off its top
-/// and the conversation's lines sit one row higher than in the snug frame, which
-/// still fits it. Nothing about the chrome moves: the status row stays flush
-/// snug and padded in the padded style.
+/// two rows the padded style takes scroll the transcript's first two rows off
+/// its top and the conversation's lines sit two rows higher than in the snug
+/// frame, which still fits it exactly. Nothing about the chrome moves: the
+/// status row stays flush snug and padded in the padded style.
 ///
-/// The header is wrapped by a `cwd` this test sets itself — long enough to wrap
-/// at the harness's width — so the geometry does not depend on the ambient temp
-/// dir being a long path, as it is on macOS and Windows CI.
+/// The two overflowing rows come from text that wraps at the harness's width:
+/// the welcome line naming `/login` and `/model`, and a `cwd` this test sets
+/// itself — long enough to wrap — so the geometry does not depend on the ambient
+/// temp dir being a long path, as it is on macOS and Windows CI.
 #[tokio::test]
 async fn a_conversation_taller_than_the_padded_viewport_pins_its_newest_row() {
     let _data_home = isolated_data_home();
-    /// Long enough that the header's `cwd` line wraps, adding the row that puts
-    /// the conversation one row over the padded viewport.
+    /// Long enough that the header's `cwd` line wraps, adding the row that —
+    /// with the welcome text's own wrapped row — puts the conversation two rows
+    /// over the padded viewport.
     const LONG_CWD: &str =
         "/home/runner/work/a-rather-long-checkout-name-like-the-ones-on-ci/worktree";
 
@@ -635,8 +637,8 @@ async fn a_conversation_taller_than_the_padded_viewport_pins_its_newest_row() {
         "the snug viewport still holds the conversation, so it draws from its top:\n{snug_screen}"
     );
     assert_eq!(
-        padded.app.max_scroll, 1,
-        "the padded viewport is one row short of it, so it scrolls the top row off:\n{padded_screen}"
+        padded.app.max_scroll, 2,
+        "the padded viewport is two rows short of it, so it scrolls its top two rows off:\n{padded_screen}"
     );
     for needle in ["ping one", "hello world"] {
         let snug_line = line_index_of(&snug_screen, needle)
@@ -645,8 +647,8 @@ async fn a_conversation_taller_than_the_padded_viewport_pins_its_newest_row() {
             .unwrap_or_else(|| panic!("{needle:?} is on screen padded:\n{padded_screen}"));
         assert_eq!(
             snug_line,
-            padded_line + 1,
-            "{needle:?} sits one row higher in the padded frame, which pins its bottom\nsnug:\n{snug_screen}\npadded:\n{padded_screen}"
+            padded_line + 2,
+            "{needle:?} sits two rows higher in the padded frame, which pins its bottom\nsnug:\n{snug_screen}\npadded:\n{padded_screen}"
         );
     }
 
