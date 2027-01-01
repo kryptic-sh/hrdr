@@ -535,3 +535,131 @@ fn a_config_naming_one_provider_twice_is_refused_at_startup() {
     );
     assert_eq!(provider_alias_collision_error("", path), None);
 }
+
+#[cfg(test)]
+mod gate_policy_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A local provider gets no limit at all (a llama.cpp / infr / Ollama
+    /// server has no rate limit to pace), a hosted provider gets the default
+    /// concurrency cap, and the provider table's own keys override both.
+    #[test]
+    fn the_gate_policy_defaults_by_local_or_hosted_and_honours_the_provider_keys() {
+        let empty = HashMap::new();
+        assert_eq!(
+            provider_gate_policy(&empty, "local", "http://localhost:8080/v1"),
+            hrdr_llm::GatePolicy::UNLIMITED
+        );
+        assert_eq!(
+            provider_gate_policy(&empty, "llama", "http://127.0.0.1:8080/v1"),
+            hrdr_llm::GatePolicy::UNLIMITED
+        );
+        let hosted = provider_gate_policy(&empty, "zen", "https://opencode.ai/zen/v1");
+        assert_eq!(
+            hosted.max_concurrent_requests,
+            Some(hrdr_llm::DEFAULT_MAX_CONCURRENT_REQUESTS)
+        );
+        assert_eq!(hosted.min_request_interval, None);
+        assert_eq!(hosted.requests_per_minute, None);
+
+        let mut providers = HashMap::new();
+        providers.insert(
+            "myserver".to_string(),
+            ProviderConfig {
+                base_url: "https://api.example.com/v1".to_string(),
+                max_concurrent_requests: Some(3),
+                rate_limit_min_spacing_ms: Some(250),
+                rate_limit_requests_per_minute: Some(120),
+                ..Default::default()
+            },
+        );
+        let policy = provider_gate_policy(&providers, "myserver", "https://api.example.com/v1");
+        assert_eq!(policy.max_concurrent_requests, Some(3));
+        assert_eq!(
+            policy.min_request_interval,
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(policy.requests_per_minute, Some(120));
+
+        // 0 is explicitly unlimited, even for a hosted provider.
+        providers.insert(
+            "unlimited".to_string(),
+            ProviderConfig {
+                base_url: "https://api.example.com/v1".to_string(),
+                max_concurrent_requests: Some(0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            provider_gate_policy(&providers, "unlimited", "https://api.example.com/v1")
+                .max_concurrent_requests,
+            None
+        );
+
+        // `remote = false` marks a self-hosted provider local even on a public
+        // URL — the user knows that gateway has no rate limit.
+        providers.insert(
+            "lan".to_string(),
+            ProviderConfig {
+                base_url: "https://gw.example.com/v1".to_string(),
+                remote: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            provider_gate_policy(&providers, "lan", "https://gw.example.com/v1"),
+            hrdr_llm::GatePolicy::UNLIMITED
+        );
+    }
+
+    /// The rate-limit keys parse from the provider table, a requests-per-minute
+    /// of zero is refused rather than read as unlimited, and an ACP entry —
+    /// which makes no HTTP model requests of its own — refuses them.
+    #[test]
+    fn the_rate_limit_keys_parse_and_are_validated() {
+        let fc: FileConfig = toml::from_str(
+            "[providers.myserver]\n\
+             base_url = \"https://api.example.com/v1\"\n\
+             max_concurrent_requests = 2\n\
+             rate_limit_min_spacing_ms = 500\n\
+             rate_limit_requests_per_minute = 60\n",
+        )
+        .unwrap();
+        let errors = fc.validate(true);
+        assert!(errors.is_empty(), "{errors:?}");
+        let provider = fc
+            .providers
+            .get("myserver")
+            .expect("the provider entry parsed");
+        assert_eq!(provider.max_concurrent_requests, Some(2));
+        assert_eq!(provider.rate_limit_min_spacing_ms, Some(500));
+        assert_eq!(provider.rate_limit_requests_per_minute, Some(60));
+
+        let fc: FileConfig = toml::from_str(
+            "[providers.myserver]\n\
+             base_url = \"https://api.example.com/v1\"\n\
+             rate_limit_requests_per_minute = 0\n",
+        )
+        .unwrap();
+        let errors = fc.validate(true);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("providers.myserver.rate_limit_requests_per_minute")),
+            "{errors:?}"
+        );
+
+        let fc: FileConfig = toml::from_str(
+            "[providers.myacp]\nkind = \"acp\"\ncommand = \"agent\"\nmax_concurrent_requests = 2\n",
+        )
+        .unwrap();
+        let errors = fc.validate(true);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("providers.myacp.max_concurrent_requests")),
+            "{errors:?}"
+        );
+    }
+}

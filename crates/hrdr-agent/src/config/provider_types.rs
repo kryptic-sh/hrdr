@@ -68,6 +68,21 @@ pub struct ProviderConfig {
     /// ([`crate::acp::AcpBilling::default_for`]).
     #[serde(default)]
     pub billing: Option<crate::acp::AcpBilling>,
+    /// Most requests to this provider in flight at once
+    /// (`max_concurrent_requests`). Absent means the default: a concurrency cap
+    /// of [`hrdr_llm::DEFAULT_MAX_CONCURRENT_REQUESTS`] for a hosted provider,
+    /// unlimited for a local one. `0` is explicitly unlimited.
+    #[serde(default)]
+    pub max_concurrent_requests: Option<usize>,
+    /// Minimum gap between two request starts to this provider
+    /// (`rate_limit_min_spacing_ms`), in milliseconds. Absent is no minimum.
+    #[serde(default)]
+    pub rate_limit_min_spacing_ms: Option<u64>,
+    /// Requests-per-minute ceiling for this provider
+    /// (`rate_limit_requests_per_minute`). Absent is no ceiling. Must be at
+    /// least 1 when set.
+    #[serde(default)]
+    pub rate_limit_requests_per_minute: Option<u32>,
 }
 
 impl ProviderConfig {
@@ -105,6 +120,18 @@ impl ProviderConfig {
             ("context_window", self.context_window.is_some()),
             ("headers", !self.headers.is_empty()),
             ("api_version", self.api_version.is_some()),
+            (
+                "max_concurrent_requests",
+                self.max_concurrent_requests.is_some(),
+            ),
+            (
+                "rate_limit_min_spacing_ms",
+                self.rate_limit_min_spacing_ms.is_some(),
+            ),
+            (
+                "rate_limit_requests_per_minute",
+                self.rate_limit_requests_per_minute.is_some(),
+            ),
         ];
         set.into_iter()
             .filter_map(|(field, is_set)| is_set.then_some(field))

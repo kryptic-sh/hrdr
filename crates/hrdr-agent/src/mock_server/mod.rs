@@ -39,6 +39,7 @@ mod hooks;
 mod model_switch;
 mod nudges;
 mod quota_headers;
+mod rate_limit;
 mod rejected_params;
 mod retries;
 mod round_budget;

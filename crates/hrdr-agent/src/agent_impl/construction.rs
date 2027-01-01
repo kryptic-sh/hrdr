@@ -588,12 +588,21 @@ impl Agent {
         // not the raw config fields — so an OAuth `openai` talks to the Codex
         // endpoint, and the client's endpoint/headers match `self.resolved`.
         let cache_mode = resolve_cache_mode(config.prompt_cache.as_deref(), resolved.base_url());
+        let provider_name = resolved.reference().provider().as_str().to_string();
         let mut client = Client::new(
             resolved.base_url().to_string(),
             resolved.api_key().map(str::to_string),
             resolved.reference().model().to_string(),
         )
         .with_cache(cache_mode);
+        // The provider's shared admission gate: a policy from its
+        // `[providers.<name>]` entry (or the hosted default), keyed per provider
+        // so every agent on it — this one, its sub-agents, compaction — queues
+        // through the one gate while a local provider is never throttled.
+        client.set_provider_pacing(
+            Some(provider_name.clone()),
+            provider_gate_policy(&config.providers, &provider_name, resolved.base_url()),
+        );
         if let Some(t) = config.temperature {
             client = client.with_temperature(t);
         }

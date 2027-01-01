@@ -443,6 +443,7 @@ pub use config::{
     persist_setting,
     provider_alias_collision_error,
     provider_auth_state,
+    provider_gate_policy,
     public_api_key,
     read_config_file,
     remove_setting,

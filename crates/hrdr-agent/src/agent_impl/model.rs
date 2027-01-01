@@ -240,7 +240,16 @@ impl Agent {
             }
         }
         let cache = resolve_cache_mode(self.prompt_cache.as_deref(), resolved.base_url());
+        let provider_name = resolved.reference().provider().as_str().to_string();
         self.client.set_base_url(resolved.base_url().to_string());
+        // Follow the switch for the shared admission gate too: the new
+        // provider's name, endpoint and key are a different gate, with that
+        // provider's own policy — the old provider's cool-down must not follow
+        // this agent, and this one must not escape the new provider's limit.
+        self.client.set_provider_pacing(
+            Some(provider_name.clone()),
+            provider_gate_policy(&self.providers, &provider_name, resolved.base_url()),
+        );
         self.client
             .set_api_key(resolved.api_key().map(str::to_string));
         self.client.set_cache(cache);

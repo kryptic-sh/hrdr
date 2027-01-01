@@ -395,6 +395,11 @@ impl FileConfig {
                             "providers.{name}.billing is only valid for kind = \"acp\""
                         ));
                     }
+                    if p.rate_limit_requests_per_minute == Some(0) {
+                        errors.push(format!(
+                            "providers.{name}.rate_limit_requests_per_minute must be at least 1"
+                        ));
+                    }
                 }
                 ProviderProtocol::Acp => {
                     match p.command.as_deref() {
@@ -434,6 +439,26 @@ impl FileConfig {
                         errors.push(format!(
                             "providers.{name}.headers is not valid for kind = \"acp\""
                         ));
+                    }
+                    for (field, is_set) in [
+                        (
+                            "max_concurrent_requests",
+                            p.max_concurrent_requests.is_some(),
+                        ),
+                        (
+                            "rate_limit_min_spacing_ms",
+                            p.rate_limit_min_spacing_ms.is_some(),
+                        ),
+                        (
+                            "rate_limit_requests_per_minute",
+                            p.rate_limit_requests_per_minute.is_some(),
+                        ),
+                    ] {
+                        if is_set {
+                            errors.push(format!(
+                                "providers.{name}.{field} is not valid for kind = \"acp\" (ACP harnesses make their own requests)"
+                            ));
+                        }
                     }
                 }
             }

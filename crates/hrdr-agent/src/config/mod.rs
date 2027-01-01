@@ -270,6 +270,7 @@ pub use providers::{
     is_openai_oauth_capable,
     provider_alias_collision_error,
     provider_auth_state,
+    provider_gate_policy,
     public_api_key,
     resolve_api_key,
     resolve_api_key_or_public,

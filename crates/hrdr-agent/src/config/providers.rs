@@ -177,6 +177,44 @@ pub fn resolve_provider_in(
     builtin_provider(name)
 }
 
+/// The admission policy for `name` at `base_url`, read from the provider table
+/// beside the provider's other settings and applied to its shared gate in
+/// `hrdr-llm`.
+///
+/// A provider that names none of `max_concurrent_requests`,
+/// `rate_limit_min_spacing_ms` or `rate_limit_requests_per_minute` gets a
+/// concurrency cap when it is hosted and no limit at all when it is local
+/// (`remote = false`, the built-in `local`, or a loopback endpoint): a local
+/// llama.cpp / infr / Ollama server has no rate limit and must not be
+/// throttled. `max_concurrent_requests = 0` is explicitly unlimited.
+pub fn provider_gate_policy(
+    providers: &HashMap<String, ProviderConfig>,
+    name: &str,
+    base_url: &str,
+) -> hrdr_llm::GatePolicy {
+    let canonical = ProviderName::new(name);
+    let entry = providers
+        .iter()
+        .find(|(key, _)| ProviderName::new(key) == canonical)
+        .map(|(_, config)| config);
+    let local = entry.and_then(|config| config.remote) == Some(false)
+        || canonical.as_str() == "local"
+        || is_local_endpoint(base_url);
+    let max_concurrent_requests = match entry.and_then(|config| config.max_concurrent_requests) {
+        Some(0) => None,
+        Some(cap) => Some(cap),
+        None if local => None,
+        None => Some(hrdr_llm::DEFAULT_MAX_CONCURRENT_REQUESTS),
+    };
+    hrdr_llm::GatePolicy {
+        max_concurrent_requests,
+        min_request_interval: entry
+            .and_then(|config| config.rate_limit_min_spacing_ms)
+            .map(std::time::Duration::from_millis),
+        requests_per_minute: entry.and_then(|config| config.rate_limit_requests_per_minute),
+    }
+}
+
 /// Rekey a raw `[providers.*]` map by the CANONICAL provider name, so the table
 /// and every lookup into it live in the same namespace.
 ///
