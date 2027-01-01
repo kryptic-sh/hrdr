@@ -114,7 +114,8 @@ Rust code is always idiomatic.
   and qualify the names (`use ash::vk;`, then `vk::Instance`). No glob as the
   shortcut; globs stay fine for a prelude, for `use super::*` in tests and for
   an enum's variants in a small function. This is for new code and files a
-  change already touches: no mass rewrite, and never mixed into a move.
+  change already touches: no mass rewrite outside a refactor plan, and never
+  mixed into a move.
 - The shared clippy lints go in `[workspace.lints.clippy]`, with
   `lints.workspace = true` in each member (`[lints.clippy]` for a single crate),
   beside any the repository adds: `deny` for `or_fun_call` and
@@ -434,6 +435,28 @@ collaborator:
 - **Never merge anyone else's there**, whatever rights we have, whether by the
   merge button, auto-merge or pushing its commits to the default branch: the
   maintainers do.
+
+### Maintenance
+
+Routine upkeep of our repositories:
+
+- Check for dependabot pull requests when you start work in a repository and
+  babysit them into the default branch: read the diff, check the version and its
+  pin against upstream (a pin is a commit SHA with the version beside it),
+  review it like any other pull request, and merge it when it is sound — a bump
+  left open keeps every run on the old version and collects conflicts against
+  new work.
+- Where a repository's CI does not run on pull requests, run it on the branch
+  the way that repository's own rules say (hrdr: `gh workflow run` on the pull
+  request's branch, merge only when green), then watch the run of the commit
+  that landed.
+- Hold a dependabot pull request back, and say in the backlog why, when the bump
+  needs a decision the rules leave to the owner: a major that changes behaviour
+  the project relies on, a version pinned for a reason, or anything the
+  repository's rules say waits for the owner.
+- Look past dependabot as well: re-read the maintenance reminders the repository
+  records (a pinned protocol version, a workaround with a "delete when", the
+  backlog's Waiting-on-owner list) and file what is due.
 
 <!-- org-rules:end -->
 
