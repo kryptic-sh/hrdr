@@ -37,7 +37,6 @@ TUI front-end/UI polish mixed in.
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
 - [Hub code blocks have no syntax highlighting](hub-code-block-syntax-highlighting.md)
-- [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Rate limits hit by bursts of parallel sub-agent requests](rate-limit-pacing-across-provider-requests.md)
 - [`ask` blocks the turn; questions should be non-blocking and queued](non-blocking-ask-queue.md)
 - [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
