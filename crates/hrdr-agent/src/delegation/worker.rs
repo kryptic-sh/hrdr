@@ -237,6 +237,10 @@ pub(super) async fn spawn_background(
     let header = format!("↳ task#{id} ({model_for_live}): {label}");
     // The run's registry key is its id: one number for the pane and the model.
     let live_key = id;
+    // A batch of sub-agents spawned in one tick takes rising stagger slots so
+    // their first requests to a limited provider do not go out together; a
+    // provider with no limit returns zero and this run starts at once.
+    let stagger = sub.client.provider_gate().spawn_stagger();
     register_subagent_peer_tools(&mut sub, live.clone(), live_key);
     let mailbox = Mailbox::new();
     let sub = AgentHandle::new(sub);
@@ -411,7 +415,11 @@ pub(super) async fn spawn_background(
         reg_done,
         live.clone(),
         live_done,
-        WorkerStart::Fresh { slot, opening },
+        WorkerStart::Fresh {
+            slot,
+            opening,
+            stagger,
+        },
     );
     publication.publish(id, handle);
     // A stop that landed since the row went in: the gate moves before a stop
@@ -459,6 +467,11 @@ pub(super) enum WorkerStart {
     Fresh {
         slot: SubagentSlot,
         opening: crate::Steer,
+        /// The fan-out stagger this spawn took from its provider's gate:
+        /// slept before the first request, so a batch spawned in one tick does
+        /// not hit a limited provider together. Zero for a provider with no
+        /// limit.
+        stagger: std::time::Duration,
     },
     /// A restored run: already settled, starts lingering on `notify` until a
     /// steer arrives (at which point it acquires a slot and reopens).
@@ -524,6 +537,7 @@ pub(super) fn spawn_retained_worker(
                     WorkerStart::Fresh {
                         slot: initial_slot,
                         opening,
+                        stagger,
                     } => {
                         slot = Some(initial_slot);
                         // Hand the task to the agent as the turn's opening: enqueue it onto
@@ -541,6 +555,11 @@ pub(super) fn spawn_retained_worker(
                             return Err(anyhow::anyhow!(
                                 "the task brief is too large for the sub-agent's message queue"
                             ));
+                        }
+                        // Only this fresh spawn's first request waits — a
+                        // steered continuation is not part of a fan-out.
+                        if !stagger.is_zero() {
+                            tokio::time::sleep(stagger).await;
                         }
                         RunGuard::new(live.clone(), live_key, generation)
                     }
