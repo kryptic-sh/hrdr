@@ -37,6 +37,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   16px font floor (iOS no longer zooms on focus), the page declares
   `color-scheme: dark`, and a Chromium `mobile-chromium` Playwright project
   covers the phone viewport (`tests/e2e/mobile.spec.js`) (`crates/hrdr-agent`).
+- **Layout style:** `layout` (`HRDR_LAYOUT`, `--layout <STYLE>`) picks `comfy`
+  (the default: today's blank pad row above and below every block) or `compact`,
+  which draws every block as its body rows alone — no blank pad rows, no
+  separator row between two tinted blocks, no blank row above a lent stats line
+  — while keeping the horizontal padding, the wrap width, tints and left bars.
+  With no pad rows a summary line's hover highlight hugs its text row
+  (`crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
 - **Screenshots doc:** `docs/screenshots.md` shows the TUI, the hub capture and
   the sub-agent capture; the hub image is built deterministically by
   `crates/hrdr-agent/web/hub/scripts/screenshot.mjs`.

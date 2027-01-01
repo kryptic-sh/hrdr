@@ -17,7 +17,6 @@ TUI front-end/UI polish mixed in.
 
 - [A long cwd breaks the session autosave with ENAMETOOLONG](session-file-name-derives-from-full-cwd.md)
 - [Make the hub PWA work well on a phone](hub-mobile-ux.md)
-- [TUI layout style: comfy and compact](tui-layout-style-comfy-compact.md)
 - [Theme following does not re-apply on a `/model` switch or auto-resume](theme-following-on-model-switch.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The `/usage` page shows no graphs](usage-page-graphs.md)
