@@ -31,9 +31,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   files (`crates/hrdr-agent`, `docs/hub.md`, `docs/configuration.md`).
 - **One-command screenshot refresh:** `scripts/screenshots.sh` regenerates
   `docs/images/tui.png`, `docs/images/sub-agents.png` and `docs/images/hub.png`
-  from a scripted TUI demo session and the hub's Playwright capture, and all
-  three images are refreshed for the current look (`scripts/`,
-  `docs/screenshots.md`, `AGENTS.md`).
+  from VHS tapes driving the real binary against a scripted demo model server
+  and the hub's Playwright capture, and all three images are refreshed for the
+  current look (`scripts/`, `docs/screenshots.md`, `AGENTS.md`).
 - **Hub ask queue:** the PWA lists a node's open `ask` questions with their
   options, marks the ones already answered, and posts an answer through the hub;
   a queued question re-enables only after it settles
