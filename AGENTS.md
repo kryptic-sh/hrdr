@@ -501,6 +501,13 @@ on `main`** — no rebase, fast-forward or `main` bookkeeping commits — until 
 tag is pushed and its release run is confirmed published. Only the cut's commits
 sit as the tip CI runs on. (Owner, 2027-01-01.)
 
+Finished slices do not wait on the cut: they land on a **temporary landing
+branch** off `main` (for example `wt/landing-post-0-40`), each rebased onto it
+in order, together with the bookkeeping commits that would otherwise touch
+`main` (backlog `README.md` lines, `AGENTS.md` wording, batched `CHANGELOG`
+entries). Once the release is published, rebase the landing branch onto `main`,
+fast-forward `main` to it, and delete the temp branch. (Owner, 2027-01-01.)
+
 ### Worktrees
 
 - **Placement:** parallel writer worktrees live under `.worktrees/<name>` at the
