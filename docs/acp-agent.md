@@ -13,19 +13,50 @@ server reports `protocolVersion: 1` and `agentInfo` `{ name: "hrdr", version }`.
 
 Current server scope:
 
-| Method             | Behaviour                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`       | Returns protocol version 1, `agentInfo`, the capabilities below, and `authMethods: []`.                                                                                                                                                                                                                                                                                          |
-| `session/new`      | Validates an absolute `cwd` and the trust gate, starts a saved session with a fresh opaque ACP session id, and returns it. Refuses non-empty client `mcpServers` with `-32602`; ignores `systemPrompt` and `additionalDirectories`.                                                                                                                                              |
-| `session/prompt`   | Converts `text` and `resource_link` content blocks into the submitted prompt, streams `session/update` (`agent_message_chunk`, `agent_thought_chunk`) incrementally with display-clean text, waits for delegated sub-agent report turns, and returns `stopReason`: `end_turn`, `cancelled`, or `max_turn_requests` (`max_steps`). A failed turn returns JSON-RPC error `-32603`. |
-| `session/cancel`   | Cancels the main turn and settles the in-flight prompt response with `stopReason: "cancelled"`. Detached sub-agents are not cancelled and may still finish and deliver their reports.                                                                                                                                                                                            |
-| `$/cancel_request` | Cancels the pending `session/prompt` request named by `requestId`. Unknown ids are ignored.                                                                                                                                                                                                                                                                                      |
+| Method                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                                  | Returns protocol version 1, `agentInfo`, the capabilities below, and `authMethods: []`.                                                                                                                                                                                                                                                                                                                                                   |
+| `session/new`                                 | Validates an absolute `cwd` and the trust gate, starts a saved session with a fresh opaque ACP session id, and returns it. Refuses non-empty client `mcpServers` with `-32602`; ignores `systemPrompt` and `additionalDirectories`.                                                                                                                                                                                                       |
+| `session/prompt`                              | Converts `text` and `resource_link` content blocks into the submitted prompt, streams `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) incrementally with display-clean text, waits for delegated sub-agent report turns, and returns `stopReason`: `end_turn`, `cancelled`, or `max_turn_requests` (`max_steps`). A failed turn returns JSON-RPC error `-32603`. |
+| `session/cancel`                              | Cancels the main turn and settles the in-flight prompt response with `stopReason: "cancelled"`. Detached sub-agents are not cancelled and may still finish and deliver their reports.                                                                                                                                                                                                                                                     |
+| `$/cancel_request`                            | Cancels the pending `session/prompt` request named by `requestId`. Unknown ids are ignored.                                                                                                                                                                                                                                                                                                                                               |
+| `session/request_permission` (agent → client) | Sent for a guardrail `Ask` on a shell command: options `reject_once` (`Deny`) and `allow_once` (`Allow once`), never `allow_always`. A selected `allow_once` approves that one command; `reject_once`, a cancelled outcome, an error reply or no reply leaves the command blocked. Other ask kinds fail closed without a request.                                                                                                         |
 
 Streamed assistant text and reasoning have hrdr's model-facing wrapper framing
 (`<untrusted-content-…>`, `<verified-agent-message-…>`, `<session_lists>`)
 removed before they reach ACP; the persisted transcript keeps the raw records.
 `ContentBlock::Unknown` (audio, embedded resources and other unsupported blocks)
 is refused with `-32602`.
+
+## Streamed updates
+
+- `tool_call` is sent for each started hrdr tool call, keyed by the hrdr tool
+  call id: `title` is the shell description (or `shell: <command>`), otherwise
+  the tool name and its display headline; `kind` maps hrdr tool names onto ACP
+  kinds (`read`, `edit`, `execute`, `search`, `fetch`, `other`); `status` starts
+  `in_progress`; `rawInput` is the recorded arguments object; `locations` are
+  the absolute file paths the read, edit and search tools name.
+- `tool_call_update` carries a tool call's output chunks as accumulated,
+  display-clean text in `content` (the collection is replaced, never appended),
+  and its end as status `completed` or `failed` with the display-clean result
+  text. A tool call still open when a turn ends is settled as `failed`.
+- `plan` replaces the plan from the main agent's todo list on every
+  `TodoUpdated` event; entries keep the todo's content and status with priority
+  `medium`.
+- `usage_update` follows each main-agent model call: `used` is that call's
+  prompt tokens, `size` the model's configured context window (sent only once it
+  is known), and `cost` the session's spend in USD when it is a complete,
+  non-zero figure (a partial cost is a floor, so it is omitted).
+
+## Permissions and refusals
+
+Guardrail `Ask` rules (the destructive-git approvals) reach the client as
+`session/request_permission` requests tied to the running tool call, carrying
+only `reject_once` and `allow_once` options. Nothing is ever offered as
+`allow_always`: each approval covers the one command, and the host's guardrail
+policy is never relaxed. A hard `Block` guardrail fails with no permission
+request at all, and an ask of any other kind fails closed, because this server
+offers no `elicitation` capability yet.
 
 ## Capabilities
 

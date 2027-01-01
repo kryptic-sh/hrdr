@@ -22,12 +22,15 @@ use serde_json::{
 use super::translate::{
     OutgoingUpdate,
     UpdateTranslator,
+    plan_entries,
     prompt_text,
     stop_reason,
+    usage_state,
 };
 use super::{
     RpcError,
     ServerState,
+    permission,
 };
 use crate::acp::{
     SessionNewResult,
@@ -36,6 +39,7 @@ use crate::acp::{
 };
 use crate::session_host::TurnOutcome;
 use crate::{
+    AgentEvent,
     AgentRef,
     CommandAck,
     Narrowing,
@@ -253,8 +257,12 @@ pub(super) async fn run_prompt(
     if session.is_cancel_requested() {
         return Ok(prompt_result(StopReason::Cancelled));
     }
+    let _permission_cleanup =
+        permission::SessionCleanup::new(Arc::clone(state), session.id.clone());
     let handle = &session.handle;
-    let mut cursor = handle.snapshot().event_head;
+    let start = handle.snapshot();
+    let mut cursor = start.event_head;
+    let mut translator = UpdateTranslator::new(start.cwd.clone(), state.unix_style_paths);
     match handle
         .command(SessionCommand::Submit {
             to: AgentRef::Main,
@@ -283,7 +291,6 @@ pub(super) async fn run_prompt(
         }
     }
 
-    let mut translator = UpdateTranslator::new();
     let mut final_reason: Option<StopReason> = None;
     loop {
         if let Some(reason) = final_reason {
@@ -312,16 +319,32 @@ pub(super) async fn run_prompt(
                     agent: AgentRef::Main,
                     record,
                 } => {
-                    for update in translator.push_record(&record) {
+                    let updates = translator.push_record(&record);
+                    for update in updates {
                         send_update(state, &session.id, &update).await?;
                     }
                 }
+                SessionEventBody::Live {
+                    agent: AgentRef::Main,
+                    event,
+                } => {
+                    if let Some(update) = live_update(&event, handle) {
+                        send_update(state, &session.id, &update).await?;
+                    }
+                }
+                SessionEventBody::Ask { ask } => {
+                    let tool_call_id = translator.latest_open_tool_id();
+                    permission::handle_ask(state, handle, &session.id, ask, tool_call_id).await?;
+                }
+                SessionEventBody::AskClosed { id } => permission::close_ask(state, id),
                 SessionEventBody::TurnEnded {
                     agent: AgentRef::Main,
                     outcome,
                     ..
                 } => {
-                    for update in translator.flush() {
+                    let mut updates = translator.flush();
+                    updates.extend(translator.settle_open_tools());
+                    for update in updates {
                         send_update(state, &session.id, &update).await?;
                     }
                     match outcome {
@@ -342,6 +365,18 @@ pub(super) async fn run_prompt(
                 _ => {}
             }
         }
+    }
+}
+
+/// Translate one main-agent live event into its `session/update`, if it maps
+/// to one the server emits.
+fn live_update(event: &AgentEvent, handle: &SessionHandle) -> Option<OutgoingUpdate> {
+    match event {
+        AgentEvent::TodoUpdated(todos) => Some(OutgoingUpdate::Plan(plan_entries(todos))),
+        AgentEvent::Usage { prompt_tokens, .. } => {
+            usage_state(*prompt_tokens, &handle.snapshot()).map(OutgoingUpdate::Usage)
+        }
+        _ => None,
     }
 }
 
@@ -526,10 +561,13 @@ mod tests {
         let state = Arc::new(ServerState {
             service,
             confined_launch: false,
+            unix_style_paths: true,
             writer,
             sessions: SessionStore::default(),
             in_flight: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
+            permission_requests: Mutex::new(HashMap::new()),
+            next_request_id: std::sync::atomic::AtomicU64::new(1),
         });
         let error = runtime
             .block_on(create_session(
@@ -650,10 +688,13 @@ mod tests {
         let state = Arc::new(ServerState {
             service: Arc::clone(&service),
             confined_launch: false,
+            unix_style_paths: true,
             writer: shared,
             sessions: SessionStore::default(),
             in_flight: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
+            permission_requests: Mutex::new(HashMap::new()),
+            next_request_id: std::sync::atomic::AtomicU64::new(1),
         });
         let created = create_session(
             &state,

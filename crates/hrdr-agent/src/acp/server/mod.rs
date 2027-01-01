@@ -5,11 +5,13 @@
 //! newline-delimited JSON-RPC 2.0 frames; diagnostics stay on stderr.
 
 mod capabilities;
+mod permission;
 mod rpc;
 mod session;
 mod translate;
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
 use std::sync::{
     Arc,
     Mutex,
@@ -46,10 +48,18 @@ pub struct ServerOptions {
 pub(super) struct ServerState {
     pub(in crate::acp::server) service: Arc<SessionService>,
     pub(in crate::acp::server) confined_launch: bool,
+    /// Whether tool display labels use Unix-style path separators.
+    pub(in crate::acp::server) unix_style_paths: bool,
     pub(in crate::acp::server) writer: SharedWriter,
     pub(in crate::acp::server) sessions: session::SessionStore,
     pub(in crate::acp::server) in_flight: Mutex<HashMap<String, String>>,
     pub(in crate::acp::server) tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// `session/request_permission` requests awaiting a client response,
+    /// keyed by the canonical request id key.
+    pub(in crate::acp::server) permission_requests:
+        Mutex<HashMap<String, permission::PendingPermission>>,
+    /// The next id for an agent-to-client JSON-RPC request.
+    pub(in crate::acp::server) next_request_id: AtomicU64,
 }
 
 /// A JSON-RPC error reply the server is about to send.
@@ -101,19 +111,23 @@ impl ServerState {
 pub async fn run(options: ServerOptions) -> Result<(), AcpError> {
     let confined_launch =
         options.explicit_jail || options.config.is_jailed() || options.config.is_read_only();
+    let unix_style_paths = options.config.unix_style_paths;
     let service = Arc::new(SessionService::new(SessionServiceConfig {
         config: options.config,
         trust: TrustMode::Trusted,
-        ask_policy: AskPolicy::FailClosed,
+        ask_policy: AskPolicy::Interactive,
     }));
     let writer: SharedWriter = Arc::new(AsyncMutex::new(Box::new(tokio::io::stdout())));
     let state = Arc::new(ServerState {
         service: Arc::clone(&service),
         confined_launch,
+        unix_style_paths,
         writer,
         sessions: session::SessionStore::default(),
         in_flight: Mutex::new(HashMap::new()),
         tasks: Mutex::new(Vec::new()),
+        permission_requests: Mutex::new(HashMap::new()),
+        next_request_id: AtomicU64::new(1),
     });
     let served = rpc::serve(&state).await;
     let tasks: Vec<JoinHandle<()>> = state

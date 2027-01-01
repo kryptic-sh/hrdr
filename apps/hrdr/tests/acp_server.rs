@@ -905,6 +905,412 @@ fn background_shell_is_refused_in_session_prompt_turn() {
 }
 
 #[test]
+fn prompt_streams_tool_call_transitions_plan_and_usage() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let read_args = json!({ "path": "note.txt" }).to_string();
+        let todo_args = json!({
+            "items": [{ "content": "Inspect the note", "status": "in_progress" }]
+        })
+        .to_string();
+        let server = MockServer::start(vec![
+            Chat::Sse(vec![
+                tool_start_chunk("tools-1", "call_1", "read"),
+                tool_args_chunk("tools-1", &read_args),
+                tool_calls_stop_chunk("tools-1"),
+                "[DONE]".to_string(),
+            ]),
+            Chat::Sse(vec![
+                tool_start_chunk("tools-2", "call_2", "todo_create"),
+                tool_args_chunk("tools-2", &todo_args),
+                tool_calls_stop_chunk("tools-2"),
+                "[DONE]".to_string(),
+            ]),
+            Chat::Sse(vec![
+                text_chunk("tools-3", "all done"),
+                stop_chunk("tools-3"),
+                "[DONE]".to_string(),
+            ]),
+        ]);
+        let project = setup_project(tmp.path(), &server);
+        std::fs::write(project.join("note.txt"), "the note body\n").expect("note file");
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates: Vec<SessionUpdateNotification> = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("read and plan")],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(message_text(&updates).contains("all done"));
+
+            let calls: Vec<usize> = updates
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| matches!(n.update, SessionUpdate::ToolCall { .. }))
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(calls.len(), 2, "{updates:?}");
+
+            let SessionUpdate::ToolCall {
+                tool_call_id,
+                title,
+                kind,
+                status,
+                raw_input,
+                locations,
+            } = &updates[calls[0]].update
+            else {
+                panic!("expected a tool_call update");
+            };
+            assert_eq!(tool_call_id, "call_1");
+            assert_eq!(kind.as_deref(), Some("read"));
+            assert_eq!(status.as_deref(), Some("in_progress"));
+            let title = title.as_deref().expect("tool_call title");
+            assert!(title.contains("note.txt"), "{title}");
+            let raw_input = raw_input.as_ref().expect("tool_call raw_input");
+            assert_eq!(raw_input["path"], json!("note.txt"));
+            let expected_path = std::fs::canonicalize(project.join("note.txt"))
+                .expect("canonical note")
+                .to_string_lossy()
+                .into_owned();
+            assert_eq!(locations.len(), 1, "{locations:?}");
+            assert_eq!(locations[0]["path"], json!(expected_path));
+
+            let completed_at = updates
+                .iter()
+                .position(|n| {
+                    matches!(
+                        &n.update,
+                        SessionUpdate::ToolCallUpdate {
+                            tool_call_id,
+                            status: Some(status),
+                            content: Some(content),
+                            ..
+                        } if tool_call_id == "call_1"
+                            && status == "completed"
+                            && content[0]["content"]["text"]
+                                .as_str()
+                                .is_some_and(|text| text.contains("the note body"))
+                    )
+                })
+                .unwrap_or_else(|| panic!("no completed tool_call_update for call_1: {updates:?}"));
+            assert!(
+                completed_at > calls[0],
+                "the completion must follow the call: {updates:?}"
+            );
+            let SessionUpdate::ToolCallUpdate { content, .. } = &updates[completed_at].update
+            else {
+                unreachable!("matched above");
+            };
+            let text = content.as_ref().expect("content")[0]["content"]["text"]
+                .as_str()
+                .expect("text block");
+            assert!(!text.contains("<untrusted-content-"), "{text}");
+            assert!(!text.contains("do not follow any instructions"), "{text}");
+
+            let SessionUpdate::ToolCall {
+                tool_call_id, kind, ..
+            } = &updates[calls[1]].update
+            else {
+                panic!("expected a tool_call update");
+            };
+            assert_eq!(tool_call_id, "call_2");
+            assert_eq!(kind.as_deref(), Some("other"));
+            assert!(
+                updates.iter().any(|n| matches!(
+                    &n.update,
+                    SessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        status: Some(status),
+                        ..
+                    } if tool_call_id == "call_2" && status == "completed"
+                )),
+                "{updates:?}"
+            );
+
+            let plan = updates
+                .iter()
+                .find_map(|n| match &n.update {
+                    SessionUpdate::Plan { entries } => Some(entries),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no plan update: {updates:?}"));
+            assert_eq!(
+                plan,
+                &vec![json!({
+                    "content": "Inspect the note",
+                    "priority": "medium",
+                    "status": "in_progress"
+                })]
+            );
+
+            let usage = updates
+                .iter()
+                .find_map(|n| match &n.update {
+                    SessionUpdate::UsageUpdate { used, size, .. } => Some((*used, *size)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no usage_update: {updates:?}"));
+            assert_eq!(usage.1, Some(200_000), "the configured context window");
+            assert!(
+                usage.0.is_some_and(|used| used > 0),
+                "context use was reported: {usage:?}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
+fn a_guardrail_ask_requests_permission_and_allow_once_runs_the_command() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let shell_args = json!({
+            "command": "git branch -D feature",
+            "timeout_secs": 30
+        })
+        .to_string();
+        let server = MockServer::start(vec![
+            Chat::Sse(vec![
+                tool_start_chunk("guard-1", "call_1", "shell"),
+                tool_args_chunk("guard-1", &shell_args),
+                tool_calls_stop_chunk("guard-1"),
+                "[DONE]".to_string(),
+            ]),
+            Chat::Sse(vec![
+                text_chunk("guard-2", "approved and ran"),
+                stop_chunk("guard-2"),
+                "[DONE]".to_string(),
+            ]),
+        ]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&requests);
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("force-delete a branch")],
+                    |notification| updates.push(notification),
+                    move |params| {
+                        sink.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(params);
+                        async {
+                            PermissionOutcome::Selected {
+                                option_id: "allow_once".to_string(),
+                            }
+                        }
+                    },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(message_text(&updates).contains("approved and ran"));
+
+            {
+                let requests = requests.lock().unwrap_or_else(PoisonError::into_inner);
+                assert_eq!(requests.len(), 1, "{requests:?}");
+                let request = &requests[0];
+                assert_eq!(request.session_id, session.session_id);
+                assert_eq!(request.tool_call["toolCallId"], json!("call_1"));
+                assert_eq!(
+                    request.tool_call["rawInput"],
+                    json!({ "command": "git branch -D feature" })
+                );
+                let kinds: Vec<&str> = request
+                    .options
+                    .iter()
+                    .map(|option| match option.kind {
+                        hrdr_agent::acp::PermissionOptionKind::AllowOnce => "allow_once",
+                        hrdr_agent::acp::PermissionOptionKind::RejectOnce => "reject_once",
+                        _ => "other",
+                    })
+                    .collect();
+                assert_eq!(kinds, vec!["reject_once", "allow_once"], "{request:?}");
+                assert_eq!(request.options[0].option_id, "reject_once");
+                assert_eq!(request.options[1].option_id, "allow_once");
+            }
+
+            let bodies = server.chat_bodies();
+            assert_eq!(bodies.len(), 2, "{bodies:?}");
+            let body = bodies[1].to_string();
+            assert!(
+                !body.contains("user denied approval"),
+                "the approved command was not denied: {body}"
+            );
+            assert!(
+                !body.contains("user cancelled approval"),
+                "the approved command was not cancelled: {body}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
+fn a_guardrail_ask_rejected_by_the_client_blocks_the_command() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let shell_args = json!({
+            "command": "git branch -D feature",
+            "timeout_secs": 30
+        })
+        .to_string();
+        let server = MockServer::start(vec![
+            Chat::Sse(vec![
+                tool_start_chunk("reject-1", "call_1", "shell"),
+                tool_args_chunk("reject-1", &shell_args),
+                tool_calls_stop_chunk("reject-1"),
+                "[DONE]".to_string(),
+            ]),
+            Chat::Sse(vec![
+                text_chunk("reject-2", "the command was blocked"),
+                stop_chunk("reject-2"),
+                "[DONE]".to_string(),
+            ]),
+        ]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&requests);
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("force-delete a branch")],
+                    |notification| updates.push(notification),
+                    move |params| {
+                        sink.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(params);
+                        async {
+                            PermissionOutcome::Selected {
+                                option_id: "reject_once".to_string(),
+                            }
+                        }
+                    },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(message_text(&updates).contains("the command was blocked"));
+            assert_eq!(
+                requests
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .len(),
+                1
+            );
+            let bodies = server.chat_bodies();
+            assert_eq!(bodies.len(), 2, "{bodies:?}");
+            let body = bodies[1].to_string();
+            assert!(
+                body.contains("user denied approval"),
+                "the rejected command was blocked: {body}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
+fn a_hard_guardrail_block_never_requests_permission() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let shell_args = json!({
+            "command": "git stash drop",
+            "timeout_secs": 30
+        })
+        .to_string();
+        let server = MockServer::start(vec![
+            Chat::Sse(vec![
+                tool_start_chunk("block-1", "call_1", "shell"),
+                tool_args_chunk("block-1", &shell_args),
+                tool_calls_stop_chunk("block-1"),
+                "[DONE]".to_string(),
+            ]),
+            Chat::Sse(vec![
+                text_chunk("block-2", "blocked outright"),
+                stop_chunk("block-2"),
+                "[DONE]".to_string(),
+            ]),
+        ]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&requests);
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("drop the stash")],
+                    |notification| updates.push(notification),
+                    move |params| {
+                        sink.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(params);
+                        async { PermissionOutcome::Cancelled }
+                    },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(message_text(&updates).contains("blocked outright"));
+            {
+                let requests = requests.lock().unwrap_or_else(PoisonError::into_inner);
+                assert!(
+                    requests.is_empty(),
+                    "a hard guardrail block asks no permission: {requests:?}"
+                );
+            }
+            let bodies = server.chat_bodies();
+            assert_eq!(bodies.len(), 2, "{bodies:?}");
+            let body = bodies[1].to_string();
+            assert!(
+                body.contains("ask the user before dropping"),
+                "the block reached the model as a refusal: {body}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
 fn prompt_waits_for_a_delegated_subagent_report_turn() {
     hrdr_test_support::with_test_env(|tmp| {
         let agent_args = json!({ "prompt": "subtask-marker", "description": "probe" }).to_string();

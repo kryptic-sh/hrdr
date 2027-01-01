@@ -1,21 +1,35 @@
 //! Translation between ACP prompt/update shapes and hrdr's session seam.
 
+use std::path::{
+    Path,
+    PathBuf,
+};
+
+use hrdr_tools::TodoItem;
 use serde_json::{
     Value,
     json,
 };
 
 use crate::acp::{
+    AcpCost,
     ContentBlock,
     METHOD_SESSION_UPDATE,
+    PlanEntry,
     SessionUpdate,
     SessionUpdateNotification,
     StopReason,
 };
 use crate::session_host::TurnOutcome;
+use crate::transcript::{
+    TOOL_PATH_ARG_KEYS,
+    ToolBody,
+    tool_display,
+};
 use crate::{
     Event,
     EventBody,
+    SessionSnapshot,
     TurnEndReason,
 };
 use hrdr_transcript::wrapper::{
@@ -23,17 +37,53 @@ use hrdr_transcript::wrapper::{
     strip_for_display,
 };
 
-/// One display-clean chunk of model output headed for `session/update`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One `session/update` this translator emits for a turn.
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum OutgoingUpdate {
     /// Assistant text (`agent_message_chunk`).
     Message(String),
     /// Model reasoning (`agent_thought_chunk`).
     Thought(String),
+    /// A tool call started (`tool_call`).
+    ToolCall(ToolCallStart),
+    /// A tool call's status or accumulated display text changed
+    /// (`tool_call_update`).
+    ToolCallUpdate(ToolCallPatch),
+    /// The main agent's todo list was replaced (`plan`).
+    Plan(Vec<PlanEntry>),
+    /// Context use and spend after a main-agent model call (`usage_update`).
+    Usage(UsageState),
+}
+
+/// The fields of a `tool_call` update for one started hrdr tool call.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ToolCallStart {
+    pub(super) tool_call_id: String,
+    pub(super) title: String,
+    pub(super) kind: &'static str,
+    pub(super) status: &'static str,
+    pub(super) raw_input: Option<Value>,
+    pub(super) locations: Vec<Value>,
+}
+
+/// The fields of a `tool_call_update` that changes a tool call in flight.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ToolCallPatch {
+    pub(super) tool_call_id: String,
+    pub(super) status: Option<&'static str>,
+    pub(super) content: Option<Value>,
+}
+
+/// Context use and spend carried by a `usage_update`.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct UsageState {
+    pub(super) used: u64,
+    pub(super) size: u64,
+    pub(super) cost: Option<AcpCost>,
 }
 
 impl OutgoingUpdate {
-    /// Encode this chunk as the `session/update` JSON-RPC notification frame.
+    /// Encode this update as the `session/update` JSON-RPC notification frame.
     pub(super) fn notification(&self, session_id: &str) -> Value {
         let update = match self {
             Self::Message(text) => SessionUpdate::AgentMessageChunk {
@@ -41,6 +91,42 @@ impl OutgoingUpdate {
             },
             Self::Thought(text) => SessionUpdate::AgentThoughtChunk {
                 content: ContentBlock::text(text.clone()),
+            },
+            Self::ToolCall(start) => SessionUpdate::ToolCall {
+                tool_call_id: start.tool_call_id.clone(),
+                title: Some(start.title.clone()),
+                kind: Some(start.kind.to_string()),
+                status: Some(start.status.to_string()),
+                raw_input: start.raw_input.clone(),
+                locations: start.locations.clone(),
+            },
+            Self::ToolCallUpdate(patch) => SessionUpdate::ToolCallUpdate {
+                tool_call_id: patch.tool_call_id.clone(),
+                title: None,
+                kind: None,
+                status: patch.status.map(str::to_string),
+                raw_input: None,
+                raw_output: None,
+                content: patch.content.clone(),
+                locations: Vec::new(),
+            },
+            Self::Plan(entries) => SessionUpdate::Plan {
+                entries: entries
+                    .iter()
+                    .map(|entry| {
+                        json!({
+                            "content": entry.content,
+                            "priority": entry.priority,
+                            "status": entry.status,
+                        })
+                    })
+                    .collect(),
+            },
+            Self::Usage(usage) => SessionUpdate::UsageUpdate {
+                used: Some(usage.used),
+                size: Some(usage.size),
+                cost: usage.cost.clone(),
+                meta: None,
             },
         };
         json!({
@@ -52,6 +138,111 @@ impl OutgoingUpdate {
             },
         })
     }
+}
+
+/// The ACP `tool_call` kind for one hrdr tool name.
+pub(super) fn acp_tool_kind(name: &str) -> &'static str {
+    match name {
+        "read" => "read",
+        "edit" | "write" | "replace" => "edit",
+        "shell" => "execute",
+        "grep" | "find" | "ls" | "tree" => "search",
+        "fetch" | "search" => "fetch",
+        _ => "other",
+    }
+}
+
+/// One-line display title for a tool call: the shell description or command,
+/// or the tool name followed by its display headline (a path, a pattern).
+fn tool_title(name: &str, args: &str, unix_style_paths: bool) -> String {
+    let display = tool_display(name, args, unix_style_paths);
+    let headline = display.headline.trim();
+    if name == "shell" {
+        if !headline.is_empty() {
+            return headline.to_string();
+        }
+        if let ToolBody::Shell { command } = display.body {
+            let line = command.lines().next().unwrap_or("").trim();
+            if !line.is_empty() {
+                return format!("shell: {line}");
+            }
+        }
+        return "shell".to_string();
+    }
+    if headline.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {headline}")
+    }
+}
+
+/// Absolute file locations a tool call names, for `tool_call.locations`.
+fn tool_locations(kind: &str, args: Option<&Value>, cwd: &Path) -> Vec<Value> {
+    if !matches!(kind, "read" | "edit" | "search") {
+        return Vec::new();
+    }
+    let Some(map) = args.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let Some(path) = TOOL_PATH_ARG_KEYS.iter().find_map(|key| {
+        map.get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+    }) else {
+        return Vec::new();
+    };
+    let path = Path::new(path);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    vec![json!({ "path": resolved.to_string_lossy() })]
+}
+
+/// A `tool_call_update` content collection carrying one text block.
+pub(super) fn text_content(text: &str) -> Value {
+    json!([{
+        "type": "content",
+        "content": { "type": "text", "text": text },
+    }])
+}
+
+/// Build the ACP `plan` entries from the main agent's todo list.
+pub(super) fn plan_entries(todos: &[TodoItem]) -> Vec<PlanEntry> {
+    todos
+        .iter()
+        .map(|todo| PlanEntry {
+            content: todo.content.clone(),
+            priority: "medium".to_string(),
+            status: match todo.status.as_str() {
+                "in_progress" => "in_progress",
+                "completed" => "completed",
+                "cancelled" => "cancelled",
+                _ => "pending",
+            }
+            .to_string(),
+        })
+        .collect()
+}
+
+/// Build the `usage_update` for a main-agent model call from the session
+/// snapshot's context window and spend; `None` until the context size is known.
+pub(super) fn usage_state(prompt_tokens: u32, snapshot: &SessionSnapshot) -> Option<UsageState> {
+    let size = u64::from(snapshot.usage.context_window?);
+    if size == 0 {
+        return None;
+    }
+    let cost = (!snapshot.cost_partial && snapshot.cost_usd > 0.0).then(|| AcpCost {
+        amount: snapshot.cost_usd,
+        currency: "USD".to_string(),
+    });
+    Some(UsageState {
+        used: u64::from(prompt_tokens),
+        size,
+        cost,
+    })
 }
 
 /// Convert the baseline prompt content blocks (text and `resource_link`) into
@@ -118,13 +309,29 @@ pub(super) fn stop_reason(outcome: &TurnOutcome) -> Result<StopReason, String> {
 }
 
 /// Streams text/reasoning deltas incrementally, holding back only a potential
-/// wrapper opening or incomplete line so wrapper framing never leaks.
-#[derive(Debug, Default)]
+/// wrapper opening or incomplete line so wrapper framing never leaks, and
+/// tracks the tool calls a turn has open so each one gets its `tool_call` and
+/// `tool_call_update` transitions.
+#[derive(Debug)]
 pub(super) struct UpdateTranslator {
     kind: Option<BlockKind>,
     partial: String,
     mid_line: bool,
     wrapper: Option<WrapperHold>,
+    cwd: PathBuf,
+    unix_style_paths: bool,
+    open_tools: Vec<OpenTool>,
+}
+
+/// One tool call that started but has not ended yet.
+#[derive(Debug)]
+struct OpenTool {
+    id: String,
+    /// Raw output accumulated from `ToolOutput` chunks.
+    output: String,
+    /// The display-clean text last sent to the client, so a chunk that changes
+    /// nothing visible sends no update.
+    shown: String,
 }
 
 #[derive(Debug, Default)]
@@ -149,9 +356,24 @@ impl BlockKind {
 }
 
 impl UpdateTranslator {
-    /// Create an empty translator.
-    pub(super) fn new() -> Self {
-        Self::default()
+    /// Create an empty translator for a session whose working directory is
+    /// `cwd`.
+    pub(super) fn new(cwd: PathBuf, unix_style_paths: bool) -> Self {
+        Self {
+            kind: None,
+            partial: String::new(),
+            mid_line: false,
+            wrapper: None,
+            cwd,
+            unix_style_paths,
+            open_tools: Vec::new(),
+        }
+    }
+
+    /// The id of the tool call most recently opened and not yet ended, so a
+    /// permission ask can name it.
+    pub(super) fn latest_open_tool_id(&self) -> Option<String> {
+        self.open_tools.last().map(|tool| tool.id.clone())
     }
 
     /// Feed one canonical transcript record, returning any newly emitted text.
@@ -160,8 +382,85 @@ impl UpdateTranslator {
             EventBody::Text(text) if !text.is_empty() => self.push(BlockKind::Message, text),
             EventBody::Reasoning(text) if !text.is_empty() => self.push(BlockKind::Thought, text),
             EventBody::Text(_) | EventBody::Reasoning(_) => Vec::new(),
+            EventBody::ToolStart { id, name, args } => {
+                let mut updates = self.flush();
+                let kind = acp_tool_kind(name);
+                let parsed: Option<Value> = serde_json::from_str(args).ok();
+                let raw_input = parsed
+                    .clone()
+                    .or_else(|| (!args.trim().is_empty()).then(|| Value::String(args.clone())));
+                let locations = tool_locations(kind, parsed.as_ref(), &self.cwd);
+                updates.push(OutgoingUpdate::ToolCall(ToolCallStart {
+                    tool_call_id: id.clone(),
+                    title: tool_title(name, args, self.unix_style_paths),
+                    kind,
+                    status: "in_progress",
+                    raw_input,
+                    locations,
+                }));
+                self.open_tools.push(OpenTool {
+                    id: id.clone(),
+                    output: String::new(),
+                    shown: String::new(),
+                });
+                updates
+            }
+            EventBody::ToolOutput { id, chunk } => {
+                let Some(tool) = self.open_tools.iter_mut().find(|tool| tool.id == *id) else {
+                    return Vec::new();
+                };
+                if chunk.is_empty() {
+                    return Vec::new();
+                }
+                tool.output.push_str(chunk);
+                let shown = strip_for_display(&tool.output).into_owned();
+                if shown == tool.shown {
+                    return Vec::new();
+                }
+                tool.shown = shown.clone();
+                vec![OutgoingUpdate::ToolCallUpdate(ToolCallPatch {
+                    tool_call_id: id.clone(),
+                    status: None,
+                    content: Some(text_content(&shown)),
+                })]
+            }
+            EventBody::ToolEnd { id, result, ok, .. } => {
+                let mut updates = self.flush();
+                let Some(index) = self.open_tools.iter().position(|tool| tool.id == *id) else {
+                    return updates;
+                };
+                let tool = self.open_tools.remove(index);
+                let text = if result.trim().is_empty() {
+                    tool.output
+                } else {
+                    result.clone()
+                };
+                let shown = strip_for_display(&text);
+                updates.push(OutgoingUpdate::ToolCallUpdate(ToolCallPatch {
+                    tool_call_id: id.clone(),
+                    status: Some(if *ok { "completed" } else { "failed" }),
+                    content: (!shown.is_empty()).then(|| text_content(&shown)),
+                }));
+                updates
+            }
             _ => self.flush(),
         }
+    }
+
+    /// Close every tool call still open when a turn ends, as failed.
+    pub(super) fn settle_open_tools(&mut self) -> Vec<OutgoingUpdate> {
+        self.open_tools
+            .drain(..)
+            .map(|tool| {
+                OutgoingUpdate::ToolCallUpdate(ToolCallPatch {
+                    tool_call_id: tool.id,
+                    status: Some("failed"),
+                    content: Some(text_content(
+                        "(this call did not finish before the turn ended)",
+                    )),
+                })
+            })
+            .collect()
     }
 
     /// Emit any held remainder, with wrapper framing removed where complete.
@@ -406,7 +705,7 @@ mod tests {
 
     #[test]
     fn plain_text_is_emitted_incrementally_before_flush() {
-        let mut translator = UpdateTranslator::new();
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
         assert_eq!(
             translator.push_record(&text_record(1, "hello ")),
             vec![OutgoingUpdate::Message("hello ".to_string())]
@@ -422,7 +721,7 @@ mod tests {
     fn a_wrapper_split_across_text_deltas_never_leaks_and_is_stripped() {
         let block = wrapper_block("line from a tool");
         let split = block.len() / 2;
-        let mut translator = UpdateTranslator::new();
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
         let mut updates = translator.push_record(&text_record(1, &block[..split]));
         updates.extend(translator.push_record(&text_record(2, &block[split..])));
         updates.extend(translator.flush());
@@ -442,7 +741,7 @@ mod tests {
     #[test]
     fn a_complete_wrapper_emits_before_flush_once_its_note_line_ends() {
         let block = format!("{}\n", wrapper_block("line from a tool"));
-        let mut translator = UpdateTranslator::new();
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
         let updates = translator.push_record(&text_record(1, &block));
         let text: String = updates
             .iter()
@@ -459,7 +758,7 @@ mod tests {
 
     #[test]
     fn a_kind_change_flushes_the_previous_block() {
-        let mut translator = UpdateTranslator::new();
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
         let first = translator.push_record(&reasoning_record(1, "planning"));
         assert_eq!(first, vec![OutgoingUpdate::Thought("planning".to_string())]);
         let updates = translator.push_record(&text_record(2, "answer"));
@@ -469,7 +768,7 @@ mod tests {
 
     #[test]
     fn non_text_records_flush_the_open_block() {
-        let mut translator = UpdateTranslator::new();
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
         assert_eq!(
             translator.push_record(&text_record(1, "before")),
             vec![OutgoingUpdate::Message("before".to_string())]
@@ -490,5 +789,426 @@ mod tests {
         };
         let value = serde_json::to_value(result).expect("session/prompt result");
         assert_eq!(value["stopReason"], json!("cancelled"));
+    }
+
+    fn tool_start_record(seq: u64, id: &str, name: &str, args: &str) -> Event {
+        Event {
+            seq,
+            at_ms: 0,
+            body: EventBody::ToolStart {
+                id: id.to_string(),
+                name: name.to_string(),
+                args: args.to_string(),
+            },
+        }
+    }
+
+    fn tool_output_record(seq: u64, id: &str, chunk: &str) -> Event {
+        Event {
+            seq,
+            at_ms: 0,
+            body: EventBody::ToolOutput {
+                id: id.to_string(),
+                chunk: chunk.to_string(),
+            },
+        }
+    }
+
+    fn tool_end_record(seq: u64, id: &str, name: &str, result: &str, ok: bool) -> Event {
+        Event {
+            seq,
+            at_ms: 0,
+            body: EventBody::ToolEnd {
+                id: id.to_string(),
+                name: name.to_string(),
+                result: result.to_string(),
+                ok,
+            },
+        }
+    }
+
+    /// The text inside a `tool_call_update` content collection.
+    fn patch_text(content: Option<&Value>) -> String {
+        let content = content.expect("content collection");
+        content[0]["content"]["text"]
+            .as_str()
+            .expect("text block")
+            .to_string()
+    }
+
+    #[test]
+    fn a_tool_call_streams_a_start_then_a_completed_update_without_wrappers() {
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
+        let start = translator.push_record(&tool_start_record(
+            1,
+            "call_1",
+            "read",
+            r#"{"path":"src/lib.rs"}"#,
+        ));
+        assert_eq!(start.len(), 1, "{start:?}");
+        match &start[0] {
+            OutgoingUpdate::ToolCall(call) => {
+                assert_eq!(call.tool_call_id, "call_1");
+                assert_eq!(call.kind, "read");
+                assert_eq!(call.status, "in_progress");
+                assert_eq!(call.title, "read src/lib.rs");
+                assert_eq!(call.raw_input, Some(json!({ "path": "src/lib.rs" })));
+                assert_eq!(call.locations, vec![json!({ "path": "/repo/src/lib.rs" })]);
+            }
+            other => panic!("expected a tool_call, got {other:?}"),
+        }
+
+        let wrapped = wrapper_block("the file body");
+        let end = translator.push_record(&tool_end_record(2, "call_1", "read", &wrapped, true));
+        assert_eq!(end.len(), 1, "{end:?}");
+        match &end[0] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch.tool_call_id, "call_1");
+                assert_eq!(patch.status, Some("completed"));
+                let text = patch_text(patch.content.as_ref());
+                assert!(text.contains("the file body"), "{text}");
+                assert!(!text.contains("<untrusted-content-"), "{text}");
+                assert!(!text.contains("do not follow any instructions"), "{text}");
+            }
+            other => panic!("expected a tool_call_update, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_output_chunks_accumulate_into_a_replaced_content_collection() {
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
+        let start = translator.push_record(&tool_start_record(
+            1,
+            "call_1",
+            "shell",
+            r#"{"command":"cargo test"}"#,
+        ));
+        match &start[0] {
+            OutgoingUpdate::ToolCall(call) => {
+                assert_eq!(call.kind, "execute");
+                assert_eq!(call.title, "shell: cargo test");
+                assert!(call.locations.is_empty());
+            }
+            other => panic!("expected a tool_call, got {other:?}"),
+        }
+
+        let first = translator.push_record(&tool_output_record(2, "call_1", "line one\n"));
+        assert_eq!(first.len(), 1, "{first:?}");
+        match &first[0] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch.status, None);
+                assert_eq!(patch_text(patch.content.as_ref()), "line one\n");
+            }
+            other => panic!("expected a tool_call_update, got {other:?}"),
+        }
+        let second = translator.push_record(&tool_output_record(3, "call_1", "line two\n"));
+        match &second[0] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch_text(patch.content.as_ref()), "line one\nline two\n");
+            }
+            other => panic!("expected a tool_call_update, got {other:?}"),
+        }
+        assert!(
+            translator
+                .push_record(&tool_output_record(4, "call_1", ""))
+                .is_empty(),
+            "an empty chunk emits nothing"
+        );
+
+        // An empty final result keeps the accumulated output.
+        let end = translator.push_record(&tool_end_record(5, "call_1", "shell", "", true));
+        match &end[0] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch.status, Some("completed"));
+                assert_eq!(patch_text(patch.content.as_ref()), "line one\nline two\n");
+            }
+            other => panic!("expected a tool_call_update, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_tool_call_ends_as_failed() {
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
+        translator.push_record(&tool_start_record(
+            1,
+            "call_1",
+            "shell",
+            r#"{"command":"false"}"#,
+        ));
+        let end = translator.push_record(&tool_end_record(
+            2,
+            "call_1",
+            "shell",
+            "exit status 1: boom",
+            false,
+        ));
+        match &end[0] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch.status, Some("failed"));
+                assert!(patch_text(patch.content.as_ref()).contains("boom"));
+            }
+            other => panic!("expected a tool_call_update, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unfinished_tool_call_is_settled_as_failed_at_turn_end() {
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
+        translator.push_record(&tool_start_record(
+            1,
+            "call_1",
+            "shell",
+            r#"{"command":"sleep 100"}"#,
+        ));
+        let settled = translator.settle_open_tools();
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        match &settled[0] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch.tool_call_id, "call_1");
+                assert_eq!(patch.status, Some("failed"));
+                assert!(patch_text(patch.content.as_ref()).contains("did not finish"));
+            }
+            other => panic!("expected a tool_call_update, got {other:?}"),
+        }
+        assert!(translator.settle_open_tools().is_empty());
+    }
+
+    #[test]
+    fn hrdr_tool_names_map_to_acp_tool_kinds() {
+        for (name, expected) in [
+            ("read", "read"),
+            ("edit", "edit"),
+            ("write", "edit"),
+            ("replace", "edit"),
+            ("shell", "execute"),
+            ("grep", "search"),
+            ("find", "search"),
+            ("ls", "search"),
+            ("tree", "search"),
+            ("fetch", "fetch"),
+            ("search", "fetch"),
+            ("todo_list", "other"),
+            ("agent", "other"),
+        ] {
+            assert_eq!(acp_tool_kind(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn tool_titles_prefer_the_shell_description_then_the_command() {
+        assert_eq!(
+            tool_title(
+                "shell",
+                r#"{"command":"cargo test","description":"Run unit tests"}"#,
+                true
+            ),
+            "Run unit tests"
+        );
+        assert_eq!(
+            tool_title("shell", r#"{"command":"cargo test --all"}"#, true),
+            "shell: cargo test --all"
+        );
+        assert_eq!(tool_title("shell", "{}", true), "shell");
+        assert_eq!(
+            tool_title("read", r#"{"path":"src/lib.rs"}"#, true),
+            "read src/lib.rs"
+        );
+        assert_eq!(tool_title("todo_list", "{}", true), "todo_list");
+    }
+
+    #[test]
+    fn a_non_object_tool_args_string_becomes_a_string_raw_input() {
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
+        let start = translator.push_record(&tool_start_record(1, "call_1", "shell", "not json"));
+        match &start[0] {
+            OutgoingUpdate::ToolCall(call) => {
+                assert_eq!(call.raw_input, Some(json!("not json")));
+                assert!(call.locations.is_empty());
+            }
+            other => panic!("expected a tool_call, got {other:?}"),
+        }
+        let empty = translator.push_record(&tool_start_record(2, "call_2", "shell", ""));
+        match &empty[0] {
+            OutgoingUpdate::ToolCall(call) => assert_eq!(call.raw_input, None),
+            other => panic!("expected a tool_call, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_call_and_update_notifications_use_the_acp_wire_shapes() {
+        let call = OutgoingUpdate::ToolCall(ToolCallStart {
+            tool_call_id: "call_1".to_string(),
+            title: "read src/lib.rs".to_string(),
+            kind: "read",
+            status: "in_progress",
+            raw_input: Some(json!({ "path": "src/lib.rs" })),
+            locations: vec![json!({ "path": "/repo/src/lib.rs" })],
+        })
+        .notification("sess-1");
+        assert_eq!(call["method"], METHOD_SESSION_UPDATE);
+        assert_eq!(call["params"]["sessionId"], "sess-1");
+        assert_eq!(
+            call["params"]["update"],
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_1",
+                "title": "read src/lib.rs",
+                "kind": "read",
+                "status": "in_progress",
+                "rawInput": { "path": "src/lib.rs" },
+                "locations": [{ "path": "/repo/src/lib.rs" }]
+            })
+        );
+
+        let patch = OutgoingUpdate::ToolCallUpdate(ToolCallPatch {
+            tool_call_id: "call_1".to_string(),
+            status: Some("completed"),
+            content: Some(text_content("done")),
+        })
+        .notification("sess-1");
+        assert_eq!(
+            patch["params"]["update"],
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_1",
+                "title": null,
+                "kind": null,
+                "status": "completed",
+                "rawInput": null,
+                "rawOutput": null,
+                "content": [{
+                    "type": "content",
+                    "content": { "type": "text", "text": "done" }
+                }],
+                "locations": []
+            })
+        );
+    }
+
+    #[test]
+    fn plan_entries_mirror_the_todo_statuses() {
+        let todos: Vec<TodoItem> = [
+            ("Inspect", "completed"),
+            ("Edit", "in_progress"),
+            ("Run", "pending"),
+            ("Drop", "cancelled"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (content, status))| TodoItem {
+            content: content.to_string(),
+            id: index as u64 + 1,
+            status: status.to_string(),
+            evidence: None,
+            waits_on: None,
+        })
+        .collect();
+        let entries = plan_entries(&todos);
+        assert_eq!(
+            entries,
+            vec![
+                PlanEntry {
+                    content: "Inspect".to_string(),
+                    priority: "medium".to_string(),
+                    status: "completed".to_string(),
+                },
+                PlanEntry {
+                    content: "Edit".to_string(),
+                    priority: "medium".to_string(),
+                    status: "in_progress".to_string(),
+                },
+                PlanEntry {
+                    content: "Run".to_string(),
+                    priority: "medium".to_string(),
+                    status: "pending".to_string(),
+                },
+                PlanEntry {
+                    content: "Drop".to_string(),
+                    priority: "medium".to_string(),
+                    status: "cancelled".to_string(),
+                },
+            ]
+        );
+        let frame = OutgoingUpdate::Plan(entries).notification("sess-1");
+        assert_eq!(
+            frame["params"]["update"],
+            json!({
+                "sessionUpdate": "plan",
+                "entries": [
+                    { "content": "Inspect", "priority": "medium", "status": "completed" },
+                    { "content": "Edit", "priority": "medium", "status": "in_progress" },
+                    { "content": "Run", "priority": "medium", "status": "pending" },
+                    { "content": "Drop", "priority": "medium", "status": "cancelled" }
+                ]
+            })
+        );
+    }
+
+    fn snapshot_with(
+        usage: crate::AgentUsage,
+        cost_usd: f64,
+        cost_partial: bool,
+    ) -> SessionSnapshot {
+        SessionSnapshot {
+            id: crate::SessionId::new("s1"),
+            cwd: PathBuf::from("/repo"),
+            model: crate::ModelRef::new("openai", "test-model").expect("model ref"),
+            status: crate::SessionStatus::Idle,
+            queued: 0,
+            last_turn: None,
+            event_head: crate::EventCursor::new(0),
+            updated_at_ms: 0,
+            usage,
+            cost_usd,
+            cost_partial,
+            max_cost_usd: None,
+            policy: crate::SessionPolicy {
+                sandbox: hrdr_tools::SandboxMode::Write,
+                read_only: false,
+                no_background: false,
+                no_watches: false,
+                no_messaging: false,
+                profile: None,
+            },
+            trusted: true,
+            pending_asks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn usage_update_waits_for_a_context_window_and_reports_known_cost() {
+        let mut usage = crate::AgentUsage {
+            context_window: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            usage_state(120, &snapshot_with(usage.clone(), 0.25, false)),
+            None,
+            "no context window means no usage_update"
+        );
+
+        usage.context_window = Some(8192);
+        let state = usage_state(120, &snapshot_with(usage.clone(), 0.25, false))
+            .expect("usage update with a known window");
+        assert_eq!(state.used, 120);
+        assert_eq!(state.size, 8192);
+        assert_eq!(
+            state.cost,
+            Some(AcpCost {
+                amount: 0.25,
+                currency: "USD".to_string(),
+            })
+        );
+
+        let partial = usage_state(120, &snapshot_with(usage.clone(), 0.25, true))
+            .expect("usage update still reports context");
+        assert_eq!(
+            partial.cost, None,
+            "a partial cost is a floor, not a figure"
+        );
+
+        let unpriced = usage_state(120, &snapshot_with(usage, 0.0, false))
+            .expect("usage update for an unpriced model");
+        assert_eq!(unpriced.cost, None);
     }
 }

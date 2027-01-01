@@ -142,13 +142,21 @@ async fn handle_line(state: &Arc<ServerState>, text: &str) {
         .and_then(Value::as_str)
         .map(str::to_string)
     else {
-        state
-            .send(&jsonrpc_error(
-                id.unwrap_or(Value::Null),
-                JSONRPC_INVALID_REQUEST,
-                "invalid request: missing method",
-            ))
-            .await;
+        match &id {
+            // A response to a request this server sent to the client.
+            Some(id) if object.contains_key("result") || object.contains_key("error") => {
+                super::permission::resolve_response(state, id, &request);
+            }
+            _ => {
+                state
+                    .send(&jsonrpc_error(
+                        id.unwrap_or(Value::Null),
+                        JSONRPC_INVALID_REQUEST,
+                        "invalid request: missing method",
+                    ))
+                    .await;
+            }
+        }
         return;
     };
     let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -322,7 +330,7 @@ async fn handle_cancel_request(state: &Arc<ServerState>, params: &Value) {
     }
 }
 
-fn request_id_key(id: &Value) -> Option<String> {
+pub(super) fn request_id_key(id: &Value) -> Option<String> {
     match id {
         Value::String(value) => Some(format!("s:{value}")),
         Value::Number(number) => {
