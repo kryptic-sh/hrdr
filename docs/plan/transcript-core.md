@@ -166,9 +166,11 @@ slice 2 depends on 2d; its hub slices need the storage seam (Slice 2 below).
 **In progress (2027-01-01):** `crates/hrdr-agent/src/session/store.rs`'s
 `SessionStore` owns the session path shapes under one sessions root and is
 threaded through session I/O, the session hosts and the frontends (`49dc30b`,
-`a62d1a8`, `0c54ab4`). Still open: the hub on `SessionStore`,
-`PersistedSubagentRun`'s `transcript_dir`/`cwd` stored relative to the session
-directory, and any remaining byte-compatibility fixtures the Done below names.
+`a62d1a8`, `0c54ab4`). Golden session fixtures pin the current durable shape and
+the shape written before runs stored session-relative paths
+(`crates/hrdr-agent/src/session/golden/`, 2027-01-02). Still open: the hub on
+`SessionStore`, and any remaining byte-compatibility fixtures the Done below
+names.
 
 The core crate exists (Slice 1 and 2a-1); what is left of this slice is the
 storage seam:

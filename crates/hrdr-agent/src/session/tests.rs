@@ -1854,3 +1854,125 @@ fn continuation_marker_is_optional_and_consumed_on_adoption() {
         "an older file without the key loads as absent"
     );
 }
+
+// ── golden durable-format fixtures ───────────────────────────────────────
+
+/// A session file in the shape hrdr writes today: one named, cleanly shut down
+/// session with one user message and one delegated run whose transcript dir and
+/// cwd are stored session-relative.
+///
+/// The pair with [`GOLDEN_LEGACY_SESSION`] is the durable format's record: the
+/// two differ only in the run's two locations, so the writer is pinned byte for
+/// byte and the shape written before runs stored session-relative paths stays
+/// readable. A deliberate format change updates both files in the same change;
+/// a change that edits one without noticing the other is what these tests catch.
+const GOLDEN_SESSION: &str = include_str!("golden/session.json");
+
+/// The same session as a build before runs stored session-relative paths wrote
+/// it: `transcript_dir` absolute under the writer's sessions directory and
+/// `cwd` absolute under the session's working directory.
+const GOLDEN_LEGACY_SESSION: &str = include_str!("golden/legacy-session.json");
+
+/// The fixture's bytes as a session file has them: every text file ends with a
+/// newline, a session snapshot the writer produces does not.
+fn golden_bytes(fixture: &'static str) -> &'static str {
+    fixture
+        .strip_suffix('\n')
+        .expect("the golden fixture ends with a newline")
+}
+
+/// The current writer reproduces the golden file byte for byte, whether it
+/// serializes a session or saves one through the store, and the golden file
+/// loads back with the state it records.
+#[test]
+fn the_session_writer_writes_the_golden_file_byte_for_byte() {
+    with_test_env(|_| {
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(root.path());
+        let golden = golden_bytes(GOLDEN_SESSION);
+        let cwd = "/home/dev/project";
+        let path = store.session_json(cwd, "sess-1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, golden).unwrap();
+
+        let session = Session::load_path(&path, true).expect("the golden file loads");
+        assert_eq!(session.version, SESSION_VERSION);
+        assert_eq!(session.created, 1_700_000_000);
+        assert_eq!(session.updated, 1_700_000_600);
+        assert_eq!(session.state.name, "Golden session");
+        assert_eq!(session.state.cwd, cwd);
+        assert_eq!(session.state.messages.len(), 1);
+        let run = &session.state.subagent_runs[0];
+        assert_eq!(run.transcript_stem, "003-explore");
+        assert_eq!(
+            run.transcript_dir,
+            SessionRelativePath::subagent_dir("sess-1"),
+            "the run's transcript directory is stored session-relative"
+        );
+        assert_eq!(run.cwd, SessionRelativePath::parse("src").unwrap());
+        assert_eq!(
+            run.legacy_paths,
+            LegacyRunPaths::default(),
+            "nothing in the current shape is a legacy location"
+        );
+
+        assert_eq!(
+            serde_json::to_string(&session).unwrap(),
+            golden,
+            "a loaded session serializes to the same bytes"
+        );
+        session
+            .save_in(&store, "sess-1", true)
+            .expect("the store saves the session");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            golden,
+            "the store's writer writes the golden bytes"
+        );
+    });
+}
+
+/// A session file written before runs stored session-relative paths still
+/// loads: its absolute locations are migrated relative to the session that
+/// owns them, and saving it back writes exactly the current golden bytes — no
+/// location of the writing machine survives.
+#[test]
+fn the_legacy_session_golden_file_loads_and_migrates_its_run_paths() {
+    let legacy = golden_bytes(GOLDEN_LEGACY_SESSION);
+    assert!(
+        legacy.contains(r#""transcript_dir":"/home/dev/.local/share/hrdr/sessions/"#),
+        "the fixture carries the absolute transcript directory an old writer stored"
+    );
+    assert!(
+        legacy.contains(r#""cwd":"/home/dev/project/src""#),
+        "the fixture carries the absolute cwd an old writer stored"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    // The file's stem is the session id the migration falls back to.
+    let path = tmp.path().join("sess-1.json");
+    std::fs::write(&path, legacy).unwrap();
+
+    let session = Session::load_path(&path, true).expect("the legacy file still loads");
+    let run = &session.state.subagent_runs[0];
+    assert_eq!(
+        run.transcript_dir,
+        SessionRelativePath::subagent_dir("sess-1"),
+        "a legacy transcript dir outside this session's tree lands in its own sub-agent dir"
+    );
+    assert_eq!(
+        run.cwd,
+        SessionRelativePath::parse("src").unwrap(),
+        "a legacy cwd under the session's working directory keeps its suffix"
+    );
+    assert_eq!(
+        run.legacy_paths,
+        LegacyRunPaths::default(),
+        "the read consumed both legacy locations"
+    );
+    assert_eq!(
+        serde_json::to_string(&session).unwrap(),
+        golden_bytes(GOLDEN_SESSION),
+        "the migrated session is exactly a file the current writer produces"
+    );
+}
