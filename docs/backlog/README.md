@@ -19,7 +19,6 @@ TUI front-end/UI polish mixed in.
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 - [Group the agent list by type](agent-list-group-by-type.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
-- [The statusline e2e row comparison fails when the cwd line wraps](statusline-e2e-row-differs-when-cwd-wraps.md)
 - [A screenshots doc showcasing the TUI and the hub](screenshots-doc.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
