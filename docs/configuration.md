@@ -271,3 +271,19 @@ carry their own step budgets.
 start when it is set to any non-empty, non-`"0"` value after trimming
 surrounding whitespace (empty, whitespace-only or `0` allows launch). See
 [mcp-server.md](mcp-server.md#safety).
+
+## Layout style
+
+The TUI's transcript layout style is a UI key in the same `config.toml`:
+
+```toml
+layout = "comfy"   # comfy (default) | compact; $HRDR_LAYOUT, --layout <STYLE>
+```
+
+`comfy` keeps a blank pad row above and below every transcript block; `compact`
+drops every blank pad row and the separator row between two tinted blocks, so
+more text fits on screen at once, keeping the horizontal padding, the wrapping,
+the tints and the left bars. The flag outranks the environment, which outranks
+the file, and a `--layout` value naming no style stops the launch instead of
+quietly drawing the default. What each style draws is in
+[tui.md](tui.md#transcript-and-frontend-chrome).

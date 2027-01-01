@@ -244,6 +244,25 @@ claude = "claude" # a provider name
 gpt-5 = "nord" # a bare model id
 ```
 
+## Layout style
+
+Two layout styles set how much vertical space the transcript spends. `comfy`
+(the default) wears a blank pad row above and below every block; `compact` drops
+every blank pad row and the separator row between two tinted blocks, so more
+text fits on screen at once. Horizontal padding, text wrapping, tints and the
+left bars are the same in both.
+
+| key      | env           | flag               | values             | default |
+| -------- | ------------- | ------------------ | ------------------ | ------- |
+| `layout` | `HRDR_LAYOUT` | `--layout <STYLE>` | `comfy`, `compact` | `comfy` |
+
+The flag outranks the environment, which outranks `config.toml`. A `--layout`
+value naming no style stops the launch and names both; an unknown value in the
+config file or the environment warns at startup and draws `comfy`. The status
+line's own padding is `statusline_padded`, not this setting. What each style
+draws, and where the decision lives, is in
+[tui.md](tui.md#transcript-and-frontend-chrome).
+
 ## Terminal capability
 
 Two keys decide what the TUI can draw on a terminal that is not a modern UTF-8

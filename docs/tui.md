@@ -71,12 +71,27 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   viewport.
 - **A summary block carries its own bottom pad row** (owner, 2027-01-01). Every
   untinted block wears one blank pad row above and below (`render_block_padded`,
-  `BlockRole` in `ui/block.rs`); two untinted blocks share a single gap row, so
-  a block that follows an untinted summary drops its top pad and the summary
-  keeps its own bottom pad — the hover highlight covers the summary's text and
-  both of its pad rows. Model text blocks stay on the page background (no tint,
-  no left bar), and a zero-row block is transparent to the rule: the block after
-  it sees the same predecessor.
+  `BlockRole` in `ui/block.rs`) in the comfy layout style; two untinted blocks
+  share a single gap row, so a block that follows an untinted summary drops its
+  top pad and the summary keeps its own bottom pad — the hover highlight covers
+  the summary's text and both of its pad rows. Model text blocks stay on the
+  page background (no tint, no left bar), and a zero-row block is transparent to
+  the rule: the block after it sees the same predecessor.
+- **Layout style: `comfy` (default) and `compact`** (owner, 2027-01-01). The
+  vertical padding is decided in one seam — `flush` in `ui/assembly.rs`
+  (`Neighbours`, `VerticalPad`) and `layout_pad` in `ui/block.rs` — and the
+  layout style picks what survives it. `comfy` is the padded look above, byte
+  for byte. `compact` (`layout = "compact"`, `$HRDR_LAYOUT`, `--layout compact`)
+  draws every block as its body rows alone — the session header included — with
+  no separator row between two tinted blocks and no blank row above a lent stats
+  line, and gives the live panels no pad row and no separator either. It keeps
+  the horizontal padding, the wrap width (the same text wraps the same way), the
+  tints and the left bars. With no pad row a summary line's hover rect hugs its
+  text row, and the live panels' row hits are measured without a top pad row.
+  The style is part of `chrome_hash`, so a style change invalidates the cached
+  block rows and the header's remembered height. `statusline_padded` stays its
+  own setting, not tied to `layout`, and the input pane keeps its own padded
+  chrome.
 - **Jail is said out loud** (owner, 2026-12-27): when the effective sandbox mode
   is [`jail`](sandbox.md#what-jail-does), the session header carries
   `sandbox  jail (read-only, no shell)` beside the other detail rows, `/status`
