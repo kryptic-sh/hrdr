@@ -42,10 +42,12 @@ use crate::session_host::TurnOutcome;
 use crate::{
     AgentEvent,
     AgentRef,
+    AskId,
     AskReply,
     CommandAck,
     FailureKind,
     Narrowing,
+    PendingAsk,
     Persistence,
     SessionCommand,
     SessionError,
@@ -60,6 +62,11 @@ use crate::{
 /// How long one `SessionHandle::wait` call parks before the prompt loop checks
 /// cancellation state again.
 const PROMPT_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Liveness backstop for the ask watcher's `SessionHandle::wait` call: the
+/// wait already returns as soon as an event lands, so this only bounds how
+/// long the watcher stays parked over a quiet session.
+const ASK_WATCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Parameters accepted by `session/new`. Extra ACP fields such as
 /// `additionalDirectories` or `systemPrompt` are ignored.
@@ -182,15 +189,20 @@ impl AcpSession {
         };
         let handle = self.handle.clone();
         runtime.spawn(async move {
-            for ask in pending {
-                let _ = handle
-                    .command(SessionCommand::Answer {
-                        id: ask.id,
-                        reply: AskReply::Cancelled,
-                    })
-                    .await;
-            }
+            answer_cancelled(&handle, &pending).await;
         });
+    }
+}
+
+/// Answer every ask in `asks` as cancelled.
+async fn answer_cancelled(handle: &SessionHandle, asks: &[PendingAsk]) {
+    for ask in asks {
+        let _ = handle
+            .command(SessionCommand::Answer {
+                id: ask.id,
+                reply: AskReply::Cancelled,
+            })
+            .await;
     }
 }
 
@@ -289,17 +301,21 @@ pub(super) async fn create_session(
 ///
 /// A detached sub-agent keeps running after its prompt was cancelled or
 /// failed and can still raise a guardrail ask on the host's interactive ask
-/// queue. No prompt loop is reading the session's events then, so nothing
-/// would bridge or answer it: the tool waits forever and the session never
-/// idles again. With no prompt there is no client to ask, so the ask is
-/// answered cancelled.
+/// queue. With no prompt loop reading the session's events, nothing would
+/// bridge it: the tool waits forever and the session never idles again. With
+/// no prompt there is no client to ask, so the ask is answered cancelled.
+///
+/// The watcher skips an ask while a prompt is active — the prompt loop bridges
+/// that one — and [`run_prompt`] in turn answers cancelled every ask already
+/// pending when it starts, so an ask the watcher skipped here can never be
+/// left unanswered by both.
 pub(super) fn spawn_ask_watcher(state: &Arc<ServerState>, session: &Arc<AcpSession>) {
     let handle = session.handle.clone();
     let session = Arc::clone(session);
     let task = tokio::spawn(async move {
         let mut cursor = handle.snapshot().event_head;
         loop {
-            let Ok(page) = handle.wait(cursor, PROMPT_WAIT_TIMEOUT).await else {
+            let Ok(page) = handle.wait(cursor, ASK_WATCH_TIMEOUT).await else {
                 return;
             };
             cursor = page.next;
@@ -338,6 +354,15 @@ pub(super) async fn run_prompt(
         permission::SessionCleanup::new(Arc::clone(state), session.id.clone());
     let handle = &session.handle;
     let start = handle.snapshot();
+    // An ask already pending when the prompt starts belongs to no turn of this
+    // prompt — `Submit` below is still to come — and this loop reads only the
+    // events after `start.event_head`, so it can neither bridge nor see it.
+    // The watcher may have skipped it as active, so nothing else answers it:
+    // fail it closed here. Its `Ask` event can still lie after `event_head`
+    // when it landed between the snapshot's event-head read and its
+    // pending-ask read, hence the skip for `swept` below.
+    answer_cancelled(handle, &start.pending_asks).await;
+    let swept: Vec<AskId> = start.pending_asks.iter().map(|ask| ask.id).collect();
     let mut cursor = start.event_head;
     let mut translator = UpdateTranslator::new(start.cwd.clone(), state.unix_style_paths);
     let steer = Steer::plain(text).with_labelled_attachments(attachments);
@@ -411,6 +436,12 @@ pub(super) async fn run_prompt(
                     }
                 }
                 SessionEventBody::Ask { ask } => {
+                    if swept.contains(&ask.id) {
+                        // Answered cancelled at prompt start; its `Ask` event
+                        // is only the tail of the snapshot gap, so there is
+                        // nothing to ask the client.
+                        continue;
+                    }
                     // Only the main agent's own open call names a client tool
                     // call; a sub-agent's ask falls back to its own ask id so
                     // the request never points at the wrong call.
@@ -910,6 +941,268 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         assert_eq!(bodies.len(), 4, "{bodies:?}");
+        reader_task.abort();
+        let _ = service.shutdown().await;
+    }
+
+    /// An ask raised while a prompt is active but before its loop reads any
+    /// event — the window between `begin_prompt` and `run_prompt`'s snapshot —
+    /// is skipped by the watcher (a prompt is active) and cannot be seen by
+    /// the prompt loop (it reads only events after the snapshot), so the
+    /// prompt itself must fail it closed. Otherwise the sub-agent's shell call
+    /// waits forever and the prompt never settles.
+    #[tokio::test]
+    async fn a_prompt_answers_an_ask_pending_at_its_start_and_settles() {
+        use crate::mock_server::{
+            MockResp,
+            MockServer,
+            stop_chunk,
+            test_cfg,
+            text_chunk,
+        };
+        use tokio::io::{
+            AsyncBufReadExt,
+            BufReader,
+        };
+
+        fn plain_reply() -> MockResp {
+            MockResp::Sse(vec![
+                text_chunk("done", "done"),
+                stop_chunk("done"),
+                "[DONE]".to_string(),
+            ])
+        }
+
+        let agent_args = json!({
+            "prompt": "subtask-marker",
+            "description": "probe"
+        })
+        .to_string();
+        let shell_args = json!({
+            "command": "git branch -D feature",
+            "timeout_secs": 30
+        })
+        .to_string();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hook_bodies = Arc::clone(&bodies);
+        let hook = move |_idx: usize, body: &str| {
+            hook_bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(body.to_string());
+            // Hold the sub-agent's first model reply until the test has begun
+            // the next prompt, so its guardrail ask lands with that prompt
+            // active.
+            let sub_first = body.contains("subtask-marker")
+                && !body.contains("delegate-please")
+                && !body.contains("user cancelled approval");
+            if sub_first {
+                let rx = release_rx
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(rx) = rx {
+                    let _ = rx.recv_timeout(Duration::from_secs(30));
+                }
+            }
+        };
+        let delegate = MockResp::Sse(vec![
+            json!({
+                "id": "delegate",
+                "choices": [{"index": 0, "delta": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                    "function": {"name": "agent", "arguments": ""}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "delegate",
+                "choices": [{"index": 0, "delta": {
+                    "tool_calls": [{"index": 0, "function": {"arguments": agent_args}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "delegate",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]
+            })
+            .to_string(),
+            "[DONE]".to_string(),
+        ]);
+        let shell = MockResp::Sse(vec![
+            json!({
+                "id": "shell",
+                "choices": [{"index": 0, "delta": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                    "function": {"name": "shell", "arguments": ""}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "shell",
+                "choices": [{"index": 0, "delta": {
+                    "tool_calls": [{"index": 0, "function": {"arguments": shell_args}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "shell",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]
+            })
+            .to_string(),
+            "[DONE]".to_string(),
+        ]);
+        let mut responses = vec![delegate, shell];
+        responses.extend((0..6).map(|_| plain_reply()));
+        let server = MockServer::start_with_body_hook(responses, hook).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_cfg(server.base_url(), dir.path());
+        cfg.context_window = Some(8192);
+        cfg.subagents = true;
+        let service = Arc::new(crate::SessionService::new(crate::SessionServiceConfig {
+            config: cfg,
+            trust: TrustMode::Trusted,
+            ask_policy: crate::AskPolicy::Interactive,
+        }));
+        crate::trust::trust_for_process(dir.path());
+        let (writer, reader) = tokio::io::duplex(128 * 1024);
+        let shared: crate::acp::SharedWriter = Arc::new(tokio::sync::Mutex::new(Box::new(writer)));
+        let state = Arc::new(ServerState {
+            service: Arc::clone(&service),
+            confined_launch: false,
+            unix_style_paths: true,
+            writer: shared,
+            sessions: SessionStore::default(),
+            in_flight: Mutex::new(HashMap::new()),
+            tasks: Mutex::new(Vec::new()),
+            permission_requests: Mutex::new(HashMap::new()),
+            next_request_id: std::sync::atomic::AtomicU64::new(1),
+        });
+        let created = create_session(
+            &state,
+            SessionNewRequest {
+                cwd: dir.path().to_string_lossy().into_owned(),
+                mcp_servers: Vec::new(),
+            },
+        )
+        .await
+        .expect("session/new creates a session");
+        let session_id = created["sessionId"]
+            .as_str()
+            .expect("session/new returns an id")
+            .to_string();
+        let session = state.sessions.get(&session_id).expect("session stored");
+        let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let frame_sink = Arc::clone(&frames);
+        let reader_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    frame_sink
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(value);
+                }
+            }
+        });
+        let state_for = Arc::clone(&state);
+        let session_for = Arc::clone(&session);
+        let first_id = session_id.clone();
+        let first_prompt = tokio::spawn(async move {
+            let _guard = begin_prompt(&session_for).expect("first prompt begins");
+            run_prompt(
+                &state_for,
+                &session_for,
+                SessionPromptParams {
+                    session_id: first_id,
+                    prompt: vec![crate::acp::ContentBlock::text("delegate-please")],
+                },
+            )
+            .await
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|body| body.contains("subtask-marker") && !body.contains("delegate-please"))
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the sub-agent never asked the model"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        begin_cancel(&state, &session_id).expect("session/cancel finds the session");
+        spawn_cancel_command(Arc::clone(&session));
+        let first = tokio::time::timeout(Duration::from_secs(30), first_prompt)
+            .await
+            .expect("the first prompt settles")
+            .expect("first prompt task")
+            .expect("first run_prompt");
+        assert_eq!(first["stopReason"], json!("cancelled"));
+
+        let guard = begin_prompt(&session).expect("the second prompt begins");
+        let _ = release_tx.send(());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if !session.handle.snapshot().pending_asks.is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the sub-agent never raised its guardrail ask"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            run_prompt(
+                &state,
+                &session,
+                SessionPromptParams {
+                    session_id: session_id.clone(),
+                    prompt: vec![crate::acp::ContentBlock::text("second prompt")],
+                },
+            ),
+        )
+        .await
+        .expect("the second prompt settles")
+        .expect("second run_prompt");
+        assert_eq!(result["stopReason"], json!("end_turn"));
+        assert!(
+            session.handle.snapshot().pending_asks.is_empty(),
+            "the ask pending at prompt start was answered: {:?}",
+            session.handle.snapshot().pending_asks
+        );
+        assert!(
+            bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|body| body.contains("user cancelled approval")),
+            "the sub-agent's shell was refused as cancelled: {:?}",
+            *bodies.lock().unwrap_or_else(PoisonError::into_inner)
+        );
+        assert!(
+            !frames
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|frame| frame["method"] == json!("session/request_permission")),
+            "no permission request was sent: {:?}",
+            *frames.lock().unwrap_or_else(PoisonError::into_inner)
+        );
+        drop(guard);
         reader_task.abort();
         let _ = service.shutdown().await;
     }

@@ -66,6 +66,9 @@ uses its own ask id for `toolCallId`, never the parent's open tool call. An ask
 raised while no `session/prompt` is in flight — a detached sub-agent still
 running after its prompt was cancelled or failed — is answered cancelled with no
 permission request, so the tool never waits on a client that is not listening.
+An ask still pending when a `session/prompt` starts is answered cancelled the
+same way: it belongs to no turn of that prompt, and the prompt loop reads only
+the events that follow its start.
 
 The tool gate refuses detached background shell commands and recurring watches
 with a clear tool error, and cross-session messaging tools are not registered in
