@@ -21,10 +21,8 @@ Two elements, each with one job:
   `working_phrases`): one animated line, a simple status of what the turn is
   doing (`waiting for <model>…`, `running "…"`, `thinking…`, `writing…`, retry
   countdowns, compaction), with the Esc Esc hint to stop the running turn. It
-  stays as it is (and sits above the queued prompts from
-  [tui-working-status-above-queued](tui-working-status-above-queued.md)). Name
-  it _turn status_ in `docs/tui.md` and the code comments. `/verbose` statistics
-  rows stay as today.
+  stays as it is (and sits above the queued prompts). Name it _turn status_ in
+  `docs/tui.md` and the code comments. `/verbose` statistics rows stay as today.
 - **The summary line** — becomes dynamic, with two display modes:
   1. **Closed** (the section has settled, or is not the one being updated): the
      list of what happened in that summary block, as today —

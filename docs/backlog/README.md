@@ -23,7 +23,6 @@ TUI front-end/UI polish mixed in.
 - [`agent_release all: true` also drops a retained reviewer, and the prompt invites it](prompt-release-subagents-by-id.md)
 - [The prompt has no rule to order the backlog by importance when new work lands](prompt-backlog-order-by-importance.md)
 - [A peer handoff asks for a receipt only, and the messaging prompt does not say so](prompt-peer-handoff-receipt-only.md)
-- [The TUI draws queued messages above the working status row](tui-working-status-above-queued.md)
 - [The running summary is separate from the activity summary blocks](tui-running-summary-unified.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
