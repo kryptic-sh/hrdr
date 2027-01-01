@@ -3,6 +3,15 @@
 How `hrdr hub`'s PWA is built, what its stream replays, how the API behaves
 while a session is offline, and the hub's known limitations.
 
+## Goal
+
+The hub UI is a **front-end shell over the shared core transcript** the TUI uses
+(`hrdr-transcript`, built to `hrdr-transcript-wasm`): one entry model, one
+reducer and one view model for both, with the PWA consuming it instead of
+folding its own stream or re-implementing display rules in JavaScript. Only
+rendering and UI interaction are bespoke to the web; anything the two frontends
+must show the same way lives in the shared core (owner goal, 2027-01-01).
+
 ## PWA stack
 
 The PWA framework and toolchain decisions are resolved (2026-12-20): the PWA is

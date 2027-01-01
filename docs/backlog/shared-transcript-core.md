@@ -21,4 +21,6 @@ format). The PWA still folds its own stream in JavaScript.
 
 **What it takes:** finish [transcript-core](../plan/transcript-core.md) slices;
 see [transcript-core](../plan/transcript-core.md) and `docs/transcript-core.md`
-for the inventory, measurements, decisions and durable file contract.
+for the inventory, measurements, decisions and durable file contract. Owner goal
+(2027-01-01): the hub UI is a front-end shell over the core transcript shared
+with the TUI — [hub.md](../hub.md#goal).
