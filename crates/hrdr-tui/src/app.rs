@@ -803,6 +803,10 @@ pub(crate) struct App {
     pending_hub_disconnect: Option<HubDisconnectState>,
     /// What the hub client was last told about this session, for dedupe.
     hub_synced: Option<hub::HubSnapshot>,
+    /// The open ask queue the hub was last told about, for dedupe: every
+    /// question open on the session is answerable from the hub, so the hub
+    /// draws the whole queue and not only the page's front.
+    hub_asks_synced: Option<Vec<hrdr_agent::hub::HubOpenAsk>>,
     /// The link state seen on the previous frame, so a link that comes back
     /// re-states the status (`App::sync_hub_queued`).
     hub_link_status: Option<hrdr_agent::hub::HubConnectionStatus>,

@@ -810,6 +810,142 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
 }
 
 #[tokio::test]
+async fn the_hub_draws_the_whole_open_queue_and_answers_a_question_behind_the_page() {
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+    };
+
+    let mut h = Harness::new(vec![
+        ask_call("Q1", &["A", "B"]),
+        ask_call("Q2", &["C", "D"]),
+        ask_call("Q3", &["E", "F"]),
+        MockReply::Text("all done".to_string()),
+    ])
+    .await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    // The queue is stated as soon as the link is up, empty or not, so a hub
+    // that restarted is told no question is waiting here.
+    let opening =
+        wait_hub_event(&mut hub, |event| matches!(event, HubEvent::AskQueue { .. })).await;
+    let HubEvent::AskQueue { asks } = opening.event else {
+        unreachable!();
+    };
+    assert!(asks.is_empty(), "no question is open at connect: {asks:?}");
+
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    await_queued(&mut h, 3).await;
+    let ask1_id = h.app.ask.as_ref().unwrap().request_id.clone();
+    assert_eq!(h.app.ask.as_ref().unwrap().question, "Q1");
+    let queued: Vec<(String, hrdr_agent::AskId)> = h
+        .app
+        .pending_asks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|ask| (ask.question.clone(), ask.id))
+        .collect();
+    assert_eq!(
+        queued.iter().map(|(q, _)| q.as_str()).collect::<Vec<_>>(),
+        vec!["Q1", "Q2", "Q3"]
+    );
+
+    // The queue the hub is told holds every open question, the page's front
+    // first, each named by the request id a reply addresses.
+    let event = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::AskQueue { asks } if asks.len() == 3),
+    )
+    .await;
+    let HubEvent::AskQueue { asks } = event.event else {
+        unreachable!();
+    };
+    assert_eq!(
+        asks.iter()
+            .map(|ask| ask.question.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Q1", "Q2", "Q3"]
+    );
+    assert_eq!(asks[0].request_id, ask1_id, "the front is the page's ask");
+    assert_eq!(
+        asks[1].options,
+        vec!["C".to_string(), "D".to_string()],
+        "a waiting question carries its own options"
+    );
+    // The id the page sends back is the ask's own, so a question keeps its
+    // name for as long as it is open.
+    assert_eq!(asks[1].request_id, format!("ask-{}", queued[1].1));
+    let ask2_id = asks[1].request_id.clone();
+    let ask3_id = asks[2].request_id.clone();
+
+    // A question behind the page is answerable: its reply reaches the agent
+    // that asked it, and the page keeps the front it was showing.
+    let req = hub.send(HubCommand::AskReply {
+        request_id: ask2_id,
+        option: Some(0),
+        chat_about_it: false,
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(
+        ok,
+        "a queued question behind the page is answerable: {err:?}"
+    );
+    h.pump().await;
+    assert_eq!(
+        h.app.ask.as_ref().unwrap().question,
+        "Q1",
+        "answering behind the page leaves the page where it was"
+    );
+    let answered = h
+        .await_body(&format!("the user answered question#{}", queued[1].1))
+        .await;
+    assert!(
+        answered.contains("they chose option 1 of 2: \\\"C\\\""),
+        "the answer reaches the asking agent:\n{answered}"
+    );
+    let event = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::AskQueue { asks } if asks.len() == 2),
+    )
+    .await;
+    let HubEvent::AskQueue { asks } = event.event else {
+        unreachable!();
+    };
+    assert_eq!(
+        asks.iter()
+            .map(|ask| ask.request_id.clone())
+            .collect::<Vec<_>>(),
+        vec![ask1_id.clone(), ask3_id.clone()],
+        "the queue states what is still open, in arrival order"
+    );
+
+    // Answering the last two drains the queue the hub draws.
+    for request_id in [ask1_id, ask3_id] {
+        let req = hub.send(HubCommand::AskReply {
+            request_id,
+            option: Some(1),
+            chat_about_it: false,
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(ok, "a remaining question is answerable: {err:?}");
+    }
+    let drained = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::AskQueue { asks } if asks.is_empty()),
+    )
+    .await;
+    let HubEvent::AskQueue { asks } = drained.event else {
+        unreachable!();
+    };
+    assert!(asks.is_empty(), "an empty queue closes the page's view");
+    h.pump().await;
+    assert!(!h.app.ask_open(), "the page closes with the queue");
+}
+
+#[tokio::test]
 async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_once_is_per_call() {
     use hrdr_agent::hub::{
         HubCommand,

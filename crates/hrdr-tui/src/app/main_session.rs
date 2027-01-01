@@ -316,6 +316,10 @@ impl App {
                     self.modal_close = None;
                     self.ask_hits.clear();
                     self.install_next_ask();
+                } else {
+                    // A question behind the page's own left the queue: the page
+                    // is untouched, and only the queue the hub draws changed.
+                    self.sync_hub_asks();
                 }
             }
             SessionEventBody::Record { .. }

@@ -55,6 +55,7 @@ pub use protocol::{
     HubNoiseReader,
     HubNoiseStream,
     HubNoiseWriter,
+    HubOpenAsk,
     HubQueuedOrigin,
     HubQueuedPrompt,
     HubRunState,

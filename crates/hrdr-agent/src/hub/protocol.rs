@@ -55,7 +55,7 @@ use crate::messaging::network::{
 use crate::messaging::outbox::is_valid_request_id;
 
 /// Current hub wire protocol version.
-pub const HUB_PROTOCOL_VERSION: u32 = 6;
+pub const HUB_PROTOCOL_VERSION: u32 = 7;
 
 /// Maximum logical JSON frame size (in bytes) carried over a hub Noise link.
 pub const HUB_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -81,6 +81,25 @@ pub const HUB_EVENT_QUEUED_PROMPTS_MAX: usize = 8;
 /// control-character escaping included, still fits
 /// [`HUB_EVENT_MAX_BYTES`] beside the status's `detail`.
 pub const HUB_EVENT_QUEUED_PROMPT_MAX_BYTES: usize = 2 * 1024;
+
+/// Maximum number of open asks a session reports in one `AskQueue`.
+///
+/// A queue longer than this is cut to its head: the page draws what the node
+/// reports, and the questions past the cap stay open on the node.
+pub const HUB_EVENT_OPEN_ASKS_MAX: usize = 8;
+
+/// Maximum UTF-8 byte length of one open ask's question in an `AskQueue`.
+///
+/// Bounded apart from [`HUB_EVENT_TEXT_MAX_BYTES`] so a full queue of them,
+/// control-character escaping included, still fits [`HUB_EVENT_MAX_BYTES`]. The
+/// `AskPrompt` of the ask the page can answer carries the same question in full.
+pub const HUB_EVENT_OPEN_ASK_QUESTION_MAX_BYTES: usize = 2 * 1024;
+
+/// Maximum UTF-8 byte length of one open ask's option in an `AskQueue`.
+///
+/// Bounded apart from [`HUB_EVENT_OPTION_MAX_BYTES`] for the same reason as
+/// [`HUB_EVENT_OPEN_ASK_QUESTION_MAX_BYTES`].
+pub const HUB_EVENT_OPEN_ASK_OPTION_MAX_BYTES: usize = 256;
 
 /// Maximum UTF-8 byte length of short hub event identifiers and names
 /// (tool id/name, ask request id).
@@ -139,10 +158,10 @@ const HUB_EVENT_TRUNCATION_MARKER: &str = "…[truncated]";
 
 /// Handshake prologue binding the Noise IK transcript to the hub wire protocol
 /// (domain-separated from peer messaging's `hrdr-net-v1`).
-const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v6";
+const HUB_NOISE_PROLOGUE: &[u8] = b"hrdr-hub-v7";
 
 /// Domain separation prefix for [`SignedHubCommand`] Ed25519 signatures.
-const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v6\0";
+const HUB_COMMAND_DOMAIN: &[u8] = b"hrdr-hub-command-v7\0";
 
 /// Execution state of a hub session or child session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +274,22 @@ pub struct HubQueuedPrompt {
     pub origin: HubQueuedOrigin,
 }
 
+/// One question open on the session: the entry the page's queue view draws.
+///
+/// An ask stays open from the host announcing it until it is answered or
+/// withdrawn, which is session state, not transcript history — a question is
+/// answerable long after the turn that asked it ended. `request_id` is the one
+/// a [`HubCommand::AskReply`] names; `question` and `options` are bounded for
+/// the copy in an [`HubEvent::AskQueue`], and the [`HubEvent::AskPrompt`] of the
+/// same ask carries them in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubOpenAsk {
+    pub request_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+}
+
 /// Normalized live event streamed from a `hrdr` session to the hub.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -303,6 +338,17 @@ pub enum HubEvent {
         request_id: String,
         question: String,
         options: Vec<String>,
+    },
+    /// The session's open ask queue, in the order the questions arrived.
+    ///
+    /// A snapshot, not a delta: every `AskQueue` states the whole queue, so an
+    /// empty list (omitted from the JSON) drains what an earlier one put on the
+    /// page. The queue is not tied to a turn — a queued question outlives the
+    /// turn that asked it — so the page reads which questions are open from
+    /// here rather than from the run state.
+    AskQueue {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        asks: Vec<HubOpenAsk>,
     },
     TurnStart,
     TurnEnd {
@@ -605,21 +651,41 @@ pub fn bound_hub_event(event: HubEvent) -> (HubEvent, bool) {
         HubEvent::AskPrompt {
             request_id,
             question,
-            mut options,
+            options,
         } => {
-            if options.len() > HUB_EVENT_OPTIONS_MAX {
-                options.truncate(HUB_EVENT_OPTIONS_MAX);
+            let ask = bound_ask(
+                request_id,
+                question,
+                options,
+                HUB_EVENT_TEXT_MAX_BYTES,
+                HUB_EVENT_OPTION_MAX_BYTES,
+                &mut truncated,
+            );
+            HubEvent::AskPrompt {
+                request_id: ask.request_id,
+                question: ask.question,
+                options: ask.options,
+            }
+        }
+        HubEvent::AskQueue { mut asks } => {
+            if asks.len() > HUB_EVENT_OPEN_ASKS_MAX {
+                asks.truncate(HUB_EVENT_OPEN_ASKS_MAX);
                 truncated = true;
             }
-            let options = options
+            let asks = asks
                 .into_iter()
-                .map(|option| bound_text(option, HUB_EVENT_OPTION_MAX_BYTES, &mut truncated))
+                .map(|ask| {
+                    bound_ask(
+                        ask.request_id,
+                        ask.question,
+                        ask.options,
+                        HUB_EVENT_OPEN_ASK_QUESTION_MAX_BYTES,
+                        HUB_EVENT_OPEN_ASK_OPTION_MAX_BYTES,
+                        &mut truncated,
+                    )
+                })
                 .collect();
-            HubEvent::AskPrompt {
-                request_id: bound_text(request_id, HUB_EVENT_SHORT_FIELD_MAX_BYTES, &mut truncated),
-                question: bound_text(question, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
-                options,
-            }
+            HubEvent::AskQueue { asks }
         }
         HubEvent::TurnStart => HubEvent::TurnStart,
         HubEvent::TurnEnd { error } => HubEvent::TurnEnd {
@@ -644,6 +710,31 @@ fn bound_text(value: String, max_bytes: usize, truncated: &mut bool) -> String {
     let (bounded, was_truncated) = truncate_utf8_with_marker(value, max_bytes);
     *truncated |= was_truncated;
     bounded
+}
+
+/// Bound one ask's fields: the request id to
+/// [`HUB_EVENT_SHORT_FIELD_MAX_BYTES`], the question to `question_cap`, and its
+/// options to [`HUB_EVENT_OPTIONS_MAX`] of at most `option_cap` bytes each.
+fn bound_ask(
+    request_id: String,
+    question: String,
+    mut options: Vec<String>,
+    question_cap: usize,
+    option_cap: usize,
+    truncated: &mut bool,
+) -> HubOpenAsk {
+    if options.len() > HUB_EVENT_OPTIONS_MAX {
+        options.truncate(HUB_EVENT_OPTIONS_MAX);
+        *truncated = true;
+    }
+    HubOpenAsk {
+        request_id: bound_text(request_id, HUB_EVENT_SHORT_FIELD_MAX_BYTES, truncated),
+        question: bound_text(question, question_cap, truncated),
+        options: options
+            .into_iter()
+            .map(|option| bound_text(option, option_cap, truncated))
+            .collect(),
+    }
 }
 
 /// Truncate `value` to at most `max_bytes` bytes, UTF-8-safely, appending the
@@ -1247,9 +1338,9 @@ mod tests {
         // Pinned with docs/remote-control.md: a bump renames all three, so a hub
         // and a node of different builds refuse each other at the handshake
         // rather than failing on a field one of them cannot read.
-        assert_eq!(HUB_PROTOCOL_VERSION, 6);
-        assert_eq!(HUB_NOISE_PROLOGUE, b"hrdr-hub-v6");
-        assert_eq!(HUB_COMMAND_DOMAIN, b"hrdr-hub-command-v6\0");
+        assert_eq!(HUB_PROTOCOL_VERSION, 7);
+        assert_eq!(HUB_NOISE_PROLOGUE, b"hrdr-hub-v7");
+        assert_eq!(HUB_COMMAND_DOMAIN, b"hrdr-hub-command-v7\0");
     }
 
     #[test]
@@ -1322,6 +1413,86 @@ mod tests {
             panic!("expected a status update");
         };
         assert!(queued.is_empty());
+    }
+
+    #[test]
+    fn an_ask_queue_states_the_whole_queue_and_an_empty_one_drains_it() {
+        // The page reads which questions are open from the last `ask_queue` it
+        // saw (`openAsksFrom` in `web/hub/src/lib/ask-queue.js`), so the event
+        // names its entries the way the page reads them and an empty queue —
+        // omitted from the JSON — is a queue with nothing open.
+        let open = HubEvent::AskQueue {
+            asks: vec![
+                HubOpenAsk {
+                    request_id: "ask-1".to_string(),
+                    question: "Pick one".to_string(),
+                    options: vec!["A".to_string(), "B".to_string()],
+                },
+                HubOpenAsk {
+                    request_id: "ask-2".to_string(),
+                    question: "And this?".to_string(),
+                    options: Vec::new(),
+                },
+            ],
+        };
+        let json = serde_json::to_string(&open).expect("serialize ask queue");
+        assert!(
+            json.contains("\"kind\":\"ask_queue\""),
+            "the event kind the page dispatches on: {json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<HubEvent>(&json).expect("parse ask queue"),
+            open
+        );
+
+        let drained = HubEvent::AskQueue { asks: Vec::new() };
+        let json = serde_json::to_string(&drained).expect("serialize ask queue");
+        assert!(!json.contains("asks"), "an empty queue is omitted: {json}");
+        let HubEvent::AskQueue { asks } =
+            serde_json::from_str::<HubEvent>(r#"{"kind":"ask_queue"}"#)
+                .expect("an ask queue without the field parses")
+        else {
+            panic!("expected an ask queue");
+        };
+        assert!(asks.is_empty());
+    }
+
+    #[test]
+    fn bound_hub_event_caps_open_asks() {
+        let asks: Vec<HubOpenAsk> = (0..HUB_EVENT_OPEN_ASKS_MAX + 4)
+            .map(|i| HubOpenAsk {
+                request_id: format!(
+                    "ask-{i}-{}",
+                    "r".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2)
+                ),
+                question: format!(
+                    "question-{i}-{}",
+                    "q".repeat(HUB_EVENT_OPEN_ASK_QUESTION_MAX_BYTES * 2)
+                ),
+                options: vec![
+                    "o".repeat(HUB_EVENT_OPEN_ASK_OPTION_MAX_BYTES * 2);
+                    HUB_EVENT_OPTIONS_MAX + 2
+                ],
+            })
+            .collect();
+        let (bounded, truncated) = bound_hub_event(HubEvent::AskQueue { asks });
+        assert!(truncated, "the queue was cut");
+        let HubEvent::AskQueue { asks } = bounded else {
+            panic!("expected an ask queue");
+        };
+        assert_eq!(asks.len(), HUB_EVENT_OPEN_ASKS_MAX);
+        for ask in &asks {
+            assert_eq!(ask.request_id.len(), HUB_EVENT_SHORT_FIELD_MAX_BYTES);
+            assert_eq!(
+                ask.question.len(),
+                HUB_EVENT_OPEN_ASK_QUESTION_MAX_BYTES,
+                "the question is bounded to the queue's cap"
+            );
+            assert_eq!(ask.options.len(), HUB_EVENT_OPTIONS_MAX);
+            for option in &ask.options {
+                assert_eq!(option.len(), HUB_EVENT_OPEN_ASK_OPTION_MAX_BYTES);
+            }
+        }
     }
 
     #[test]
@@ -1428,21 +1599,21 @@ mod tests {
     }
 
     #[test]
-    fn protocol_v6_rejects_older_versions_and_signing_domains() {
+    fn protocol_v7_rejects_older_versions_and_signing_domains() {
         let hub_key = InstallKey::generate();
         let now = 1_700_000_000u64;
         let cmd = SignedHubCommand::new_signed(
             &hub_key,
             "0123456789abcdef0123456789abcdef",
             now,
-            "sess-v6",
+            "sess-v7",
             HubCommand::Cancel,
         );
-        assert_eq!(cmd.version, 6);
+        assert_eq!(cmd.version, 7);
         cmd.verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
-            .expect("current v6 command verifies");
+            .expect("current v7 command verifies");
 
-        for old_version in [2, 3, 4, 5] {
+        for old_version in [2, 3, 4, 5, 6] {
             let mut old = cmd.clone();
             old.version = old_version;
             assert_eq!(
@@ -1452,16 +1623,16 @@ mod tests {
             );
         }
 
-        let mut v5_domain = cmd.clone();
-        let v5_bytes = hub_command_signing_bytes_for_domain(&v5_domain, b"hrdr-hub-command-v5\0");
+        let mut v6_domain = cmd.clone();
+        let v6_bytes = hub_command_signing_bytes_for_domain(&v6_domain, b"hrdr-hub-command-v6\0");
         assert_ne!(
-            hub_command_signing_bytes(&v5_domain),
-            v5_bytes,
-            "v6 signing bytes must differ from the v5 domain"
+            hub_command_signing_bytes(&v6_domain),
+            v6_bytes,
+            "v7 signing bytes must differ from the v6 domain"
         );
-        v5_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v5_bytes));
+        v6_domain.signature = STANDARD.encode(hub_key.sign_bytes(&v6_bytes));
         assert_eq!(
-            v5_domain
+            v6_domain
                 .verify_at(&hub_key.fingerprint(), now, DEFAULT_CLOCK_SKEW_SECS)
                 .unwrap_err(),
             HubCommandError::SignatureVerificationFailed
@@ -1479,6 +1650,7 @@ mod tests {
             b"hrdr-hub-v3".as_slice(),
             b"hrdr-hub-v4".as_slice(),
             b"hrdr-hub-v5".as_slice(),
+            b"hrdr-hub-v6".as_slice(),
         ] {
             let hub_key = InstallKey::generate();
             let node_key = InstallKey::generate();
@@ -1521,7 +1693,7 @@ mod tests {
             let accepted = server.await.unwrap();
             assert!(
                 accepted.is_err(),
-                "an old Noise prologue {old_prologue:?} must be rejected by the v6 hub"
+                "an old Noise prologue {old_prologue:?} must be rejected by the v7 hub"
             );
         }
     }
@@ -1660,6 +1832,8 @@ mod tests {
         let worst_text = "\u{0001}".repeat(HUB_EVENT_TEXT_MAX_BYTES * 2);
         let worst_option = "\u{0002}".repeat(HUB_EVENT_OPTION_MAX_BYTES * 2);
         let worst_queued = "\u{000f}".repeat(HUB_EVENT_QUEUED_PROMPT_MAX_BYTES * 2);
+        let worst_ask_question = "\u{000b}".repeat(HUB_EVENT_OPEN_ASK_QUESTION_MAX_BYTES * 2);
+        let worst_ask_option = "\u{000c}".repeat(HUB_EVENT_OPEN_ASK_OPTION_MAX_BYTES * 2);
         let events = [
             HubEvent::ToolStart {
                 id: "\u{0003}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
@@ -1676,6 +1850,17 @@ mod tests {
                 request_id: "\u{0007}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
                 question: worst_text.clone(),
                 options: vec![worst_option.clone(); HUB_EVENT_OPTIONS_MAX * 2],
+            },
+            // A full queue of the widest asks the event carries.
+            HubEvent::AskQueue {
+                asks: vec![
+                    HubOpenAsk {
+                        request_id: "\u{0008}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
+                        question: worst_ask_question,
+                        options: vec![worst_ask_option.clone(); HUB_EVENT_OPTIONS_MAX * 2],
+                    };
+                    HUB_EVENT_OPEN_ASKS_MAX * 2
+                ],
             },
             HubEvent::Notice {
                 message: worst_text,

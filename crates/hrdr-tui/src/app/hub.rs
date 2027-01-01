@@ -8,6 +8,7 @@ use hrdr_agent::hub::{
     HubClientConfig,
     HubCommand,
     HubEvent,
+    HubOpenAsk,
     HubQueuedPrompt,
     HubRunState,
     HubSessionRegistration,
@@ -184,6 +185,7 @@ impl App {
         }
         if link_back {
             self.hub_synced = None;
+            self.hub_asks_synced = None;
         }
         let pending = &self.panes.main().pending;
         let synced = self.hub_synced.as_ref().is_some_and(|snapshot| {
@@ -195,6 +197,9 @@ impl App {
         if !synced {
             self.sync_hub_registration();
         }
+        // The open ask queue rides the same frame, so a link that came back
+        // re-states it and a queue that did not change sends nothing.
+        self.sync_hub_asks();
     }
 
     /// Take the note about a failed turn back, if the hub has one.
@@ -225,8 +230,13 @@ impl App {
     }
 
     /// Emit `AskPrompt` and refresh `run_state` when a new `ask` modal opens.
+    ///
+    /// The open queue goes out first: the page keeps a card per prompt and
+    /// settles it against the queue, so a prompt whose question is in the queue
+    /// is still answerable.
     pub(super) fn notify_hub_ask_prompt(&mut self) {
         self.sync_hub_registration();
+        self.sync_hub_asks();
         let Some(hub) = &self.hub_client else {
             return;
         };
@@ -237,6 +247,46 @@ impl App {
                 options: ask.options.clone(),
             });
         }
+    }
+
+    /// The open ask queue as the hub draws it: every ask the queue holds, in
+    /// arrival order — the page's front first — each named by the request id a
+    /// `HubCommand::AskReply` may address.
+    fn hub_open_asks(&self) -> Vec<HubOpenAsk> {
+        self.pending_asks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|ask| HubOpenAsk {
+                request_id: super::ask::hub_ask_request_id(ask.id),
+                question: ask.question.clone(),
+                options: ask.options.clone(),
+            })
+            .collect()
+    }
+
+    /// Publish the open ask queue to the hub when it changed, and state the
+    /// whole queue again when the link comes back.
+    ///
+    /// The queue is a snapshot, not a delta (`HubEvent::AskQueue`): every
+    /// message states what is open now, so a question that was answered, closed
+    /// or dropped leaves the page's queue view without a second message saying
+    /// which one. An empty queue is stated too — that is what closes the view —
+    /// so a reconnected link re-states it rather than leaving a page that
+    /// missed the drain believing a question is still open.
+    pub(super) fn sync_hub_asks(&mut self) {
+        if self.hub_client.is_none() {
+            self.hub_asks_synced = None;
+            return;
+        }
+        let asks = self.hub_open_asks();
+        if self.hub_asks_synced.as_ref() == Some(&asks) {
+            return;
+        }
+        if let Some(hub) = &self.hub_client {
+            hub.send_event(HubEvent::AskQueue { asks: asks.clone() });
+        }
+        self.hub_asks_synced = Some(asks);
     }
 
     /// Forward a live [`AgentEvent`] to the hub if remote control is active.
@@ -367,6 +417,10 @@ impl App {
         // when none does: the hub may still have the note of a process that died.
         self.hub_synced = None;
         self.sync_hub_registration();
+        // The open ask queue is stated too, empty or not: a hub that restarted
+        // has no record of a question still open here.
+        self.hub_asks_synced = None;
+        self.sync_hub_asks();
         Ok(summary)
     }
 
@@ -400,6 +454,7 @@ impl App {
         self.hub_forwarder = None;
         self.hub_client = None;
         self.hub_synced = None;
+        self.hub_asks_synced = None;
     }
 
     /// `/remote-control [on|off|status]` slash command handler.

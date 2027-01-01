@@ -31,6 +31,13 @@ use super::{
 /// `max_ask_options`. Picking it sends [`AskReply::ChatAboutIt`].
 pub(crate) const CHAT_ABOUT_THIS: &str = "Chat about this";
 
+/// The hub's request id for a pending ask: `<ask-#N>` is the host's own id, so
+/// an open ask keeps one name from the turn that asked it to the answer a hub
+/// `AskReply` carries, and every open ask in the queue has one.
+pub(super) fn hub_ask_request_id(id: hrdr_agent::AskId) -> String {
+    format!("ask-{id}")
+}
+
 /// View state for the currently displayed `ask` page.
 ///
 /// Carries no reply sender: the ask stays in [`App::pending_asks`], and
@@ -52,7 +59,7 @@ impl AskModal {
     pub(crate) fn new(ask: &hrdr_agent::PendingAsk) -> Self {
         Self {
             ask_id: ask.id,
-            request_id: hrdr_agent::messaging::identity::generate_request_id(),
+            request_id: hub_ask_request_id(ask.id),
             question: ask.question.clone(),
             options: ask.options.clone(),
             selected: 0,
@@ -125,18 +132,26 @@ impl App {
     /// untouched (preserving `selected`) while later requests wait behind it.
     pub(super) fn install_next_ask(&mut self) {
         let active_turn = self.running() || self.turn_handle.is_some();
-        let next = {
+        let kept = {
             let queue = self.pending_asks.lock().unwrap();
             if self.ask.is_some() && !queue.is_empty() {
-                return;
+                true
+            } else {
+                self.ask = front_modal(&queue, active_turn);
+                false
             }
-            front_modal(&queue, active_turn)
         };
-        self.ask = next;
+        if kept {
+            // A question that joined behind the page's own: the page keeps its
+            // front, so only the open queue the hub draws changed.
+            self.sync_hub_asks();
+            return;
+        }
         self.ask_hits.clear();
         if self.ask.is_none() {
             self.modal_close = None;
             self.sync_hub_registration();
+            self.sync_hub_asks();
         } else {
             self.notify_hub_ask_prompt();
         }
@@ -186,20 +201,51 @@ impl App {
     /// Answer the front queued request with `reply`, then open the next queued
     /// request (if any) or close the page.
     pub(super) fn answer_front_ask(&mut self, reply: AskReply) {
+        let front = self.pending_asks.lock().unwrap().front().map(|ask| ask.id);
+        match front {
+            Some(ask_id) => self.answer_queued_ask(ask_id, reply),
+            None => {
+                // Nothing left in the queue: a stale page has nothing to show.
+                self.ask = None;
+                self.ask_hits.clear();
+                self.modal_close = None;
+                self.sync_hub_registration();
+                self.sync_hub_asks();
+            }
+        }
+    }
+
+    /// Answer the open ask `ask_id` with `reply` wherever it sits in the queue,
+    /// and move the page on to the next open ask — or close it — when that was
+    /// the one the page showed.
+    ///
+    /// A question behind the page's own is answerable too: the hub draws the
+    /// whole queue and addresses an entry by its own request id, so the page
+    /// keeps its front while the queue it draws drains underneath.
+    pub(super) fn answer_queued_ask(&mut self, ask_id: hrdr_agent::AskId, reply: AskReply) {
         let active_turn = self.running() || self.turn_handle.is_some();
-        let (front, next) = {
+        let was_page = self.ask.as_ref().is_some_and(|ask| ask.ask_id == ask_id);
+        let (answered, next) = {
             let mut queue = self.pending_asks.lock().unwrap();
-            let front = queue.pop_front();
-            (front, front_modal(&queue, active_turn))
+            let answered = queue
+                .iter()
+                .position(|entry| entry.id == ask_id)
+                .and_then(|at| queue.remove(at));
+            (answered, front_modal(&queue, active_turn))
         };
-        if let Some(ask) = front {
+        if let Some(ask) = answered {
             self.answer_session_ask(ask.id, reply);
+        }
+        if !was_page {
+            self.sync_hub_asks();
+            return;
         }
         self.ask = next;
         self.ask_hits.clear();
         if self.ask.is_none() {
             self.modal_close = None;
             self.sync_hub_registration();
+            self.sync_hub_asks();
         } else {
             self.notify_hub_ask_prompt();
         }
@@ -219,47 +265,48 @@ impl App {
         self.answer_front_ask(AskReply::Cancelled);
     }
 
-    /// Apply an authenticated hub `AskReply` to the open `ask` page.
+    /// Apply an authenticated hub `AskReply` to the open queue.
     ///
-    /// Validates the open request, forbids specifying both an option and
-    /// `chat_about_it`, and bounds `option` to the model's options. An error
-    /// leaves the ask page and queue untouched. `option: None,
-    /// chat_about_it: false` cancels the pending ask.
+    /// The request id names one open ask — the page's front or any question
+    /// waiting behind it — and an id no open ask wears is refused without
+    /// touching the queue. Specifying both an option and `chat_about_it` is
+    /// refused, `option` is bounded to that ask's options, and `option: None,
+    /// chat_about_it: false` cancels the ask.
     pub(super) fn apply_hub_ask_reply(
         &mut self,
         request_id: &str,
         option: Option<usize>,
         chat_about_it: bool,
     ) -> Result<(), String> {
-        if !self.ask_open() {
-            return Err("no ask prompt is open".to_string());
-        }
-        let ask = self.ask.as_ref().ok_or("no ask prompt is open")?;
-        if ask.request_id != request_id {
-            return Err(format!(
-                "ask request_id mismatch: expected {}",
-                ask.request_id
-            ));
-        }
         if option.is_some() && chat_about_it {
             return Err("ask reply cannot specify both option and chat_about_it".to_string());
         }
-        if let Some(idx) = option {
-            if idx >= ask.options.len() {
-                return Err(format!(
-                    "ask option index {idx} out of range ({} options)",
-                    ask.options.len()
-                ));
+        let target = self
+            .pending_asks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|ask| hub_ask_request_id(ask.id) == request_id)
+            .cloned()
+            .ok_or_else(|| format!("no open ask has request_id {request_id}"))?;
+        let reply = match option {
+            Some(index) => {
+                let Some(text) = target.options.get(index) else {
+                    return Err(format!(
+                        "ask option index {index} out of range ({} options)",
+                        target.options.len()
+                    ));
+                };
+                AskReply::Chosen {
+                    option: index + 1,
+                    text: text.clone(),
+                }
             }
-            self.pick_ask_row(idx);
-            Ok(())
-        } else if chat_about_it {
-            self.answer_front_ask(AskReply::ChatAboutIt);
-            Ok(())
-        } else {
-            self.cancel_front_ask();
-            Ok(())
-        }
+            None if chat_about_it => AskReply::ChatAboutIt,
+            None => AskReply::Cancelled,
+        };
+        self.answer_queued_ask(target.id, reply);
+        Ok(())
     }
 
     /// Drop every blocking ask from the local queue and close its page, without
