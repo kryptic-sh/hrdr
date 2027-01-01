@@ -64,8 +64,11 @@ harness.
   set `overscroll-behavior: contain` so their over-scroll does not chain to the
   document. Under `@media (max-width: 768px)` every 10–11px rule (machine header
   and badge, session meta and state pill, tool label and badge, usage and stream
-  pills, turn divider, failed-turn note) is raised to a 12px floor.
-  `playwright.config.js` adds a `mobile-chromium` project on
+  pills, turn divider, failed-turn note) is raised to a 12px floor. The composer
+  textarea (`resize: none`) grows with its draft from `scrollHeight`, clamped
+  between the stylesheet's `min-height` and `max-height` (`fitComposer` in
+  `src/lib/composer-autosize.js`, run by an `$effect` on the draft and on a
+  viewport resize). `playwright.config.js` adds a `mobile-chromium` project on
   `devices["Pixel 7"]` whose `testMatch` limits it to `tests/e2e/mobile.spec.js`
   — the desktop specs drive the sidebar, which the ≤768px drawer hides, so they
   cannot pass on a phone viewport, and a phone spec in another file needs that

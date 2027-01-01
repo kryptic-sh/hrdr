@@ -102,4 +102,33 @@ describe("hub question and composer behaviour", () => {
     );
     expect(input).toHaveValue("same text");
   });
+
+  it("fits the composer height to the height of the draft", async () => {
+    capturePollTimer();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") return hangingStreamResponse();
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    const input = document.querySelector("#prompt-input");
+    let scrollHeight = 40;
+    Object.defineProperty(input, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+
+    await fireEvent.input(input, { target: { value: "one\ntwo" } });
+    await waitFor(() => expect(input.style.height).toBe("40px"));
+
+    scrollHeight = 90;
+    await fireEvent.input(input, { target: { value: "one\ntwo\nthree" } });
+    await waitFor(() => expect(input.style.height).toBe("90px"));
+
+    scrollHeight = 40;
+    await fireEvent.input(input, { target: { value: "" } });
+    await waitFor(() => expect(input.style.height).toBe("40px"));
+  });
 });

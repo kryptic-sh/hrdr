@@ -935,7 +935,8 @@
       width: 100%;
       min-height: 58px;
       max-height: 180px;
-      resize: vertical;
+      /* fitComposer sets the height; a drag handle would only be undone. */
+      resize: none;
       background: var(--bg-input);
       border: 1px solid var(--border);
       border-radius: var(--radius);

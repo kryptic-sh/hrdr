@@ -392,3 +392,61 @@ test("secondary text is at least 12px on a phone", async ({ page, context }) => 
   }));
   expect(desktopFloors).toEqual({ machineHeader: "11px", toolLabel: "10px" });
 });
+
+test("the composer grows with its text up to the max height", async ({
+  page,
+  context,
+}) => {
+  const MAX_HEIGHT_PX = 180;
+  const RESIZE_DRAFT = "word ".repeat(16).trim();
+  const NARROW_VIEWPORT = { width: 300, height: 800 };
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page);
+  await page.goto("/");
+  await expect(page.getByText("phone ready")).toBeVisible();
+
+  const input = page.locator("#prompt-input");
+  const height = async () => (await input.boundingBox()).height;
+  const interiorScroll = () =>
+    input.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(await input.evaluate((el) => getComputedStyle(el).resize)).toBe("none");
+
+  for (const viewport of PHONE_VIEWPORTS) {
+    const where = `at ${viewport.width}px`;
+    await page.setViewportSize(viewport);
+    await input.fill("");
+    const emptyHeight = await height();
+    expect(emptyHeight, `empty composer ${where}`).toBeLessThan(MAX_HEIGHT_PX);
+
+    await input.fill("one\ntwo\nthree\nfour");
+    const grownHeight = await height();
+    expect(grownHeight, `grown composer ${where}`).toBeGreaterThan(emptyHeight + 1);
+    expect(grownHeight, `grown composer ${where}`).toBeLessThan(MAX_HEIGHT_PX - 1);
+
+    await input.fill(
+      Array.from({ length: 40 }, (_, i) => "line " + i).join("\n"),
+    );
+    expect(await height(), `capped composer ${where}`).toBeGreaterThan(MAX_HEIGHT_PX - 1);
+    expect(await height(), `capped composer ${where}`).toBeLessThanOrEqual(
+      MAX_HEIGHT_PX + BOX_TOLERANCE_PX,
+    );
+
+    await input.fill("");
+    expect(await height(), `cleared composer ${where}`).toBeLessThanOrEqual(
+      emptyHeight + BOX_TOLERANCE_PX,
+    );
+  }
+
+  // A width change with no keystroke refits the draft that now wraps.
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await input.fill(RESIZE_DRAFT);
+  const wideHeight = await height();
+  expect(await interiorScroll()).toBeLessThanOrEqual(1);
+  await page.setViewportSize(NARROW_VIEWPORT);
+  await expect.poll(height).toBeGreaterThan(wideHeight + 1);
+  await expect.poll(interiorScroll).toBeLessThanOrEqual(1);
+  const narrowHeight = await height();
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await expect.poll(height).toBeLessThanOrEqual(narrowHeight - 1);
+  await expect.poll(interiorScroll).toBeLessThanOrEqual(1);
+});

@@ -33,6 +33,7 @@
   } from "./lib/auth-cookie.js";
   import { sessionIdFromPathname, sessionUrl } from "./lib/session-url.js";
   import { createDraftStore } from "./lib/drafts.js";
+  import { fitComposer } from "./lib/composer-autosize.js";
   import {
     hubUpdateMessage,
     initialHubVersionState,
@@ -166,6 +167,7 @@
   let serviceWorkerRegistration = null;
 
   let transcriptEl = $state(null);
+  let promptInputEl = $state(null);
   let topbarEl = $state(null);
   let menuBtnEl = $state(null);
   let drawerCloseBtnEl = $state(null);
@@ -255,6 +257,12 @@
   // session.
   $effect(() => {
     syncSessionUrl(selectedHubSessionId);
+  });
+  // The composer grows with its draft: on typing, on a send clearing the box
+  // and on a session swap restoring another draft.
+  $effect(() => {
+    prompt;
+    if (promptInputEl) fitComposer(promptInputEl);
   });
   // The phone drawer starts below the topbar, which the update banner pushes
   // down, so its top follows the topbar's measured bottom, not a constant.
@@ -755,6 +763,8 @@
   }
 
   function handleViewportResize() {
+    // The draft wraps differently at another width, so the composer refits too.
+    if (promptInputEl) fitComposer(promptInputEl);
     syncDrawerTop();
     updateTranscriptMetrics();
     if (stickToBottom) {
@@ -2190,6 +2200,7 @@
           placeholder="Send a prompt to this session…"
           disabled={promptDisabled}
           bind:value={prompt}
+          bind:this={promptInputEl}
           oninput={handlePromptInput}
           onkeydown={handlePromptKeydown}
         ></textarea>
