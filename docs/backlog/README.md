@@ -16,6 +16,7 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [One layout setting: fold the status line's padding into `layout`](tui-layout-includes-statusline-padding.md)
 - [The todo, sub-agent and background panels show every row and fill the screen](tui-panels-scrollable.md)
 - [The prompt never tells an agent to tell an issue's reporter when its fix lands](prompt-notify-issue-reporter.md)
 - [The memory prompt asks for saving at the ends of a task, not as facts appear](prompt-save-memory-as-you-go.md)
