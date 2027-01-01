@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.41.0] - 2027-01-02
+
 ### Breaking
 
 - **Sessions written before `provider://model` no longer load:** `SessionState`
@@ -31,18 +33,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   different protocol versions refuse each other at the handshake instead of
   dropping the link on an unknown field. Both ends must be updated together
   (`crates/hrdr-agent`).
-- Session folders are keyed on a capped cwd slug: a cwd whose flattened path
-  runs past `CWD_SLUG_MAX_BYTES` (120 bytes on top of the hash suffix) now gets
-  a truncated prefix beside the same full-path hash suffix, where before the
-  folder was named after the whole path (and past the filesystem's name limit
-  the first autosave failed with `ENAMETOOLONG`). Sessions for cwds whose
-  previous slug sat between the cap and the limit stay in their old folder:
-  `/resume` will not list them. Start hrdr once in that project to create the
-  new folder, then move the old folder's files into it (`crates/hrdr-agent`).
+- Session folders are keyed on a capped cwd slug: a cwd whose flattened slug
+  would push the folder name past `CWD_SLUG_MAX_BYTES` (the `-<hash>` suffix
+  included) now gets a truncated prefix beside the same full-path hash suffix,
+  where before the folder was named after the whole path (and past the
+  filesystem's name limit the first autosave failed with `ENAMETOOLONG`).
+  Sessions for cwds whose previous slug sat between the cap and the limit stay
+  in their old folder: `/resume` will not list them. Start hrdr once in that
+  project to create the new folder, then move the old folder's files into it
+  (`crates/hrdr-agent`).
 - `TranscriptMutation` gained a public `ops: Vec<EntryOp>` field and is no
   longer `Copy`; construct it through `TranscriptMutation::changed`,
   `TranscriptMutation::settle_open_reasoning` or `Default`
   (`crates/hrdr-transcript`).
+- **API:** `hrdr_llm::Backend::Codex` is renamed `Backend::Responses`, and the
+  unnamed-model preflight error now names that endpoint "OpenAI Responses"
+  instead of "ChatGPT/Codex Responses" — the variant names the OpenAI Responses
+  API that xAI's host speaks too (`crates/hrdr-llm`, `crates/hrdr-agent`).
 
 ### Added
 
@@ -203,12 +210,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--no-tailscale-auth`, `--no-allow-insecure-http` and
   `--no-allow-any-tailscale-user` turn a file switch back off (`apps/hrdr`).
 - **Grok (xAI) provider:** a built-in `xai` provider with the `grok` alias sends
-  its requests to `https://api.x.ai/v1/responses` through the OpenAI Responses
-  backend (`XAI_API_KEY`, `/login` row `xAI (Grok)`, no default model; `/usage`
-  is ledger-only). `Backend::Codex` is renamed `Backend::Responses`, and the
-  endpoint detection, preset, model refs and a mock-server turn are pinned by
-  tests; the `grok-acp` preset and its `authenticate` handshake stay open
-  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`).
+  its requests to `https://api.x.ai/v1/responses` through the Responses backend
+  (`XAI_API_KEY`, `/login` row `xAI (Grok)`, no default model; `/usage` is
+  ledger-only). The endpoint detection, preset, model refs and a mock-server
+  turn are pinned by tests; the `grok-acp` preset and its `authenticate`
+  handshake stay open (`crates/hrdr-llm`, `crates/hrdr-agent`,
+  `crates/hrdr-app`).
 - **Retry countdown on the working row:** a retry is now live state rather than
   a frozen notice row, so the TUI's working row counts the wait down
   (`rate limited (HTTP 429) — retrying in 12s (attempt 2/10)`), read fresh each
@@ -272,11 +279,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-transcript`, `crates/hrdr-tui`).
 - Activity sections now expand to one line per member: clicking the summary
   lists a one-line row per thinking block and tool call, clicking a row opens
-  only that member's body, clicking the blank line between rows (or `Esc`, or
-  the summary) folds the list again, and `Up`/`Down` (or `j`/`k` in vim Normal
-  mode) with `Enter`/`Space` drive the same list from the keyboard. The
-  collapsed → listed → member-open states live in the shared core
-  (`ActivitySectionState`) (`crates/hrdr-transcript`, `crates/hrdr-tui`).
+  only that member's body, clicking the blank line between rows (or the summary)
+  folds the list again, as does `Esc` when neither the editor nor the interrupt
+  arm would take it (any other `Esc` drops the list cursor and falls through),
+  and `Up`/`Down` (or `j`/`k` in vim Normal mode) with `Enter`/`Space` drive the
+  same list from the keyboard. The collapsed → listed → member-open states live
+  in the shared core (`ActivitySectionState`) (`crates/hrdr-transcript`,
+  `crates/hrdr-tui`).
 - The running turn's working row now says what is actually running:
   `waiting for <model>…`, `thinking…` while a thought block is still open,
   `writing…`, and for a tool the call's own words — a `shell` call's quoted
@@ -12574,7 +12583,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.40.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.41.0...HEAD
+[0.41.0]: https://github.com/kryptic-sh/hrdr/compare/v0.40.0...v0.41.0
 [0.40.0]: https://github.com/kryptic-sh/hrdr/compare/v0.39.0...v0.40.0
 [0.39.0]: https://github.com/kryptic-sh/hrdr/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/kryptic-sh/hrdr/compare/v0.37.0...v0.38.0
