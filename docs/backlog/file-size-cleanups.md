@@ -12,7 +12,7 @@ Raised 2026-12-23.
   split; `crates/hrdr-agent/web/hub/src/App.svelte` 2401 (the hub PWA's single
   component — extract its panels/menus into child components);
   `hrdr-tools/src/memory.rs` 1474; `hrdr-agent/src/hub/client.rs` 1437;
-  `hrdr-tui/src/ui/mod.rs` 1518 (past the limit; it holds the draw loop, chunk
+  `hrdr-tui/src/ui/mod.rs` 1527 (past the limit; it holds the draw loop, chunk
   targets and glyph helpers) and `hrdr-tui/src/ui/assembly.rs` 1449 (the section
   block builders moved to `hrdr-tui/src/ui/section.rs` on 2027-01-01;
   `assembly.rs` still carries both the block scan/cache and the section walk).

@@ -104,6 +104,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The active working row beside the spinner now wears a sliding colour pulse: a
+  highlight band crosses its text on the spinner's own clock, blending the
+  theme's loader accent toward its secondary accent (at 16 colours, or for a
+  theme whose roles fall back to terminal colour names, it switches between the
+  two). Spans break only between grapheme clusters so a decomposed accent or a
+  joined emoji stays whole; the row stays static with `NO_COLOR`/`--color never`
+  or the ASCII glyph set, and nothing else on screen pulses (`crates/hrdr-tui`).
 - A diff taller than the transcript viewport is now middle-truncated around a
   muted `⋮ N lines hidden — click to open the full diff` marker row (a fitting
   diff renders in full and publishes no click target); clicking the block opens
