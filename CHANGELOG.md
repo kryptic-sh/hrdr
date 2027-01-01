@@ -210,6 +210,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `todo_update` no longer refuse a second one, and the tool descriptions, the
   prompt's todo section and `docs/tools.md` say so (`crates/hrdr-tools`,
   `crates/hrdr-agent`).
+- The hub page now keeps its transcript items in step with the shared core by
+  re-reading only the section tail a patch replaced, instead of every cached
+  section's item through the linear id scan: replaying 500 events into the page
+  dropped from 562ms to 55ms and a live text delta from 315µs to 12µs, with the
+  measurements in `docs/performance.md` (`crates/hrdr-agent`).
 
 ### Fixed
 
