@@ -1374,7 +1374,23 @@ async fn an_unanswered_question_comes_back_on_resume() {
         "the unanswered question is saved with the session"
     );
 
-    h.app.apply_session(id, saved);
+    h.app.apply_session(id.clone(), saved);
+    // `rebirth` clears a resumed session's continuation marker with a save
+    // straight through `self.state()`, before any queue sync: the open question
+    // must still be in the file that save writes.
+    hrdr_app::save_session_in(&h.app.sessions, h.app.state(), h.app.unix_style_paths())
+        .expect("the save the rebirth path makes writes the session");
+    let reloaded =
+        hrdr_app::Session::load(&h.app.current_cwd(), &id, true).expect("session file reloads");
+    assert_eq!(
+        reloaded.state.pending_asks,
+        vec![hrdr_agent::PersistedAsk {
+            id: asked.id.get(),
+            question: "Which DB?".to_string(),
+            options: vec!["SQLite".to_string(), "Postgres".to_string()],
+        }],
+        "a save before the first queue sync still carries the open question"
+    );
     h.await_ask().await;
     assert_eq!(
         h.app.pending_asks.lock().unwrap().len(),

@@ -637,6 +637,73 @@ mod roundtrip_audit {
         );
     }
 
+    /// `pending_asks` is written only when a question is open: a session with
+    /// none carries no `pending_asks` key, and one with an open question
+    /// round-trips whole.
+    #[test]
+    fn pending_asks_is_omitted_when_empty_and_round_trips_when_open() {
+        let state = SessionState {
+            model: "go://m".parse().unwrap(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(state)).unwrap();
+        assert!(
+            !json.contains("\"pending_asks\""),
+            "a session with no open question writes no key: {json}"
+        );
+
+        let state = SessionState {
+            model: "go://m".parse().unwrap(),
+            pending_asks: vec![PersistedAsk {
+                id: 17,
+                question: "Which DB?".into(),
+                options: vec!["SQLite".into(), "Postgres".into()],
+            }],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(state.clone())).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["pending_asks"][0]["question"], "Which DB?",
+            "the question is written with its id: {json}"
+        );
+        assert!(
+            value["pending_asks"][0]["options"].is_array(),
+            "the options are written with it: {json}"
+        );
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.state.pending_asks, state.pending_asks,
+            "an open question round-trips whole: {json}"
+        );
+    }
+
+    /// A question with no options (the `ask` tool's model always gives some,
+    /// but a file may hold none) writes no `options` key and loads back empty.
+    #[test]
+    fn a_saved_question_without_options_omits_the_key() {
+        let state = SessionState {
+            model: "go://m".parse().unwrap(),
+            pending_asks: vec![PersistedAsk {
+                id: 3,
+                question: "Anything else?".into(),
+                options: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(state.clone())).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            !value["pending_asks"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("options"),
+            "no options is no key: {json}"
+        );
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.state.pending_asks, state.pending_asks);
+    }
+
     /// A file written before a session held one goal carries a `goals` list.
     /// It is not read: the file still loads, with no goal set.
     #[test]
@@ -709,6 +776,17 @@ mod roundtrip_audit {
         let mut s = base();
         s.subagent_runs[0].spawn_bg_id = 94;
         assert_eq!(s.highest_persisted_id(), 94, "a sub-agent run's id");
+        let mut s = base();
+        s.pending_asks.push(PersistedAsk {
+            id: 95,
+            question: String::new(),
+            options: Vec::new(),
+        });
+        assert_eq!(
+            s.highest_persisted_id(),
+            95,
+            "a question carried over from a previous run's queue"
+        );
         assert_eq!(
             SessionState::default().highest_persisted_id(),
             0,

@@ -142,29 +142,45 @@ impl App {
         }
     }
 
-    /// Put the questions a resumed session left open back in the host's queue,
-    /// so the page shows the front one again and answering it still reaches the
-    /// agent that asked. The host announces each on its event log, which is
-    /// what puts it back in [`Self::pending_asks`] and opens the page.
+    /// Put the questions a resumed session left open back in the queue, on the
+    /// page and in the host, so answering one still reaches the agent that
+    /// asked. The host announces each on its event log like a fresh ask; the
+    /// pump then finds it already in [`Self::pending_asks`] and leaves it.
     ///
-    /// The saved list is taken off the adopted state: from here the live queue
-    /// is the record, and the next save writes what is still open.
+    /// The saved list stays on the adopted state: the mirror holds it from here
+    /// on, so the next sync writes the same list — or less, once a question is
+    /// answered — and a save that lands before that sync, as `rebirth`'s
+    /// clearing of its continuation marker does straight through `self.state()`,
+    /// still finds the open questions there.
     pub(super) fn restore_pending_asks(&mut self) {
         let Some(handle) = self
             .main_session
             .as_ref()
             .map(|session| session.handle.clone())
         else {
-            // No host to answer through: leave the saved list on the state so
-            // the next save carries it forward.
+            // No host to answer through: the state keeps the list for a resume
+            // in a process that has one.
             return;
         };
-        let saved = std::mem::take(&mut self.state_mut().pending_asks);
+        let saved = self.state().pending_asks.clone();
         let asks: Vec<hrdr_agent::PendingAsk> =
             saved.iter().map(hrdr_agent::PendingAsk::from).collect();
-        if !asks.is_empty() {
-            handle.restore_asks(asks);
+        if asks.is_empty() {
+            return;
         }
+        {
+            let mut queue = self
+                .pending_asks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for ask in &asks {
+                if !queue.iter().any(|entry| entry.id == ask.id) {
+                    queue.push_back(ask.clone());
+                }
+            }
+        }
+        handle.restore_asks(asks);
+        self.install_next_ask();
     }
 
     /// Answer the front queued request with `reply`, then open the next queued

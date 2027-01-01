@@ -1509,6 +1509,30 @@ fn a_queued_question_survives_close_and_resume() {
                 page.events
             );
 
+            // Closing again without answering keeps the question in the file:
+            // the next resume restores it once more.
+            resumed.close().await.expect("close succeeds");
+            let saved = crate::Session::load_path(&file, true).expect("saved file loads");
+            assert_eq!(
+                saved.state.pending_asks,
+                vec![crate::PersistedAsk {
+                    id: ask_id,
+                    question: "Which DB?".to_string(),
+                    options: vec!["SQLite".to_string(), "Postgres".to_string()],
+                }],
+                "a resumed host that closes without an answer saves the question again"
+            );
+            let resumed = second
+                .resume(&id, dir.path(), ResumeOptions::default())
+                .await
+                .expect("resume succeeds again");
+            let restored = resumed.snapshot().pending_asks;
+            assert_eq!(
+                restored.iter().map(|ask| ask.id).collect::<Vec<_>>(),
+                vec![AskId::new(ask_id)],
+                "the question is still open after a resume and close with no answer: {restored:?}"
+            );
+
             let ack = resumed
                 .command(SessionCommand::Answer {
                     id: AskId::new(ask_id),
@@ -1611,6 +1635,68 @@ fn only_an_open_question_is_saved_with_the_session() {
                     options: vec!["SQLite".to_string()],
                 }],
                 "only the queued question is saved; approval {approval} stays out"
+            );
+        });
+    });
+}
+
+/// A delegated agent's ask is never saved either: no sub-agent has the `ask`
+/// tool, so a question tagged with one is not a question a resume could put
+/// back in front of the user.
+#[test]
+fn a_delegated_agents_ask_is_never_saved() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server =
+                MockServer::start_with_body_hook(vec![text_sse("c1", "first reply")], |_, _| {})
+                    .await;
+            let dir = tempfile::tempdir().unwrap();
+            let service = interactive_service(config_for(server.base_url(), dir.path()));
+            let handle = service
+                .start(saved_spec(dir.path(), Some("sub-ask"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            submit(&handle, "hello").await;
+            wait_idle(&handle).await;
+            let sub = AgentRef::Sub(SubagentId::new("002-asked"));
+            let sub_ask = handle
+                .inner
+                .ask
+                .queue()
+                .with_owner(sub.clone())
+                .send(hrdr_tools::AskRequest::new(
+                    hrdr_tools::AskKind::Question,
+                    "Which DB?".to_string(),
+                    vec!["SQLite".to_string()],
+                    None,
+                ))
+                .expect("the delegated agent's question is queued");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while handle.snapshot().pending_asks.is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the delegated agent's question reached the host"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                handle.snapshot().pending_asks[0].agent,
+                sub,
+                "question#{sub_ask} is tagged with the agent that asked"
+            );
+            assert!(
+                handle.snapshot().pending_asks[0].persisted().is_none(),
+                "a delegated agent's question is not a persisted ask"
+            );
+            handle.close().await.expect("close succeeds");
+
+            let file = crate::session_file_path(&dir.path().display().to_string(), id.as_str());
+            let saved = crate::Session::load_path(&file, true).expect("saved file loads");
+            assert!(
+                saved.state.pending_asks.is_empty(),
+                "a delegated agent's ask is never saved: {:?}",
+                saved.state.pending_asks
             );
         });
     });
