@@ -16,7 +16,6 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
-- [One script to refresh all three screenshots](screenshots-update-script.md)
 - [One layout setting: fold the status line's padding into `layout`](tui-layout-includes-statusline-padding.md)
 - [Live panels: what is left after the bounded window landed](tui-panels-scrollable.md)
 - [The prompt never tells an agent to tell an issue's reporter when its fix lands](prompt-notify-issue-reporter.md)
@@ -25,7 +24,6 @@ TUI front-end/UI polish mixed in.
 - [The prompt has no rule to order the backlog by importance when new work lands](prompt-backlog-order-by-importance.md)
 - [A peer handoff asks for a receipt only, and the messaging prompt does not say so](prompt-peer-handoff-receipt-only.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
-- [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)

@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **Hub wire protocol is now v7:** `HUB_PROTOCOL_VERSION = 7` with the
+  `hrdr-hub-v7` Noise prologue and a new `AskQueue` hub event carrying a node's
+  open `ask` questions (the question capped at 2 KiB, its options at 8 × 256
+  bytes). A node and a hub of different versions refuse each other at the
+  handshake, so both ends update together (`crates/hrdr-agent`).
 - **`AttachmentRef` moved to `hrdr_transcript`:**
   `hrdr_agent::attachment_store::AttachmentRef::of` is gone, replaced by the
   free function `hrdr_agent::attachment_ref`; the type is re-exported as
@@ -15,6 +20,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **One-command screenshot refresh:** `scripts/screenshots.sh` regenerates
+  `docs/images/tui.png`, `docs/images/sub-agents.png` and `docs/images/hub.png`
+  from a scripted TUI demo session and the hub's Playwright capture, and all
+  three images are refreshed for the current look (`scripts/`,
+  `docs/screenshots.md`, `AGENTS.md`).
+- **Hub ask queue:** the PWA lists a node's open `ask` questions with their
+  options, marks the ones already answered, and posts an answer through the hub;
+  a queued question re-enables only after it settles
+  (`crates/hrdr-agent/web/hub`).
+- **Dynamic summary line:** a settled summary counts every built-in tool in
+  English
+  (`✓ Thought for 1m13s · Ran 4 commands · Read 6 files · Updated 1 memory · Created 2 memories`),
+  each segment capitalised and joined with a faint `·`; the section still being
+  updated appends ` · ▸ Editing a memory…` in the accent colour until it
+  settles, and a closed section never shows a live tail. The hub PWA renders the
+  same wording from the shared core (`crates/hrdr-transcript`,
+  `crates/hrdr-tui`, `crates/hrdr-agent/web/hub`, `docs/tui.md`,
+  `docs/transcript-core.md`).
 - **Hub desktop composer matches the TUI's Enter bindings:** `Enter` sends,
   `Shift+Enter`, `Alt+Enter` and a trailing `\`+`Enter` insert a newline
   (`Shift+Enter` falls through to the browser), `Ctrl`/`Cmd+Enter` send on every
@@ -45,6 +68,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **TUI live panels bounded and scrollable:** the todo, sub-agent and
+  background-command panels cap at `LIVE_PANEL_MAX_ROWS` rows behind a
+  `{panel} {first}–{last} of {total}` header, scroll under a mouse wheel over
+  the panel (leaving the transcript, its scroll and its selection alone), and
+  keep the active row followed across redraws until the reader scrolls. The
+  background panel lists every running command instead of folding the rest into
+  a `… N more` row (`crates/hrdr-tui`, `docs/tui.md`).
+- **Sub-agent pane transcripts bounded:** a sub-agent pane evicts through the
+  shared `scrollback_eviction` rule at the main pane's `scrollback` setting,
+  backfill and restored history are capped, and an evicted pane clears the TUI's
+  index-keyed scroll pins (`crates/hrdr-agent`, `crates/hrdr-tui`,
+  `docs/performance.md`).
+- **Pre-compaction memory nudge gated on an answer:** the reminder is worded as
+  a hard deadline and compaction waits for an answer (a memory tool call or an
+  assistant reply with no tool calls), capped at
+  `PRE_COMPACTION_NUDGE_MAX_ROUNDS`; the answered nudge is dropped from the
+  summary input and the kept tail (`crates/hrdr-agent`, `docs/compaction.md`).
+- **Memory files and index:** memory files carry `paths`, `modified` and
+  `origin` frontmatter and the index is rendered from them, an OKF `index.md` is
+  left out, and `MEMORY.md` is written atomically (`crates/hrdr-tools`,
+  `crates/hrdr-agent`, `docs/memory.md`).
+- **Hub PWA transcript cost:** a streamed code fence is reparsed on its own
+  instead of the whole markdown, 2,935.40ms over 223 ticks → 216.03ms
+  (`crates/hrdr-agent/web/hub`, `docs/performance.md`).
+- **`hrdr acp` child sessions and notices:** child sessions are gated by
+  capability with ids `<parent-acp-session-id>.<subagent-id>`, typed compaction,
+  and a turn-end settle shared with the main arm; a non-blocking queued question
+  stays answerable past the turn end (`crates/hrdr-agent`, `docs/acp-agent.md`).
+- **TUI welcome, retry cause and trust page:** the welcome names `/login` and
+  `/model`, a failed turn's retry cause names the endpoint, and the trust page
+  takes letter keys (`crates/hrdr-tui`).
 - **Per-frame transcript layout walk cut in half:** the materialise walk borrows
   the assembled block instead of cloning it, the chrome comparison is field by
   field, and a section's activity summary keeps its body rows and block rows in
@@ -53,6 +107,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **TUI working status row above queued prompts:** a prompt queued while a turn
+  runs renders below the working status row; the todo, sub-agent and background
+  panels stay below both (`crates/hrdr-tui`, `docs/tui.md`).
+- **Hub transcript scroll jitter on fast mobile swipes:** the held scroll
+  correction is anchored on the current layout and dropped when the transcript
+  trims underneath it (`crates/hrdr-agent/web/hub`, `docs/hub.md`).
+- **Hub page UX:** an offline Send is refused with a persistent notice and the
+  prompt kept, a sent prompt echoes optimistically and refills on failure, a
+  toast names its cause, and touch targets reach 44px with a higher contrast for
+  dim text (`crates/hrdr-agent/web/hub`, `docs/hub.md`).
+- **ACP client cwd:** the cwd sent on the wire and rendered in ACP tool
+  locations uses unix-style separators on Windows (`crates/hrdr-tools`,
+  `crates/hrdr-agent`).
 - **Hub transcript:** the session's usage is shown once in a status strip under
   the composer instead of repeating as a transcript line every model round, and
   an activity section starts collapsed behind its summary like the TUI
