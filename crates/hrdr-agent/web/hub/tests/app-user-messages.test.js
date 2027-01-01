@@ -5,6 +5,8 @@ import {
   authResponse,
   capturePollTimer,
   controllableSse,
+  controlFrame,
+  E2,
   hangingStreamResponse,
   installFetch,
   jsonResponse,
@@ -113,6 +115,49 @@ describe("hub user messages", () => {
     // Its echo binds to the one row the send drew.
     stream.push(sseFrame(1, "user_message", { text: "ship it" }));
     stream.push(sseFrame(2, "turn_start"));
+    await waitFor(() =>
+      expect(document.querySelector(".turn-divider")).toHaveTextContent(
+        "Turn started",
+      ),
+    );
+    expect(userItems()).toEqual(["ship it"]);
+  });
+
+  it("keeps the claim of a send still in flight across a stream reset", async () => {
+    const stream = controllableSse();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    installPage(
+      () => stream.response,
+      () => promptInFlight.then(() => jsonResponse({ ok: true })),
+    );
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+
+    await sendPrompt("ship it");
+    await waitFor(() => expect(userItems()).toEqual(["ship it"]));
+
+    // The hub restarts while the send is on its way: the transcript goes, and
+    // the send's own item goes with it.
+    stream.push(
+      controlFrame({
+        type: "reset",
+        stream_epoch: E2,
+        oldest_seq: 1,
+        latest_seq: 1,
+      }),
+    );
+    await waitFor(() => expect(userItems()).toEqual([]));
+
+    // The answer draws it again, and the replayed echo binds to that one row.
+    finishPrompt();
+    await waitFor(() => expect(userItems()).toEqual(["ship it"]));
+    stream.push(sseFrame(1, "user_message", { text: "ship it" }, E2));
+    stream.push(sseFrame(2, "turn_start", {}, E2));
     await waitFor(() =>
       expect(document.querySelector(".turn-divider")).toHaveTextContent(
         "Turn started",

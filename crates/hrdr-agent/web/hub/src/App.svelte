@@ -1307,11 +1307,13 @@
     pendingCoreEvents.clear();
     // A prompt already drawn is gone with the transcript; its echo, replayed
     // into the fresh stream, draws it again. A send still in flight keeps its
-    // claim on the item.
-    sentPrompts = sentPrompts.filter((sent) => !sent.drawn);
-    // The queued items went with the transcript; a send still waiting for its
-    // echo is drawn again when the fresh stream replays the queue or the echo.
+    // claim — its answer or its echo draws it again — and the item it drew went
+    // with the transcript, so its claim starts undrawn.
+    sentPrompts = sentPrompts.filter((sent) => sent.inFlight || !sent.drawn);
     for (const sent of sentPrompts) {
+      sent.drawn = false;
+      sent.itemId = undefined;
+      // The queued items went with the transcript too.
       sent.queuedItemId = undefined;
     }
   }
@@ -2178,6 +2180,7 @@
       text,
       hubSessionId,
       turnStartsBefore: turnStartCount,
+      inFlight: true,
       drawn: false,
       queuedItemId: undefined,
     };
@@ -2238,6 +2241,7 @@
         showToast("Send failed: " + err.message);
       }
     } finally {
+      sent.inFlight = false;
       sending = false;
     }
   }
