@@ -20,6 +20,7 @@ TUI front-end/UI polish mixed in.
 - [TUI layout style: comfy and compact](tui-layout-style-comfy-compact.md)
 - [Colour schemes modelled on the big AI harnesses, and following the focused model](harness-themes.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
+- [The `/usage` page shows no graphs](usage-page-graphs.md)
 - [Show the session name on the right of the input box](session-name-in-input-padding.md)
 - [The hub update banner prints full commit hashes](hub-update-banner-short-hashes.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
