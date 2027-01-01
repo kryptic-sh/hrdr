@@ -4,7 +4,9 @@
 
 Owner request (2027-01-01): the status line the transcript shows while a turn
 runs should be **more descriptive**, so the user can see what is actually
-happening — including what runs in the background.
+happening while the activity summary line is **collapsed** (not expanded) — the
+collapsed summary hides the running tool call's detail, so the working line is
+the only place it shows.
 
 Today `working_line` (`crates/hrdr-tui/src/ui/panels.rs`) renders one row:
 ` {spinner} {named|bare} · {time}{hint}`, where the text is only one of three
@@ -22,21 +24,14 @@ truncates as the width shrinks.
 - **Show the model's phase honestly**: `waiting for <model>` before the first
   token, `writing` while streaming; `thinking` when reasoning is streaming if
   distinguishable from the model metadata.
-- **Show background work while the agent waits on it**: when background
-  commands/watches/sub-agents are running but no local tool is, say so (e.g.
-  `waiting on 3 background: 2 shells, 1 watch` / `2 sub-agents running`), from
-  the same `running_background_commands`/registry sources the background panel
-  and agent list use.
 - Keep the row one line and the existing width ladder: the descriptive part
   shortens first (name → kind → bare phrase) so the spinner, elapsed time and
   Esc hint survive, and nothing wraps or shifts the layout.
-- Tests at fixed widths for each phase (waiting/writing/tool named + count/
-  background-only) with the exact rendered string and the truncation ladder.
+- Tests at fixed widths for each phase (waiting/writing/tool named + count) with
+  the exact rendered string and the truncation ladder.
 
 ## Where the data comes from
 
 `hrdr_agent::TurnStats` on the pane (`tools_running`, `round_has_streamed`,
-`started`, streaming counters), the live tool calls the transcript already
-renders (`ui/tool_render.rs`, the running `Entry`/tool events), and
-`app.running_background_commands()` / the sub-agent registry for the background
-counts.
+`started`, streaming counters) and the live tool calls the transcript already
+renders (`ui/tool_render.rs`, the running `Entry`/tool events).
