@@ -4,11 +4,12 @@ use super::*;
 use crate::theme::Theme;
 use hrdr_app::CommandHost;
 
-/// Tips appended to the shared `/help` body (TUI-specific). The input
-/// discipline's own keys are added ahead of these, from
+/// Keys listed in `/help` under the input discipline's own hint. One line per
+/// place the key acts: composing, the drafts and clipboard, stopping, reading
+/// the transcript, and the mouse. The engine's own keys come first, from
 /// [`hrdr_editor::EditorEngine::keybind_hint`], so vim and plain mode each
 /// advertise their own.
-const HELP_TIPS: &str = "  @path attaches a file · Up/Down recalls history\n       Ctrl+L redraws · Ctrl+C twice quits · click a tool block to expand it\n       click a sub-agent to jump to its agent call\n       PgUp/PgDn scrolls · Home/End jumps · END follows new output";
+const HELP_TIPS: &str = "  @path attaches a file · Up/Down recalls history\n  Ctrl+S stashes the draft (pops on an empty box)\n  Ctrl+C stashes it too · Ctrl+] pastes the clipboard · Ctrl+L redraws\n  Esc Esc stops the turn · Ctrl+Q quits at once\n  F3 lists background commands · !cmd runs a shell command\n  PgUp/PgDn scrolls · Home/End jumps · End follows new output\n  Shift+Up/Down jumps between user messages\n  click a tool block to expand it\n  click a sub-agent to jump to its agent call";
 
 /// The TUI's [`hrdr_app::CommandHost`] — a thin adapter over `App` so the shared
 /// slash-command dispatcher can drive it. Commands with a richer TUI rendering

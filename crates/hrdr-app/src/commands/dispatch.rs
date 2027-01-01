@@ -47,11 +47,14 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
     }
     match cmd.as_str() {
         "help" => {
-            let mut s = crate::help_body_for(|name| host.supports_command(name));
+            // A frontend's own keybinding tips lead, so the keys are the first
+            // thing on the page and the command list follows them.
+            let mut s = String::new();
             if let Some(tips) = host.help_tips() {
-                s.push_str("\n\n");
                 s.push_str(&tips);
+                s.push_str("\n\n");
             }
+            s.push_str(&crate::help_body_for(|name| host.supports_command(name)));
             host.popup(s);
         }
         // `/new`, `/clear`, `/reset` — optionally naming the fresh session, so it

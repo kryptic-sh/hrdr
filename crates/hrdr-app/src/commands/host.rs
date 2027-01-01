@@ -567,7 +567,8 @@ pub trait CommandHost {
         true
     }
 
-    /// Frontend-specific keybinding tips appended to `/help`.
+    /// Frontend-specific keybinding tips shown at the top of `/help`, ahead of
+    /// the command list.
     fn help_tips(&self) -> Option<String> {
         None
     }

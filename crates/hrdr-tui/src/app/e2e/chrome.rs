@@ -1019,6 +1019,19 @@ async fn the_footer_is_gone_and_the_keys_live_in_help() {
     assert!(help.contains("Ctrl+G=$EDITOR"), "{help}");
     assert!(help.contains("@path attaches a file"), "{help}");
     assert!(help.contains("click a tool block"), "{help}");
+    // The keys lead the page, in order, with the command list below them.
+    assert!(help.starts_with("Keys:"), "the keys open the page:\n{help}");
+    let hint = help.find("Enter=send").expect("the engine hint");
+    let commands = help.find("Commands").expect("the Commands heading");
+    assert!(
+        hint < commands,
+        "the keys come before the commands:\n{help}"
+    );
+    // Every key a place it acts in is named: the stop, the stash, the
+    // clipboard, the background list and the shell escape.
+    for key in ["Esc Esc", "Ctrl+S", "Ctrl+]", "F3", "!cmd"] {
+        assert!(help.contains(key), "{key} is listed:\n{help}");
+    }
 }
 
 /// A frame held back by message pacing is not lost: the wait wakes when it is
