@@ -13,6 +13,7 @@ use std::collections::{
     HashMap,
     HashSet,
 };
+use std::ffi::OsStr;
 use std::path::{
     Component,
     Path,
@@ -51,6 +52,18 @@ const WATCH_BASELINE_MAX_DEPTH: usize = 12;
 /// Debounce window for coalescing rapid bursts of filesystem writes (e.g.
 /// formatters rewriting a file multiple times).
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// Number of changed paths in one flush above which the batch is shown as a
+/// single summary notice instead of one notice and diff per path. A batch that
+/// large comes from a bulk operation — a `git checkout` or branch switch, a
+/// formatter over the whole tree — where per-file lines would flood the
+/// transcript; an ordinary edit of a few files stays per-file.
+pub const WATCH_BULK_PATH_THRESHOLD: usize = 8;
+
+/// Directory under the watched root that holds the parallel-agent worktrees.
+/// The watcher never descends into it or reports on it: its changes belong to
+/// whichever agent works in that worktree.
+const WORKTREES_DIR: &str = ".worktrees";
 
 /// Path argument aliases accepted by `edit` and `write` tools.
 const NATIVE_PATH_ARG_KEYS: &[&str] = &[
@@ -95,8 +108,74 @@ pub struct WatchedFileChange {
     /// Concise notice line, e.g. `[shell] changed src/lib.rs (+12 −3)`.
     pub notice: String,
     /// Unified diff against the prior baseline, or `None` for notice-only
-    /// changes (binary, oversized, per-turn cap exceeded, or missing baseline).
+    /// changes (binary, oversized, per-turn cap exceeded, missing baseline, or a
+    /// collapsed bulk change).
     pub diff: Option<String>,
+}
+
+/// One changed path as a batch evaluation produces it, before its notice line
+/// and unified diff are built. The diff is the expensive part — and the only
+/// source of the `+added −removed` counts a text change's notice names — so it
+/// is built only when the change is rendered, never for a batch that collapses
+/// into a summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingChange {
+    pane: PaneId,
+    source: String,
+    kind: PendingKind,
+}
+
+/// How a path changed, with the text its notice and diff need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingKind {
+    /// A text file changed against its baseline: notice and diff are both
+    /// built from the two sides.
+    Text {
+        display: String,
+        before: String,
+        after: String,
+    },
+    /// A final notice line, plus the unified diff of the two sides (`before`
+    /// empty for a created file, `after` empty for a deleted one).
+    WithDiff {
+        notice: String,
+        display: String,
+        before: String,
+        after: String,
+    },
+    /// A final notice line with no diff.
+    Notice(String),
+}
+
+impl PendingChange {
+    /// Render this change into its notice line and the unbudgeted unified diff
+    /// it carries.
+    fn render(self) -> (String, Option<String>) {
+        match self.kind {
+            PendingKind::Text {
+                display,
+                before,
+                after,
+            } => {
+                let diff = hrdr_tools::unified_diff(&display, &before, &after);
+                let (added, removed) = count_diff_lines(&diff);
+                (
+                    format!("[{}] changed {display} (+{added} −{removed})", self.source),
+                    Some(diff),
+                )
+            }
+            PendingKind::WithDiff {
+                notice,
+                display,
+                before,
+                after,
+            } => (
+                notice,
+                Some(hrdr_tools::unified_diff(&display, &before, &after)),
+            ),
+            PendingKind::Notice(notice) => (notice, None),
+        }
+    }
 }
 
 /// Why a file was snapshotted without text content (notice-only).
@@ -163,38 +242,76 @@ impl FileSnapshot {
     }
 }
 
-/// True if any path component of a relative path belongs to [`WALK_SKIP_DIRS`],
-/// or if its final component is one of hrdr's own temp names — the
-/// write-then-rename files `unique_sibling_path` mints (`.config.toml.hrdr-tmp-123-0`).
-/// Those are hrdr's own writes, not the user's: reporting one as a change
-/// would show an atomic save as a `deleted` row for a file that never was the
-/// target.
+/// True if any path component of a relative path belongs to [`WALK_SKIP_DIRS`]
+/// or is `.worktrees`, or if its final component is one of hrdr's own temp
+/// names — the write-then-rename files `unique_sibling_path` mints
+/// (`.config.toml.hrdr-tmp-123-0`). Those are hrdr's own writes, not the
+/// user's: reporting one as a change would show an atomic save as a `deleted`
+/// row for a file that never was the target.
 pub fn is_watch_skipped_rel(rel: &Path) -> bool {
     if hrdr_agent::is_hrdr_temp_name(rel) {
         return true;
     }
-    rel.components().any(|comp| {
-        matches!(
-            comp,
-            Component::Normal(name)
-                if WALK_SKIP_DIRS.contains(&name.to_string_lossy().as_ref())
-        )
+    rel.components().any(|comp| match comp {
+        Component::Normal(name) => {
+            name == OsStr::new(WORKTREES_DIR)
+                || WALK_SKIP_DIRS.contains(&name.to_string_lossy().as_ref())
+        }
+        _ => false,
     })
+}
+
+/// True if `rel` lies in a working tree of its own under `root`: one of its
+/// parent directories carries a `.git` entry — the directory a nested
+/// repository has, or the gitfile a linked worktree has. Its changes belong to
+/// whoever works there (a submodule, another agent's worktree), not to this
+/// session's transcript. The leaf is never statted: only a directory can hold a
+/// working tree, so `rel` itself is the cheapest component to leave out.
+fn is_in_nested_working_tree(root: &Path, rel: &Path) -> bool {
+    let mut path = root.to_path_buf();
+    let mut comps = rel.components().peekable();
+    while let Some(comp) = comps.next() {
+        let Component::Normal(name) = comp else {
+            return false;
+        };
+        path.push(name);
+        if comps.peek().is_none() {
+            break;
+        }
+        if path.join(".git").symlink_metadata().is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// True if the watcher neither walks into `dir` nor reports on it: its name is
+/// one [`is_watch_skipped_rel`] drops, or it carries a `.git` entry of its own,
+/// so [`is_in_nested_working_tree`] drops every path under it anyway. Callers
+/// ask only about directories, so the `.git` stat is not spent on files that
+/// cannot have one.
+fn is_watched_dir_skipped(dir: &Path) -> bool {
+    let skipped_name = dir
+        .file_name()
+        .is_some_and(|name| is_watch_skipped_rel(Path::new(name)));
+    skipped_name || dir.join(".git").symlink_metadata().is_ok()
 }
 
 /// True if `path` should be ignored by the recursive file watcher rooted at
 /// `root`: outside `root`, containing any [`WALK_SKIP_DIRS`] directory
-/// component (`target`, `.git`, `node_modules`, etc.), or one of hrdr's own
-/// temp names (`is_hrdr_temp_name`), which [`is_watch_skipped_rel`] drops too.
+/// component (`target`, `.git`, `node_modules`, etc.), the `.worktrees`
+/// directory, a nested working tree's own `.git`, or one of hrdr's own temp
+/// names (`is_hrdr_temp_name`), which [`is_watch_skipped_rel`] drops too.
 pub fn is_watch_skipped_path(path: &Path, root: &Path) -> bool {
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    rel_under_root(path, root, &canonical_root).is_none_or(|rel| is_watch_skipped_rel(&rel))
+    rel_under_root(path, root, &canonical_root)
+        .is_none_or(|rel| is_watch_skipped_rel(&rel) || is_in_nested_working_tree(root, &rel))
 }
 
 /// Filter a batch of raw `notify` paths against `root` / `canonical_root`,
-/// dropping anything outside the root, under [`WALK_SKIP_DIRS`] or named as one
-/// of hrdr's own temp files (`is_hrdr_temp_name`), and deduplicating paths
-/// within the batch.
+/// dropping anything outside the root, under [`WALK_SKIP_DIRS`] or
+/// `.worktrees`, in a nested working tree, or named as one of hrdr's own temp
+/// files (`is_hrdr_temp_name`), and deduplicating paths within the batch.
 pub fn filter_watch_paths(paths: &[PathBuf], root: &Path, canonical_root: &Path) -> Vec<PathBuf> {
     let mut kept = Vec::new();
     let mut seen = HashSet::new();
@@ -202,7 +319,10 @@ pub fn filter_watch_paths(paths: &[PathBuf], root: &Path, canonical_root: &Path)
         let Some(rel) = rel_under_root(path, root, canonical_root) else {
             continue;
         };
-        if rel.as_os_str().is_empty() || is_watch_skipped_rel(&rel) {
+        if rel.as_os_str().is_empty()
+            || is_watch_skipped_rel(&rel)
+            || is_in_nested_working_tree(root, &rel)
+        {
             continue;
         }
         if seen.insert(rel) {
@@ -383,6 +503,20 @@ fn extract_diff_result_paths(result: &str) -> Vec<String> {
     out
 }
 
+/// Which file(s) an in-flight native `edit`/`write`/`replace` call works on,
+/// as the tracker could tell from its arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NativeEditTarget {
+    /// One watched file: changes to it are the tool block's own, not watched.
+    File(PathBuf),
+    /// A multi-file `replace`, which may touch any file under the root: nothing
+    /// flushes while it runs.
+    Broad,
+    /// A path the watcher ignores — `.worktrees/`, another tree's files — or
+    /// none it could read: neither broad nor suppressible.
+    Ignored,
+}
+
 /// One agent's tool call, as the tracker saw it start.
 #[derive(Debug, Clone)]
 struct ToolCall {
@@ -427,9 +561,8 @@ pub struct FileWatchTracker {
     /// The next [`ToolCall::seq`].
     next_tool_seq: u64,
     /// In-flight native edit tools (`edit`/`write`/`replace`): `(pane, id,
-    /// Some(rel))` for single-file tools, `(pane, id, None)` for multi-file
-    /// `replace`.
-    in_flight_native_edits: Vec<(PaneId, String, Option<PathBuf>)>,
+    /// target)`.
+    in_flight_native_edits: Vec<(PaneId, String, NativeEditTarget)>,
     /// Total unified-diff bytes emitted so far in the current turn.
     turn_diff_bytes: usize,
 }
@@ -588,13 +721,18 @@ impl FileWatchTracker {
         });
         self.next_tool_seq += 1;
         if is_native_edit_tool(name) {
-            let rel = if name == "replace" {
-                None
+            let target = if name == "replace" {
+                NativeEditTarget::Broad
             } else {
-                extract_native_tool_path(args).and_then(|p| self.normalize_rel_path(Path::new(&p)))
+                match extract_native_tool_path(args)
+                    .and_then(|p| self.normalize_rel_path(Path::new(&p)))
+                {
+                    Some(rel) => NativeEditTarget::File(rel),
+                    None => NativeEditTarget::Ignored,
+                }
             };
             self.in_flight_native_edits
-                .push((pane, id.to_string(), rel));
+                .push((pane, id.to_string(), target));
         }
     }
 
@@ -646,7 +784,10 @@ impl FileWatchTracker {
                 .in_flight_native_edits
                 .iter()
                 .position(|(p, tid, _)| *p == pane && tid == id)
-                .and_then(|idx| self.in_flight_native_edits.remove(idx).2);
+                .and_then(|idx| match self.in_flight_native_edits.remove(idx).2 {
+                    NativeEditTarget::File(rel) => Some(rel),
+                    NativeEditTarget::Broad | NativeEditTarget::Ignored => None,
+                });
             self.remove_in_flight_tool(pane, id);
 
             if ok && self.turn_active {
@@ -764,15 +905,16 @@ impl FileWatchTracker {
     fn has_broad_native_edit_in_flight(&self) -> bool {
         self.in_flight_native_edits
             .iter()
-            .any(|(_, _, rel)| rel.is_none())
+            .any(|(_, _, target)| *target == NativeEditTarget::Broad)
     }
 
     fn is_path_suppressed(&self, rel: &Path) -> bool {
         self.in_flight_native_edits
             .iter()
             .any(|(_, _, target)| match target {
-                None => true,
-                Some(p) => p == rel,
+                NativeEditTarget::Broad => true,
+                NativeEditTarget::File(p) => p == rel,
+                NativeEditTarget::Ignored => false,
             })
     }
 
@@ -806,7 +948,10 @@ impl FileWatchTracker {
 
     fn normalize_rel_path(&self, path: &Path) -> Option<PathBuf> {
         let rel = rel_under_root(path, &self.root, &self.canonical_root)?;
-        if rel.as_os_str().is_empty() || is_watch_skipped_rel(&rel) {
+        if rel.as_os_str().is_empty()
+            || is_watch_skipped_rel(&rel)
+            || is_in_nested_working_tree(&self.root, &rel)
+        {
             return None;
         }
         Some(rel)
@@ -824,27 +969,56 @@ impl FileWatchTracker {
         }
     }
 
+    /// Evaluate a flushed batch of pending paths against the baselines,
+    /// bringing every baseline up to date and leaving each change's notice and
+    /// diff unbuilt (see [`PendingChange`]). An ordinary batch is rendered one
+    /// notice per changed path, each taking its diff from the turn's diff
+    /// budget in order; a batch with more changes than
+    /// [`WATCH_BULK_PATH_THRESHOLD`] is a bulk operation and collapses into one
+    /// summary notice per agent and source.
     fn evaluate_paths(&mut self, paths: Vec<PathBuf>) -> Vec<WatchedFileChange> {
         if paths.is_empty() {
             return Vec::new();
         }
-        let mut out = Vec::new();
+        let mut changed: Vec<PendingChange> = Vec::new();
         for rel in paths {
             let seen_at = self.pending.remove(&rel).unwrap_or_else(Instant::now);
             let (source, pane) = self.attribution_for(seen_at);
             if let Some(change) = self.evaluate_one(&rel, &source, pane) {
-                out.push(change);
+                changed.push(change);
             }
         }
-        out
+        if changed.len() > WATCH_BULK_PATH_THRESHOLD {
+            return collapse_bulk(changed);
+        }
+        // Diffs — and the turn's diff budget they take — belong to the changes
+        // that are shown: a batch that collapsed above renders none and leaves
+        // the budget for the turn's per-file changes.
+        changed
+            .into_iter()
+            .map(|pending| {
+                let pane = pending.pane;
+                let (notice, diff) = pending.render();
+                WatchedFileChange {
+                    pane,
+                    notice,
+                    diff: diff.and_then(|diff| self.accept_diff(diff)),
+                }
+            })
+            .collect()
     }
 
-    fn evaluate_one(
-        &mut self,
-        rel: &Path,
-        source: &str,
-        pane: PaneId,
-    ) -> Option<WatchedFileChange> {
+    /// Work out how one pending path changed against its baseline, updating the
+    /// baseline. The change's notice and diff wait for [`PendingChange::render`]
+    /// so a batch that collapses into a summary pays for neither.
+    fn evaluate_one(&mut self, rel: &Path, source: &str, pane: PaneId) -> Option<PendingChange> {
+        let pending = |kind: PendingKind| {
+            Some(PendingChange {
+                pane,
+                source: source.to_string(),
+                kind,
+            })
+        };
         let abs = self.root.join(rel);
         let display = hrdr_tools::display_path(rel, self.unix_style_paths);
         let current = snapshot_file(&abs, &self.canonical_root, self.limits.diff_file_max_bytes);
@@ -862,16 +1036,17 @@ impl FileWatchTracker {
                     return None;
                 }
                 self.baselines.remove(rel);
-                let diff = match old_snap {
+                let notice = format!("[{source}] deleted {display}");
+                pending(match old_snap {
                     FileSnapshot::Text {
                         content: old_text, ..
-                    } => self.try_take_diff(&display, &old_text, ""),
-                    FileSnapshot::Opaque { .. } => None,
-                };
-                Some(WatchedFileChange {
-                    pane,
-                    notice: format!("[{source}] deleted {display}"),
-                    diff,
+                    } => PendingKind::WithDiff {
+                        notice,
+                        display,
+                        before: old_text,
+                        after: String::new(),
+                    },
+                    FileSnapshot::Opaque { .. } => PendingKind::Notice(notice),
                 })
             }
 
@@ -886,11 +1061,9 @@ impl FileWatchTracker {
                         FileSnapshot::Opaque { reason, .. } => format!(" ({})", reason.label()),
                     };
                     self.baselines.insert(rel.to_path_buf(), new_snap);
-                    return Some(WatchedFileChange {
-                        pane,
-                        notice: format!("[{source}] changed {display}{suffix}"),
-                        diff: None,
-                    });
+                    return pending(PendingKind::Notice(format!(
+                        "[{source}] changed {display}{suffix}"
+                    )));
                 }
 
                 match new_snap {
@@ -901,19 +1074,20 @@ impl FileWatchTracker {
                     } => {
                         let line_count = new_text.lines().count();
                         let unit = if line_count == 1 { "line" } else { "lines" };
-                        let diff = self.try_take_diff(&display, "", &new_text);
+                        let notice = format!("[{source}] created {display} ({line_count} {unit})");
                         self.baselines.insert(
                             rel.to_path_buf(),
                             FileSnapshot::Text {
-                                content: new_text,
+                                content: new_text.clone(),
                                 len,
                                 modified,
                             },
                         );
-                        Some(WatchedFileChange {
-                            pane,
-                            notice: format!("[{source}] created {display} ({line_count} {unit})"),
-                            diff,
+                        pending(PendingKind::WithDiff {
+                            notice,
+                            display,
+                            before: String::new(),
+                            after: new_text,
                         })
                     }
                     FileSnapshot::Opaque {
@@ -929,16 +1103,15 @@ impl FileWatchTracker {
                                 modified,
                             },
                         );
-                        Some(WatchedFileChange {
-                            pane,
-                            notice: format!("[{source}] created {display} ({})", reason.label()),
-                            diff: None,
-                        })
+                        pending(PendingKind::Notice(format!(
+                            "[{source}] created {display} ({})",
+                            reason.label()
+                        )))
                     }
                 }
             }
 
-            // Both baseline and current are text: diff them.
+            // Both baseline and current are text: the diff tells the change.
             (
                 Some(FileSnapshot::Text {
                     content: old_text, ..
@@ -952,21 +1125,18 @@ impl FileWatchTracker {
                 if old_text == new_text {
                     return None;
                 }
-                let diff = hrdr_tools::unified_diff(&display, &old_text, &new_text);
-                let (added, removed) = count_diff_lines(&diff);
-                let emitted_diff = self.accept_diff(diff);
                 self.baselines.insert(
                     rel.to_path_buf(),
                     FileSnapshot::Text {
-                        content: new_text,
+                        content: new_text.clone(),
                         len,
                         modified,
                     },
                 );
-                Some(WatchedFileChange {
-                    pane,
-                    notice: format!("[{source}] changed {display} (+{added} −{removed})"),
-                    diff: emitted_diff,
+                pending(PendingKind::Text {
+                    display,
+                    before: old_text,
+                    after: new_text,
                 })
             }
 
@@ -994,11 +1164,10 @@ impl FileWatchTracker {
                         modified,
                     },
                 );
-                Some(WatchedFileChange {
-                    pane,
-                    notice: format!("[{source}] changed {display} ({})", reason.label()),
-                    diff: None,
-                })
+                pending(PendingKind::Notice(format!(
+                    "[{source}] changed {display} ({})",
+                    reason.label()
+                )))
             }
 
             // Text -> Opaque (grew past file cap or became binary).
@@ -1018,11 +1187,10 @@ impl FileWatchTracker {
                         modified,
                     },
                 );
-                Some(WatchedFileChange {
-                    pane,
-                    notice: format!("[{source}] changed {display} ({})", reason.label()),
-                    diff: None,
-                })
+                pending(PendingKind::Notice(format!(
+                    "[{source}] changed {display} ({})",
+                    reason.label()
+                )))
             }
 
             // Opaque -> Text (shrank below file cap or replaced with text).
@@ -1042,18 +1210,9 @@ impl FileWatchTracker {
                         modified,
                     },
                 );
-                Some(WatchedFileChange {
-                    pane,
-                    notice: format!("[{source}] changed {display}"),
-                    diff: None,
-                })
+                pending(PendingKind::Notice(format!("[{source}] changed {display}")))
             }
         }
-    }
-
-    fn try_take_diff(&mut self, display: &str, old: &str, new: &str) -> Option<String> {
-        let diff = hrdr_tools::unified_diff(display, old, new);
-        self.accept_diff(diff)
     }
 
     fn accept_diff(&mut self, diff: String) -> Option<String> {
@@ -1074,11 +1233,9 @@ impl FileWatchTracker {
                 .max_depth(WATCH_BASELINE_MAX_DEPTH)
                 .hidden(false)
                 .filter_entry(|entry| {
-                    if entry.depth() == 0 {
-                        return true;
-                    }
-                    let name = entry.file_name().to_string_lossy();
-                    !WALK_SKIP_DIRS.contains(&name.as_ref())
+                    entry.depth() == 0
+                        || !entry.file_type().is_some_and(|ft| ft.is_dir())
+                        || !is_watched_dir_skipped(entry.path())
                 })
                 .build();
             for entry in walker.flatten() {
@@ -1135,13 +1292,11 @@ impl FileWatchTracker {
                         break 'walk;
                     }
                     let path = entry.path();
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
                     let Ok(ft) = entry.file_type() else {
                         continue;
                     };
                     if ft.is_dir() {
-                        if WALK_SKIP_DIRS.contains(&name.as_ref()) {
+                        if is_watched_dir_skipped(&path) {
                             continue;
                         }
                         stack.push((path, depth + 1));
@@ -1166,6 +1321,35 @@ impl FileWatchTracker {
             }
         }
     }
+}
+
+/// Collapse a batch of changes too large to show per file into one summary
+/// notice per agent and source, naming the source and how many paths changed,
+/// with no diff. The entries come in the order the agents first appear; paths
+/// that did not actually change are not among them, and none of their notices
+/// or diffs is rendered.
+fn collapse_bulk(changed: Vec<PendingChange>) -> Vec<WatchedFileChange> {
+    let mut groups: Vec<(PaneId, String, usize)> = Vec::new();
+    for pending in changed {
+        match groups
+            .iter_mut()
+            .find(|(pane, source, _)| *pane == pending.pane && *source == pending.source)
+        {
+            Some((_, _, count)) => *count += 1,
+            None => groups.push((pending.pane, pending.source, 1)),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(pane, source, count)| {
+            let unit = if count == 1 { "file" } else { "files" };
+            WatchedFileChange {
+                pane,
+                notice: format!("[{source}] changed {count} {unit} (bulk change)"),
+                diff: None,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1614,5 +1798,366 @@ mod tests {
         let t1 = t0 + Duration::from_millis(50);
         tracker.record_paths([file], t1);
         assert!(tracker.flush_due(t1 + WATCH_DEBOUNCE).is_empty());
+    }
+
+    /// Write `count` small files under `root/src/` and return their paths.
+    fn seed_source_files(root: &Path, count: usize) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for i in 0..count {
+            let path = root.join(format!("src/f{i}.rs"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("fn v{i}() {{}}\n")).unwrap();
+            files.push(path);
+        }
+        files
+    }
+
+    /// A `git checkout`-sized burst becomes one summary line naming the source
+    /// and the count, with no per-file notices and no diffs.
+    #[test]
+    fn a_bulk_batch_collapses_into_one_summary_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let count = WATCH_BULK_PATH_THRESHOLD + 4;
+        let files = seed_source_files(root, count);
+
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
+        tracker.begin_turn();
+        tracker.on_tool_start(
+            PaneId::MAIN,
+            "checkout",
+            "shell",
+            r#"{"command":"git checkout other"}"#,
+            Instant::now(),
+        );
+
+        for (i, path) in files.iter().enumerate() {
+            std::fs::write(path, format!("fn v{i}() -> u8 {{ {i} }}\n")).unwrap();
+        }
+        let t0 = Instant::now();
+        tracker.record_paths(files, t0);
+        let changes = tracker.on_tool_end(
+            PaneId::MAIN,
+            "checkout",
+            "shell",
+            "exit 0",
+            true,
+            Instant::now(),
+        );
+
+        assert_eq!(
+            changes.len(),
+            1,
+            "a bulk burst is one summary entry, not one per path: {changes:?}"
+        );
+        assert_eq!(changes[0].pane, PaneId::MAIN);
+        assert_eq!(
+            changes[0].notice,
+            format!("[shell] changed {count} files (bulk change)")
+        );
+        assert!(
+            changes[0].diff.is_none(),
+            "a bulk burst carries no per-file diff"
+        );
+        assert_eq!(
+            tracker.turn_diff_bytes, 0,
+            "a collapsed batch renders no diffs, so it spends none of the turn's diff budget"
+        );
+    }
+
+    /// The turn's diff budget outlives a collapsed bulk batch: the tracker's
+    /// budget is smaller than the whole batch's diffs would be, so anything the
+    /// collapse spent would refuse the next change's diff — and the budget ends
+    /// holding exactly that one diff.
+    #[test]
+    fn a_collapsed_bulk_batch_leaves_the_turn_diff_budget_for_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files = seed_source_files(root, WATCH_BULK_PATH_THRESHOLD + 2);
+        let after = root.join("src/after.rs");
+        std::fs::write(&after, "fn before() {}\n").unwrap();
+
+        // What the collapsed batch's per-file diffs would total, had they been
+        // rendered: the budget is set to exactly that, so a collapse that spent
+        // its diffs would leave nothing for the change after it.
+        let batch_diff_bytes: usize = files
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let display = hrdr_tools::display_path(path.strip_prefix(root).unwrap(), true);
+                hrdr_tools::unified_diff(
+                    &display,
+                    &format!("fn v{i}() {{}}\n"),
+                    &format!("fn v{i}() -> u8 {{ {i} }}\n"),
+                )
+                .len()
+            })
+            .sum();
+        assert!(
+            batch_diff_bytes > 0,
+            "the collapsed batch's diffs must outweigh a single change's"
+        );
+        let limits = FileWatchLimits {
+            diff_turn_max_bytes: batch_diff_bytes,
+            ..FileWatchLimits::default()
+        };
+        let mut tracker =
+            FileWatchTracker::with_limits(root.to_path_buf(), true, limits, test_policy());
+        tracker.begin_turn();
+
+        for (i, path) in files.iter().enumerate() {
+            std::fs::write(path, format!("fn v{i}() -> u8 {{ {i} }}\n")).unwrap();
+        }
+        let t0 = Instant::now();
+        tracker.record_paths(files, t0);
+        let bulk = tracker.flush_due(t0 + WATCH_DEBOUNCE);
+        assert_eq!(bulk.len(), 1);
+        assert!(bulk[0].diff.is_none());
+        assert_eq!(
+            tracker.turn_diff_bytes, 0,
+            "the collapsed batch spent none of the turn's diff budget"
+        );
+
+        std::fs::write(&after, "fn after() {}\n").unwrap();
+        let t1 = Instant::now();
+        tracker.record_paths([after], t1);
+        let changes = tracker.flush_due(t1 + WATCH_DEBOUNCE);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].notice, "[turn] changed src/after.rs (+1 −1)");
+        let diff = changes[0]
+            .diff
+            .as_deref()
+            .expect("the next change is diffed");
+        assert!(diff.contains("-fn before() {}"), "{diff}");
+        assert!(diff.contains("+fn after() {}"), "{diff}");
+        assert_eq!(
+            tracker.turn_diff_bytes,
+            diff.len(),
+            "the budget holds that one diff and nothing of the collapsed batch"
+        );
+    }
+
+    /// The threshold is the boundary of the collapse: a batch at it keeps one
+    /// notice and diff per path, as an ordinary edit does.
+    #[test]
+    fn a_batch_at_the_bulk_threshold_stays_per_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let count = WATCH_BULK_PATH_THRESHOLD;
+        let files = seed_source_files(root, count);
+
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
+        tracker.begin_turn();
+
+        for (i, path) in files.iter().enumerate() {
+            std::fs::write(path, format!("fn v{i}() -> u8 {{ {i} }}\n")).unwrap();
+        }
+        let t0 = Instant::now();
+        tracker.record_paths(files, t0);
+        let changes = tracker.flush_due(t0 + WATCH_DEBOUNCE);
+
+        assert_eq!(changes.len(), count);
+        for (i, change) in changes.iter().enumerate() {
+            assert_eq!(change.notice, format!("[turn] changed src/f{i}.rs (+1 −1)"));
+            let diff = change.diff.as_deref().expect("per-file diff");
+            assert!(diff.contains(&format!("+fn v{i}() -> u8")), "{diff}");
+        }
+    }
+
+    /// Another agent's worktree under `.worktrees/`, a nested repository, and a
+    /// linked worktree (whose `.git` is a file) are neither snapshotted nor
+    /// reported; the watched root's own files are.
+    #[test]
+    fn worktrees_and_nested_repositories_are_not_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let watched = root.join("src/main.rs");
+        std::fs::create_dir_all(watched.parent().unwrap()).unwrap();
+        std::fs::write(&watched, "fn main() {}\n").unwrap();
+
+        let worktree_file = root.join(".worktrees/wt-b/src/main.rs");
+        std::fs::create_dir_all(worktree_file.parent().unwrap()).unwrap();
+        std::fs::write(&worktree_file, "fn main() {}\n").unwrap();
+
+        let nested_file = root.join("nested-repo/lib.rs");
+        std::fs::create_dir_all(root.join("nested-repo/.git")).unwrap();
+        std::fs::write(&nested_file, "pub fn a() {}\n").unwrap();
+
+        let linked_dir = root.join("linked-wt");
+        std::fs::create_dir_all(&linked_dir).unwrap();
+        std::fs::write(
+            linked_dir.join(".git"),
+            "gitdir: ../.git/worktrees/linked-wt\n",
+        )
+        .unwrap();
+        let linked_file = linked_dir.join("lib.rs");
+        std::fs::write(&linked_file, "pub fn b() {}\n").unwrap();
+
+        let canonical = std::fs::canonicalize(root).unwrap();
+        for skipped in [&worktree_file, &nested_file, &linked_file] {
+            assert!(
+                is_watch_skipped_path(skipped, root),
+                "{} should be skipped",
+                skipped.display()
+            );
+        }
+        assert!(!is_watch_skipped_path(&watched, root));
+        assert_eq!(
+            filter_watch_paths(
+                &[
+                    worktree_file.clone(),
+                    nested_file.clone(),
+                    linked_file.clone(),
+                    watched.clone(),
+                ],
+                root,
+                &canonical,
+            ),
+            vec![watched.clone()],
+            "only the watched root's own file survives the batch filter"
+        );
+
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
+        tracker.begin_turn();
+        assert!(
+            !tracker
+                .baselines
+                .keys()
+                .any(|rel| rel.starts_with(".worktrees")
+                    || rel.starts_with("nested-repo")
+                    || rel.starts_with("linked-wt")),
+            "the turn-start baseline walked another working tree: {:?}",
+            tracker.baselines.keys().collect::<Vec<_>>()
+        );
+
+        std::fs::write(&watched, "fn main() { run(); }\n").unwrap();
+        std::fs::write(&worktree_file, "fn main() { other(); }\n").unwrap();
+        std::fs::write(&nested_file, "pub fn a() { b(); }\n").unwrap();
+        std::fs::write(&linked_file, "pub fn b() { a(); }\n").unwrap();
+        let t0 = Instant::now();
+        tracker.record_paths([worktree_file, nested_file, linked_file, watched], t0);
+        let changes = tracker.flush_due(t0 + WATCH_DEBOUNCE);
+
+        assert_eq!(
+            changes.len(),
+            1,
+            "only the watched root's own change is reported: {changes:?}"
+        );
+        assert_eq!(changes[0].notice, "[turn] changed src/main.rs (+1 −1)");
+    }
+
+    /// The same exclusion holds through the git-aware baseline walk a real
+    /// repository takes: a root carrying its own `.git` walks through
+    /// `TreeWalkBuilder`, and `.worktrees/` plus a nested working tree are
+    /// still left out of the baseline and the notices.
+    #[test]
+    fn the_git_walker_leaves_worktrees_and_nested_repositories_out_of_the_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let watched = root.join("src/main.rs");
+        std::fs::create_dir_all(watched.parent().unwrap()).unwrap();
+        std::fs::write(&watched, "fn main() {}\n").unwrap();
+
+        let worktree_file = root.join(".worktrees/wt-b/src/main.rs");
+        std::fs::create_dir_all(worktree_file.parent().unwrap()).unwrap();
+        std::fs::write(&worktree_file, "fn main() {}\n").unwrap();
+
+        let nested_file = root.join("nested-repo/lib.rs");
+        std::fs::create_dir_all(root.join("nested-repo/.git")).unwrap();
+        std::fs::write(&nested_file, "pub fn a() {}\n").unwrap();
+
+        let linked_dir = root.join("linked-wt");
+        std::fs::create_dir_all(&linked_dir).unwrap();
+        std::fs::write(
+            linked_dir.join(".git"),
+            "gitdir: ../.git/worktrees/linked-wt\n",
+        )
+        .unwrap();
+        let linked_file = linked_dir.join("lib.rs");
+        std::fs::write(&linked_file, "pub fn b() {}\n").unwrap();
+
+        assert!(
+            hrdr_agent::in_git_repo(root),
+            "the root has its own `.git`, so the git walker is the one that runs"
+        );
+        // The walker's own predicate is what keeps the walk from descending
+        // into those trees at all; the path filter would drop their files
+        // afterwards either way.
+        assert!(is_watched_dir_skipped(&root.join(".worktrees")));
+        assert!(is_watched_dir_skipped(&root.join("nested-repo")));
+        assert!(is_watched_dir_skipped(&linked_dir));
+        assert!(!is_watched_dir_skipped(&root.join("src")));
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
+        tracker.begin_turn();
+        let mut baselines: Vec<String> = tracker
+            .baselines
+            .keys()
+            .map(|rel| {
+                rel.to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+            })
+            .collect();
+        baselines.sort();
+        assert_eq!(
+            baselines,
+            vec!["src/main.rs"],
+            "the git walker snapshotted another working tree"
+        );
+
+        std::fs::write(&watched, "fn main() { run(); }\n").unwrap();
+        std::fs::write(&worktree_file, "fn main() { other(); }\n").unwrap();
+        std::fs::write(&nested_file, "pub fn a() { b(); }\n").unwrap();
+        std::fs::write(&linked_file, "pub fn b() { a(); }\n").unwrap();
+        let t0 = Instant::now();
+        tracker.record_paths([worktree_file, nested_file, linked_file, watched], t0);
+        let changes = tracker.flush_due(t0 + WATCH_DEBOUNCE);
+        assert_eq!(
+            changes.len(),
+            1,
+            "only the watched root's own change is reported: {changes:?}"
+        );
+        assert_eq!(changes[0].notice, "[turn] changed src/main.rs (+1 −1)");
+    }
+
+    /// An `edit` whose target the watcher ignores — a `.worktrees/` path here —
+    /// is not a broad edit: it suppresses nothing and holds no flush back.
+    #[test]
+    fn an_edit_targeting_a_skipped_path_suppresses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let watched = root.join("src/main.rs");
+        std::fs::create_dir_all(watched.parent().unwrap()).unwrap();
+        std::fs::write(&watched, "fn main() {}\n").unwrap();
+        let worktree_file = root.join(".worktrees/wt-b/src/main.rs");
+        std::fs::create_dir_all(worktree_file.parent().unwrap()).unwrap();
+        std::fs::write(&worktree_file, "fn main() {}\n").unwrap();
+
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
+        tracker.begin_turn();
+        tracker.on_tool_start(
+            PaneId::MAIN,
+            "e1",
+            "edit",
+            r#"{"path":".worktrees/wt-b/src/main.rs"}"#,
+            Instant::now(),
+        );
+
+        std::fs::write(&watched, "fn main() { run(); }\n").unwrap();
+        std::fs::write(&worktree_file, "fn main() { other(); }\n").unwrap();
+        let t0 = Instant::now();
+        tracker.record_paths([watched, worktree_file], t0);
+        assert!(
+            tracker.next_flush_deadline().is_some(),
+            "an ignored edit target holds no flush back"
+        );
+        let changes = tracker.flush_due(t0 + WATCH_DEBOUNCE);
+        assert_eq!(
+            changes.len(),
+            1,
+            "the watched file's pending change is not suppressed: {changes:?}"
+        );
+        assert_eq!(changes[0].notice, "[edit] changed src/main.rs (+1 −1)");
     }
 }

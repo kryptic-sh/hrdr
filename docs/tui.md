@@ -210,6 +210,17 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   empty input does so too. `next_event_wake` hands the time out only while the
   turn could start, because a passed time wakes the loop at once, over and over.
 
+- **A bulk working-tree change is one summary line, not a flood** (accepted
+  2027-01-01). `FileWatchTracker::evaluate_paths` collapses a flush holding more
+  changes than `WATCH_BULK_PATH_THRESHOLD` into one `Entry::system` per agent
+  and source, naming the source and the file count and carrying no diffs, so a
+  `git checkout`, branch switch or formatter run over the tree costs a line
+  instead of one entry per path; an ordinary edit of a few files keeps its
+  per-file notice and unified diff. The watcher and the turn-start baseline walk
+  also ignore `.worktrees/` and any child directory carrying its own `.git`
+  entry (a nested repository or another agent's worktree), so parallel agents'
+  worktrees never reach this session's transcript.
+
 - **A watched file change in overlapping agents goes to the call that started
   last** (accepted 2026-12-23). `FileWatchTracker::attribution_for` cannot
   observe which running call wrote a file, so it credits the latest-started

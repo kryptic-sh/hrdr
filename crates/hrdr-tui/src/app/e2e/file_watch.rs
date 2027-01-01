@@ -680,3 +680,53 @@ async fn a_subagent_that_stopped_mid_replace_no_longer_holds_back_changes() {
     );
     drop(dir);
 }
+
+/// A bulk change — more paths than the tracker's threshold in one flush — shows
+/// as a single summary entry in the transcript: no per-path notices, no diffs.
+#[tokio::test]
+async fn a_bulk_change_shows_one_summary_entry_and_no_diffs() {
+    let mut h = Harness::new(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let count = hrdr_app::WATCH_BULK_PATH_THRESHOLD + 4;
+    let mut paths = Vec::new();
+    for i in 0..count {
+        let path = root.join(format!("src/f{i}.rs"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("fn v{i}() {{}}\n")).unwrap();
+        paths.push(path);
+    }
+    h.app.apply_cwd_view(root);
+    h.app.file_watch.begin_turn();
+
+    h.app.apply_event(hrdr_agent::AgentEvent::ToolStart {
+        id: "checkout".to_string(),
+        name: "shell".to_string(),
+        args: r#"{"command":"git checkout other"}"#.to_string(),
+    });
+    for (i, path) in paths.iter().enumerate() {
+        std::fs::write(path, format!("fn v{i}() -> u8 {{ {i} }}\n")).unwrap();
+    }
+    h.app.on_turn_msg(TurnMsg::FileWatchEvents(paths));
+    h.app.apply_event(hrdr_agent::AgentEvent::ToolEnd {
+        id: "checkout".to_string(),
+        name: "shell".to_string(),
+        result: "exit 0".to_string(),
+        ok: true,
+    });
+
+    let transcript = h.app.panes.main().transcript();
+    let expected = format!("[shell] changed {count} files (bulk change)");
+    assert_eq!(
+        watched_notices(transcript),
+        vec![expected.as_str()],
+        "one summary entry, no per-path notices"
+    );
+    assert!(
+        !transcript
+            .iter()
+            .any(|e| matches!(e.kind, EntryKind::Diff(_))),
+        "a bulk change carries no per-file diffs"
+    );
+    drop(dir);
+}
