@@ -16,7 +16,9 @@ run, the method noted here), then slices the fix. **Measure before changing
 anything, and clear the cost it names**; record declined ideas below with the
 reason, as the sections here do. The first candidate, running the TUI/render off
 the main thread, was measured on 2027-01-01 and declined — see Frame cost under
-load below.
+load below. The second, the hub under load and its memory growth, was measured
+on 2027-01-01 and is in Hub cost under load below; it named a memory-ceiling
+decision that is on the backlog.
 
 ## Frame cost
 
@@ -132,6 +134,138 @@ Same answer as the 2026-10-15 decline of the materialised prefix: revisit on a
 felt-lag report or a transcript far past `scrollback`, and beat the walk's
 number in the table above.
 
+## Hub cost under load
+
+The performance slot's second candidate, after the frame-cost measurement above:
+the hub server, the PWA's shared transcript core, and hub memory as events and
+sessions accumulate. Measured on 2027-01-01 with throwaway probes (deleted) in
+`--release` on Linux x86_64 (32 cores), each under the `gatr perf` lock with no
+other job running (the machine was not otherwise loaded; the SSE run waited for
+a running job to drain before it measured): a `#[test]` driving
+`HubServerState::record_event` on `test_hub_state()` and a real `HubServer` +
+node over loopback with 0–16 SSE subscribers, a `hrdr-transcript` test
+attributing the core's per-event cost, and a Node script loading the checked-in
+`wasm/transcript_core.js` + `transcript_core_bg.wasm` via `initSync` and calling
+`Transcript.apply`, `view` and `fold`. Catch-up plan and frame times are medians
+of three or five runs; the rest are single release runs. A synthetic transcript
+entry is one model turn, alternating a tool call (`ToolStart`, two `ToolOutput`
+chunks, `ToolEnd`), a reasoning run (four deltas), or an assistant reply (16
+text deltas) — 10 hub events per entry; the wasm log uses reasoning+text and
+tool+text groups producing 3.5 events per entry.
+
+`HubServerState::record_event` (validation, `bound_hub_event`,
+`HubSessionRecord::push_event` with one cached envelope serialization and the
+broadcast send) and default-config catch-up after the stream:
+
+| entries | events  | `record_event` | µs/event | replay ring at end    | catch-up plan | catch-up frames |
+| ------- | ------- | -------------- | -------- | --------------------- | ------------- | --------------- |
+| 500     | 5,000   | 2.7ms          | 0.53µs   | 531 entries, 157,060B | 1.9µs         | 0.07ms          |
+| 5000    | 50,000  | 23.6ms         | 0.47µs   | 531 entries, 158,953B | 2.0µs         | 0.08ms          |
+| 20000   | 200,000 | 92.2ms         | 0.46µs   | 531 entries, 160,846B | 2.0µs         | 0.08ms          |
+
+Per event kind at 5000 entries: text delta 0.34µs, reasoning delta 0.37µs, tool
+output 0.44µs, tool start 2.48µs, tool end 0.91µs. Fold work (the `#[cfg(test)]`
+`DeltaRuns` counters, bytes folded per byte pushed) was 2.59 / 1.09 / 0.97
+across the rows while per-event cost stays flat. Catch-up frames are formatting
+the frames a subscriber is sent, as `write_sse_event` (`hub/server/sse.rs`)
+does.
+
+- **The default replay ring bounds what a newly connected PWA gets.**
+  `plan_stream_catch_up` (`hub/server/sse.rs`) took 1.9–2.0µs over the 531
+  retained entries above, and formatting one subscriber's frames 0.07–0.08ms.
+  With the ring raised to retain the whole stream (a hypothetical config, since
+  `DEFAULT_HUB_REPLAY_CAPACITY` and `DEFAULT_HUB_REPLAY_MAX_BYTES` cap it by
+  default), catch-up is linear in retained events:
+
+  | entries | retained events | retained bytes | plan    | frames (one subscriber) |
+  | ------- | --------------- | -------------- | ------- | ----------------------- |
+  | 500     | 5,000           | 891,924        | 18.5µs  | 0.63ms                  |
+  | 5000    | 50,000          | 9,074,176      | 228.7µs | 7.26ms                  |
+  | 20000   | 200,000         | 36,776,678     | 912.0µs | 33.95ms                 |
+
+- **Broadcast and SSE fan-out are negligible.** The broadcast send in
+  `HubSessionRecord::push_event` cost 0.48 / 0.47 / 0.46 / 0.46 µs per event
+  with 0 / 1 / 4 / 16 undrained receivers. Formatting one `write_sse_event`
+  frame cost 0.14µs for a 32B event (253B frame), 0.15µs for 1KB (1,245B) and
+  0.19µs for 16KB (16,605B). End-to-end node → hub → SSE over loopback (200
+  events, 4 worker threads; includes the node's Noise upload, which dominates
+  the baseline):
+
+  | event text | subscribers | total (200 events) | µs/event |
+  | ---------- | ----------- | ------------------ | -------- |
+  | 64B        | 0           | 2.21ms             | 11.06µs  |
+  | 64B        | 1           | 2.47ms             | 12.33µs  |
+  | 64B        | 4           | 2.55ms             | 12.74µs  |
+  | 64B        | 16          | 4.48ms             | 22.41µs  |
+  | 16KB       | 0           | 6.39ms             | 31.97µs  |
+  | 16KB       | 1           | 6.89ms             | 34.44µs  |
+  | 16KB       | 4           | 6.67ms             | 33.34µs  |
+  | 16KB       | 16          | 8.48ms             | 42.40µs  |
+
+  An extra subscriber adds about 0.7µs per event at both sizes.
+
+- **`GET /api/sessions` stays cheap.** `HubServerState::list_sessions` plus its
+  JSON serialization: 0.4µs / 455B at 1 session, 23.8µs / 29,111B at 64, 45.3µs
+  / 58,259B at 128, 91.6µs / 116,627B at 256.
+
+- **Hub memory is bounded per session and flat over a long stream.** In-process
+  RSS read from `/proc/self/status`: growing one session from 25,000 to 200,000
+  events left RSS at 15,568 kB (5.1 MB above start) with the ring at 531 entries
+  and 157,891–159,253 bytes. Filling one session with 600 max-size
+  (`HUB_EVENT_TEXT_MAX_BYTES`) text events held 500 entries / 8,270,000 bytes,
+  under `DEFAULT_HUB_REPLAY_MAX_BYTES`, with an 18.5 MB RSS delta. The other
+  server structures are capped too: `producer_cursors` by
+  `HUB_PRODUCER_EPOCH_MAX`, `children` by `HUB_MAX_CHILDREN_PER_SESSION`,
+  `pending_acks` by `HUB_MAX_PENDING_ACKS`, the broadcast channel by
+  `HUB_BROADCAST_CAPACITY`, and the session map by
+  `DEFAULT_HUB_MAX_CONNECTED_SESSIONS` plus `HUB_MAX_OFFLINE_SESSIONS`. The
+  aggregate ceiling is the product of those caps with no global memory budget:
+  200 connected sessions at ~265KB of replay each held 52,919,440 bytes with a
+  117.2 MB RSS delta; after all 200 went offline, 128 remained (offline
+  eviction) holding 33,868,480 bytes and RSS stayed 116.9 MB above start because
+  the allocator kept the freed memory. The decision on whether to cap offline
+  rings or add a global budget is
+  [hub-replay-memory-ceiling](backlog/hub-replay-memory-ceiling.md).
+
+- **The wasm core's patch path is fast; its live cost is linear in cached
+  sections.** Driving the checked-in wasm (`TranscriptState::apply` / `view` /
+  `fold` in `hrdr-transcript-wasm/src/lib.rs`):
+
+  | entries | events | replay via `apply`      | `view()`             | live text delta | live tool call | reload via `fold` |
+  | ------- | ------ | ----------------------- | -------------------- | --------------- | -------------- | ----------------- |
+  | 500     | 1,750  | 8.62ms (4.93µs/apply)   | 0.47ms / 128,637B    | 3.584µs         | 11.193µs       | 3.21ms            |
+  | 5000    | 17,500 | 53.66ms (3.07µs/apply)  | 3.16ms / 1,299,655B  | 3.389µs         | 10.666µs       | 19.67ms           |
+  | 20000   | 70,000 | 281.75ms (4.02µs/apply) | 11.43ms / 5,229,655B | 6.165µs         | 13.630µs       | 69.30ms           |
+
+  A full default ring of worst-case 16KB events (495 events, view 8,110,216
+  bytes) replayed through `apply` in 157.51ms (318.20µs per event), with
+  `view()` taking 3.73ms; event size, not transcript length, drives that row.
+  Attributed in `hrdr-transcript`: `activity_sections_delta` alone is 0.21 /
+  0.89 / 3.73µs at 500 / 5000 / 20000 entries (250 / 2500 / 10000 cached
+  sections), `apply_event` 0.02–0.03µs, and the rest is the JSON bridge. Today
+  the PWA trims its transcript at `MAX_RETAINED_ITEMS`
+  (`web/hub/src/lib/window.js`) and the core's patch path is not yet on the PWA
+  live path ([transcript-core](plan/transcript-core.md) Slice 6 pending); these
+  are what that path would pay.
+
+**Verdict: not a problem at any measured size or subscriber count, and no hub
+optimization is warranted.** At the default config the hub spends 0.46–0.53µs
+per event, and an end-to-end event costs 11–42µs including the node's own
+upload; a reconnecting PWA gets at most the replay ring's retained events (531
+entries, ~160KB on the synthetic stream; up to the byte cap with max-size
+events), planned in ~2µs and formatted in ≤0.08ms at default config. Sixteen SSE
+subscribers add ~10–11µs per event, and a session-list poll at the session cap
+is 92µs. The one real limit is aggregate memory: bounded by the product of the
+per-session and session caps, with no global budget, so an offline session keeps
+its ring until eviction — recorded as a backlog decision. The wasm core's 3–14µs
+per live event (and its linear section-tail scan) is negligible under the PWA's
+retention cap, so the one-line binary search weighed there is declined below.
+Not measured here: the separate `hrdr hub` process RSS (the in-process server
+was measured instead), the PWA's browser render cost per event, child rings at
+full cap, and any under-load run (the machine was idle under `gatr perf`). No
+profiler was run: these are release-mode timings from the probes, with
+`gatr perf` used as the measurement lock.
+
 ## Known per-frame costs
 
 **Recorded items confirmed still present:** the per-frame full-transcript layout
@@ -219,6 +353,24 @@ weighed then.
   thread would still do it; caching it would touch hit testing and scroll
   anchoring for a saving of 34µs at the cap (88µs under load) and 0.42ms at 5000
   entries. Method and numbers: Frame cost under load above.
+
+- **Declined 2027-01-01 — sharing the SSE frame or batching subscriber writes
+  (measured).** `write_sse_event` (`hub/server/sse.rs`) formats a fresh frame
+  per subscriber per event; measured at 0.14–0.19µs a frame (a 16KB event
+  included) and about 0.7µs per extra subscriber per event end to end, with the
+  node's own upload dominating the baseline (11µs a small event, 32µs a 16KB
+  one). A shared buffer or batching is not worth touching the stream's write
+  path for that. Method and numbers: Hub cost under load above.
+
+- **Declined 2027-01-01 — binary-searching the cached section tail in
+  `activity_sections_delta` (measured).** The linear `position` over `previous`
+  (`hrdr-transcript/src/activity.rs`) costs 0.21 / 0.89 / 3.73µs per live event
+  at 500 / 5000 / 20000 entries, with `apply_event` itself at 0.02–0.03µs; the
+  PWA trims its transcript at `MAX_RETAINED_ITEMS` and budgets 3–6µs per applied
+  text event including the wasm JSON bridge, so the scan is negligible there.
+  Revisit if hub durable history or a raised retention cap puts far larger
+  transcripts through live patches. Method and numbers: Hub cost under load
+  above.
 
 - **Heap allocations per streamed token.** **[dropped — infeasible: the event
   must survive to the frontend's `on_event` (`AgentRegistry::start_turn`), so

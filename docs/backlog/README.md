@@ -8,6 +8,7 @@ goes into the work queue or its area section at the right priority position.
 - [A status request to a running sub-agent gets no answer until it finishes](running-subagent-status-reply.md)
 - [The TUI is unreadable on a light terminal](tui-light-terminal-theme.md)
 - [Tool summaries and the question page hide what matters](tui-tool-lines-and-questions.md)
+- [The hub replay rings have no aggregate memory budget](hub-replay-memory-ceiling.md)
 
 ## Next
 
