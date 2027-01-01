@@ -22,6 +22,8 @@ mod prompt;
 mod skill_name;
 mod store_lock;
 mod system_prompt;
+#[cfg(test)]
+mod test_alloc;
 
 pub use agents_dir::split_fence;
 pub use builtin_skills::extract_builtin_skills;

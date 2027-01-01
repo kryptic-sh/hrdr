@@ -60,6 +60,7 @@ pub use loopback::{
 };
 pub(crate) use noise::{
     LENGTH_PREFIX_BYTES,
+    NoiseBuffer,
     noise_err,
     noise_params,
     read_raw_frame,

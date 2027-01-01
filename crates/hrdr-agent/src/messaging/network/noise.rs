@@ -51,6 +51,31 @@ pub const NETWORK_FRAME_MAX_BYTES: usize = 128 * 1024;
 /// Length of the 4-byte big-endian frame length prefix.
 pub(crate) const LENGTH_PREFIX_BYTES: usize = 4;
 
+/// One reusable buffer for a maximum-size Noise transport message.
+///
+/// A stream half keeps one for its lifetime so framing neither allocates nor
+/// zeroes [`NOISE_MESSAGE_MAX_BYTES`] on every frame. Every caller slices it to
+/// the length snow returns (`&buf[..n]` or `buf[..n]`), so bytes left by the
+/// previous frame are never read and the buffer is not cleared between frames.
+pub(crate) struct NoiseBuffer {
+    bytes: Vec<u8>,
+}
+
+impl NoiseBuffer {
+    /// Allocates the zeroed buffer once, for the stream's lifetime.
+    pub(crate) fn new() -> Self {
+        Self {
+            bytes: vec![0u8; NOISE_MESSAGE_MAX_BYTES],
+        }
+    }
+}
+
+impl AsMut<[u8]> for NoiseBuffer {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+}
+
 pub(crate) fn noise_params() -> snow::params::NoiseParams {
     NOISE_PATTERN
         .parse()
@@ -118,6 +143,7 @@ pub(crate) async fn read_raw_frame<R: tokio::io::AsyncRead + Unpin>(
 pub(crate) struct NoiseStream {
     pub(super) stream: TcpStream,
     pub(super) transport: snow::TransportState,
+    scratch: NoiseBuffer,
 }
 
 impl NoiseStream {
@@ -149,7 +175,11 @@ impl NoiseStream {
             .map_err(noise_err)?;
 
         let transport = handshake.into_transport_mode().map_err(noise_err)?;
-        Ok(Self { stream, transport })
+        Ok(Self {
+            stream,
+            transport,
+            scratch: NoiseBuffer::new(),
+        })
     }
 
     /// Perform the responder side of a Noise IK handshake, immediately refusing
@@ -197,7 +227,14 @@ impl NoiseStream {
         write_raw_frame(&mut stream, &buf[..n], NOISE_MESSAGE_MAX_BYTES, deadline).await?;
 
         let transport = handshake.into_transport_mode().map_err(noise_err)?;
-        Ok((Self { stream, transport }, trusted_peer))
+        Ok((
+            Self {
+                stream,
+                transport,
+                scratch: NoiseBuffer::new(),
+            },
+            trusted_peer,
+        ))
     }
 
     /// Encrypt and send one logical application frame, chunked across Noise
@@ -219,7 +256,7 @@ impl NoiseStream {
         })?;
 
         timeout(deadline, async {
-            let mut cipher_buf = vec![0u8; NOISE_MESSAGE_MAX_BYTES];
+            let cipher_buf = self.scratch.as_mut();
             let first_payload_len = payload
                 .len()
                 .min(NOISE_CHUNK_MAX_BYTES - LENGTH_PREFIX_BYTES);
@@ -229,7 +266,7 @@ impl NoiseStream {
 
             let n = self
                 .transport
-                .write_message(&first_plain, &mut cipher_buf)
+                .write_message(&first_plain, cipher_buf)
                 .map_err(noise_err)?;
             write_raw_frame_inner(&mut self.stream, &cipher_buf[..n], NOISE_MESSAGE_MAX_BYTES)
                 .await?;
@@ -239,7 +276,7 @@ impl NoiseStream {
                 let end = (offset + NOISE_CHUNK_MAX_BYTES).min(payload.len());
                 let n = self
                     .transport
-                    .write_message(&payload[offset..end], &mut cipher_buf)
+                    .write_message(&payload[offset..end], cipher_buf)
                     .map_err(noise_err)?;
                 write_raw_frame_inner(&mut self.stream, &cipher_buf[..n], NOISE_MESSAGE_MAX_BYTES)
                     .await?;
@@ -256,11 +293,11 @@ impl NoiseStream {
     /// buffer.
     pub(crate) async fn read_frame(&mut self, deadline: Duration) -> io::Result<Vec<u8>> {
         timeout(deadline, async {
-            let mut plain_buf = vec![0u8; NOISE_MESSAGE_MAX_BYTES];
+            let plain_buf = self.scratch.as_mut();
             let first_raw = read_raw_frame_inner(&mut self.stream, NOISE_MESSAGE_MAX_BYTES).await?;
             let first_len = self
                 .transport
-                .read_message(&first_raw, &mut plain_buf)
+                .read_message(&first_raw, plain_buf)
                 .map_err(noise_err)?;
             if first_len < LENGTH_PREFIX_BYTES {
                 return Err(io::Error::new(
@@ -293,7 +330,7 @@ impl NoiseStream {
                 let raw = read_raw_frame_inner(&mut self.stream, NOISE_MESSAGE_MAX_BYTES).await?;
                 let n = self
                     .transport
-                    .read_message(&raw, &mut plain_buf)
+                    .read_message(&raw, plain_buf)
                     .map_err(noise_err)?;
                 if n == 0 || out.len() + n > total_len {
                     return Err(io::Error::new(

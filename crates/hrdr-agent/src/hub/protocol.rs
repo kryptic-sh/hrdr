@@ -44,6 +44,7 @@ use crate::messaging::network::{
     LENGTH_PREFIX_BYTES,
     NOISE_CHUNK_MAX_BYTES,
     NOISE_MESSAGE_MAX_BYTES,
+    NoiseBuffer,
     noise_err,
     noise_params,
     read_raw_frame,
@@ -935,6 +936,7 @@ pub struct HubNoiseReader {
     reader: OwnedReadHalf,
     transport: Arc<snow::StatelessTransportState>,
     nonce: u64,
+    plain_buf: NoiseBuffer,
 }
 
 /// Encrypted write half of a Noise IK hub connection.
@@ -942,6 +944,7 @@ pub struct HubNoiseWriter {
     writer: OwnedWriteHalf,
     transport: Arc<snow::StatelessTransportState>,
     nonce: u64,
+    cipher_buf: NoiseBuffer,
 }
 
 /// Full-duplex Noise IK stream for `hrdr` ↔ `hrdr hub` connections.
@@ -968,11 +971,13 @@ impl HubNoiseStream {
                 reader: read_half,
                 transport: Arc::clone(&transport),
                 nonce: 0,
+                plain_buf: NoiseBuffer::new(),
             },
             writer: HubNoiseWriter {
                 writer: write_half,
                 transport,
                 nonce: 0,
+                cipher_buf: NoiseBuffer::new(),
             },
         })
     }
@@ -1008,7 +1013,7 @@ impl HubNoiseWriter {
         })?;
 
         timeout(deadline, async {
-            let mut cipher_buf = vec![0u8; NOISE_MESSAGE_MAX_BYTES];
+            let cipher_buf = self.cipher_buf.as_mut();
             let first_payload_len = payload
                 .len()
                 .min(NOISE_CHUNK_MAX_BYTES - LENGTH_PREFIX_BYTES);
@@ -1022,7 +1027,7 @@ impl HubNoiseWriter {
                 .ok_or_else(|| io::Error::other("hub noise send nonce exhausted"))?;
             let n = self
                 .transport
-                .write_message(self.nonce, &first_plain, &mut cipher_buf)
+                .write_message(self.nonce, &first_plain, cipher_buf)
                 .map_err(noise_err)?;
             self.nonce = next_nonce;
             write_raw_frame_inner(&mut self.writer, &cipher_buf[..n], NOISE_MESSAGE_MAX_BYTES)
@@ -1037,7 +1042,7 @@ impl HubNoiseWriter {
                     .ok_or_else(|| io::Error::other("hub noise send nonce exhausted"))?;
                 let n = self
                     .transport
-                    .write_message(self.nonce, &payload[offset..end], &mut cipher_buf)
+                    .write_message(self.nonce, &payload[offset..end], cipher_buf)
                     .map_err(noise_err)?;
                 self.nonce = next_nonce;
                 write_raw_frame_inner(&mut self.writer, &cipher_buf[..n], NOISE_MESSAGE_MAX_BYTES)
@@ -1056,7 +1061,7 @@ impl HubNoiseReader {
     /// before allocating the reassembly buffer.
     pub async fn read_bytes(&mut self, deadline: Option<Duration>) -> io::Result<Vec<u8>> {
         let fut = async {
-            let mut plain_buf = vec![0u8; NOISE_MESSAGE_MAX_BYTES];
+            let plain_buf = self.plain_buf.as_mut();
             let first_raw = read_raw_frame_inner(&mut self.reader, NOISE_MESSAGE_MAX_BYTES).await?;
             let next_nonce = self
                 .nonce
@@ -1064,7 +1069,7 @@ impl HubNoiseReader {
                 .ok_or_else(|| io::Error::other("hub noise recv nonce exhausted"))?;
             let first_len = self
                 .transport
-                .read_message(self.nonce, &first_raw, &mut plain_buf)
+                .read_message(self.nonce, &first_raw, plain_buf)
                 .map_err(noise_err)?;
             self.nonce = next_nonce;
             if first_len < LENGTH_PREFIX_BYTES {
@@ -1102,7 +1107,7 @@ impl HubNoiseReader {
                     .ok_or_else(|| io::Error::other("hub noise recv nonce exhausted"))?;
                 let n = self
                     .transport
-                    .read_message(self.nonce, &raw, &mut plain_buf)
+                    .read_message(self.nonce, &raw, plain_buf)
                     .map_err(noise_err)?;
                 self.nonce = next_nonce;
                 if n == 0 || out.len() + n > total_len {
@@ -2198,5 +2203,112 @@ mod tests {
             bound_hub_event(HubEvent::UserMessage { text: text.clone() });
         assert!(!truncated_again);
         assert_eq!(again, HubEvent::UserMessage { text });
+    }
+
+    /// Connects a node-side and a hub-side [`HubNoiseStream`] over loopback.
+    async fn loopback_hub_streams() -> (HubNoiseStream, HubNoiseStream) {
+        const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+
+        let hub_key = InstallKey::generate();
+        let node_key = InstallKey::generate();
+        let hub_noise_pk = hub_key.noise_keypair().public;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            // Production hub and node sockets both set this before the
+            // handshake; without it the split header write waits on Nagle.
+            let _ = sock.set_nodelay(true);
+            noise_accept_node(sock, &hub_key.noise_keypair(), |_| true, HANDSHAKE_DEADLINE)
+                .await
+                .unwrap()
+                .0
+        });
+
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let _ = stream.set_nodelay(true);
+        let node = noise_connect_to_hub(
+            stream,
+            &node_key.noise_keypair(),
+            &hub_noise_pk,
+            HANDSHAKE_DEADLINE,
+        )
+        .await
+        .unwrap();
+        let hub = server.await.unwrap();
+        (node, hub)
+    }
+
+    #[tokio::test]
+    async fn write_bytes_and_read_bytes_round_trip_across_chunk_boundaries() {
+        const FRAME_DEADLINE: Duration = Duration::from_secs(5);
+
+        let (node, hub) = loopback_hub_streams().await;
+        let (_, mut writer) = node.into_split();
+        let (mut reader, _) = hub.into_split();
+
+        let first_chunk = NOISE_CHUNK_MAX_BYTES - LENGTH_PREFIX_BYTES;
+        // Empty (prefix-only), one chunk, its boundaries, two chunks, a whole
+        // continuation chunk, the maximum frame, and a small frame after the
+        // maximum so stale bytes from a reused buffer would show.
+        let sizes = [
+            0usize,
+            1,
+            first_chunk - 1,
+            first_chunk,
+            first_chunk + 1,
+            first_chunk + NOISE_CHUNK_MAX_BYTES,
+            HUB_FRAME_MAX_BYTES,
+            48,
+        ];
+        for size in sizes {
+            // Varies per byte and per size so a stale slice or shifted copy
+            // cannot match.
+            let payload: Vec<u8> = (0..size)
+                .map(|i| (i % 251) as u8 ^ (size % 17) as u8)
+                .collect();
+            let (written, read) = tokio::join!(
+                writer.write_bytes(&payload, FRAME_DEADLINE),
+                reader.read_bytes(Some(FRAME_DEADLINE)),
+            );
+            written.unwrap();
+            let read = read.unwrap();
+            assert_eq!(read.len(), payload.len(), "length of a {size}-byte frame");
+            assert!(read == payload, "content of a {size}-byte frame");
+        }
+    }
+
+    #[tokio::test]
+    async fn hub_frames_allocate_no_max_size_noise_buffer() {
+        const FRAME_DEADLINE: Duration = Duration::from_secs(5);
+        const FRAMES: usize = 64;
+
+        let (node, hub) = loopback_hub_streams().await;
+        let (_, mut writer) = node.into_split();
+        let (mut reader, _) = hub.into_split();
+
+        let payload = vec![0x5au8; 48];
+        let (written, read) = tokio::join!(
+            writer.write_bytes(&payload, FRAME_DEADLINE),
+            reader.read_bytes(Some(FRAME_DEADLINE)),
+        );
+        written.unwrap();
+        assert_eq!(read.unwrap(), payload);
+
+        let before = crate::test_alloc::large_allocations();
+        for frame in 0..FRAMES {
+            let (written, read) = tokio::join!(
+                writer.write_bytes(&payload, FRAME_DEADLINE),
+                reader.read_bytes(Some(FRAME_DEADLINE)),
+            );
+            written.unwrap();
+            assert_eq!(read.unwrap(), payload, "frame {frame} round trip");
+        }
+        assert_eq!(
+            crate::test_alloc::large_allocations() - before,
+            0,
+            "each hub frame must reuse its stream half's Noise buffer"
+        );
     }
 }

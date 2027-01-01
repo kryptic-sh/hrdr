@@ -1259,3 +1259,54 @@ async fn network_leader_returns_non_addr_in_use_bind_errors_immediately() {
     assert_ne!(err.kind(), io::ErrorKind::AddrInUse);
     msg.close().await;
 }
+
+#[tokio::test]
+async fn peer_frames_allocate_no_max_size_noise_buffer() {
+    const FRAMES: usize = 64;
+
+    let server_key = Arc::new(InstallKey::generate());
+    let client_key = Arc::new(InstallKey::generate());
+    let server_kp = server_key.noise_keypair();
+    let client_kp = client_key.noise_keypair();
+    let mut trust = PeerTrust::new();
+    trust.insert_install_key(&client_key, None);
+    let trust = Arc::new(Mutex::new(trust));
+    let tcp_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let addr = tcp_listener.local_addr().unwrap();
+
+    let server_kp_clone = server_kp.clone();
+    let trust_clone = trust.clone();
+    let accept_task = tokio::spawn(async move {
+        let (stream, _) = tcp_listener.accept().await.unwrap();
+        NoiseStream::handshake_responder(stream, &server_kp_clone, &trust_clone, DEADLINE)
+            .await
+            .unwrap()
+    });
+    let client_tcp = TcpStream::connect(addr).await.unwrap();
+    let mut client_noise =
+        NoiseStream::handshake_initiator(client_tcp, &client_kp, &server_kp.public, DEADLINE)
+            .await
+            .unwrap();
+    let (mut server_noise, _) = accept_task.await.unwrap();
+
+    let payload = vec![0x5au8; 48];
+    client_noise.write_frame(&payload, DEADLINE).await.unwrap();
+    assert_eq!(server_noise.read_frame(DEADLINE).await.unwrap(), payload);
+
+    let before = crate::test_alloc::large_allocations();
+    for frame in 0..FRAMES {
+        client_noise.write_frame(&payload, DEADLINE).await.unwrap();
+        assert_eq!(
+            server_noise.read_frame(DEADLINE).await.unwrap(),
+            payload,
+            "frame {frame} round trip"
+        );
+    }
+    assert_eq!(
+        crate::test_alloc::large_allocations() - before,
+        0,
+        "each peer frame must reuse the stream's Noise buffer"
+    );
+}

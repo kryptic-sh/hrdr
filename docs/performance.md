@@ -30,7 +30,8 @@ quadratic, so no fix was sliced and no backlog item was filed; the next
 candidate is the node-side per-event upload path, named at the end of that
 section. The fifth, that node-side upload path, was measured the same day and is
 in Node upload path below: it named one double serialization, which is fixed,
-and one zeroed Noise buffer per frame, left for the next slot.
+and one zeroed Noise buffer per frame, which the next slot fixed and measured
+there.
 
 ## Frame cost
 
@@ -703,14 +704,33 @@ separate `hrdr hub` process (the loopback probe ran the server in-process), a
 loaded machine, real network latency, child-session uploads, and a disconnected
 node older than the outbox cap.
 
-- **Left for the next slot: a zeroed 64KiB buffer per frame.** Both
-  `HubNoiseWriter::write_bytes` and `HubNoiseReader::read_bytes` allocate
-  `vec![0u8; NOISE_MESSAGE_MAX_BYTES]` for every frame, 0.28µs each, so about
-  0.56µs of the 4.80µs small-event loopback (11%) and of every peer stream frame
-  as well. A scratch buffer reused across frames would clear it, but the framing
-  lives in `messaging/network/noise.rs`, shared with the peer transport, so it
-  is a slice of its own rather than part of this one: filed as
-  [hub-noise-per-frame-zeroed-buffer](backlog/hub-noise-per-frame-zeroed-buffer.md).
+- **Fixed: a zeroed 64KiB buffer per frame.** One `NoiseBuffer` in
+  `messaging/network/noise.rs` is now held for a stream's lifetime: each of
+  `HubNoiseWriter`, `HubNoiseReader` and the peer `NoiseStream` owns one, so
+  `write_bytes`, `read_bytes`, `write_frame` and `read_frame` encrypt and
+  decrypt into a reused buffer instead of `vec![0u8; NOISE_MESSAGE_MAX_BYTES]`
+  per frame. Every read slices the buffer to the length snow returned, so
+  nothing is cleared between frames; the handshakes still allocate their one
+  buffer per connection and `read_raw_frame_inner` still allocates a buffer per
+  frame, sized to the encrypted message rather than the maximum. Measured the
+  next day in `--release` on Linux x86_64 (32 cores, AMD Ryzen 9 9950X3D) with a
+  throwaway `#[test]` under `gatr perf` (deleted), on a loopback hub Noise
+  stream pair with `TCP_NODELAY` as production sets it: 400 frames per sample, 7
+  interleaved samples of the new code and of copies of the old
+  per-frame-allocating bodies, median, no JSON in the frame. At a 206B payload a
+  round trip (`write_bytes` plus `read_bytes`) is 5.04–5.07µs new against
+  5.65–5.67µs old, 0.60–0.61µs less; at 16,542B it is 23.3–23.6µs new against
+  24.3–25.4µs old (1.0–1.8µs less, a wider spread on the ~24µs row). One zeroed
+  `vec![0u8; NOISE_MESSAGE_MAX_BYTES]` measured 0.286–0.290µs in the same runs,
+  against the 0.283µs recorded in the table above before the fix; the table's
+  rows are from that separate run and were not interleaved with these. `gatr`
+  drained the other jobs before each run, and its first A/B run warned that the
+  working directory's disk was busy (250ms a request at the start) though the
+  repeat did not (3.6ms). The red proof is
+  `hub_frames_allocate_no_max_size_noise_buffer` and
+  `peer_frames_allocate_no_max_size_noise_buffer`, which count allocations of at
+  least `NOISE_MESSAGE_MAX_BYTES` on the test's thread: 128 across 64 warm
+  frames before the fix, 0 after.
 - **Declined: batching several events into one frame.** Unchanged from Hub cost
   under load and the hub sections: it rewrites the live stream's framing to save
   the per-frame fixed costs measured above.
