@@ -23,7 +23,7 @@ use super::translate::{
     OutgoingUpdate,
     UpdateTranslator,
     plan_entries,
-    prompt_text,
+    prompt_content,
     stop_reason,
     usage_state,
 };
@@ -33,6 +33,7 @@ use super::{
     permission,
 };
 use crate::acp::{
+    ACP_BUDGET_EXCEEDED_CODE,
     SessionNewResult,
     SessionPromptParams,
     StopReason,
@@ -42,6 +43,7 @@ use crate::{
     AgentEvent,
     AgentRef,
     CommandAck,
+    FailureKind,
     Narrowing,
     Persistence,
     SessionCommand,
@@ -253,7 +255,7 @@ pub(super) async fn run_prompt(
     session: &AcpSession,
     params: SessionPromptParams,
 ) -> Result<Value, RpcError> {
-    let text = prompt_text(&params.prompt).map_err(RpcError::invalid_params)?;
+    let (text, attachments) = prompt_content(&params.prompt).map_err(RpcError::invalid_params)?;
     if session.is_cancel_requested() {
         return Ok(prompt_result(StopReason::Cancelled));
     }
@@ -263,10 +265,11 @@ pub(super) async fn run_prompt(
     let start = handle.snapshot();
     let mut cursor = start.event_head;
     let mut translator = UpdateTranslator::new(start.cwd.clone(), state.unix_style_paths);
+    let steer = Steer::plain(text).with_labelled_attachments(attachments);
     match handle
         .command(SessionCommand::Submit {
             to: AgentRef::Main,
-            steer: Steer::plain(text),
+            steer,
         })
         .await
         .map_err(session_error_to_rpc)?
@@ -351,8 +354,14 @@ pub(super) async fn run_prompt(
                         TurnOutcome::Cancelled => {
                             return Ok(prompt_result(StopReason::Cancelled));
                         }
-                        TurnOutcome::Failed { message, .. } => {
-                            return Err(RpcError::internal(format!("prompt failed: {message}")));
+                        TurnOutcome::Failed { kind, message, .. } => {
+                            let snapshot = handle.snapshot();
+                            return Err(prompt_failure(
+                                kind,
+                                message,
+                                snapshot.cost_usd,
+                                snapshot.max_cost_usd,
+                            ));
                         }
                         outcome @ TurnOutcome::Ended(_) => {
                             let reason = stop_reason(&outcome).map_err(RpcError::internal)?;
@@ -378,6 +387,24 @@ fn live_update(event: &AgentEvent, handle: &SessionHandle) -> Option<OutgoingUpd
         }
         _ => None,
     }
+}
+
+/// Map a failed main turn onto its JSON-RPC error: a cost cap is the
+/// budget-exceeded code with its amounts in `data`, anything else `-32603`.
+fn prompt_failure(
+    kind: FailureKind,
+    message: String,
+    spent_usd: f64,
+    cap_usd: Option<f64>,
+) -> RpcError {
+    if kind != FailureKind::MaxCost {
+        return RpcError::internal(format!("prompt failed: {message}"));
+    }
+    let mut data = json!({ "spent_usd": spent_usd });
+    if let Some(cap_usd) = cap_usd {
+        data["cap_usd"] = json!(cap_usd);
+    }
+    RpcError::new(ACP_BUDGET_EXCEEDED_CODE, message).with_data(data)
 }
 
 /// Mark cancellation synchronously and return the session to cancel.
@@ -803,5 +830,65 @@ mod tests {
         assert_eq!(bodies.len(), 4, "{bodies:?}");
         reader_task.abort();
         let _ = service.shutdown().await;
+    }
+
+    #[test]
+    fn session_new_params_ignore_client_meta_and_config_id() {
+        let request: SessionNewRequest = serde_json::from_value(json!({
+            "cwd": "/tmp/project",
+            "mcpServers": [],
+            "_meta": { "client": "test", "configId": "cfg-1" },
+            "configId": "cfg-1",
+            "systemPrompt": { "append": "ignored" },
+            "additionalDirectories": ["/elsewhere"],
+        }))
+        .expect("session/new params parse");
+        assert_eq!(request.cwd, "/tmp/project");
+        assert!(request.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn session_prompt_params_ignore_client_meta_and_config_id() {
+        let params: SessionPromptParams = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "prompt": [{ "type": "text", "text": "hello" }],
+            "_meta": { "configId": "cfg-1" },
+            "configId": "cfg-1",
+        }))
+        .expect("session/prompt params parse");
+        assert_eq!(params.session_id, "sess-1");
+        assert_eq!(params.prompt, vec![crate::acp::ContentBlock::text("hello")]);
+    }
+
+    #[test]
+    fn max_cost_failures_map_to_the_budget_exceeded_error_with_amounts() {
+        let error = prompt_failure(
+            FailureKind::MaxCost,
+            "cost budget exhausted: est. $0.75 ≥ cap $0.50".to_string(),
+            0.75,
+            Some(0.5),
+        );
+        assert_eq!(error.code, ACP_BUDGET_EXCEEDED_CODE);
+        assert_eq!(
+            error.data,
+            Some(json!({ "spent_usd": 0.75, "cap_usd": 0.5 }))
+        );
+        assert!(
+            error.message.contains("cost budget exhausted"),
+            "{}",
+            error.message
+        );
+
+        let error = prompt_failure(
+            FailureKind::Provider,
+            "provider down".to_string(),
+            0.75,
+            Some(0.5),
+        );
+        assert_eq!(
+            error.code,
+            hrdr_tools::mcp::protocol::JSONRPC_INTERNAL_ERROR
+        );
+        assert_eq!(error.data, None);
     }
 }

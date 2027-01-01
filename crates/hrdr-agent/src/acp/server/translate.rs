@@ -5,6 +5,12 @@ use std::path::{
     PathBuf,
 };
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use hrdr_llm::media::{
+    Attachment,
+    MediaType,
+};
 use hrdr_tools::TodoItem;
 use serde_json::{
     Value,
@@ -245,10 +251,11 @@ pub(super) fn usage_state(prompt_tokens: u32, snapshot: &SessionSnapshot) -> Opt
     })
 }
 
-/// Convert the baseline prompt content blocks (text and `resource_link`) into
-/// the prompt text submitted through the session seam.
-pub(super) fn prompt_text(blocks: &[ContentBlock]) -> Result<String, String> {
+/// Convert the prompt content blocks (`text`, `resource_link` and `image`) into
+/// the prompt text and image attachments submitted through the session seam.
+pub(super) fn prompt_content(blocks: &[ContentBlock]) -> Result<(String, Vec<Attachment>), String> {
     let mut parts = Vec::new();
+    let mut attachments = Vec::new();
     for block in blocks {
         match block {
             ContentBlock::Text { text } => {
@@ -277,25 +284,48 @@ pub(super) fn prompt_text(blocks: &[ContentBlock]) -> Result<String, String> {
                 }
                 parts.push(rendered);
             }
-            ContentBlock::Image { .. } => {
-                return Err(
-                    "image prompt content is not supported (promptCapabilities.image is false)"
-                        .to_string(),
-                );
+            ContentBlock::Image { data, mime_type } => {
+                attachments.push(image_attachment(data, mime_type, attachments.len() + 1)?);
             }
             ContentBlock::Unknown => {
                 return Err(
-                    "unsupported prompt content block: only text and resource_link are accepted"
+                    "unsupported prompt content block: only text, resource_link and image are \
+                     accepted"
                         .to_string(),
                 );
             }
         }
     }
     let prompt = parts.join("\n\n");
-    if prompt.trim().is_empty() {
+    if prompt.trim().is_empty() && attachments.is_empty() {
         return Err("prompt must contain non-empty text".to_string());
     }
-    Ok(prompt)
+    Ok((prompt, attachments))
+}
+
+/// Decode one ACP `image` block into an attachment, refusing a MIME type or
+/// byte signature that does not name a supported image.
+fn image_attachment(data: &str, mime_type: &str, index: usize) -> Result<Attachment, String> {
+    let media_type = MediaType::from_mime(mime_type)
+        .filter(|media_type| media_type.is_image())
+        .ok_or_else(|| {
+            format!(
+                "unsupported image media type {mime_type:?}: only image/png, image/jpeg, \
+                 image/gif and image/webp are accepted"
+            )
+        })?;
+    let bytes = STANDARD
+        .decode(data)
+        .map_err(|error| format!("image content is not valid base64: {error}"))?;
+    let extension = match media_type {
+        MediaType::Jpeg => "jpg",
+        MediaType::Png => "png",
+        MediaType::Gif => "gif",
+        MediaType::Webp => "webp",
+        MediaType::Pdf => "pdf",
+    };
+    Attachment::new(bytes, media_type, format!("image-{index}.{extension}"))
+        .map_err(|error| format!("image content is not a valid {mime_type}: {error}"))
 }
 
 /// Map a finished main turn onto its ACP `stopReason`.
@@ -614,10 +644,13 @@ mod tests {
             },
             ContentBlock::text("then explain"),
         ];
+        let (prompt, attachments) =
+            prompt_content(&blocks).expect("text and resource links convert");
         assert_eq!(
-            prompt_text(&blocks).expect("text and resource links convert"),
+            prompt,
             "inspect this\n\n[lib.rs source](file:///repo/src/lib.rs) — the crate root\n\nthen explain"
         );
+        assert!(attachments.is_empty());
     }
 
     #[test]
@@ -627,28 +660,77 @@ mod tests {
             "README.md",
         )];
         assert_eq!(
-            prompt_text(&blocks).expect("a resource link converts"),
+            prompt_content(&blocks).expect("a resource link converts").0,
             "[README.md](file:///repo/README.md)"
         );
     }
 
+    /// A minimal PNG signature, enough for the attachment's magic-number check.
+    const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0";
+
+    fn png_base64() -> String {
+        STANDARD.encode(PNG_HEADER)
+    }
+
     #[test]
-    fn image_blocks_are_refused_while_prompt_capabilities_image_is_false() {
-        let blocks = vec![ContentBlock::image("AAAA", "image/png")];
-        let error = prompt_text(&blocks).expect_err("images are not advertised");
-        assert!(error.contains("image"), "{error}");
+    fn image_blocks_decode_into_attachments() {
+        let blocks = vec![
+            ContentBlock::text("what is in this picture?"),
+            ContentBlock::image(png_base64(), "image/png"),
+            ContentBlock::image(png_base64(), "image/png"),
+        ];
+        let (prompt, attachments) = prompt_content(&blocks).expect("images convert");
+        assert_eq!(prompt, "what is in this picture?");
+        assert_eq!(attachments.len(), 2, "{attachments:?}");
+        assert_eq!(attachments[0].media_type(), MediaType::Png);
+        assert_eq!(attachments[0].filename(), "image-1.png");
+        assert_eq!(attachments[0].bytes(), PNG_HEADER);
+        assert_eq!(attachments[1].filename(), "image-2.png");
+    }
+
+    #[test]
+    fn an_image_only_prompt_is_accepted() {
+        let blocks = vec![ContentBlock::image(png_base64(), "image/png")];
+        let (prompt, attachments) = prompt_content(&blocks).expect("image-only prompt converts");
+        assert!(prompt.is_empty());
+        assert_eq!(attachments.len(), 1);
+    }
+
+    #[test]
+    fn an_image_that_is_not_valid_base64_is_refused() {
+        let blocks = vec![ContentBlock::image("not base64!", "image/png")];
+        let error = prompt_content(&blocks).expect_err("invalid base64 is refused");
+        assert!(error.contains("base64"), "{error}");
+    }
+
+    #[test]
+    fn an_image_of_an_unsupported_or_non_image_media_type_is_refused() {
+        for mime_type in ["application/pdf", "image/svg+xml", "text/plain"] {
+            let blocks = vec![ContentBlock::image(png_base64(), mime_type)];
+            let error = prompt_content(&blocks).expect_err("unsupported media type is refused");
+            assert!(error.contains(mime_type), "{error}");
+        }
+    }
+
+    #[test]
+    fn image_bytes_that_do_not_match_the_declared_mime_type_are_refused() {
+        let jpeg = STANDARD.encode(b"\xFF\xD8\xFF\0\0\0\0");
+        let blocks = vec![ContentBlock::image(jpeg, "image/png")];
+        let error = prompt_content(&blocks).expect_err("a mismatched image is refused");
+        assert!(error.contains("image/png"), "{error}");
     }
 
     #[test]
     fn unknown_content_blocks_are_refused() {
-        let error = prompt_text(&[ContentBlock::Unknown]).expect_err("unknown blocks are refused");
+        let error =
+            prompt_content(&[ContentBlock::Unknown]).expect_err("unknown blocks are refused");
         assert!(error.contains("unsupported"), "{error}");
     }
 
     #[test]
     fn empty_prompts_are_refused() {
-        assert!(prompt_text(&[]).is_err());
-        assert!(prompt_text(&[ContentBlock::text("   ")]).is_err());
+        assert!(prompt_content(&[]).is_err());
+        assert!(prompt_content(&[ContentBlock::text("   ")]).is_err());
     }
 
     #[test]

@@ -27,7 +27,6 @@ use std::time::Duration;
 use hrdr_agent::acp::{
     AcpClient,
     AcpError,
-    AgentCapabilities,
     ClientCapabilities,
     ContentBlock,
     PermissionOutcome,
@@ -344,17 +343,17 @@ fn initialize_reports_protocol_one_and_initial_capabilities() {
             assert_eq!(caps["loadSession"], json!(false));
             assert_eq!(
                 caps["promptCapabilities"],
-                json!({ "image": false, "audio": false, "embeddedContext": false })
+                json!({ "image": true, "audio": false, "embeddedContext": false })
             );
             assert_eq!(
                 caps["mcpCapabilities"],
                 json!({ "http": false, "sse": false })
             );
             assert_eq!(caps["sessionCapabilities"], json!({}));
-            assert_eq!(
-                init.parsed_agent_capabilities(),
-                AgentCapabilities::default()
-            );
+            let parsed = init.parsed_agent_capabilities();
+            assert!(parsed.prompt_capabilities.image);
+            assert!(!parsed.load_session);
+            assert_eq!(parsed.session_capabilities, Default::default());
             assert!(init.auth_methods.is_empty(), "{:?}", init.auth_methods);
             process.finish().await;
         });
@@ -1305,6 +1304,198 @@ fn a_hard_guardrail_block_never_requests_permission() {
                 body.contains("ask the user before dropping"),
                 "the block reached the model as a refusal: {body}"
             );
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
+fn a_max_cost_turn_returns_the_budget_exceeded_error_with_its_amounts() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let server = MockServer::start(Vec::new());
+        let project = setup_project_with_extra(tmp.path(), &server, "max_cost = 0.0\n");
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let error = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("over budget")],
+                    |_| {},
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect_err("a capped turn fails");
+            match error {
+                AcpError::Rpc(rpc) => {
+                    assert_eq!(rpc.code, -32900, "{rpc:?}");
+                    assert!(
+                        rpc.message.contains("cost budget exhausted"),
+                        "{}",
+                        rpc.message
+                    );
+                    let data = rpc.data.expect("the error carries its amounts");
+                    assert_eq!(data["spent_usd"], json!(0.0));
+                    assert_eq!(data["cap_usd"], json!(0.0));
+                }
+                other => panic!("expected an RPC error, got {other}"),
+            }
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
+fn an_image_prompt_block_reaches_the_model_as_an_attachment() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let server = MockServer::start(vec![Chat::Sse(vec![
+            text_chunk("image-1", "a picture"),
+            stop_chunk("image-1"),
+            "[DONE]".to_string(),
+        ])]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![
+                        ContentBlock::text("what is this?"),
+                        ContentBlock::image("iVBORw0KGgoAAAAA", "image/png"),
+                    ],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(message_text(&updates).contains("a picture"));
+            let bodies = server.chat_bodies();
+            assert_eq!(bodies.len(), 1, "{bodies:?}");
+            let body = bodies[0].to_string();
+            assert!(body.contains("image_url"), "{body}");
+            assert!(
+                body.contains("data:image/png;base64,iVBORw0KGgoAAAAA"),
+                "{body}"
+            );
+            assert!(body.contains("image-1.png"), "{body}");
+            assert!(body.contains("what is this?"), "{body}");
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
+fn a_watch_shell_call_is_refused_in_session_prompt_turn() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let shell_args = json!({
+            "command": "echo watching",
+            "type": "watch"
+        })
+        .to_string();
+        let server = MockServer::start(vec![
+            Chat::Sse(vec![
+                tool_start_chunk("watch-1", "call_1", "shell"),
+                tool_args_chunk("watch-1", &shell_args),
+                tool_calls_stop_chunk("watch-1"),
+                "[DONE]".to_string(),
+            ]),
+            Chat::Sse(vec![
+                text_chunk("watch-2", "watch refused"),
+                stop_chunk("watch-2"),
+                "[DONE]".to_string(),
+            ]),
+        ]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("start a watch")],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(message_text(&updates).contains("watch refused"));
+            let bodies = server.chat_bodies();
+            assert_eq!(bodies.len(), 2, "{bodies:?}");
+            let body = bodies[1].to_string();
+            assert!(
+                body.contains("background watches are disabled in this session"),
+                "{body}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+#[test]
+fn cross_session_messaging_tools_are_absent_in_session_prompt_turn() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let server = MockServer::start(vec![
+            Chat::Sse(vec![
+                tool_start_chunk("messaging-1", "call_1", "session_list"),
+                tool_args_chunk("messaging-1", "{}"),
+                tool_calls_stop_chunk("messaging-1"),
+                "[DONE]".to_string(),
+            ]),
+            Chat::Sse(vec![
+                text_chunk("messaging-2", "no messaging here"),
+                stop_chunk("messaging-2"),
+                "[DONE]".to_string(),
+            ]),
+        ]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("list the sessions")],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(message_text(&updates).contains("no messaging here"));
+            let bodies = server.chat_bodies();
+            assert_eq!(bodies.len(), 2, "{bodies:?}");
+            let body = bodies[1].to_string();
+            assert!(body.contains("unknown tool `session_list`"), "{body}");
             process.finish().await;
         });
     });

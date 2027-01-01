@@ -373,7 +373,18 @@ impl Drop for InFlightGuard {
 
 impl RpcError {
     fn into_response(self, id: Value) -> Value {
-        jsonrpc_error(id, self.code, &self.message)
+        let mut error = json!({
+            "code": self.code,
+            "message": self.message,
+        });
+        if let Some(data) = self.data {
+            error["data"] = data;
+        }
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": error,
+        })
     }
 }
 
@@ -402,5 +413,23 @@ mod tests {
         assert_ne!(request_id_key(&json!(1)), request_id_key(&json!("1")));
         assert_eq!(request_id_key(&Value::Null), None);
         assert_eq!(request_id_key(&json!(true)), None);
+    }
+
+    #[test]
+    fn rpc_errors_with_data_serialize_the_data_field() {
+        let response =
+            RpcError::new(-32900, "cost budget exhausted").with_data(json!({ "spent_usd": 0.75 }));
+        assert_eq!(
+            response.into_response(json!(4)),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "error": {
+                    "code": -32900,
+                    "message": "cost budget exhausted",
+                    "data": { "spent_usd": 0.75 }
+                }
+            })
+        );
     }
 }

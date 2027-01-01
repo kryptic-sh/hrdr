@@ -63,10 +63,12 @@ pub(super) struct ServerState {
 }
 
 /// A JSON-RPC error reply the server is about to send.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct RpcError {
     pub(super) code: i64,
     pub(super) message: String,
+    /// Structured error data (for example the budget cap's amounts).
+    pub(super) data: Option<Value>,
 }
 
 impl RpcError {
@@ -75,7 +77,14 @@ impl RpcError {
         Self {
             code,
             message: message.into(),
+            data: None,
         }
+    }
+
+    /// Attach structured `error.data` to this reply.
+    pub(super) fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
     }
 
     /// An invalid-params (`-32602`) refusal.

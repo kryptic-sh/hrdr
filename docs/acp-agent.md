@@ -13,14 +13,14 @@ server reports `protocolVersion: 1` and `agentInfo` `{ name: "hrdr", version }`.
 
 Current server scope:
 
-| Method                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                                  | Returns protocol version 1, `agentInfo`, the capabilities below, and `authMethods: []`.                                                                                                                                                                                                                                                                                                                                                   |
-| `session/new`                                 | Validates an absolute `cwd` and the trust gate, starts a saved session with a fresh opaque ACP session id, and returns it. Refuses non-empty client `mcpServers` with `-32602`; ignores `systemPrompt` and `additionalDirectories`.                                                                                                                                                                                                       |
-| `session/prompt`                              | Converts `text` and `resource_link` content blocks into the submitted prompt, streams `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) incrementally with display-clean text, waits for delegated sub-agent report turns, and returns `stopReason`: `end_turn`, `cancelled`, or `max_turn_requests` (`max_steps`). A failed turn returns JSON-RPC error `-32603`. |
-| `session/cancel`                              | Cancels the main turn and settles the in-flight prompt response with `stopReason: "cancelled"`. Detached sub-agents are not cancelled and may still finish and deliver their reports.                                                                                                                                                                                                                                                     |
-| `$/cancel_request`                            | Cancels the pending `session/prompt` request named by `requestId`. Unknown ids are ignored.                                                                                                                                                                                                                                                                                                                                               |
-| `session/request_permission` (agent → client) | Sent for a guardrail `Ask` on a shell command: options `reject_once` (`Deny`) and `allow_once` (`Allow once`), never `allow_always`. A selected `allow_once` approves that one command; `reject_once`, a cancelled outcome, an error reply or no reply leaves the command blocked. Other ask kinds fail closed without a request.                                                                                                         |
+| Method                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                                  | Returns protocol version 1, `agentInfo`, the capabilities below, and `authMethods: []`.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `session/new`                                 | Validates an absolute `cwd` and the trust gate, starts a saved session with a fresh opaque ACP session id, and returns it. Refuses non-empty client `mcpServers` with `-32602`; ignores `systemPrompt` and `additionalDirectories`.                                                                                                                                                                                                                                                                                                    |
+| `session/prompt`                              | Converts `text` and `resource_link` content blocks into the submitted prompt, streams `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) incrementally with display-clean text, waits for delegated sub-agent report turns, and returns `stopReason`: `end_turn`, `cancelled`, or `max_turn_requests` (`max_steps`). A failed turn returns JSON-RPC error `-32603`; a turn that hits `max_cost` returns `-32900` with `spent_usd` and `cap_usd` in `error.data`. |
+| `session/cancel`                              | Cancels the main turn and settles the in-flight prompt response with `stopReason: "cancelled"`. Detached sub-agents are not cancelled and may still finish and deliver their reports.                                                                                                                                                                                                                                                                                                                                                  |
+| `$/cancel_request`                            | Cancels the pending `session/prompt` request named by `requestId`. Unknown ids are ignored.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `session/request_permission` (agent → client) | Sent for a guardrail `Ask` on a shell command: options `reject_once` (`Deny`) and `allow_once` (`Allow once`), never `allow_always`. A selected `allow_once` approves that one command; `reject_once`, a cancelled outcome, an error reply or no reply leaves the command blocked. Other ask kinds fail closed without a request.                                                                                                                                                                                                      |
 
 Streamed assistant text and reasoning have hrdr's model-facing wrapper framing
 (`<untrusted-content-…>`, `<verified-agent-message-…>`, `<session_lists>`)
@@ -58,21 +58,28 @@ policy is never relaxed. A hard `Block` guardrail fails with no permission
 request at all, and an ask of any other kind fails closed, because this server
 offers no `elicitation` capability yet.
 
+The tool gate refuses detached background shell commands and recurring watches
+with a clear tool error, and cross-session messaging tools are not registered in
+an ACP session at all. The client cannot set policy, model, credentials or cost:
+those come from hrdr's config and launch flags.
+
 ## Capabilities
 
 `initialize` advertises only the implemented capabilities:
 
 - `loadSession: false`
-- `promptCapabilities`: `image: false`, `audio: false`, `embeddedContext: false`
+- `promptCapabilities`: `image: true`, `audio: false`, `embeddedContext: false`
 - `mcpCapabilities`: `http: false`, `sse: false` (hrdr-configured MCP servers
   still connect internally)
 - `sessionCapabilities: {}` (ACP v1 marker objects; no session-lifecycle methods
   are advertised)
 - `authMethods: []`
 
-Image and unknown prompt blocks are refused with `-32602` while
-`promptCapabilities.image` is false. `session/load`, `session/list`,
-`session/close` and `session/resume` are not implemented yet.
+Image prompt blocks are decoded into attachments on the submitted prompt; audio,
+embedded resources and `ContentBlock::Unknown` are refused with `-32602`.
+`session/load`, `session/list`, `session/close` and `session/resume` are not
+implemented yet. A client's `_meta` and `configId` fields are ignored: they
+change no session policy, model or configuration.
 
 ## Trust, sandbox and refusals
 
