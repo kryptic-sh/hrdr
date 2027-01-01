@@ -46,24 +46,27 @@ muted).
 
 - **Summary line, mode 1 (closed / settled):** the settled mark (`✓` success,
   `✗` error, `·` nothing settled yet) then the muted past-tense counts in plain
-  English, joined with `, ` (comma-space — owner, 2027-01-02; the turn status
-  row keeps its `·` separators):
-  `✓ Thought for 1m13s, ran 4 commands, read 6 files, updated 1 memory, created 2 memories`.
+  English, joined with `·` — the dots themselves in `theme.faint`, so they sit
+  back while the words carry (assistant's pick, 2027-01-02: the thin mid-dot is
+  hrdr's existing separator — `✓ 0.0s · 5 tokens`, `▸ thinking — … · 1.2s` — so
+  the summary reads as the same instrument line, and it stays lighter than `•`
+  or `│`, which would add weight or compete with the status bar's bars):
+  `✓ Thought for 1m13s · ran 4 commands · read 6 files · updated 1 memory · created 2 memories`.
 - **Summary line, mode 2 (updating):** the same settled part, then one extra
   final segment for the in-flight member, in `theme.accent` **bold**, introduced
-  by `▸` and ending in `…`, after the same `, ` separator:
-  `✓ Thought for 1m13s, ran 4 commands, read 6 files, updated 1 memory, ▸ Editing a memory…`
+  by `▸` and ending in `…`, after the same `·` separator:
+  `✓ Thought for 1m13s · ran 4 commands · read 6 files · updated 1 memory · ▸ Editing a memory…`
   When that member settles the live segment is replaced by its past-tense count
-  in the muted settled style: `…, updated 1 memory, read 1 memory` /
-  `…, updated 2 memories`. Mode 2 shows only when a member is actually in flight
-  (a running tool or a streaming thought); while the turn is only waiting for
-  the model or writing text with no member in flight the summary stays in mode 1
-  — the turn status row says `waiting for <model>…` there. The summary joiner
-  lives in `ActivitySummary::text()` (`activity.rs:180`) and in the TUI's
+  in the muted settled style: `… · updated 1 memory · read 1 memory` /
+  `… · updated 2 memories`. Mode 2 shows only when a member is actually in
+  flight (a running tool or a streaming thought); while the turn is only waiting
+  for the model or writing text with no member in flight the summary stays in
+  mode 1 — the turn status row says `waiting for <model>…` there. The summary
+  joiner lives in `ActivitySummary::text()` (`activity.rs:180`) and in the TUI's
   packing of the summary rows (`pack_loader_segments` joins with `·`, shared
-  with the turn status stats — the summary line needs `, ` instead, so give the
-  packer a joiner parameter or a second entry point rather than changing the
-  turn status).
+  with the turn status stats). The summary keeps `·` too, so the packer needs no
+  new joiner — only the summary's own spans give the dots the faint colour (the
+  turn status stats keep theirs as today).
 - **Settled counts read as English for every built-in tool** (owner,
   2027-01-02): today `hrdr_transcript::activity::ActivityToolCount::text()`
   falls back to `{name} {count}` (`memory_write 1`, `todo_update 1`,
