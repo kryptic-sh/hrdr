@@ -148,6 +148,7 @@ TUI front-end/UI polish mixed in.
 - [A session or run snapshot fails as a whole on one unreadable record](tolerant-session-reads-with-warnings.md)
 - [A unit `MessageOrigin::Summary` cannot load as the current newtype variant](legacy-summary-origin-shape.md)
 - [Long-running session memory growth](session-memory-growth.md)
+- [A sub-agent pane's expansion state outlives its evicted entries](subagent-expansion-state-after-eviction.md)
 - [Run state split across overlapping fields](background-task-state-enums.md)
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
