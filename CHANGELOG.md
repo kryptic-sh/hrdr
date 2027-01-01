@@ -115,6 +115,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when a block rendered before the module loaded). A module that fails to load
   or compile surfaces `#transcript-core-error` instead of falling back to a
   JavaScript core (`crates/hrdr-agent`).
+- **Per-provider request admission gate:** every model request passes a shared
+  gate keyed by provider, endpoint and keying identity. It holds a concurrency
+  cap (`max_concurrent_requests`; default `DEFAULT_MAX_CONCURRENT_REQUESTS`, and
+  unlimited for a local provider), paces requests from the provider's own
+  rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`, any wait bounded
+  by `HEADER_MAX_WAIT`), and records a shared cool-down when any request gets a
+  429 (`DEFAULT_RATE_LIMIT_COOLDOWN`, capped at `MAX_BACKOFF`, waiters released
+  with a small jitter). A `[providers.<name>]` table may set
+  `max_concurrent_requests`, `rate_limit_min_spacing_ms` and
+  `rate_limit_requests_per_minute` (a host that needs no limit says so instead),
+  and a sub-agent fan-out staggers its first requests half a second apart
+  (`crates/hrdr-llm`, `crates/hrdr-agent`).
 
 ### Changed
 

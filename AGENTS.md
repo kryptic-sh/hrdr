@@ -452,10 +452,9 @@ needs two independent ones. With any other reviewer, one is enough.
 
 ### Ten parallel slices: two always-on slots, eight per batch
 
-**From the moment the per-provider rate-limit gate lands** (owner, 2027-01-01;
-until then batches stay at five slices): work the backlog and plans in **10
-parallel slices** at a time, repeating until they are exhausted — not one slice
-at a time:
+**The per-provider rate-limit gate has landed** (2027-01-01), so this is in
+force: work the backlog and plans in **10 parallel slices** at a time, repeating
+until they are exhausted — not one slice at a time:
 
 - **One slot is permanent: the bugs and UX slot.** It always holds the
   highest-priority bug or UX item from the backlog. When that slice lands,
@@ -471,8 +470,7 @@ at a time:
   slot; paused only for a rebirth.
 - **The other eight slots are a batch.** They take the next eight items by
   importance and drain after each batch: once those land, run the batch
-  boundary, then refill them from the top of the backlog. (Until the rate-limit
-  gate lands: five slices — bugs/UX, performance, and three batch slots.)
+  boundary, then refill them from the top of the backlog.
 
 Each slice gets its own worktree (`.worktrees/<name>`, branch `wt/<name>`) and
 its own coder → reviewer loop that reaches 0 blockers and 0 nits. Each slice
