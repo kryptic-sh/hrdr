@@ -39,6 +39,13 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
 
 ## Test-writing know-how
 
+- **A test must not assume a short cwd or `TMPDIR`.** macOS and Windows CI
+  runners use long paths, and a long cwd wraps the welcome header's `cwd` line,
+  which shifts every transcript row below it (the v0.40.0 cut's statusline e2e
+  failure, 2027-01-01). Assert on rows relative to a rendered anchor, or
+  exercise the long path explicitly in the test, rather than on fixed row
+  indices that only hold with a short path.
+
 - **Host-keyed backend detection is why the native paths were untestable.**
   `detect_backend` reads the host, so every mock on `127.0.0.1` is
   `Backend::OpenAi`, and `Client::chat_stream` never dispatched to
