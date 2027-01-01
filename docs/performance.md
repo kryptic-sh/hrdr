@@ -7,44 +7,45 @@ declined, so nobody re-hunts them.
 
 Owner (2027-01-01): one work slot is dedicated to keeping hrdr snappy under
 heavy load, always on besides the bugs/UX slot. Its work source: the open items
-in this doc (the per-frame costs below, attach reads on the UI thread, the
-Windows memory cache), the performance backlog items, and measurements taken
-under load — several parallel worktree builds and test runs, big transcripts
-(5000+ entries), the hub with several connected sessions. When nothing is queued
-it measures first and files the bottleneck it finds (numbers from a command just
-run, the method noted here), then slices the fix. **Measure before changing
-anything, and clear the cost it names**; record declined ideas below with the
-reason, as the sections here do. The first candidate, running the TUI/render off
-the main thread, was measured on 2027-01-01 and declined — see Frame cost under
-load below. The second, the hub under load and its memory growth, was measured
-on 2027-01-01 and is in Hub cost under load below; it named a memory-ceiling
-decision that is on the backlog. The third, the hub PWA's own transcript path on
-the client once it folds and renders through the shared core, was measured the
-same day and is in Hub PWA transcript cost below: it named one quadratic sweep
-in the page's item layer, which is fixed, and one remaining cost in the streamed
-markdown reparse, which is on the backlog. The fourth, the hub serving several
-connected node sessions and several PWA pages at once, was measured the same day
-and is in Hub under several sessions below: per-event cost stayed flat from 1 to
-32 sessions, pages cost linearly in what they subscribe to and nothing was
-quadratic, so no fix was sliced and no backlog item was filed; the next
-candidate is the node-side per-event upload path, named at the end of that
-section. The fifth, that node-side upload path, was measured the same day and is
-in Node upload path below: it named one double serialization, which is fixed,
-and one zeroed Noise buffer per frame, which the next slot fixed and measured
-there. The sixth, the per-frame full-transcript layout walk, was measured on
-2027-01-02 and is in Frame layout walk below: it named three per-frame wastes —
-a copy of every assembled block, a fingerprint hashed for every block to key the
-block cache, and the activity summary rebuilt every frame instead of cached —
-all three fixed, which halved the walk's per-block cost. The seventh, the
-submit-time `@mention` attach reads on the UI thread, was measured on 2027-01-02
-and is in Attach reads on the UI thread below: text, directory and `:command`
-expansion is 9µs–0.9ms, and the only stall over 1ms — a 20 MB media attachment
-at 12–17ms — is `Attachment::new`'s SHA-256 and pdf payload walk rather than the
-read, so the async move and the read-path copies were declined. The two
-remaining open items were measured the same day and declined too: the Windows
-memory cache, whose loss on a coarse-mtime root is 0.27ms a turn (297.55µs cold
-against 30.32µs cached over 40 files), and the grep backlog item's whole-file
-read, a fraction of a millisecond of a 5.2–5.6ms 20 MB scan.
+in this doc (the per-frame costs below; attach reads on the UI thread and the
+Windows memory cache were measured and declined on 2027-01-02, see below), the
+performance backlog items, and measurements taken under load — several parallel
+worktree builds and test runs, big transcripts (5000+ entries), the hub with
+several connected sessions. When nothing is queued it measures first and files
+the bottleneck it finds (numbers from a command just run, the method noted
+here), then slices the fix. **Measure before changing anything, and clear the
+cost it names**; record declined ideas below with the reason, as the sections
+here do. The first candidate, running the TUI/render off the main thread, was
+measured on 2027-01-01 and declined — see Frame cost under load below. The
+second, the hub under load and its memory growth, was measured on 2027-01-01 and
+is in Hub cost under load below; it named a memory-ceiling decision that is on
+the backlog. The third, the hub PWA's own transcript path on the client once it
+folds and renders through the shared core, was measured the same day and is in
+Hub PWA transcript cost below: it named one quadratic sweep in the page's item
+layer, which is fixed, and one remaining cost in the streamed markdown reparse,
+which is on the backlog. The fourth, the hub serving several connected node
+sessions and several PWA pages at once, was measured the same day and is in Hub
+under several sessions below: per-event cost stayed flat from 1 to 32 sessions,
+pages cost linearly in what they subscribe to and nothing was quadratic, so no
+fix was sliced and no backlog item was filed; the next candidate is the
+node-side per-event upload path, named at the end of that section. The fifth,
+that node-side upload path, was measured the same day and is in Node upload path
+below: it named one double serialization, which is fixed, and one zeroed Noise
+buffer per frame, which the next slot fixed and measured there. The sixth, the
+per-frame full-transcript layout walk, was measured on 2027-01-02 and is in
+Frame layout walk below: it named three per-frame wastes — a copy of every
+assembled block, a fingerprint hashed for every block to key the block cache,
+and the activity summary rebuilt every frame instead of cached — all three
+fixed, which halved the walk's per-block cost. The seventh, the submit-time
+`@mention` attach reads on the UI thread, was measured on 2027-01-02 and is in
+Attach reads on the UI thread below: text, directory and `:command` expansion is
+9µs–0.9ms, and the only stall over 1ms — a 20 MB media attachment at 12–17ms —
+is `Attachment::new`'s SHA-256 and pdf payload walk rather than the read, so the
+async move and the read-path copies were declined. The two remaining open items
+were measured the same day and declined too: the Windows memory cache, whose
+loss on a coarse-mtime root is 0.27ms a turn (297.55µs cold against 30.32µs
+cached over 40 files), and the grep backlog item's whole-file read, at most
+~1.1ms of a 5.2–5.6ms 20 MB scan.
 
 ## Frame cost
 
@@ -957,33 +958,38 @@ weighed then.
   9µs–0.9ms for text, directory and `:command` submits; only a large media
   attachment reaches over 1ms (12.24ms for a 20 MB image, 16.76ms for a 20 MB
   pdf), and ~12ms of that is `Attachment::new`'s SHA-256 digest and pdf payload
-  walk, which the message needs before it can be sent. A single reserved buffer
-  (1.87ms against 457.68µs) and no `Vec`→`Arc` copy would each shave a
-  millisecond or two of the 20 MB case, nothing observable at ordinary
-  attachment sizes. Method and numbers: Attach reads on the UI thread above.
+  walk, which it computes eagerly at construction (`hrdr-llm/src/media.rs`)
+  though the digest only names the session's blob and the cost is only read by
+  `estimated_tokens`. A single reserved buffer (1.87ms against 457.68µs) and no
+  `Vec`→`Arc` copy would each shave a millisecond or two of the 20 MB case,
+  nothing observable at ordinary attachment sizes. Method and numbers: Attach
+  reads on the UI thread above.
 
 - **Declined 2027-01-02 — streaming the single-line grep walk over under-cap
   files (measured).** The backlog item `grep-reads-under-cap-files-whole` asked
   for a streaming walk if large-but-under-cap files matter. Measured in
   `--release` on Linux x86_64 with a throwaway example probe (deleted) calling
   `GrepTool` through `ToolContext` under the `gatr perf` lock on an idle disk,
-  over 20 MB files of 80-byte lines: one file with an absent pattern is
-  5.16–5.59ms, of which the regex scan per line is 3.84ms, `lines().count()`
-  1.51ms, the whole-file read, UTF-8 validation and line scan together 2.60ms
-  and `fs::read` alone 455.85µs; three files take 15.47ms. A streaming walk
-  still reads every byte, still validates UTF-8 line by line and still
-  regex-scans every line, so it can drop only the whole-file buffer and the
-  up-front validation pass — part of that 2.60ms — while adding an up-front
-  binary check and a ring buffer for context windows. The walk already runs in
-  `spawn_blocking` off the UI thread, on one file at a time, never above
-  `MAX_READ_BYTES`. The backlog item can be closed.
+  over 20 MB files of 80-byte lines, each row its own probe: `GrepTool` on one
+  file with an absent pattern is 5.16–5.59ms and on three files 15.47ms; the
+  regex per line 3.84ms and `lines().count()` 1.51ms over the same text (the two
+  together fit the 5.16–5.59ms); `fs::read` 455.85µs; and
+  `read + UTF-8 validate + lines().count()` 2.60ms, which overlaps that line
+  scan and so puts what a streaming walk could drop — the whole-file buffer and
+  the up-front validation pass — at no more than ~1.1ms (2.60 − 1.51). A
+  streaming walk still reads every byte, still validates UTF-8 line by line and
+  still regex-scans every line, so that ~1.1ms is its whole saving while adding
+  an up-front binary check and a ring buffer for context windows. The walk
+  already runs in `spawn_blocking` off the UI thread, on one file at a time,
+  never above `MAX_READ_BYTES`. The backlog item can be closed.
 
 - **Declined 2027-01-02 — changing the memory cache's mtime-only key to survive
   a coarse-mtime root (measured).** On the fine-mtime Linux host the cache saves
   0.27ms a turn's recall over 40 memory files (297.55µs cold against 30.32µs
-  cached); a content hash or size-plus-mtime key would give up the cheap stat to
-  recover a fraction of a millisecond on a Windows box whose mtime probe
-  declines the cache. Method and numbers: Memory cache on Windows above.
+  cached); the only key that survives a coarse clock is a content hash, which
+  reads every file on every call, and a size-plus-mtime key would still miss the
+  same-tick edit the guard exists for. Method and numbers: Memory cache on
+  Windows above.
 
 - **Declined 2027-01-01 — indexing the page's item ids (`findItem`) instead of
   scanning `transcriptItems` (measured).** The linear id scan is what made the
@@ -1162,8 +1168,11 @@ synchronously on the UI thread at submit (`prepare_main_steer` in
 `hrdr-tui/src/app/send.rs` → `hrdr_app::prepare_outgoing_via` →
 `prepare_outgoing_tracked` → `expand_mentions_tracked` in
 `hrdr-app/src/util.rs`), and its reads are `read_attach_file`, `read_attach_dir`
-and `read_attach_media` in `hrdr-tools/src/attach.rs`. Measured in `--release`
-on Linux x86_64 (32 cores, AMD Ryzen 9 9950X3D) with a throwaway example probe
+and `read_attach_media` in `hrdr-tools/src/attach.rs`; a `:command` submit also
+runs `discover_commands` (re-exported from `hrdr_agent` in
+`hrdr-app/src/commands/prompt_commands.rs`), called from
+`prepare_outgoing_tracked` (`hrdr-app/src/util.rs`). Measured in `--release` on
+Linux x86_64 (32 cores, AMD Ryzen 9 9950X3D) with a throwaway example probe
 (deleted) calling `prepare_outgoing_tracked` over a fixture tree under
 `~/.cache`, under the `gatr perf` lock with the working directory's disk idle
 (`gatr` reported no requests at the start and end of the run); each row is the
@@ -1194,21 +1203,24 @@ the pdf's extra ~4.5ms is its payload walk for the token estimate.
   stall is sub-millisecond (`MAX_ATTACH_BYTES` caps a text attach at 51.30µs; a
   1 MB image is 430.69µs; a 5,000-entry directory is 879.37µs; a `:command`'s
   discovery is 782.18µs), and the 12–17ms of a 20 MB image or pdf is
-  `Attachment::new`'s SHA-256 digest and payload walk, which must still happen
-  before the message can carry the attachment. Converting `on_key` →
-  `submit_input` → `send_main`/`send_to_subagent` to async would move at most
-  the measured read (284.64µs `fs::read`, 1.87ms through the current two-buffer
-  read) and turn a rare one-frame hitch into a reply that takes seconds to
-  arrive.
+  `Attachment::new`'s SHA-256 digest and payload walk, which it computes eagerly
+  at construction though the digest only names the session's blob and the cost
+  is only read by `estimated_tokens`. Converting `on_key` → `submit_input` →
+  `send_main`/`send_to_subagent` to async would move at most the measured read
+  (284.64µs `fs::read`, 1.87ms through the current two-buffer read) and turn a
+  rare one-frame hitch into a reply that takes seconds to arrive.
 - **Declined: the read-path copies.** A single reserved buffer (1.87ms against
   457.68µs on 20 MB) and no `Vec`→`Arc` copy (2.24ms together with the clone)
   would each shave a millisecond or two of that 16.8ms, with a fraction of it at
   a few megabytes and nothing observable outside a benchmark to test it by.
-- **Revisit if** a felt-lag report names attaching a large pdf. Then the two
-  dominant costs could move to where they are already needed off the UI thread:
-  the digest to `attachment_store::attachment_refs` at the session's off-thread
-  autosave, and the pdf payload walk to `estimated_tokens` in the turn's
-  compaction estimate (its only caller).
+- **Revisit if** a felt-lag report names attaching a large pdf. Then the digest
+  could be deferred to `attachment_store::attachment_refs` at the session's
+  off-thread autosave, and the pdf payload walk would have to be memoized per
+  attachment on its first `estimated_tokens` call rather than moved there as-is:
+  `estimate_tokens_in_messages` walks the whole history in many places per turn
+  (`budget.rs`, `agent_impl/model.rs`, `compaction.rs`, `compaction/cut.rs`,
+  `compaction/continuation.rs`), which is why `media.rs` settles `Cost` at
+  construction.
 
 ## Memory cache on Windows
 
@@ -1226,6 +1238,6 @@ the pdf's extra ~4.5ms is its payload walk for the token estimate.
   first, cold load of a root — what a root whose probe declines the cache pays
   on every call, plus the once-per-process probe on that root — measured
   297.55µs (median of 8), and the cached reloads 30.32µs (median of 160, mtime
-  hits). The cache-off state therefore costs 0.27ms a turn's recall, and a key
-  that also survived a coarse clock (content hash, size plus mtime) would give
-  up the cheap stat to save a fraction of a millisecond.
+  hits). The cache-off state therefore costs 0.27ms a turn's recall; the only
+  key that survives a coarse clock is a content hash, which reads every file on
+  every call, so the cheap stat stays and a coarse-mtime root reloads.
