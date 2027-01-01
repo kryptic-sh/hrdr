@@ -142,6 +142,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The agent list shows each agent's type beside its name:** the TUI switcher
+  rows read `<marker> <type> · <name>` — `main` (or the `--agent` profile the
+  launch runs as), a sub-agent's resolved `agent` profile (`reviewer`,
+  `explorer`, …), or `subagent` for a plain one. Sub-agent profiles are carried
+  on `AgentEntry.profile`, the pane and the persisted `PersistedSubagentRun`
+  (`profile: Option<String>`, omitted when `None`); a resume labels the main row
+  with the profile that launch runs as and leaves the saved record alone
+  (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`, `apps/hrdr`).
 - **File watcher collapses bulk changes and skips worktrees:** a flush whose
   batch actually changed more paths than `WATCH_BULK_PATH_THRESHOLD` (8) now
   emits one summary notice per agent and source

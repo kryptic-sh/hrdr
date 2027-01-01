@@ -204,6 +204,13 @@ The durable contract every writer of session files has to match
   (omitted when false), and `restore_subagent_rows` in the TUI and session host
   and `Agent::restore_subagent_run` skip released records, while the record and
   its transcript remain on disk.
+- **A sub-agent run records its profile** (2027-01-01).
+  `PersistedSubagentRun.profile: Option<String>` is the agent profile the
+  `agent` tool resolved for the run (`reviewer`, `explorer`, …), omitted when
+  `None` and read as `None` when absent, so a file without profiles is unchanged
+  and an older binary ignores the key. A restored row shows the same type it
+  launched with; the main agent's row type is the launch's, on `Pane.profile`,
+  not this record.
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
   `transcript_log::Record` per line, tagged by `t` in snake case, plus the
   optional canonical line stamp (`seq`, `at_ms`). Written by `TranscriptLog`:
