@@ -11,10 +11,12 @@ in this doc (the per-frame costs above, attach reads on the UI thread, the
 Windows memory cache), the performance backlog items, and measurements taken
 under load — several parallel worktree builds and test runs, big transcripts
 (5000+ entries), the hub with several connected sessions. When nothing is queued
-it measures first and files the bottleneck it finds (numbers from a command just
-run, the method noted here), then slices the fix. **Measure before changing
-anything, and clear the cost it names**; record declined ideas below with the
-reason, as the sections here do.
+it measures first and files the bottleneck it finds (first queued candidate:
+[perf-tui-render-thread](../docs/backlog/perf-tui-render-thread.md) — check with
+numbers before changing anything) (numbers from a command just run, the method
+noted here), then slices the fix. **Measure before changing anything, and clear
+the cost it names**; record declined ideas below with the reason, as the
+sections here do.
 
 ## Frame cost
 
