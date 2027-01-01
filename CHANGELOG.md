@@ -118,6 +118,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Agent-to-agent messages — received, sent and relayed peer messages — now
+  render as one collapsed summary line (`received message from {agent}: …`,
+  `sent message to {agent}: …`) cut to the block's width, and open to the full
+  header and body on click; the direction colours stay on both states
+  (`crates/hrdr-tui`, `crates/hrdr-transcript`).
 - The active working row beside the spinner now wears a sliding colour pulse: a
   highlight band crosses its text on the spinner's own clock, blending the
   theme's loader accent toward its secondary accent (at 16 colours, or for a

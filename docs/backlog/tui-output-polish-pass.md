@@ -22,8 +22,8 @@ reading the formatters:
 - **One-line JSON as output.** Watch runs and some tool results drop raw JSON
   objects into transcript lines and panel previews; a compacted/pretty or
   key-summary rendering (or at least whitespace-collapsed, muted preview) would
-  read far better. Peer messages have the same problem — see
-  `peer-message-summary-lines.md`.
+  read far better. (Peer messages now fold to one summary line and open on
+  click.)
 - **`/background` list and `/status` fields** mix
   `#3 [task#4 (reviewer)] watch: cargo test — running` into one sentence;
   column-align id, owner, label and state.

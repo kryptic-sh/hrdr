@@ -34,7 +34,6 @@ TUI front-end/UI polish mixed in.
 - [Rate limits hit by bursts of parallel sub-agent requests](rate-limit-pacing-across-provider-requests.md)
 - [`ask` blocks the turn; questions should be non-blocking and queued](non-blocking-ask-queue.md)
 - [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
-- [Agent messages render as expandable summary lines](peer-message-summary-lines.md)
 - [One session seam](../plan/agent-seam.md)
 - [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
