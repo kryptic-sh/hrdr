@@ -168,6 +168,82 @@ mod block_tests {
         }
     }
 
+    /// A body line that names its own background paints its whole row — the
+    /// padding columns and the left bar included — so a selected panel row
+    /// reads as a full-width highlight; a span keeps its own background over
+    /// the line's, and the pad rows above and below keep the block's.
+    #[test]
+    fn a_body_line_background_dresses_the_whole_row() {
+        let row = Line::from(Span::styled("hi", Style::default().fg(Color::Red)))
+            .style(Style::default().bg(Color::Blue));
+        let lines = render_block(vec![row], 10, Color::Green, Some(Color::Yellow));
+        let body = &lines[1];
+        assert_eq!(w(body), 10, "the row fills the block width");
+        for span in &body.spans {
+            assert_eq!(span.style.bg, Some(Color::Blue), "row bg over {span:?}");
+        }
+        let bar = &body.spans[0];
+        assert_eq!(bar.content, "┃");
+        assert_eq!(
+            bar.style.fg,
+            Some(Color::Yellow),
+            "the bar keeps its colour"
+        );
+        assert_eq!(lines[0].spans[0].style.bg, Some(Color::Green), "top pad");
+        assert_eq!(lines[2].spans[0].style.bg, Some(Color::Green), "bottom pad");
+        // The line's style sits under the span's: the span keeps its own fg
+        // while the line supplies the background.
+        let label = body
+            .spans
+            .iter()
+            .find(|span| span.content == "hi")
+            .expect("the label span");
+        assert_eq!(label.style.fg, Some(Color::Red), "the span keeps its fg");
+
+        // A span with no style of its own inherits the line's fg and modifier,
+        // and takes the block background when neither names one.
+        let plain = Line::from(Span::raw("xy")).style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::ITALIC),
+        );
+        let lines = render_block(vec![plain], 10, Color::Green, None);
+        let span = lines[1]
+            .spans
+            .iter()
+            .find(|span| span.content == "xy")
+            .expect("the unstyled span");
+        assert_eq!(span.style.fg, Some(Color::Cyan), "line fg inherited");
+        assert!(
+            span.style.add_modifier.contains(Modifier::ITALIC),
+            "line modifier inherited: {:?}",
+            span.style
+        );
+        assert_eq!(span.style.bg, Some(Color::Green), "block bg inherited");
+
+        // An inline span with its own background keeps it; the rest of the row
+        // and the pads take the line's.
+        let mixed = Line::from(vec![
+            Span::styled("ab", Style::default().bg(Color::Magenta)),
+            Span::raw("cd"),
+        ])
+        .style(Style::default().bg(Color::Blue));
+        let lines = render_block(vec![mixed], 10, Color::Green, None);
+        let cells: Vec<(char, Style)> = lines[1]
+            .spans
+            .iter()
+            .flat_map(|span| {
+                let style = span.style;
+                span.content.chars().map(move |ch| (ch, style))
+            })
+            .collect();
+        assert_eq!(cells[2].1.bg, Some(Color::Magenta), "inline span bg");
+        assert_eq!(cells[3].1.bg, Some(Color::Magenta), "inline span bg");
+        assert_eq!(cells[4].1.bg, Some(Color::Blue), "rest of the row");
+        assert_eq!(cells[0].1.bg, Some(Color::Blue), "left pad");
+        assert_eq!(cells[9].1.bg, Some(Color::Blue), "right pad");
+    }
+
     /// A body line longer than the content width wraps *inside* the block: every
     /// continuation row keeps the left padding and the background.
     ///

@@ -94,7 +94,8 @@ pub(crate) fn inner_width(width: usize) -> u16 {
 
 /// Wrap `body` (built at [`inner_width`]) in the shared block chrome: a blank
 /// padded row above and below, and one padded column either side, all filled
-/// with `bg`. Empty bodies render nothing.
+/// with `bg`. A body line that names its own background paints its whole row —
+/// padding and left bar included — with it. Empty bodies render nothing.
 pub(crate) fn render_block(
     body: Vec<Line<'static>>,
     width: usize,
@@ -108,18 +109,24 @@ pub(crate) fn render_block(
     let mut out = Vec::with_capacity(body.len() + 2);
     out.push(pad_line(Vec::new(), width, bg, border));
     for mut line in body {
-        // Body spans inherit the block's background unless they set their own
-        // (a fenced code block inside a message keeps its distinct bg).
+        // A line's own style sits under its spans, as ratatui's `Line` does, and
+        // its background also dresses the whole row — the padding columns and
+        // the left bar included — so a row painted as the pointer's hover reads
+        // across the panel width rather than only under its text. Body spans
+        // with no background of their own inherit the row's, which is the
+        // block's unless the line names one.
+        let row_bg = line.style.bg.unwrap_or(bg);
         for span in &mut line.spans {
+            span.style = line.style.patch(span.style);
             if span.style.bg.is_none() {
-                span.style = span.style.bg(bg);
+                span.style = span.style.bg(row_bg);
             }
         }
         // Wrap to the content width here rather than letting ratatui re-wrap the
         // padded line: its continuation rows would start at column 0, outside
         // the block's padding and background.
         for rows in wrap_spans(line.spans, inner) {
-            out.push(pad_line(rows, width, bg, border));
+            out.push(pad_line(rows, width, row_bg, border));
         }
     }
     out.push(pad_line(Vec::new(), width, bg, border));

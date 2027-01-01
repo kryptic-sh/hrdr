@@ -203,6 +203,48 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     Some((lines, hits))
 }
 
+/// One agent switcher row: its marker and title, cut to the panel's inner
+/// columns so a click on row N keeps meaning agent N. The pane on screen wears
+/// the pointer's hover surface across the whole row — pads and bar included —
+/// so the selection reads as a full-width background like a hovered click
+/// target. At [`ColorDepth::None`] every colour is reset on the way out, so
+/// that row falls back to reverse video, the one marker a monochrome frame can
+/// show.
+fn agent_row_line(
+    item: &hrdr_app::PaneRow,
+    frame: &str,
+    inner: usize,
+    theme: &Theme,
+    depth: ColorDepth,
+) -> Line<'static> {
+    let fg = match item.status {
+        hrdr_app::PaneStatus::Done => theme.success,
+        _ => theme.accent,
+    };
+    let (fg, bg) = if item.active {
+        hover_colors(fg, theme.user_bg, theme.background, depth)
+    } else {
+        (fg, theme.user_bg)
+    };
+    let selected = if item.active && depth == ColorDepth::None {
+        Modifier::REVERSED
+    } else {
+        Modifier::empty()
+    };
+    let marker = hrdr_app::pane_row_marker(item.status, frame);
+    let title = agent_row_title(&marker, &item.title, inner);
+    Line::from(Span::styled(
+        title,
+        Style::default()
+            .fg(fg)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD | selected),
+    ))
+    // The line's own background is what carries the highlight through the
+    // block's padding and left bar (see `render_block`).
+    .style(Style::default().bg(bg))
+}
+
 /// The agent switcher's rows — one per agent, and the id each row switches to
 /// when clicked. `None` while the main agent is the only one: a one-row list of
 /// the thing you are already looking at is noise.
@@ -223,7 +265,6 @@ fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hr
     items.sort_by_key(agent_sort_key);
     let scroll = subagent_scroll(items.len(), SUBAGENT_PANEL_MAX_ROWS) as usize;
 
-    let (accent, success, bg) = (app.theme.accent, app.theme.success, app.theme.user_bg);
     // A running row leads with the same animated spinner as the inference loader
     // (driven off the free-running header clock so it ticks even while idle).
     let frame = spinner_frame(app.header_anchor.elapsed());
@@ -232,23 +273,10 @@ fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hr
         .iter()
         .skip(scroll)
         .map(|item| {
-            let fg = match item.status {
-                hrdr_app::PaneStatus::Done => success,
-                _ => accent,
-            };
-            // The agent you are looking at is the highlighted row. That is the
-            // whole signal — a caret as well would be saying it twice, and it
-            // costs two columns of every other row to do it.
-            let marker = hrdr_app::pane_row_marker(item.status, frame);
-            let mut style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
-            if item.active {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
-            // Truncated, not wrapped: one agent is one row, which is what lets a
-            // click on row N mean agent N. Column width, not chars — a wide
-            // label would otherwise wrap and shift every hit below it.
-            let title = agent_row_title(&marker, &item.title, inner);
-            (Line::from(Span::styled(title, style)), item.id)
+            (
+                agent_row_line(item, frame, inner, &app.theme, app.color_depth),
+                item.id,
+            )
         })
         .unzip();
     Some((lines, ids))

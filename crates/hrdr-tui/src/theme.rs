@@ -20,12 +20,9 @@ use crate::contrast;
 #[derive(Debug, Clone)]
 pub struct Theme {
     /// The theme's page background, when it names one — the surface the
-    /// banner text is measured against. hrdr paints no page of its own: the
-    /// real page is the terminal's own background (see `docs/tui-guide.md`).
-    #[allow(
-        dead_code,
-        reason = "read by the contrast tests; nothing in a frame paints the page"
-    )]
+    /// banner text is measured against, and the resting colour a `Reset` cell
+    /// hovers from. hrdr paints no page of its own: the real page is the
+    /// terminal's own background (see `docs/tui-guide.md`).
     pub background: Option<Color>,
     /// User prompt accent (the `❯` and user text).
     pub user: Color,
