@@ -750,3 +750,16 @@ and `PersistedSubagentRun`'s `transcript_dir` and `cwd` are relative
 run's settled snapshot is the `<transcript_stem>.json` sibling in
 `transcript_dir`. The hub is the only writer under its state directory, so the
 TUI and the hub never append to the same file.
+
+## Attachments on a message record
+
+A user-message record — `Record::Steered`, and a prompt's `Record::Start` —
+carries an optional `attachments` list of
+[`hrdr_transcript::AttachmentRef`](../crates/hrdr-transcript/src/attachment.rs):
+`{ filename, media_type, len, sha256 }`, the same four fields the session file
+and the hub wire use, and never bytes or a path — the blobs live beside the
+session in `blobs/`. An empty list writes no key, so a plain message is the line
+every earlier build wrote, and a file without the field reads as no attachments.
+The fold puts a message record's references on the `Entry` its record opened, so
+a restored transcript says which attachments a message had; the entry's
+serialized shape adds the key only when the list is non-empty.

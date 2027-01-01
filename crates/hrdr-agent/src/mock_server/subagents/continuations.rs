@@ -101,7 +101,7 @@ async fn a_steered_turn_persists_to_the_durable_transcript() {
     assert!(
         tail.iter().any(|e| matches!(
             e,
-            transcript_log::Record::Steered { text } if text == "now summarise"
+            transcript_log::Record::Steered { text, .. } if text == "now summarise"
         )),
         "the steered prompt persists after the run's End: {events:?}"
     );
@@ -614,7 +614,7 @@ async fn a_message_queued_after_a_turn_drives_a_second_delegated_turn() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            transcript_log::Record::Steered { text } if text == "and now summarise"
+            transcript_log::Record::Steered { text, .. } if text == "and now summarise"
         )),
         "the queued follow-up opened a second turn: {events:?}"
     );

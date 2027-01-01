@@ -654,6 +654,7 @@ fn sweep_compresses_loads_and_purges_main_session_jsonl() {
             w.write_stamped(
                 &Record::Steered {
                     text: "hello from jsonl".into(),
+                    attachments: Vec::new(),
                 },
                 crate::EventStamp {
                     seq: 1,
@@ -684,6 +685,7 @@ fn sweep_compresses_loads_and_purges_main_session_jsonl() {
             w.write_stamped(
                 &Record::Steered {
                     text: "pre-compressed session".into(),
+                    attachments: Vec::new(),
                 },
                 crate::EventStamp {
                     seq: 1,
@@ -762,6 +764,7 @@ fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -779,6 +782,7 @@ fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
                 label: "p".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -798,6 +802,7 @@ fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
                 label: "z".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -917,6 +922,7 @@ fn a_peer_sweep_with_empty_keep_set_spares_ended_transcripts_of_an_open_session(
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -937,6 +943,7 @@ fn a_peer_sweep_with_empty_keep_set_spares_ended_transcripts_of_an_open_session(
                 label: "p".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -1014,6 +1021,7 @@ fn sweep_subagents_respects_parent_open_lock_for_interrupted_transcripts() {
                 label: "i".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day),
+                attachments: Vec::new(),
             });
         }
         let inflight = sub_dir.join("000-inflight.jsonl");
@@ -1096,6 +1104,7 @@ fn a_retained_runs_transcript_is_not_compressed() {
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -1159,6 +1168,7 @@ fn a_retained_runs_transcript_is_not_purged() {
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -1293,6 +1303,7 @@ fn a_timestampless_subagent_transcript_ages_by_its_snapshot() {
                 label: "s".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day + 100),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -1503,6 +1514,7 @@ fn sweep_leaves_the_legacy_flat_layout_alone() {
                 label: stem.into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(old),
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,

@@ -288,6 +288,20 @@ The durable contract every writer of session files has to match
   entries opened by stamped lines carry their `seq`, `first_at_ms` and wire
   `time`, and a thought's `took_ms` comes from the next stamped event's `at_ms`;
   legacy lines without a stamp fold with neither.
+- **A message record says which attachments it carried** (2027-01-02):
+  `Record::Steered` and a prompt's `Record::Start` carry an optional
+  `attachments` list of `hrdr_transcript::AttachmentRef` (re-exported as
+  `hrdr_agent::attachment_store::AttachmentRef`) — `filename`, `media_type`,
+  `len`, `sha256`, the four fields the snapshot's `attachments` list and the hub
+  wire use, never bytes and never a path; the blobs live in `blobs/`. An empty
+  list writes no key, so a plain message is the line every earlier build wrote,
+  and a record without the field folds exactly as before, with no references.
+  The fold carries a message record's references onto the `Entry` its record
+  opened (`Entry.attachments`, the same optional shape, absent when empty), so a
+  restored transcript says which attachments a user turn had. Nothing writes the
+  references yet: a TUI prompt records its attachments in the snapshot's
+  `attachments` list, and filling the record field belongs with
+  [hub-tui-parity](plan/hub-tui-parity.md) Slices 15a–15c.
 - **Tail-first reads** (`read_transcript_tail`) scan backward in
   `REVERSE_READ_CHUNK_BYTES` chunks for `Record::Steered` user-turn boundaries
   (`Record::Start` remains sub-agent run framing), fold the newest

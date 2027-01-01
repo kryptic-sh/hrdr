@@ -1517,8 +1517,8 @@ fn purging_a_session_collects_only_its_own_blobs() {
         keeper.named_by_user = true;
         save_aged_session(keeper, "keeper", month + 1000);
 
-        let shared = crate::AttachmentRef::of(&png(1, "x.png")).sha256;
-        let orphan = crate::AttachmentRef::of(&png(2, "x.png")).sha256;
+        let shared = crate::attachment_ref(&png(1, "x.png")).sha256;
+        let orphan = crate::attachment_ref(&png(2, "x.png")).sha256;
         assert_eq!(blobs_in(&cwd), {
             let mut v = vec![shared.clone(), orphan.clone()];
             v.sort();
@@ -1590,7 +1590,7 @@ fn a_save_with_attachments_waits_for_the_lock_then_writes_anyway() {
         );
         assert_eq!(
             blobs_in(&cwd),
-            vec![crate::AttachmentRef::of(&png(1, "shot.png")).sha256],
+            vec![crate::attachment_ref(&png(1, "shot.png")).sha256],
             "and so did its blob"
         );
     });
@@ -1655,7 +1655,7 @@ fn save_to_path_locks_the_blob_store_beside_the_file() {
     assert!(path.exists(), "the snapshot still landed");
     assert!(
         crate::attachment_store::blob_dir(&path)
-            .join(crate::AttachmentRef::of(&png(3, "shot.png")).sha256)
+            .join(crate::attachment_ref(&png(3, "shot.png")).sha256)
             .exists(),
         "and so did its blob"
     );
@@ -1676,7 +1676,7 @@ fn an_unreadable_session_stops_the_blob_gc() {
             "doomed",
             month + 1000,
         );
-        let digest = crate::AttachmentRef::of(&png(1, "a.png")).sha256;
+        let digest = crate::attachment_ref(&png(1, "a.png")).sha256;
         std::fs::write(session_dir(&cwd).join("broken.json"), "not valid json").unwrap();
 
         age_file(
@@ -1723,6 +1723,7 @@ fn load_path_tail_first_skips_older_turns_on_main_jsonl() {
             log.write_stamped(
                 &Record::Steered {
                     text: format!("prompt turn {turn}"),
+                    attachments: Vec::new(),
                 },
                 crate::EventStamp {
                     seq: turn * 2 + 1,

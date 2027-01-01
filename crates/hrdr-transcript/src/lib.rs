@@ -14,6 +14,7 @@
 extern crate hrdr_test_support;
 
 mod activity;
+mod attachment;
 mod display;
 mod event;
 mod harness;
@@ -44,6 +45,7 @@ pub use activity::{
     is_always_full_tool,
     tool_action,
 };
+pub use attachment::AttachmentRef;
 pub use display::DisplayEntry;
 pub use event::{
     AgentRef,

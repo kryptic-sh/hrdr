@@ -14,6 +14,7 @@ use crate::event::StoredStamp;
 use crate::peer::PeerIdentity;
 use crate::{
     AgentRef,
+    AttachmentRef,
     EntryKey,
     Event,
     EventBody,
@@ -75,6 +76,13 @@ pub struct Entry {
     /// Unix milliseconds of the event that opened this entry, when stamped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_at_ms: Option<i64>,
+    /// The attachment references a user message carried (a prompt, or a
+    /// steering message delivered into the conversation): four fields per
+    /// attachment — name, media type, length, digest — and never bytes or a
+    /// path. The blobs live beside the session in `blobs/`. Absent in files
+    /// written before the field, and read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
     /// Precomputed hash of the content fields that affect rendering (excludes
     /// timestamps and `took_ms`).
     /// Computed on construction and refreshed on mutation. Never serialized.
@@ -96,8 +104,9 @@ pub struct Entry {
 impl PartialEq for Entry {
     fn eq(&self, other: &Self) -> bool {
         // `seq` and `first_at_ms` are excluded as stamp metadata, like `id` and
-        // `content_hash`, so equality compares content (`kind` and `time`).
-        self.kind == other.kind && self.time == other.time
+        // `content_hash`, so equality compares content (`kind`, `time` and the
+        // attachments a message carried).
+        self.kind == other.kind && self.time == other.time && self.attachments == other.attachments
     }
 }
 
@@ -169,12 +178,13 @@ pub enum EntryKind {
 impl Entry {
     /// An entry stamped with the current time.
     pub fn now(kind: EntryKind) -> Self {
-        let content_hash = Self::kind_hash(&kind);
+        let content_hash = Self::kind_hash(&kind, &[]);
         Self {
             kind,
             time: Timestamp::now(),
             seq: None,
             first_at_ms: None,
+            attachments: Vec::new(),
             content_hash,
             id: EntryId::fresh(),
             closed: false,
@@ -183,16 +193,25 @@ impl Entry {
 
     /// An entry stamped with an explicit time (restoring, or in tests).
     pub fn at(kind: EntryKind, time: Timestamp) -> Self {
-        let content_hash = Self::kind_hash(&kind);
+        let content_hash = Self::kind_hash(&kind, &[]);
         Self {
             kind,
             time,
             seq: None,
             first_at_ms: None,
+            attachments: Vec::new(),
             content_hash,
             id: EntryId::fresh(),
             closed: false,
         }
+    }
+
+    /// Give this entry the attachment references a user message carried,
+    /// refreshing its content hash so a render cache keyed on that hash sees
+    /// them.
+    pub fn set_attachments(&mut self, attachments: impl IntoIterator<Item = AttachmentRef>) {
+        self.attachments = attachments.into_iter().collect();
+        self.refresh_hash();
     }
 
     /// This entry's stable process-local identity.
@@ -214,8 +233,9 @@ impl Entry {
     /// Hash of the content fields that affect rendering. Excludes timestamps
     /// and `took_ms` — and a Tool call's own render no longer depends on any
     /// expand state (it is either hidden behind its group's summary or shown
-    /// in full), so the plain content hash serves it unchanged.
-    fn kind_hash(kind: &EntryKind) -> u64 {
+    /// in full), so the plain content hash serves it unchanged. An entry's
+    /// attachment references are content: the row shows them.
+    fn kind_hash(kind: &EntryKind, attachments: &[AttachmentRef]) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match kind {
             EntryKind::Header => {}
@@ -250,13 +270,20 @@ impl Entry {
                 done.hash(&mut h);
             }
         }
+        for attachment in attachments {
+            attachment.filename.hash(&mut h);
+            attachment.media_type.hash(&mut h);
+            attachment.len.hash(&mut h);
+            attachment.sha256.hash(&mut h);
+        }
         h.finish()
     }
 
     /// Recompute `content_hash` after an in-place mutation (text push, tool
-    /// result/ok/done change). Called by the event-applier in `pane.rs`.
+    /// result/ok/done change, attachments). Called by the event-applier in
+    /// `pane.rs`.
     pub fn refresh_hash(&mut self) {
-        self.content_hash = Self::kind_hash(&self.kind);
+        self.content_hash = Self::kind_hash(&self.kind, &self.attachments);
     }
 
     /// Fold a streamed delta into `content_hash` without rehashing the whole
@@ -1159,7 +1186,7 @@ mod tests {
         );
         let e = transcript.last().unwrap();
         assert!(matches!(&e.kind, EntryKind::Tool { done: true, .. }));
-        assert_eq!(e.content_hash, Entry::kind_hash(&e.kind));
+        assert_eq!(e.content_hash, Entry::kind_hash(&e.kind, &e.attachments));
     }
 
     /// `Entry`'s serde shape is a durable contract: every kind, its `data` and its

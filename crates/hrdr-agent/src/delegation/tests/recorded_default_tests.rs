@@ -419,6 +419,7 @@ pub(super) fn write_settled_subagent_fixture(
                 label: "explorer".into(),
                 prompt: prior_user.into(),
                 ts: 1,
+                attachments: Vec::new(),
             })
             .unwrap(),
             serde_json::to_string(&transcript_log::Record::Text {
@@ -822,6 +823,7 @@ async fn a_restored_subagent_continues_above_its_persisted_sequence() {
         label: "explorer".into(),
         prompt: "inspect auth".into(),
         ts: 1,
+        attachments: Vec::new(),
     };
     let text = transcript_log::Record::Text {
         chunk: "prior".into(),

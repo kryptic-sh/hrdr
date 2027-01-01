@@ -1616,6 +1616,7 @@ fn recording_a_steered_turn_on_the_session_writes_a_cost_checkpoint() {
         vec![
             Record::Steered {
                 text: "next".into(),
+                attachments: Vec::new(),
             },
             Record::Cost(crate::TranscriptCost::from_usd(0.75, false)),
         ],
@@ -1662,6 +1663,7 @@ fn recording_a_steered_turn_on_a_sub_agent_writes_no_session_cost_checkpoint() {
         sub_records,
         vec![Record::Steered {
             text: "sub turn".into(),
+            attachments: Vec::new(),
         }],
         "the sub-agent's own transcript has the turn but no cost line: {sub_body:?}"
     );

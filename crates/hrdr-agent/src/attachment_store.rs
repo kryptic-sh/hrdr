@@ -80,30 +80,19 @@ pub struct MessageAttachments {
 /// One attachment as a session file stores it: everything needed to find its
 /// blob and to prove the blob is the right bytes.
 ///
-/// `len` is not redundant with `sha256`. It is the cheap check — one `stat`
-/// rejects a truncated blob before anything reads or hashes it, and it bounds
-/// the read of a file the process is about to pull into memory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachmentRef {
-    /// The original file name, as the attachment carries it.
-    pub filename: String,
-    /// The validated media type, as [`MediaType::mime`] spells it.
-    pub media_type: String,
-    /// Length of the raw (un-encoded) bytes.
-    pub len: u64,
-    /// Lowercase-hex SHA-256 of the bytes — and the blob's file name.
-    pub sha256: String,
-}
+/// The type itself lives in the shared transcript core
+/// ([`hrdr_transcript::AttachmentRef`]) — the durable record and the entry
+/// model carry the same four fields — and is re-exported here so the session
+/// store and the transcript cannot drift apart.
+pub use hrdr_transcript::AttachmentRef;
 
-impl AttachmentRef {
-    /// Describe `a` for storage, reusing its construction-time digest.
-    pub fn of(a: &Attachment) -> Self {
-        Self {
-            filename: a.filename().to_string(),
-            media_type: a.media_type().mime().to_string(),
-            len: a.bytes().len() as u64,
-            sha256: a.sha256().to_string(),
-        }
+/// Describe `a` for storage, reusing its construction-time digest.
+pub fn attachment_ref(a: &Attachment) -> AttachmentRef {
+    AttachmentRef {
+        filename: a.filename().to_string(),
+        media_type: a.media_type().mime().to_string(),
+        len: a.bytes().len() as u64,
+        sha256: a.sha256().to_string(),
     }
 }
 
@@ -227,7 +216,7 @@ pub fn attachment_refs(messages: &[Message]) -> Vec<MessageAttachments> {
         .filter(|(_, m)| !m.attachments.is_empty())
         .map(|(message, m)| MessageAttachments {
             message,
-            files: m.attachments.iter().map(AttachmentRef::of).collect(),
+            files: m.attachments.iter().map(attachment_ref).collect(),
         })
         .collect()
 }
@@ -467,7 +456,7 @@ mod tests {
     #[test]
     fn ref_digest_is_the_bytes_sha256() {
         let a = attachment(16, "shot.png");
-        let r = AttachmentRef::of(&a);
+        let r = attachment_ref(&a);
         assert_eq!(r.sha256, digest_hex(a.bytes()));
         assert_eq!(r.sha256, a.sha256());
     }

@@ -357,6 +357,7 @@ pub(super) async fn spawn_background(
             label: label.clone(),
             prompt: opening.sent.clone(),
             ts: hrdr_tools::unix_now(),
+            attachments: Vec::new(),
         });
     }
     let identity = child_dir

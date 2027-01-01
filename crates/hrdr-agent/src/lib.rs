@@ -245,6 +245,7 @@ pub use attachment_store::{
     AttachmentLossReason,
     AttachmentRef,
     MessageAttachments,
+    attachment_ref,
 };
 mod session;
 pub use session::*;

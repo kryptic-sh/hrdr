@@ -195,7 +195,10 @@ pub(crate) fn record_from_body(body: &hrdr_transcript::EventBody) -> Record {
             to: to.clone(),
             text: text.clone(),
         },
-        EventBody::Steered(text) => Record::Steered { text: text.clone() },
+        EventBody::Steered(text) => Record::Steered {
+            text: text.clone(),
+            attachments: Vec::new(),
+        },
     }
 }
 
@@ -1044,6 +1047,7 @@ mod tests {
             label: "l".into(),
             prompt: "p".into(),
             ts: 0,
+            attachments: Vec::new(),
         });
         t.write_stamped(
             &Record::Text {
@@ -1095,6 +1099,7 @@ mod tests {
             label: "edit-task".into(),
             prompt: "edit the file".into(),
             ts: 0,
+            attachments: Vec::new(),
         });
         t.write_stamped(
             &Record::ToolStart {
@@ -1544,6 +1549,7 @@ mod tests {
         t.write_stamped(
             &Record::Steered {
                 text: "first".into(),
+                attachments: Vec::new(),
             },
             stamp(1, 1_000),
         );
@@ -1552,6 +1558,7 @@ mod tests {
         t.write_stamped(
             &Record::Steered {
                 text: "second".into(),
+                attachments: Vec::new(),
             },
             stamp(2, 2_000),
         );
@@ -1643,6 +1650,7 @@ mod tests {
             t.write_stamped(
                 &Record::Steered {
                     text: prompt.into(),
+                    attachments: Vec::new(),
                 },
                 stamp(seq, 1_000 + seq as i64),
             );
@@ -1884,6 +1892,7 @@ mod tests {
                 label: "l".into(),
                 prompt: "p".into(),
                 ts: 1_700_000_001,
+                attachments: Vec::new(),
             },
             Record::Reasoning {
                 text: "think".into(),
@@ -1926,6 +1935,7 @@ mod tests {
             },
             Record::Steered {
                 text: "next".into(),
+                attachments: Vec::new(),
             },
             Record::Cost(TranscriptCost::from_usd(0.5, true)),
             Record::Error {
@@ -2039,6 +2049,7 @@ mod tests {
             label: "l".into(),
             prompt: "p".into(),
             ts: 1_700_000_001,
+            attachments: Vec::new(),
         });
         t.write_framing(&Record::Error {
             msg: "boom".into(),
@@ -2670,6 +2681,7 @@ mod tests {
             label: "sub-task".into(),
             prompt: "first run".into(),
             ts: 0,
+            attachments: Vec::new(),
         });
         // No End: the first run crashed. It must stay an identifiable orphan.
         drop(first);
@@ -2766,6 +2778,7 @@ mod tests {
         log.write_stamped(
             &Record::Steered {
                 text: "second turn".into(),
+                attachments: Vec::new(),
             },
             stamp(1, 1_000),
         );
@@ -2849,6 +2862,7 @@ mod tests {
                 label: "l".into(),
                 prompt: "p".into(),
                 ts: 1000,
+                attachments: Vec::new(),
             });
             t.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -2888,6 +2902,7 @@ mod tests {
                 label: "l".into(),
                 prompt: "p".into(),
                 ts: 1500,
+                attachments: Vec::new(),
             });
         }
         assert_eq!(
@@ -2954,6 +2969,7 @@ mod tests {
                 label: "worker".into(),
                 prompt: "do task".into(),
                 ts: 1_700_000_000,
+                attachments: Vec::new(),
             },
             Record::Reasoning {
                 text: "step 1\nstep 2".into(),
@@ -2979,6 +2995,7 @@ mod tests {
             Record::Notice { msg: "note".into() },
             Record::Steered {
                 text: "follow up".into(),
+                attachments: Vec::new(),
             },
             Record::Error {
                 msg: "failed".into(),
@@ -3225,6 +3242,7 @@ mod tests {
             log.write_stamped(
                 &Record::Steered {
                     text: format!("user prompt turn {turn}"),
+                    attachments: Vec::new(),
                 },
                 event_stamp(1),
             );
@@ -3316,6 +3334,7 @@ mod tests {
             log.write_stamped(
                 &Record::Steered {
                     text: format!("short prompt {turn}"),
+                    attachments: Vec::new(),
                 },
                 stamp(turn * 2 + 1, 1_700_000_000_000 + turn as i64),
             );

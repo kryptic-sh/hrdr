@@ -1,6 +1,7 @@
 //! The durable transcript record: one line of an agent's transcript and the
 //! fold back into transcript entries.
 
+use crate::AttachmentRef;
 use crate::EventBody;
 use crate::event::StoredStamp;
 use jiff::Timestamp;
@@ -41,6 +42,11 @@ pub enum Record {
         /// means absent (legacy files written before timestamps existed).
         #[serde(default, skip_serializing_if = "is_zero")]
         ts: u64,
+        /// The attachments the prompt carried, as references — never bytes and
+        /// never a path; the blobs live beside the session in `blobs/`. Absent
+        /// in files written before the field, and read as none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
     },
     Reasoning {
         text: String,
@@ -100,6 +106,11 @@ pub enum Record {
     },
     Steered {
         text: String,
+        /// The attachments the message carried, as references — never bytes
+        /// and never a path; the blobs live beside the session in `blobs/`.
+        /// Absent in files written before the field, and read as none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
     },
     Error {
         msg: String,
@@ -258,7 +269,7 @@ impl Record {
                 to: to.clone(),
                 text: text.clone(),
             }),
-            Record::Steered { text } => Some(EventBody::Steered(text.clone())),
+            Record::Steered { text, .. } => Some(EventBody::Steered(text.clone())),
             // The durable `Error` stores the bare failure text; the marker is
             // put on where the record folds into a notice, so replay draws it
             // as an error exactly like the live one. The caller (`fold_lines`)
@@ -268,6 +279,17 @@ impl Record {
             Record::Error { .. } | Record::End { .. } | Record::Cost(_) | Record::Retry { .. } => {
                 None
             }
+        }
+    }
+
+    /// The attachment references a user-message record carries — a prompt
+    /// (`Start`) or a steering message (`Steered`) — and none for every other
+    /// record kind. The bytes they name live in the session's `blobs/`
+    /// directory, never in the record.
+    pub fn attachments(&self) -> &[AttachmentRef] {
+        match self {
+            Record::Start { attachments, .. } | Record::Steered { attachments, .. } => attachments,
+            _ => &[],
         }
     }
 
@@ -456,7 +478,16 @@ pub fn fold_lines(
                 None => continue,
             },
         };
+        let opened_at = entries.len();
         crate::transcript::apply_stored_event(&mut entries, &body, stamp, fallback_time);
+        // A message record's attachment references ride on the entry the record
+        // opened, so a folded transcript says which attachments a message had.
+        let attachments = rec.attachments();
+        if !attachments.is_empty()
+            && let Some(entry) = entries.get_mut(opened_at)
+        {
+            entry.set_attachments(attachments.iter().cloned());
+        }
     }
     (entries, skipped, cost)
 }
@@ -472,6 +503,7 @@ mod tests {
             label: "l".into(),
             prompt: "p".into(),
             ts: 0,
+            attachments: Vec::new(),
         };
         let s = serde_json::to_string(&start).unwrap();
         assert!(s.contains(r#""t":"start""#), "got {s}");
@@ -537,6 +569,7 @@ mod tests {
             label: "l".into(),
             prompt: "p".into(),
             ts: 1_700_000_001,
+            attachments: Vec::new(),
         };
         let s = serde_json::to_string(&start).unwrap();
         assert!(s.contains(r#""ts":1700000001"#), "got {s}");
@@ -613,12 +646,14 @@ mod tests {
                 label: "l".into(),
                 prompt: "p".into(),
                 ts: 0,
+                attachments: Vec::new(),
             },
             Record::Start {
                 model: "m".into(),
                 label: "l".into(),
                 prompt: "p".into(),
                 ts: 1_700_000_001,
+                attachments: Vec::new(),
             },
             Record::Reasoning { text: "hmm".into() },
             Record::Text {
@@ -663,6 +698,7 @@ mod tests {
             },
             Record::Steered {
                 text: "stop".into(),
+                attachments: Vec::new(),
             },
             Record::Error {
                 msg: "old".into(),
@@ -694,6 +730,27 @@ mod tests {
             },
             Record::Cost(TranscriptCost::default()),
             Record::Cost(TranscriptCost::from_usd(0.75, true)),
+            Record::Steered {
+                text: "look at this".into(),
+                attachments: vec![AttachmentRef {
+                    filename: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    len: 3,
+                    sha256: "ab12".into(),
+                }],
+            },
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "sort it".into(),
+                ts: 1_700_000_004,
+                attachments: vec![AttachmentRef {
+                    filename: "notes.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    len: 2_048,
+                    sha256: "cd34".into(),
+                }],
+            },
         ];
         let lines: Vec<&str> = include_str!("golden_records.jsonl").lines().collect();
         assert_eq!(
@@ -788,6 +845,122 @@ mod tests {
             [("weighing", Some(500)), ("weighing again", None)],
             "the first thought ends at the retry, not through its 10s wait"
         );
+    }
+
+    /// The attachment-reference list on a user-message record is a durable
+    /// contract: it round-trips through JSON as its four fields per attachment,
+    /// and rides the fold onto the user entry the record opened — for a
+    /// steering message and for a prompt alike.
+    #[test]
+    fn attachment_references_round_trip_and_fold_onto_the_message_entry() {
+        let shot = AttachmentRef {
+            filename: "shot.png".into(),
+            media_type: "image/png".into(),
+            len: 3,
+            sha256: "ab12".into(),
+        };
+        let records = [
+            Record::Steered {
+                text: "look at this".into(),
+                attachments: vec![shot.clone()],
+            },
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "sort it".into(),
+                ts: 1_700_000_004,
+                attachments: vec![shot.clone()],
+            },
+        ];
+        let lines: Vec<String> = records
+            .iter()
+            .map(|record| serde_json::to_string(record).unwrap())
+            .collect();
+        for (line, record) in lines.iter().zip(&records) {
+            assert!(
+                line.contains(
+                    r#""attachments":[{"filename":"shot.png","media_type":"image/png","len":3,"sha256":"ab12"}]"#
+                ),
+                "the reference is on the line as its four fields: {line}"
+            );
+            assert_eq!(&serde_json::from_str::<Record>(line).unwrap(), record);
+        }
+        let (entries, skipped, _) = fold_lines(lines.into_iter(), Timestamp::UNIX_EPOCH);
+        assert_eq!(skipped, 0);
+        let messages: Vec<&str> = entries
+            .iter()
+            .map(|entry| match &entry.kind {
+                crate::EntryKind::User(text) => text.as_str(),
+                other => panic!("not a user turn: {other:?}"),
+            })
+            .collect();
+        assert_eq!(messages, ["look at this", "sort it"]);
+        for entry in &entries {
+            assert_eq!(entry.attachments, vec![shot.clone()], "{entry:?}");
+        }
+        // Only the message records carry references; the rest of the records
+        // a transcript holds carry none.
+        for record in [
+            Record::Text { chunk: "hi".into() },
+            Record::Reasoning { text: "hm".into() },
+            Record::End {
+                status: EndStatus::Ok,
+                bytes: 2,
+                ts: 1,
+            },
+        ] {
+            assert!(record.attachments().is_empty(), "{record:?}");
+        }
+    }
+
+    /// A message record written before the attachment field existed carries no
+    /// `attachments` key and folds exactly as it did before: the same entries,
+    /// with no references. A record with an empty list writes no key either, so
+    /// a new build's plain message is the byte-for-byte line an old build wrote.
+    #[test]
+    fn a_message_record_without_attachments_folds_unchanged() {
+        let old = [
+            r#"{"t":"steered","text":"hello"}"#,
+            r#"{"t":"start","model":"m","label":"l","prompt":"task","ts":1700000001}"#,
+        ];
+        let current = [
+            Record::Steered {
+                text: "hello".into(),
+                attachments: Vec::new(),
+            },
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "task".into(),
+                ts: 1_700_000_001,
+                attachments: Vec::new(),
+            },
+        ];
+        for (now, then) in current.iter().zip(&old) {
+            assert_eq!(&serde_json::to_string(now).unwrap(), then);
+        }
+        let fold = |lines: &[String]| {
+            let (entries, skipped, cost) = fold_lines(lines.iter().cloned(), Timestamp::UNIX_EPOCH);
+            assert_eq!(skipped, 0);
+            assert_eq!(cost, None);
+            serde_json::to_string(&entries).unwrap()
+        };
+        let from_old = fold(&old.map(str::to_string));
+        assert_eq!(
+            from_old,
+            fold(&current.map(|r| serde_json::to_string(&r).unwrap()))
+        );
+        let entries: Vec<crate::Entry> = serde_json::from_str(&from_old).unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in &entries {
+            assert!(entry.attachments.is_empty(), "{entry:?}");
+        }
+        // A session file's entry list written before the field carries no key
+        // and still reads back.
+        let legacy_entry = r#"{"kind":"user","data":"hello","time":1700000000}"#;
+        let parsed: crate::Entry = serde_json::from_str(legacy_entry).unwrap();
+        assert!(parsed.attachments.is_empty());
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), legacy_entry);
     }
 
     /// Stamped lines fill `seq`, `first_at_ms` and the wire time; coalescing

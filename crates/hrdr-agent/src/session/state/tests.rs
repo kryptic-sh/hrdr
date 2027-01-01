@@ -161,6 +161,7 @@ fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
                 label: "explorer".into(),
                 prompt: "audit the auth module".into(),
                 ts: 0,
+                attachments: Vec::new(),
             },
             crate::transcript_log::Record::Text {
                 chunk: "the token leak is in auth.rs:42".into(),
@@ -845,6 +846,7 @@ mod roundtrip_audit {
             w.write_stamped(
                 &Record::Steered {
                     text: "audit the config".into(),
+                    attachments: Vec::new(),
                 },
                 crate::EventStamp {
                     seq: 1,
@@ -2195,6 +2197,7 @@ fn a_run_written_under_one_root_resolves_through_another_store_root() {
             label: "explore".into(),
             prompt: "look".into(),
             ts: 0,
+            attachments: Vec::new(),
         })
         .unwrap(),
         serde_json::to_string(&crate::transcript_log::Record::Text {
@@ -2929,6 +2932,7 @@ fn write_run_transcript(dir: &std::path::Path, stem: &str, text: &str) {
             label: "explore".into(),
             prompt: "look".into(),
             ts: 0,
+            attachments: Vec::new(),
         })
         .unwrap(),
         serde_json::to_string(&crate::transcript_log::Record::Text { chunk: text.into() }).unwrap(),
