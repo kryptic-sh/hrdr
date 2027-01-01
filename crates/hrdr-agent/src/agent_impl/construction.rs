@@ -603,6 +603,10 @@ impl Agent {
             Some(provider_name.clone()),
             provider_gate_policy(&config.providers, &provider_name, resolved.base_url()),
         );
+        // A ChatGPT OAuth access token is refreshed into a new key mid-session:
+        // key its gate on the provider and endpoint, not the token, so a
+        // refresh keeps the provider's cool-down and pacing.
+        client.set_oauth_key_rotates(resolved.is_codex_oauth());
         if let Some(t) = config.temperature {
             client = client.with_temperature(t);
         }

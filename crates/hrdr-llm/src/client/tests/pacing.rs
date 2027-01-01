@@ -145,3 +145,46 @@ async fn the_response_headers_pace_only_the_reporting_providers_gate() {
     let other = Client::new("http://127.0.0.1:9/v1", None, "test-model");
     assert!(other.provider_gate().blocked_for().is_none());
 }
+
+/// A rotating OAuth access token is refreshed into a new `api_key` mid-session.
+/// Its provider's gate must survive that refresh: keyed by provider and
+/// endpoint alone, so the new token keeps the cool-down, pacing and stagger the
+/// old one had, and no fresh gate is left in the registry per token.
+#[tokio::test]
+async fn a_rotating_oauth_token_keeps_the_providers_gate_across_a_refresh() {
+    let mut oauth = Client::new(
+        "https://example.test/codex",
+        Some("access-token-1".to_string()),
+        "test-model",
+    );
+    oauth.set_provider_pacing(
+        Some("rate-gate-oauth".to_string()),
+        crate::GatePolicy::UNLIMITED,
+    );
+    oauth.set_oauth_key_rotates(true);
+    let before = oauth.provider_gate();
+    oauth.set_api_key(Some("access-token-2".to_string()));
+    let after = oauth.provider_gate();
+    assert!(
+        std::sync::Arc::ptr_eq(&before, &after),
+        "a token refresh must keep the provider's gate, not mint a new one"
+    );
+
+    // A stable (API-key) credential is the account: a different key is a
+    // different gate.
+    let mut stable = Client::new(
+        "https://example.test/codex",
+        Some("key-1".to_string()),
+        "test-model",
+    );
+    stable.set_provider_pacing(
+        Some("rate-gate-oauth".to_string()),
+        crate::GatePolicy::UNLIMITED,
+    );
+    let first = stable.provider_gate();
+    stable.set_api_key(Some("key-2".to_string()));
+    assert!(
+        !std::sync::Arc::ptr_eq(&first, &stable.provider_gate()),
+        "a stable credential stays part of the gate key"
+    );
+}

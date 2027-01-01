@@ -199,6 +199,11 @@ pub struct Client {
     /// The admission policy applied to the provider's shared gate, set from
     /// the `[providers.*]` table by [`Self::set_provider_pacing`].
     gate_policy: crate::GatePolicy,
+    /// Whether the API key is a rotating OAuth access token rather than a
+    /// stable credential. The provider's gate is then keyed without the key
+    /// digest ([`Self::set_oauth_key_rotates`]), because a token refresh
+    /// installs a new `api_key` and must not mint a new gate.
+    oauth_key_rotates: bool,
 }
 
 impl Client {
@@ -284,6 +289,7 @@ impl Client {
             opencode_go,
             provider_name: None,
             gate_policy: crate::GatePolicy::UNLIMITED,
+            oauth_key_rotates: false,
         })
     }
 
@@ -677,15 +683,36 @@ impl Client {
         self.gate_policy = policy;
     }
 
+    /// Tell the client whether its API key is a rotating OAuth access token
+    /// (`true`) rather than a stable credential.
+    ///
+    /// A rotating token is refreshed into a *new* `api_key` mid-session (see
+    /// hrdr-agent's `refresh_oauth_if_needed`). The gate key hashes the key so
+    /// two accounts at one endpoint get two limits, but hashing a rotating
+    /// token would mint a fresh gate on every refresh — dropping the
+    /// provider's cool-down, pacing and stagger and leaving the old gate in the
+    /// registry forever. With this set, an OAuth client's gate is keyed by
+    /// provider and endpoint alone; the account is the stored login, not the
+    /// token string.
+    pub fn set_oauth_key_rotates(&mut self, rotates: bool) {
+        self.oauth_key_rotates = rotates;
+    }
+
     /// The shared admission gate for the provider this client currently
     /// targets: keyed by provider name, endpoint and a digest of the key, so
     /// every agent on one provider — main, sub-agents, compaction — queues
-    /// through one gate while another provider is untouched.
+    /// through one gate while another provider is untouched. A rotating OAuth
+    /// token is left out of the key ([`Self::set_oauth_key_rotates`]).
     pub fn provider_gate(&self) -> std::sync::Arc<crate::ProviderGate> {
+        let api_key = if self.oauth_key_rotates {
+            None
+        } else {
+            self.api_key.as_deref()
+        };
         let key = crate::ProviderKey::new(
             self.provider_name.as_deref().unwrap_or(""),
             &self.base_url,
-            self.api_key.as_deref(),
+            api_key,
         );
         crate::gate_for(key, self.gate_policy)
     }

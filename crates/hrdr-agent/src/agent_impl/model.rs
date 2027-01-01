@@ -250,6 +250,9 @@ impl Agent {
             Some(provider_name.clone()),
             provider_gate_policy(&self.providers, &provider_name, resolved.base_url()),
         );
+        // Same for a rotating OAuth token: `/model` onto the ChatGPT login keys
+        // the gate on provider and endpoint, not the token.
+        self.client.set_oauth_key_rotates(resolved.is_codex_oauth());
         self.client
             .set_api_key(resolved.api_key().map(str::to_string));
         self.client.set_cache(cache);
