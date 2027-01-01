@@ -137,27 +137,40 @@ stays with each renderer. "Hub-only" is network-stack state.
 
 ### `crates/hrdr-transcript-wasm/src/`
 
-- **Built (2027-01-01, Slice 4 S4-A):** the `wasm-bindgen` bridge over
-  `hrdr-transcript`, compiled as both `cdylib` and `rlib` and pinned to
-  `wasm-bindgen =0.2.131`. `TranscriptState` holds the entries and calls the
-  core (`apply_event`, `fold_lines`, `activity_sections`); it carries no
+- **Built (2027-01-01, Slice 4 S4-A; patch made incremental at S4-B part 1):**
+  the `wasm-bindgen` bridge over `hrdr-transcript`, compiled as both `cdylib`
+  and `rlib` and pinned to `wasm-bindgen =0.2.131`. `TranscriptState` holds the
+  entries and the activity sections cached for them, and calls the core
+  (`apply_event`, `activity_sections_delta`, `fold_lines`); it carries no
   transcript logic of its own. The JS-facing `Transcript` class exports `new`
-  (create), `apply(event_json)` (one stamped `Event` in, patch JSON out:
-  `earliest_dirty`, the entries from that index on, and the sections),
-  `fold(jsonl, fallback_time_ms)` (canonical JSONL in, view JSON out: entries,
-  sections, `skipped`, `cost`), `view()`, and wasm-bindgen's generated `free()`.
-  The host injects the fallback unix-millisecond time for legacy unstamped
-  lines; the bridge never reads a clock. Invalid event JSON and a
-  `fallback_time_ms` that is not a safe integer or not a representable timestamp
-  are not silently swallowed: they return/throw an error naming the bad input.
-  Malformed JSONL lines are counted in the view's `skipped` instead, and a
-  parsed `at_ms` outside jiff's timestamp range is not refused — the entry keeps
-  the raw `first_at_ms` and its `time` falls back to the injected time (the
-  fallback time in `fold`, the Unix epoch in `apply`). Native unit tests
-  exercise the JSON boundary, including each error path reachable from the
-  bridge's input (`ViewJson` cannot be triggered: the view and patch types are
-  plain data); the hub's `tests/transcript-wasm.test.js` loads the built module
-  under Node and checks that the invalid inputs throw `Error` objects.
+  (create), `apply(event_json)` (one stamped `Event` in, incremental patch JSON
+  out), `fold(jsonl, fallback_time_ms)` (canonical JSONL in, full view JSON out:
+  entries, sections, `skipped`, `cost`), `view()` (the full view, the snapshot a
+  cold load calls), and wasm-bindgen's generated `free()`.
+  - **The `apply` patch (S4-B part 1, 2027-01-01):** `earliest_dirty` (the
+    earliest entry index the event changed, or `null`), `entry_ops` in
+    application order — `push {index, entry}`, `append_text {index, delta}`,
+    `append_result {index, delta}`, `settle_thought {index, took_ms}`,
+    `replace {index, entry}` — and `sections_from` plus `sections`, the activity
+    sections replacing the consumer's cached list from `sections_from` on. A
+    streamed text, reasoning or tool-output chunk therefore crosses as its delta
+    alone, and only the sections from the earliest changed one are serialized.
+    The core reports both seams: `TranscriptMutation.ops` (`EntryOp`) and
+    `activity_sections_delta(&transcript, previous, earliest_dirty)`.
+  - The host injects the fallback unix-millisecond time for legacy unstamped
+    lines; the bridge never reads a clock. Invalid event JSON and a
+    `fallback_time_ms` that is not a safe integer or not a representable
+    timestamp are not silently swallowed: they return/throw an error naming the
+    bad input. Malformed JSONL lines are counted in the view's `skipped`
+    instead, and a parsed `at_ms` outside jiff's timestamp range is not refused
+    — the entry keeps the raw `first_at_ms` and its `time` falls back to the
+    injected time (the fallback time in `fold`, the Unix epoch in `apply`).
+    Native unit tests exercise the JSON boundary, including each error path
+    reachable from the bridge's input (`ViewJson` and `State` cannot be
+    triggered: the reducer only reports indices the state holds, and the view
+    and patch types are plain data); the hub's `tests/transcript-wasm.test.js`
+    loads the built module under Node and checks that the invalid inputs throw
+    `Error` objects.
 - **Built (2027-01-01):** the bridge also exports the free function
   `highlight_code(lang, code, theme)` over the core's shared highlighter: rows
   of styled spans as JSON
@@ -354,15 +367,17 @@ the `.wasm` and 16 KiB for the JS glue. The artifact stays in `wasm/` for now;
 S4-B wires it into `dist/assets`, `build.rs` embedding and the service worker
 alongside the PWA loader. `linux` CI installs the pinned toolchain and CLI and
 runs `node scripts/check-wasm.mjs`. Built size at S4-A: 254,317 bytes wasm
-(83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The
-module embeds no machine-specific paths: the Cargo registry is remapped to
-`/cargo-home`, the workspace is relative, and the precompiled `std` contributes
-`/cargo/registry/…` (dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned
-rustc. Node 24.8.0 fold sanity on a synthetic log (two reasoning chunks, a tool
-call with two output chunks, and a reply in two text chunks per turn; median of
-five folds): 160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes),
-1,600 / 136,049 in 3.64 ms (view 146,775 bytes), 8,000 / 686,449 in 9.18 ms
-(view 739,041 bytes).
+(83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The S4-B
+part 1 rebuild (incremental `apply` patch) measures 1,814,049 bytes wasm and
+14,456 bytes JS glue — within the 2 MiB / 16 KiB budgets, and `check:wasm`
+reports it fresh and reproducible. The module embeds no machine-specific paths:
+the Cargo registry is remapped to `/cargo-home`, the workspace is relative, and
+the precompiled `std` contributes `/cargo/registry/…` (dlmalloc) and
+`/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0 fold sanity on
+a synthetic log (two reasoning chunks, a tool call with two output chunks, and a
+reply in two text chunks per turn; median of five folds): 160 records / 13,369
+JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049 in 3.64 ms (view
+146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041 bytes).
 
 **The shared code highlighter's cost (2027-01-01):** syntect compiles for
 `wasm32-unknown-unknown` with its `fancy-regex` engine, and its bundled syntax
@@ -422,12 +437,14 @@ Settled by the evidence above:
   measurements show is needed.
 - **Incremental across the boundary, snapshots for cold loads.** Live events go
   in one at a time and come back as patches (append operations for streamed
-  text); a history page or an offline cache is folded in one call. S4-A's
-  `apply` patch is not there yet: it re-sends the dirty entry tail and
-  recomputes `activity_sections` over the whole state, serializing every section
-  on each event (O(state) per event, quadratic over a live stream); S4-B must
-  make it incremental (append operations for streamed text, reasoning and tool
-  output, and only the sections from the earliest changed one on).
+  text); a history page or an offline cache is folded in one call. Slice 4 S4-B
+  part 1 (2027-01-01) made the bridge's `apply` patch incremental: the core's
+  `TranscriptMutation` reports each entry change as an `EntryOp` (push, text or
+  result append, thought settle, replace), so a streamed chunk crosses as its
+  delta alone, and `activity_sections_delta` returns only the sections from the
+  earliest changed one on instead of recomputing and serializing all of them.
+  S4-A's patch re-sent the dirty entry tail and serialized every section on each
+  event (O(state) per event, quadratic over a live stream).
 - **Path style is data.** `tool_display` takes the agent machine's path style as
   an argument instead of reading `cfg!(windows)`.
 
