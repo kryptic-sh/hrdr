@@ -11,12 +11,12 @@ in this doc (the per-frame costs above, attach reads on the UI thread, the
 Windows memory cache), the performance backlog items, and measurements taken
 under load — several parallel worktree builds and test runs, big transcripts
 (5000+ entries), the hub with several connected sessions. When nothing is queued
-it measures first and files the bottleneck it finds (first queued candidate:
-[perf-tui-render-thread](../docs/backlog/perf-tui-render-thread.md) — check with
-numbers before changing anything) (numbers from a command just run, the method
-noted here), then slices the fix. **Measure before changing anything, and clear
-the cost it names**; record declined ideas below with the reason, as the
-sections here do.
+it measures first and files the bottleneck it finds (numbers from a command just
+run, the method noted here), then slices the fix. **Measure before changing
+anything, and clear the cost it names**; record declined ideas below with the
+reason, as the sections here do. The first candidate, running the TUI/render off
+the main thread, was measured on 2027-01-01 and declined — see Frame cost under
+load below.
 
 ## Frame cost
 
@@ -62,13 +62,70 @@ slower regardless of anything hrdr does. If the lag is still felt after this
 fix, that is where to look next — start by asking which lag it is (typing,
 scrolling, or waiting for the reply).
 
+## Frame cost under load
+
+Prompted by the owner's idea of running the TUI/render off the main thread, or
+one worker per transcript. Measured first, as the performance slot requires: a
+throwaway probe (deleted) drove the real `App` and `ui::draw` in a `--release`
+test binary against a synthetic alternating transcript (prose turns, reasoning
+blocks, tool calls) at 100×40, under the `gatr perf` lock so no other job ran,
+and then with one `yes > /dev/null` per core (32 cores) that the probe spawned
+for the load window and killed by pid afterwards. Per frame, 300 frames each;
+`ui::draw` is everything inside ratatui's render callback, `diff+write` the rest
+of `Terminal::draw` into a `TestBackend`.
+
+| entries | frame  | `ui::draw` | diff+write | materialise walk | cold rebuild | streaming frame |
+| ------- | ------ | ---------- | ---------- | ---------------- | ------------ | --------------- |
+| 500     | 143µs  | 117µs      | 26µs       | 34µs             | 1.74ms       | 165µs           |
+| 5000    | 540µs  | 515µs      | 26µs       | 417µs            | 16.0ms       | 623µs           |
+| 20000   | 1.92ms | 1.89ms     | 25µs       | 1.79ms           | 81.5ms       | 2.29ms          |
+
+Under load (every core held at 100 %), the same three sizes: frame 476µs / 807µs
+/ 2.52ms, the walk 88µs / 537µs / 2.19ms of it, cold rebuild 3.8ms / 21.9ms /
+106.9ms.
+
+- **Per-pane fold and sync are free.** `App::sync_panes` (`PaneSet::sync`) 0.1µs
+  per frame for the main pane alone and 2.5µs with eight sub-agent panes
+  registered (3.1µs under load); folding one streamed delta into a pane
+  (`Pane::apply`) 0.1–0.3µs, 0.5µs for one delta into each of eight panes.
+  `cached_assembly` on a warm frame 0.0µs — a cache hit returns an `Rc`.
+- **The terminal write is nothing on an unchanged frame.** `Buffer::diff` found
+  0 changed cells for an unchanged frame and 4 for a frame that streamed one
+  token: ratatui sends the diff only. The 25µs above is a `TestBackend` copy —
+  the real tty write is still the coverage gap noted above.
+- **The one real cost is the active pane's own materialise walk**
+  (`transcript_chunks` → `materialize_transcript` → `flush` per assembled block:
+  a `chrome_hash`, a `BLOCK_CACHE` hit and an `Rc` clone per block), 75–93 % of
+  the frame and linear in entries — about 0.07–0.09µs per entry idle and
+  0.11–0.17µs per entry under load. A real session sits at the `scrollback` cap
+  (default 500 entries): 34µs idle, 88µs under load.
+- **A cold rebuild is a one-off, not a per-frame cost.** Clearing the render
+  caches (`invalidate_transcript_view` / `clear_transcript_cache` — resume,
+  `/clear`, prune, config reload, theme follow, a backfill prepend, an activity
+  list toggle) costs 1.7ms / 16ms / 82ms at 500 / 5000 / 20000 entries. No
+  keystroke path clears them.
+
+**Verdict: a render thread or per-transcript workers would not pay for
+themselves, and no layout caching is worth its risk.** A thread split moves the
+things that cost nothing (0.1–2.5µs of sync, 0.1–0.3µs of fold) and leaves the
+walk, which is the active pane's own draw and would still be done on whichever
+thread draws, while touching hit testing and scroll anchoring (`hit_target` and
+the `cum`-keyed maths). The frame is 0.14ms at the `scrollback` cap and 0.54ms
+at ten times it, 0.48ms / 0.81ms with the machine saturated, and frames are
+paced by `SPINNER_FRAME_MS` for animation and message bursts — nothing there can
+be felt. Same answer as the 2026-10-15 decline of the materialised prefix:
+revisit on a felt-lag report or a transcript far past `scrollback`, and beat the
+walk's number in the table above.
+
 ## Known per-frame costs
 
-**Recorded items confirmed still present (not re-recorded):** the per-frame
-full-transcript layout walk (`ui/assembly.rs` `transcript_chunks` + `ui/mod.rs`
-`draw_chunks`'s `cum` running total and tool hit map — O(entries) per frame,
-cached bodies make per-entry work cheap) and the per-frame cache/save pipeline
-(autosave turn-end, off-thread behind a coalescer).
+**Recorded items confirmed still present:** the per-frame full-transcript layout
+walk (`ui/assembly.rs` `transcript_chunks` + `ui/mod.rs` `draw_chunks`'s `cum`
+running total and tool hit map — O(entries) per frame, cached bodies make
+per-entry work cheap), re-measured on 2027-01-01 with the numbers in Frame cost
+under load above; and the per-frame cache/save pipeline, which stays free —
+`PaneSet::sync` 0.1µs a frame there, autosave turn-end, off-thread behind a
+coalescer.
 
 ## Already optimized
 
@@ -136,6 +193,15 @@ weighed then.
   only.
 
 ## Declined and disproved optimizations
+
+- **Declined 2027-01-01 — running the TUI/render off the main thread, or one
+  worker per transcript (measured).** A thread split would move what costs
+  nothing and leave what costs everything: `App::sync_panes` 0.1µs a frame
+  (2.5µs with eight sub-agent panes) and a delta fold (`Pane::apply`) 0.1–0.3µs,
+  against a frame of 0.14ms at the `scrollback` cap and 0.54ms at 5000 entries —
+  75–93 % of it the active pane's own materialise walk, which a render thread
+  would still do, while hit testing and scroll anchoring are touched for a
+  millisecond. Method and numbers: Frame cost under load above.
 
 - **Heap allocations per streamed token.** **[dropped — infeasible: the event
   must survive to the frontend's `on_event` (`AgentRegistry::start_turn`), so
