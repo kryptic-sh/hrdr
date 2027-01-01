@@ -278,11 +278,11 @@ history entry reads the field once 5.2 stores the tree.
 - **Attachments on a user-message record.** The message record
   (`Record::Steered`, and a prompt's `Start`) carries an optional list of
   attachment references — filename, media type, length and SHA-256, the same
-  four fields `hrdr_agent::attachment_store::AttachmentRef` stores — and never
-  bytes or a path; the blobs live beside the session in `blobs/`. This slice
-  owns that field, added on top of 2d's landed durable record fields (2d did not
-  add it); [hub-tui-parity](hub-tui-parity.md) Slices 15a–15c carry the
-  references over the hub wire and render them read-only in history.
+  four fields `hrdr_agent::AttachmentRef` stores — and never bytes or a path;
+  the blobs live beside the session in `blobs/`. This slice owns that field,
+  added on top of 2d's landed durable record fields (2d did not add it);
+  [hub-tui-parity](hub-tui-parity.md) Slices 15a–15c carry the references over
+  the hub wire and render them read-only in history.
 - Tests, through the storage seam from Slice 2: TUI/hub interchange (the same
   session opened by either side), identity collisions, torn-tail recovery and
   compression; and the attachment-reference field — its JSON round trip, its

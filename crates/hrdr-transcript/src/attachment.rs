@@ -36,9 +36,10 @@ pub struct AttachmentRef {
 mod tests {
     use super::*;
 
-    /// The reference's JSON spelling is a durable contract, the same four keys
-    /// the session file and the hub wire use: no rename, no extra field, and a
-    /// list of them round-trips as written.
+    /// The reference's JSON spelling is a durable contract, the four keys the
+    /// session file stores and the shape the hub wire will carry (`hub-tui-parity`
+    /// Slices 15a–15c): no rename, no extra field, and a list of them round-trips
+    /// as written.
     #[test]
     fn an_attachment_reference_round_trips_over_its_four_keys() {
         let reference = AttachmentRef {
