@@ -112,7 +112,7 @@ Hub-side authorization and capability enforcement stay hub-side
 
 ### Slice 6 — Sub-agent transcripts and identity
 
-**Status: partially implemented / not done (2026-12-20).** Owner decision 4
+**Status: partially implemented / not done (2027-01-02).** Owner decision 4
 resolved 2026-12-20: minimal live **view-only** child sessions now, with no
 prompt/cancel and with restored/finished durable child history deferred to
 Slices 7/8/9. The implementation is split:
@@ -132,26 +132,28 @@ Slices 7/8/9. The implementation is split:
   all-agent `Record` stream with `AgentRef` and durable `SubagentId`
   ([agent-seam](agent-seam.md) slice 5.1). Child register/retire is driven by
   host `SessionSnapshot.subagents`, not `task#N` registry keys.
-- **6a-3 (pending):** PWA sub-agent transcript/child selector UI.
+- **6a-3 (landed 2027-01-02):** PWA sub-agent transcript/child selector UI
+  (`docs/hub.md`, "Sub-agent transcripts"): a child session nests under its
+  parent's sidebar row, named by `child_label`, and the selector above the
+  transcript switches between the main transcript and each child without mixing
+  them; a child view is read only.
 
-Restored/finished durable child history still requires Slices 7/8/9. The seam's
-host streams every agent's records, so child events no longer need registry
-forwarding.
+What is left needs the hub durable store and Slices 7–9: restored/finished
+durable child history and its backfill. Child sessions, their transcripts and
+live state are already in the protocol, `/api/sessions`, history and SSE. The
+seam's host streams every agent's records, so child events no longer need
+registry forwarding.
 
 - Model sub-agents as child transcripts under their owning hub session with the
-  durable `SubagentId`, parent pointer and display label. Include sub-agent
-  entries and live state in the protocol and durable store.
+  durable `SubagentId`, parent pointer and display label, with sub-agent entries
+  and live state in the durable store.
 - Derive child register/retire and events from the host's
   `SessionSnapshot.subagents` and `Record` frames; include restored/finished
   retained runs and their durable transcripts, preserving parent/child ownership
   and retention.
-- Expose sub-agent sessions/transcripts in `/api/sessions` (or a child list on
-  the parent), history and SSE; PWA displays sub-agent transcripts and state
-  (pane/sub-agent selector) without mixing them into the main transcript.
-- Tests: delegated sub-agent events reach the hub and PWA child view; restored
-  finished sub-agent history backfills; released/evicted runs follow retention;
-  sibling/main transcripts do not leak into each other; authorization and
-  capability checks for child routes.
+- Backfill restored finished sub-agent history into the PWA child view.
+- Tests: restored finished sub-agent history backfills; released/evicted runs
+  follow retention; authorization and capability checks for child routes.
 
 **Done when** every sub-agent transcript is readable through the hub with stable
 identity, parent linkage and retention, and appears in the PWA alongside the

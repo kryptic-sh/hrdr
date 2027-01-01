@@ -161,12 +161,10 @@ export function planSelection(sessions, selectedId, streamActive, haltedId) {
     }
     selected =
       list.find((s) => isWaitingForAnswer(s)) ||
-      // A child's open question cannot be answered here: not one to open on.
-      list.find(
-        (s) =>
-          isSessionOnline(s) &&
-          !(s.run_state === "waiting_ask" && s.parent_hub_session_id),
-      ) ||
+      // A sub-agent is view only, so a page with nothing selected opens a
+      // session of its own when there is one, and falls back to an online
+      // sub-agent only when there is not.
+      list.find((s) => isSessionOnline(s) && !s.parent_hub_session_id) ||
       list.find((s) => isSessionOnline(s)) ||
       list[0] ||
       null;

@@ -1244,3 +1244,72 @@ test("the desktop composer uses the TUI Enter bindings", async ({ page }) => {
   expect(prompts).toEqual([{ text: "ctrl enter" }, { text: "plain enter" }]);
   await expect(input).toHaveValue("");
 });
+
+test("nests a sub-agent under its parent and views its transcript alone", async ({
+  page,
+}) => {
+  const parent = makeSession({ run_state: "idle" });
+  const child = makeSession({
+    hub_session_id: "hc_child",
+    session_id: "child-a",
+    child_label: "sub-agent: edit",
+    parent_hub_session_id: "hs_a",
+    run_state: "finished",
+  });
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    // The hub sorts by last-seen, so the sub-agent can stand first.
+    if (pathname === "/api/sessions") return respondJson(route, [child, parent]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: sseFrame(1, "text_delta", { text: "main reply" }),
+      });
+    }
+    if (pathname === "/api/sessions/hc_child/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: sseFrame(1, "text_delta", { text: "child reply" }),
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  // A page with nothing selected opens the parent, not the running sub-agent.
+  await expect(page.getByText("main reply")).toBeVisible();
+  const rows = page.locator("#session-list .session-item");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveAttribute("data-session-id", "hs_a");
+  await expect(rows.nth(1)).toHaveClass(/session-child/);
+  await expect(rows.nth(1).locator(".session-name")).toHaveText("sub-agent: edit");
+  await expect(rows.nth(1).locator(".session-state-pill")).toHaveText("finished");
+
+  const tabs = page.locator("#subagent-bar .subagent-tab");
+  await expect(tabs.nth(0)).toHaveText("Main");
+  await expect(tabs.nth(1)).toContainText("sub-agent: edit");
+  await expect(tabs.nth(0)).toHaveAttribute("aria-selected", "true");
+
+  await tabs.nth(1).click();
+  await expect(page.getByText("child reply")).toBeVisible();
+  await expect(page.getByText("main reply")).toHaveCount(0);
+  await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#active-title")).toContainText(
+    "sub-agent: edit · sub-agent",
+  );
+  // The hub refuses every command route for a child, so the page offers none.
+  await expect(page.locator("#prompt-input")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  await expect(page.locator("#prompt-input")).toHaveAttribute(
+    "placeholder",
+    "Sub-agent transcripts are view only.",
+  );
+  await expect(page.locator("#cancel-btn")).toBeHidden();
+
+  await tabs.nth(0).click();
+  await expect(page.getByText("main reply")).toBeVisible();
+  await expect(page.locator("#prompt-input")).toBeEnabled();
+});

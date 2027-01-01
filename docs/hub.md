@@ -355,6 +355,24 @@ harness.
   `src/lib/stream-core.js`), and their count stands on the Sessions button with
   a screen-reader sentence and at the front of the tab title as `(2) hrdr hub`,
   zero showing neither.
+- **Sub-agent transcripts.** A child session (`parent_hub_session_id`, derived
+  by the hub from the parent's `ChildRegister`) is not a row of its own in the
+  sidebar machine groups: `groupSessions` leaves it out there and the page draws
+  it nested under the parent row it belongs to, named by `child_label` rather
+  than the parent's `session_name` it inherited, with its own run state
+  (`finished` included — `statusClass` in `src/lib/presentation.js`). A child
+  whose parent is missing from the list keeps a row of its own, so a stale list
+  never hides one. `#subagent-bar` above the transcript is the selector —
+  `subagentTabs` gives the session in view's main transcript and its children,
+  and the page draws no bar for a session with neither — with one tab per child
+  showing that child's status dot. A tab is a session switch like any other, so
+  the child's own stream replaces the main transcript instead of joining it, and
+  the selection is the child's `hc_<hex>` id in the URL. A child session is view
+  only, the hub answering every command route for one with 403: the composer is
+  disabled (`Sub-agent transcripts are view only.`), Send and Cancel are off and
+  the failed-turn note stays hidden. With nothing selected the page prefers a
+  session of its own over an online sub-agent (`planSelection` in
+  `src/lib/stream-core.js`).
 - **The active session is in the page URL.** The selected session's
   `hub_session_id` is the URL's path, `/<hub_session_id>`
   (`src/lib/session-url.js`), so a reload or a deep link opens the session that

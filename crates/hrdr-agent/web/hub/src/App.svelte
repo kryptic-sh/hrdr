@@ -68,10 +68,14 @@
     applyWaitingTitle,
     formatModel,
     groupSessions,
+    isChildSession,
     machineGroupLabel,
     mergeSessionOrder,
+    sessionChildren,
+    sessionLabel,
     sessionMeta,
     statusClass,
+    subagentTabs,
     waitingAnnouncement,
     waitingSessionCount,
   } from "./lib/presentation.js";
@@ -283,14 +287,24 @@
   let isWaitingAsk = $derived(
     !isOffline && selectedSession?.run_state === "waiting_ask",
   );
-  let promptDisabled = $derived(!selectedSession || isOffline);
+  // A sub-agent's transcript is view only: the hub refuses every command route
+  // for it, so the composer and Cancel are off and the sub-agent selector is
+  // the way back to the parent.
+  let selectedIsChild = $derived(isChildSession(selectedSession));
+  let promptDisabled = $derived(!selectedSession || isOffline || selectedIsChild);
   let waitingTurn = $derived(
-    !isOffline && selectedSession?.run_state === "idle" ? failedTurn : "",
+    !isOffline && !selectedIsChild && selectedSession?.run_state === "idle"
+      ? failedTurn
+      : "",
   );
   let cancelVisible = $derived(
     Boolean(selectedSession) &&
+      !selectedIsChild &&
       (isRunning || isWaitingAsk || Boolean(waitingTurn)),
   );
+  // The selector above the transcript: the session in view's main transcript
+  // and its child sessions, null when it has neither.
+  let subagentSelector = $derived(subagentTabs(selectedSession, sessions));
   let sessionGroups = $derived(groupSessions(sessions));
   let sessionListEl = $state(null);
   $effect.pre(() => {
@@ -1460,6 +1474,10 @@
   async function submitAskReply(requestId, optionIdx, chatAboutIt, itemId) {
     const hubSessionId = selectedHubSessionId;
     if (!hubSessionId) return;
+    if (isChildSession(getSelectedSession())) {
+      showToast("Sub-agent transcripts are view only; reply not sent.");
+      return;
+    }
     let item = transcriptItems.find((candidate) => candidate.id === itemId);
     if (item) {
       item.pending = true;
@@ -2017,6 +2035,10 @@
     const text = rawPrompt.trim();
     if (!hubSessionId || !text) return;
     const sess = getSelectedSession();
+    if (isChildSession(sess)) {
+      showToast("Sub-agent transcripts are view only; prompt not sent.");
+      return;
+    }
     if (!sess || !isSessionOnline(sess)) {
       showToast("Session is offline; prompt not sent.");
       return;
@@ -2365,12 +2387,33 @@
               >
                 <div class="session-row-top">
                   <span class={"status-dot " + statusClass(sess.run_state)}></span>
-                  <span class="session-name">{sess.session_name || sess.session_id}</span>
+                  <span class="session-name">{sessionLabel(sess)}</span>
                   <span class="session-state-pill">{sess.run_state}</span>
                 </div>
                 <div class="session-meta">{sessionMeta(sess, sessions, group)}</div>
                 <div class="session-cwd">{sess.cwd || ""}</div>
               </button>
+              {#each sessionChildren(sessions, sess.hub_session_id) as child (child.hub_session_id)}
+                <button
+                  type="button"
+                  data-session-id={child.hub_session_id}
+                  class={[
+                    "session-item",
+                    "session-child",
+                    {
+                      active: child.hub_session_id === selectedHubSessionId,
+                    },
+                  ]}
+                  onclick={() => handleSelectSession(child.hub_session_id)}
+                >
+                  <div class="session-row-top">
+                    <span class={"status-dot " + statusClass(child.run_state)}></span>
+                    <span class="session-name">{sessionLabel(child)}</span>
+                    <span class="session-state-pill">{child.run_state}</span>
+                  </div>
+                  <div class="session-meta">{formatModel(child)}</div>
+                </button>
+              {/each}
             {/each}
           </div>
         {/each}
@@ -2420,7 +2463,8 @@
               class="active-title"
               title={selectedSession?.node_fingerprint || ""}
             >{selectedSession
-                ? (selectedSession.session_name || selectedSession.session_id) +
+                ? sessionLabel(selectedSession) +
+                  (selectedIsChild ? " · sub-agent" : "") +
                   " · " +
                   machineGroupLabel(selectedSession, sessions)
                 : "Select a session"}</span>
@@ -2457,6 +2501,47 @@
     {#if transcriptCoreStatus.state === "failed"}
       <div id="transcript-core-error" class="transcript-core-error" role="alert">
         {transcriptCoreStatus.error}
+      </div>
+    {/if}
+
+    {#if subagentSelector}
+      <div
+        id="subagent-bar"
+        class="subagent-bar"
+        role="tablist"
+        aria-label="Sub-agent transcripts"
+      >
+        <button
+          type="button"
+          role="tab"
+          data-subagent-id={subagentSelector.main.hub_session_id}
+          aria-selected={subagentSelector.main.hub_session_id ===
+            selectedHubSessionId}
+          class={[
+            "subagent-tab",
+            {
+              active:
+                subagentSelector.main.hub_session_id === selectedHubSessionId,
+            },
+          ]}
+          onclick={() => handleSelectSession(subagentSelector.main.hub_session_id)}
+        >Main</button>
+        {#each subagentSelector.children as child (child.hub_session_id)}
+          <button
+            type="button"
+            role="tab"
+            data-subagent-id={child.hub_session_id}
+            aria-selected={child.hub_session_id === selectedHubSessionId}
+            class={[
+              "subagent-tab",
+              { active: child.hub_session_id === selectedHubSessionId },
+            ]}
+            onclick={() => handleSelectSession(child.hub_session_id)}
+          >
+            <span class={"status-dot " + statusClass(child.run_state)}></span>
+            <span class="subagent-tab-label">{sessionLabel(child)}</span>
+          </button>
+        {/each}
       </div>
     {/if}
 
@@ -2507,7 +2592,9 @@
       <form id="composer-form" class="composer" onsubmit={handleComposerSubmit}>
         <textarea
           id="prompt-input"
-          placeholder="Send a prompt to this session…"
+          placeholder={selectedIsChild
+            ? "Sub-agent transcripts are view only."
+            : "Send a prompt to this session…"}
           disabled={promptDisabled}
           bind:value={prompt}
           bind:this={promptInputEl}

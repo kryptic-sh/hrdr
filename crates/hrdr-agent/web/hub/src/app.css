@@ -181,6 +181,19 @@
       border-color: rgba(88, 166, 255, 0.45);
     }
 
+    /* A sub-agent row sits under the session that owns it. */
+    .session-item.session-child {
+      margin-left: 14px;
+      width: calc(100% - 14px);
+      border-left: 2px solid var(--border);
+      border-radius: 0 var(--radius) var(--radius) 0;
+      padding: 7px 10px 7px 12px;
+    }
+
+    .session-item.session-child.active {
+      border-left-color: rgba(88, 166, 255, 0.45);
+    }
+
     .session-row-top {
       display: flex;
       align-items: center;
@@ -202,6 +215,7 @@
     }
     .status-waiting_ask { background: var(--amber); }
     .status-offline { background: var(--text-dim); }
+    .status-finished { background: var(--text-muted); }
 
     @keyframes pulse {
       0%, 100% { opacity: 1; }
@@ -444,6 +458,55 @@
 
     .btn-danger:hover:not(:disabled) {
       background: rgba(248, 81, 73, 0.26);
+    }
+
+    /* The sub-agent selector above the transcript: the main transcript and one
+       tab per child session. A session holds up to HUB_MAX_CHILDREN_PER_SESSION
+       children, so the bar scrolls rather than squeezing the transcript away. */
+    .subagent-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+      max-height: 30vh;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 6px calc(14px + var(--safe-right)) 6px calc(14px + var(--safe-left));
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-elevated);
+    }
+
+    .subagent-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 220px;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 4px 10px;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .subagent-tab:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .subagent-tab.active {
+      color: var(--text);
+      border-color: rgba(88, 166, 255, 0.45);
+      background: rgba(88, 166, 255, 0.11);
+    }
+
+    .subagent-tab-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     /* Transcript */
@@ -1604,7 +1667,8 @@
       .web-hit-domain,
       .queued-badge,
       .usage-pill,
-      .interactive-title {
+      .interactive-title,
+      .subagent-tab {
         font-size: 12px;
       }
       /* A tool card's header and its controls are touch targets on a phone. */

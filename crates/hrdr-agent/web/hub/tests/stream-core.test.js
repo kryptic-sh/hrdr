@@ -334,6 +334,25 @@ describe("auth and offline helpers", () => {
     expect(keep.changed).toBe(false);
   });
 
+  it("opens a session of its own rather than a sub-agent when one exists", () => {
+    // A running sub-agent can stand first in the server's list; a page with
+    // nothing selected still opens a session of its own.
+    const child = {
+      hub_session_id: "hc_child",
+      connected: true,
+      run_state: "running",
+      parent_hub_session_id: "hs_parent",
+    };
+    const parent = {
+      hub_session_id: "hs_parent",
+      connected: true,
+      run_state: "idle",
+    };
+    expect(planSelection([child, parent], null, true).selectedId).toBe("hs_parent");
+    // With no session of its own to open, the sub-agent is what is left.
+    expect(planSelection([child], null, true).selectedId).toBe("hc_child");
+  });
+
   it("classifies stream HTTP statuses and clears cursors", () => {
     expect(streamHttpAction(401)).toBe("unauthorized");
     expect(streamHttpAction(404)).toBe("gone");

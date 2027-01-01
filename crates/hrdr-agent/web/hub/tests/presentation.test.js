@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   applyWaitingTitle,
   groupSessions,
+  isChildSession,
   mergeSessionOrder,
+  sessionChildren,
+  sessionLabel,
+  subagentTabs,
   waitingAnnouncement,
   waitingSessionCount,
 } from "../src/lib/presentation.js";
@@ -187,5 +191,72 @@ describe("session list presentation", () => {
     expect(document.title).toBe("(3) hrdr hub");
     applyWaitingTitle(0);
     expect(document.title).toBe("hrdr hub");
+  });
+
+  it("nests a child session under its parent and keeps an orphan one as a row", () => {
+    const list = [
+      sess("hs_a", "a", "idle"),
+      sess("hc_child", "a", "running", true, "hs_a"),
+      sess("hs_b", "a", "idle"),
+    ];
+    const groups = groupSessions(list);
+    expect(groups.map((g) => g.key)).toEqual([FP_A]);
+    // The child is not a row of its own: the sidebar draws it under hs_a.
+    expect(flattened(groups)).toEqual(["hs_a", "hs_b"]);
+    expect(
+      sessionChildren(list, "hs_a").map((s) => s.hub_session_id),
+    ).toEqual(["hc_child"]);
+    expect(sessionChildren(list, "hs_other")).toEqual([]);
+    // A child whose parent is not in the list keeps a row, so a stale list
+    // never makes one disappear.
+    const orphan = sess("hc_orphan", "a", "finished", true, "hs_gone");
+    expect(flattened(groupSessions([orphan]))).toEqual(["hc_orphan"]);
+  });
+
+  it("names a child by its own label, not the parent's inherited name", () => {
+    const parent = sess("hs_a", "a", "idle");
+    const child = {
+      ...sess("hc_child", "a", "finished", true, "hs_a"),
+      child_label: "sub-agent: edit",
+    };
+    expect(isChildSession(parent)).toBe(false);
+    expect(isChildSession(child)).toBe(true);
+    expect(isChildSession(null)).toBe(false);
+    expect(sessionLabel(parent)).toBe("hs_a");
+    expect(sessionLabel(child)).toBe("sub-agent: edit");
+    // A child the hub sent without a label falls back to its own id.
+    expect(sessionLabel({ ...child, child_label: undefined })).toBe("hc_child");
+    expect(sessionLabel(null)).toBe("");
+  });
+
+  it("offers the parent and its children as one selector", () => {
+    const parent = sess("hs_a", "a", "idle");
+    const one = {
+      ...sess("hc_1", "a", "running", true, "hs_a"),
+      child_label: "sub-agent: one",
+    };
+    const two = {
+      ...sess("hc_2", "a", "finished", true, "hs_a"),
+      child_label: "sub-agent: two",
+    };
+    const list = [parent, one, two];
+    const fromParent = subagentTabs(parent, list);
+    expect(fromParent.main.hub_session_id).toBe("hs_a");
+    expect(fromParent.children.map((s) => s.hub_session_id)).toEqual([
+      "hc_1",
+      "hc_2",
+    ]);
+    // A child in view keeps its parent as the main tab, with its own status.
+    const fromChild = subagentTabs(one, list);
+    expect(fromChild.main.hub_session_id).toBe("hs_a");
+    expect(fromChild.children.map((s) => s.run_state)).toEqual([
+      "running",
+      "finished",
+    ]);
+    // No children: no selector at all.
+    expect(subagentTabs(parent, [parent])).toBeNull();
+    expect(subagentTabs(null, list)).toBeNull();
+    // A child whose parent is gone has no main transcript to offer.
+    expect(subagentTabs(one, [one])).toBeNull();
   });
 });

@@ -37,6 +37,61 @@ export function shortNodeFingerprint(nodeFingerprint) {
   return raw.slice(0, 16) || "unknown";
 }
 
+// Whether `sess` is a sub-agent (child) session of another hub session.
+export function isChildSession(sess) {
+  return Boolean(sess && sess.parent_hub_session_id);
+}
+
+// What the page names a session by. A child's `session_name` is the parent's,
+// inherited metadata; its own `child_label` is what tells one sub-agent
+// transcript from another.
+export function sessionLabel(sess) {
+  if (!sess) {
+    return "";
+  }
+  if (isChildSession(sess)) {
+    return sess.child_label || sess.session_id || sess.hub_session_id || "";
+  }
+  return sess.session_name || sess.session_id || "";
+}
+
+// The child sessions of one parent, in the order the list holds them.
+export function sessionChildren(sessions, parentId) {
+  if (!parentId) {
+    return [];
+  }
+  return (Array.isArray(sessions) ? sessions : []).filter(
+    (sess) => sess && sess.parent_hub_session_id === parentId,
+  );
+}
+
+// The sub-agent selector's tabs for the session in view: the session whose
+// transcript is the main one (`main`) and its child sessions (`children`), or
+// null when the session has no children and is not itself a child — the page
+// draws no selector then. A child whose parent is missing from the list has no
+// main transcript to offer, so it gets no selector either.
+export function subagentTabs(selected, sessions) {
+  if (!selected) {
+    return null;
+  }
+  const list = Array.isArray(sessions) ? sessions : [];
+  const parentId = isChildSession(selected)
+    ? selected.parent_hub_session_id
+    : selected.hub_session_id;
+  const children = sessionChildren(list, parentId);
+  if (children.length === 0) {
+    return null;
+  }
+  const main =
+    parentId === selected.hub_session_id
+      ? selected
+      : list.find((sess) => sess && sess.hub_session_id === parentId) || null;
+  if (!main) {
+    return null;
+  }
+  return { main, children };
+}
+
 export function machineGroupLabel(sess, allSessions) {
   const label = sess.machine || "unknown";
   const nodeKey = sess.node_fingerprint || "unknown";
@@ -69,6 +124,7 @@ export function statusClass(runState) {
     case "running":
     case "waiting_ask":
     case "offline":
+    case "finished":
       return "status-" + runState;
     default:
       return "status-offline";
@@ -127,9 +183,17 @@ function distinctMachineCount(list) {
 // The waiting block's header names no machine, so its rows carry their own
 // machine label once the page shows more than one machine at all
 // (`showMachineLabel`).
+//
+// A child session is not a row of its own here: it nests under its parent
+// (`sessionChildren`) in the sidebar. A child whose parent is not in the list
+// keeps a row, so a stale list never makes one disappear.
 export function groupSessions(sessions) {
   const list = Array.isArray(sessions) ? sessions : [];
-  const waiting = waitingSessions(list);
+  const ids = new Set(list.map((sess) => sess && sess.hub_session_id).filter(Boolean));
+  const rows = list.filter(
+    (sess) => !(isChildSession(sess) && ids.has(sess.parent_hub_session_id)),
+  );
+  const waiting = waitingSessions(rows);
   const groups = [];
   if (waiting.length > 0) {
     groups.push({
@@ -137,13 +201,13 @@ export function groupSessions(sessions) {
       label: "Waiting for you",
       title: "",
       sessions: waiting,
-      showMachineLabel: distinctMachineCount(list) > 1,
+      showMachineLabel: distinctMachineCount(rows) > 1,
     });
   }
   // The machines keep the order of the whole list, so that a session starting
   // to wait does not swap the blocks below.
   const byMachine = new Map();
-  for (const sess of list) {
+  for (const sess of rows) {
     const nodeKey = sess.node_fingerprint || "unknown";
     if (!byMachine.has(nodeKey)) {
       byMachine.set(nodeKey, []);
