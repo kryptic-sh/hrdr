@@ -378,32 +378,6 @@ async fn a_session_on_an_unusable_provider_stays_put_and_says_so() {
     assert_eq!(provider, "local", "the agent did not move");
 }
 
-/// A pre-`provider://model` session file names a model and NO provider. "This model"
-/// means: on the provider in force — which, at a resume, is still the launch identity's.
-#[tokio::test]
-async fn a_legacy_session_lands_its_model_on_the_provider_in_force() {
-    let mut h = Harness::with_offline_zen(vec![]).await;
-    // As if `hrdr --model zen://kimi-k2` — the provider in force at the resume.
-    h.app.state_mut().model = "zen://kimi-k2".parse().unwrap();
-
-    let saved = hrdr_app::SessionState {
-        cwd: h.app.current_cwd(),
-        model: "local://legacy-model".parse().unwrap(),
-        provider_unset: true,
-        messages: vec![hrdr_agent::Message::system("sys")],
-        ..Default::default()
-    };
-    h.app.auto_resume_state(saved, "old".to_string());
-    h.settle_switch().await;
-    h.app.sync_panes();
-
-    assert_eq!(
-        h.app.state().model.to_string(),
-        "zen://legacy-model",
-        "the session's model, on the provider in force"
-    );
-}
-
 /// A conversation's **provider is part of the conversation**: resuming one repoints
 /// the agent to it, so the agent is talking to the provider the status bar names.
 ///

@@ -10,7 +10,6 @@ use crate::{
     Entry,
     Message,
     ModelRef,
-    ModelSpec,
 };
 use anyhow::Result;
 use hrdr_tools::{
@@ -619,7 +618,7 @@ pub use crate::AgentUsage as SessionUsage;
 /// `messages` and `todos` mirror state whose runtime owners are the `Agent` and
 /// the todo tools respectively; [`SessionState::sync_from`] refreshes them
 /// before a save.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionState {
     /// Human-friendly session name (the working directory's basename by
     /// default, or the first user turn under [`SessionNaming::Msg`]).
@@ -660,16 +659,10 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
     /// What this agent runs on: the provider AND the model, as ONE value, written
-    /// as the single string `provider://model`.
-    ///
-    /// A v1 file's `model` + `provider` pair is folded into it on read (see the
-    /// hand-written `Deserialize`), so an old conversation opens without a word.
+    /// as the single string `provider://model`. A file with no `model` key reads
+    /// as [`DEFAULT_MODEL_REF`].
+    #[serde(default = "default_model_ref")]
     pub model: ModelRef,
-    /// The v1 file named a model but no provider — so its provider half above is a
-    /// placeholder, and the identity means "this model, on the provider currently in
-    /// effect". Derived at load; never persisted (a written file always names both).
-    #[serde(skip)]
-    pub provider_unset: bool,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
@@ -690,15 +683,13 @@ pub struct SessionState {
     /// The display transcript: every entry the user saw, each with its own
     /// timestamp. This — not `messages` — is what a resume renders.
     ///
-    /// **Not serialized into the `.json`.** It is written incrementally to a
-    /// sibling append-only `<id>.jsonl` (the fold of the agent's `AgentEvent`
-    /// stream — the same durable record a delegated sub-agent keeps) and rebuilt
-    /// from it on load ([`Session::load_path`]). Embedding it here meant the whole
-    /// multi-MB transcript was re-serialized on every mid-turn save — O(n²) in the
-    /// length of the conversation. It still *deserializes* (via the hand-written
-    /// `Deserialize`), so an older file that embeds one loads it as a fallback when
-    /// no sibling jsonl exists.
-    #[serde(default, skip_serializing)]
+    /// **Never in the `.json`.** It is written incrementally to a sibling
+    /// append-only `<id>.jsonl` (the fold of the agent's `AgentEvent` stream — the
+    /// same durable record a delegated sub-agent keeps) and rebuilt from it on
+    /// load ([`Session::load_path`]). Embedding it here meant the whole multi-MB
+    /// transcript was re-serialized on every mid-turn save — O(n²) in the length
+    /// of the conversation. A `transcript` key in an older file is ignored.
+    #[serde(skip)]
     pub transcript: Vec<Entry>,
     /// Token counters for the status bar (see [`SessionUsage`]).
     #[serde(default)]
@@ -759,13 +750,13 @@ pub struct SessionState {
     /// had any — the bytes themselves live in the blob store beside it
     /// (`crate::attachment_store`).
     ///
-    /// Transient, and never serialized from here: [`Session::load_path`] takes
-    /// this the moment it has a path to resolve against, turns each reference
-    /// back into a real `Attachment` on `messages`, and leaves it empty. The
-    /// *write* side never reads it either — a save describes the attachments
-    /// actually on the messages (see `SessionBody`), so a message whose
-    /// attachment was dropped stops being described.
-    #[serde(skip)]
+    /// Transient, and never serialized from here (the file's `attachments` key
+    /// is written by `SessionBody`): [`Session::load_path`] takes this the moment
+    /// it has a path to resolve against, turns each reference back into a real
+    /// `Attachment` on `messages`, and leaves it empty. The *write* side never
+    /// reads it either — a save describes the attachments actually on the
+    /// messages, so a message whose attachment was dropped stops being described.
+    #[serde(default, rename = "attachments", skip_serializing)]
     pub attachment_refs: Vec<crate::MessageAttachments>,
     /// Attachments this load could NOT restore. Empty in the normal case.
     ///
@@ -789,7 +780,6 @@ impl Default for SessionState {
             profile: None,
             hub_id: None,
             model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
-            provider_unset: false,
             base_url: String::new(),
             cwd: String::new(),
             messages: Vec::new(),
@@ -853,155 +843,9 @@ fn fresh_hub_id() -> String {
     out
 }
 
-/// Reading a session file, v1 and v2 alike.
-///
-/// A session is DATA — the record of a conversation someone had. It is not a
-/// statement of intent that can be *stale*, the way a config file is, so an old one
-/// is migrated in place and never refused:
-///
-/// * v2 (`model: "zen://kimi-k2"`) parses as the identity it is;
-/// * v1 with both halves (`model: "kimi-k2"`, `provider: "zen"`) is folded into one
-///   [`ModelRef`] here, at the read;
-/// * v1 with a model but no provider means "this model, on the provider currently in
-///   effect" — which the file cannot know, so the identity is flagged
-///   [`provider_unset`](SessionState::provider_unset) and the *resume* supplies the
-///   provider in force (see the TUI's `adopt_state`);
-/// * a file naming nothing at all falls back to the default identity.
-impl<'de> Deserialize<'de> for SessionState {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        /// The union of the v1 and v2 shapes, exactly as they appear on disk.
-        #[derive(Deserialize)]
-        struct Raw {
-            #[serde(default)]
-            name: String,
-            #[serde(default)]
-            named_by_user: bool,
-            #[serde(default)]
-            read_only: bool,
-            #[serde(default)]
-            jailed: bool,
-            /// The agent profile the session ran as, when one was chosen.
-            #[serde(default)]
-            profile: Option<String>,
-            /// The id this conversation is known to the hub by, when it had one.
-            #[serde(default)]
-            hub_id: Option<String>,
-            /// v2: `provider://model`. v1: a bare model id.
-            #[serde(default)]
-            model: Option<String>,
-            /// v1 only.
-            #[serde(default)]
-            provider: Option<String>,
-            #[serde(default)]
-            base_url: String,
-            #[serde(default)]
-            cwd: String,
-            #[serde(default, with = "persisted_messages")]
-            messages: Vec<Message>,
-            #[serde(default)]
-            todos: Vec<TodoItem>,
-            goal: Option<Goal>,
-            #[serde(default)]
-            transcript: Vec<Entry>,
-            #[serde(default)]
-            usage: SessionUsage,
-            #[serde(default)]
-            turn_in_progress: bool,
-            #[serde(default)]
-            failed_turn: Option<FailedTurn>,
-            #[serde(default)]
-            active_background_tasks: Vec<PersistedBackgroundTask>,
-            #[serde(default)]
-            clean_shutdown: bool,
-            /// The one-shot rebirth continuation note, absent on normal saves.
-            #[serde(default)]
-            continuation: Option<String>,
-            /// The sub-agent runs recorded when the session was saved — absent
-            /// on any file written before runs were persisted.
-            #[serde(default)]
-            subagent_runs: Vec<PersistedSubagentRun>,
-            #[serde(default)]
-            last_id: u64,
-            /// Remote ACP session binding, if this session ran on an ACP
-            /// provider.
-            #[serde(default)]
-            acp_session: Option<PersistedAcpSession>,
-            /// Attachment references, one entry per message that has any.
-            /// Absent on any file whose conversation had no attachments — which
-            /// is every file written before the blob store existed.
-            #[serde(default)]
-            attachments: Vec<crate::MessageAttachments>,
-        }
-
-        let raw = Raw::deserialize(d)?;
-        let spec = raw
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(|m| m.parse::<ModelSpec>())
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let provider = raw
-            .provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty());
-        let default: ModelRef = DEFAULT_MODEL_REF.parse().expect("a valid default identity");
-        let (model, provider_unset) = match (spec, provider) {
-            // v2, or a v1 file whose provider half we already have.
-            (Some(ModelSpec::Full(r)), _) => (r, false),
-            // A session file never names a provider with no model: it records what an
-            // agent RAN on, which is always complete. Treat it as naming nothing.
-            (Some(ModelSpec::ProviderOnly(p)), _) => (
-                ModelRef::new(p, crate::DEFAULT_MODEL).unwrap_or(default),
-                false,
-            ),
-            (Some(ModelSpec::ModelOnly(m)), Some(p)) => (
-                ModelRef::new(crate::ProviderName::new(p), &m).unwrap_or(default),
-                false,
-            ),
-            // v1, model only: the provider is whatever this process is on.
-            (Some(spec @ ModelSpec::ModelOnly(_)), None) => (
-                spec.apply(&default)
-                    .expect("a bare model id always resolves"),
-                true,
-            ),
-            (None, Some(p)) => (
-                ModelRef::new(crate::ProviderName::new(p), crate::DEFAULT_MODEL).unwrap_or(default),
-                false,
-            ),
-            (None, None) => (default, true),
-        };
-        Ok(SessionState {
-            name: raw.name,
-            named_by_user: raw.named_by_user,
-            read_only: raw.read_only,
-            jailed: raw.jailed,
-            id: None,
-            profile: raw.profile,
-            hub_id: raw.hub_id,
-            model,
-            provider_unset,
-            base_url: raw.base_url,
-            cwd: raw.cwd,
-            messages: raw.messages,
-            todos: raw.todos,
-            goal: raw.goal,
-            transcript: raw.transcript,
-            usage: raw.usage,
-            turn_in_progress: raw.turn_in_progress,
-            failed_turn: raw.failed_turn,
-            active_background_tasks: raw.active_background_tasks,
-            clean_shutdown: raw.clean_shutdown,
-            continuation: raw.continuation,
-            subagent_runs: raw.subagent_runs,
-            last_id: raw.last_id,
-            acp_session: raw.acp_session,
-            attachment_refs: raw.attachments,
-            attachment_losses: Vec::new(),
-        })
-    }
+/// The model identity a session file with no `model` key reads as.
+fn default_model_ref() -> ModelRef {
+    DEFAULT_MODEL_REF.parse().expect("a valid default identity")
 }
 
 /// Serialize chat messages *for the session file*, which is not the OpenAI wire.

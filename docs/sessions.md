@@ -21,14 +21,13 @@ TUI draws it as an error, live and replayed. Tool failures persist as
 any other notice); save failures are toasts (`App::note_save_error`, a warn
 toast). There is no error store and no panel.
 
-`SessionState.transcript` is not serialized
-(`#[serde(default, skip_serializing)]`); what a resume shows comes from the
-event log's replay, or from the transcript embedded in an older session file
-that has no log. `EntryKind::Notice` is UI and message chrome — the startup
-notices (`App::new_with_options`), the attachment note
-(`App::note_attachments`), `/clear`'s reloaded notice (`clear_all_with`) and the
-refused-default notice (`recover_refused_default`), and the resume-repair
-notices (`SessionState::restored`) — never persisted.
+`SessionState.transcript` is not serialized (`#[serde(skip)]`); what a resume
+shows comes from the event log's replay. A `transcript` key in a `.json` is
+ignored — an older file's embedded transcript is not read. `EntryKind::Notice`
+is UI and message chrome — the startup notices (`App::new_with_options`), the
+attachment note (`App::note_attachments`), `/clear`'s reloaded notice
+(`clear_all_with`) and the refused-default notice (`recover_refused_default`),
+and the resume-repair notices (`SessionState::restored`) — never persisted.
 
 A tool call an interrupt moved out of its turn (Ctrl+Enter parks a detachable
 call and waits out one that cannot detach) is settled by a `ToolEnd` the agent
@@ -86,10 +85,13 @@ session's last save is written, also when none is pending behind it.
   record type loses a variant — as `Record::EscalationDecided` just did.
 - A persisted field's TYPE change is a format change: an old file must still
   load, by migrating the old shape at the read, never by refusing it. Sessions
-  are data (see `SessionState`'s `Deserialize`). `PersistedSubagentRun`'s
-  `transcript_dir`/`cwd` went from absolute `PathBuf` to session-relative and
-  refused every existing session file at rebirth; a test that loads a file
-  written in the previous shape is part of such a change.
+  are data. `PersistedSubagentRun`'s `transcript_dir`/`cwd` went from absolute
+  `PathBuf` to session-relative and refused every existing session file at
+  rebirth; a test that loads a file written in the previous shape is part of
+  such a change. The one shape that is not migrated is the v1 split
+  `model`+`provider` pair: `SessionState` derives `Deserialize`, `model` is one
+  `provider://model` string, and a file naming a bare model id beside a
+  `provider` key is refused (no migration before 1.0).
 - A removed or renamed persisted enum VARIANT is a format change the same way:
   carry the old spelling on the variant that replaced it with
   `#[serde(alias = "…")]`, plus a test that loads a file written with the old

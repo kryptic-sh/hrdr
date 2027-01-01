@@ -1368,7 +1368,6 @@ impl super::App {
         // label for something that is not there. Every resume path lands here.
         let losses = state.attachment_losses.clone();
         let saved_model = state.model.clone();
-        let saved_provider_unset = state.provider_unset;
         let saved_read_only = state.read_only;
         let saved_window = state.usage.context_window;
         let probed_window = self.state().usage.context_window;
@@ -1379,9 +1378,9 @@ impl super::App {
         });
         let active_window = probed_window.or(registry_window);
         let base_url = std::mem::take(&mut self.state_mut().base_url);
-        // The identity in force right now — the provider an OLD session file (one
-        // that named a model but no provider) means by "this model", and the
-        // launch identity kept when `preserve_model` is set.
+        // The identity in force right now: what the launch model session kept
+        // when `preserve_model` is set, and what a context-window probe is
+        // measured against.
         let in_force = self.state().model.clone();
 
         // Every new id this session mints must name nothing the file already
@@ -1441,17 +1440,9 @@ impl super::App {
             // window (falling back to the saved window only when the session
             // was already on the same model).
             state.model = in_force.clone();
-            state.provider_unset = false;
-            let same = !saved_provider_unset && saved_model == in_force;
+            let same = saved_model == in_force;
             (active_window, saved_window.filter(|_| same))
         } else {
-            // A pre-`provider://model` session file: its model, on the provider we are on.
-            if state.provider_unset {
-                state.model = hrdr_agent::ModelSpec::ModelOnly(state.model.model().to_string())
-                    .apply(&in_force)
-                    .expect("a bare model id always resolves");
-                state.provider_unset = false;
-            }
             // A probe belongs to the identity it measured. It survives a resume only
             // when that identity survives.
             let known = probed_window.filter(|_| state.model == in_force);

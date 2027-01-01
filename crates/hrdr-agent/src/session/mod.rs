@@ -91,10 +91,8 @@ pub use store::SessionStore;
 use state::persisted_messages;
 
 /// v2: the identity is ONE key — `model: "provider://model"` — where v1 wrote
-/// `model` and `provider` side by side. A v1 file still loads (see
-/// [`SessionState`]'s `Deserialize`): sessions are DATA, and refusing to open a
-/// conversation because it predates a refactor would be hostile. Config is the
-/// opposite case, and is refused.
+/// `model` and `provider` side by side. A v1 file is refused: there is no
+/// migration before 1.0, and `SessionState` reads its `model` as one identity.
 const SESSION_VERSION: u32 = 2;
 
 /// Maximum size of a single session file we are willing to load.
@@ -804,8 +802,7 @@ impl Session {
     /// Load a session tail-first: when an uncompressed sibling `<id>.jsonl`
     /// exists, decode only the newest `target_turns` turns synchronously and
     /// return a [`BackfillSpec`] for the skipped older prefix (`None` when the
-    /// whole transcript was loaded, or when reading a `.jsonl.zst` or legacy
-    /// embedded transcript).
+    /// whole transcript was loaded, or when reading a `.jsonl.zst`).
     pub fn load_path_tail_first(
         path: &Path,
         unix_style_paths: bool,
@@ -821,13 +818,11 @@ impl Session {
     ) -> Result<(Session, Option<BackfillSpec>)> {
         let mut session = Self::parse_path(path, unix_style_paths)?;
         let mut backfill = None;
-        // The transcript is no longer embedded in the `.json` (see
-        // `SessionState::transcript`). Rebuild it from the sibling `<id>.jsonl` —
-        // the append-only fold of the agent's event stream — through the SAME
-        // reducer the live path uses, so a resumed transcript renders identically.
-        // `with_file_name` gives the sibling regardless of `.json` vs `.json.zst`.
-        // An older file that still carries an embedded transcript and has no jsonl
-        // keeps the one it deserialized (the fallback branch does nothing).
+        // The transcript is not in the `.json` (see `SessionState::transcript`):
+        // it is rebuilt from the sibling `<id>.jsonl` — the append-only fold of
+        // the agent's event stream — through the SAME reducer the live path uses,
+        // so a resumed transcript renders identically. `with_file_name` gives the
+        // sibling regardless of `.json` vs `.json.zst`.
         //
         // The jsonl also carries the session's spend (`Record::Cost`), written at
         // every call rather than at a save, so a total the snapshot missed — a

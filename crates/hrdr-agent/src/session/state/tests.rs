@@ -448,7 +448,6 @@ mod roundtrip_audit {
             profile: Some("explorer".into()), // round-trips as the profile name
             hub_id: None,        // persisted when set; this audit has no hub conversation
             model: "go://m".parse().unwrap(),
-            provider_unset: false,
             base_url: "http://x/v1".into(),
             cwd: "/tmp/p".into(),
             messages: vec![Message::user("hi"), assistant],
@@ -1182,9 +1181,11 @@ mod roundtrip_audit {
 mod migration_tests {
     use super::*;
 
-    /// A v1 file carrying BOTH halves is folded into one identity on read.
+    /// A v1 file named the model and the provider in two separate keys. That
+    /// shape is refused now: the identity is the single `model:
+    /// provider://model` string.
     #[test]
-    fn a_legacy_session_with_both_halves_migrates_silently() {
+    fn a_split_model_and_provider_session_file_is_refused() {
         let v1 = serde_json::json!({
             "version": 1,
             "created": 1_700_000_000u64,
@@ -1195,59 +1196,10 @@ mod migration_tests {
             "base_url": "https://openrouter.ai/api/v1",
             "cwd": "/tmp/p",
         });
-        let back: Session = serde_json::from_value(v1).expect("an old session still loads");
-        assert_eq!(
-            back.state.model,
-            "openrouter://deepseek/deepseek-chat".parse().unwrap(),
-            "the two halves are paired up at the read"
-        );
-        assert!(
-            !back.state.provider_unset,
-            "the file named a provider, so nothing needs supplying"
-        );
-        assert_eq!(back.state.name, "old chat", "and the rest is untouched");
-
-        // What is written back is the new, coupled form — one key, one string.
-        let json = serde_json::to_value(Session::new(back.state)).unwrap();
-        assert_eq!(json["model"], "openrouter://deepseek/deepseek-chat");
-        assert!(
-            json.get("provider").is_none(),
-            "the split key is gone: {json}"
-        );
-        assert_eq!(json["version"], 2);
-    }
-
-    /// A v1 file with a model but NO provider means "this model, on the provider
-    /// currently in effect" — which the file cannot know, so it is flagged and the
-    /// resume supplies it. It is never silently rehomed onto `local`.
-    #[test]
-    fn a_legacy_model_only_session_defers_to_the_provider_in_effect() {
-        let v1 = serde_json::json!({
-            "version": 1,
-            "created": 0u64,
-            "updated": 0u64,
-            "model": "kimi-k2",
-        });
-        let back: Session = serde_json::from_value(v1).expect("loads");
-        assert!(
-            back.state.provider_unset,
-            "the provider half is a placeholder, to be supplied by the resume"
-        );
-        assert_eq!(
-            back.state.model.model(),
-            "kimi-k2",
-            "the model is the file's"
-        );
-
-        // What the resume then does with it (the TUI's `adopt_state`): the model,
-        // on the identity in force.
-        let in_force: ModelRef = "zen://grok-code".parse().unwrap();
-        assert_eq!(
-            ModelSpec::ModelOnly(back.state.model.model().to_string())
-                .apply(&in_force)
-                .unwrap(),
-            "zen://kimi-k2".parse().unwrap()
-        );
+        let err = serde_json::from_value::<Session>(v1)
+            .expect_err("the split v1 keys are refused")
+            .to_string();
+        assert!(err.contains("provider://model"), "{err}");
     }
 
     /// A session file written before sub-agent runs were persisted has no such
@@ -1271,6 +1223,27 @@ mod migration_tests {
         );
     }
 
+    /// A file that still embeds a `transcript` list is read for nothing of it:
+    /// the transcript comes from the sibling `.jsonl` alone.
+    #[test]
+    fn an_embedded_transcript_in_a_session_file_is_ignored() {
+        let embedded = serde_json::json!({
+            "version": 2,
+            "created": 1_700_000_000u64,
+            "updated": 1_700_000_000u64,
+            "model": "zen://kimi-k2",
+            "transcript": [
+                {"kind": "user", "data": "embedded", "time": 1_700_000_000u64},
+            ],
+        });
+        let back: Session = serde_json::from_value(embedded).expect("loads");
+        assert!(
+            back.state.transcript.is_empty(),
+            "no transcript entry is read from the .json: {:?}",
+            back.state.transcript
+        );
+    }
+
     /// A v2 file is just read: one key, one string, no migration at all.
     #[test]
     fn a_v2_session_round_trips_as_one_key() {
@@ -1283,13 +1256,11 @@ mod migration_tests {
         assert!(json.contains("\"model\":\"zen://kimi-k2\""), "{json}");
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(back.state.model, "zen://kimi-k2".parse().unwrap());
-        assert!(!back.state.provider_unset);
         assert_eq!(back.version, SESSION_VERSION);
     }
 
     /// A present but malformed `model` field (e.g. `"://"` with an empty
     /// provider) is a load error — the file must be fixable by hand.
-    /// Absent or empty model fields still get the legacy fallback.
     #[test]
     fn malformed_present_model_identity_is_a_load_error() {
         let json = r#"{"version":2,"created":0,"updated":0,"model":"://","name":"bad"}"#;
@@ -1301,8 +1272,7 @@ mod migration_tests {
         );
     }
 
-    /// An absent model field in a v2 file still gets the default identity,
-    /// not an error — preserving the legacy fallback.
+    /// An absent `model` key reads as the default identity rather than an error.
     #[test]
     fn absent_model_field_gets_default_identity() {
         let json = r#"{"version":2,"created":0,"updated":0,"name":"no-model"}"#;
@@ -1311,10 +1281,6 @@ mod migration_tests {
             back.state.model.to_string(),
             crate::DEFAULT_MODEL_REF,
             "missing model gets the default"
-        );
-        assert!(
-            back.state.provider_unset,
-            "a file with no model is flagged as provider_unset"
         );
     }
 
@@ -2140,11 +2106,17 @@ mod migration_tests {
             parsed_v2.state.model.to_string(),
             "openrouter://deepseek/deepseek-chat"
         );
-        let parsed_v1: Session = serde_json::from_str(v1_json).unwrap();
-        assert_eq!(parsed_v1.state.model.to_string(), "zen://kimi-k2");
-        assert!(!parsed_v1.state.provider_unset);
-        let parsed_v1_unset: Session = serde_json::from_str(v1_no_provider).unwrap();
-        assert!(parsed_v1_unset.state.provider_unset);
+        // The v1 seeds are refused: their split `model`/`provider` keys are read
+        // as no identity at all. They stay in the seed list below, which only
+        // checks that nothing panics on what they mutate into.
+        assert!(
+            serde_json::from_str::<Session>(v1_json).is_err(),
+            "a v1 split-key session file is refused"
+        );
+        assert!(
+            serde_json::from_str::<Session>(v1_no_provider).is_err(),
+            "a bare v1 model id is refused"
+        );
 
         // 250 mutated Session / SessionState JSON payloads never panic.
         for _ in 0..250 {
