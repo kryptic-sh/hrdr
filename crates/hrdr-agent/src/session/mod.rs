@@ -86,7 +86,13 @@ pub use state::{
     SessionState,
     SessionUsage,
 };
-pub use store::SessionStore;
+pub use store::{
+    InvalidNodeFingerprint,
+    SessionStore,
+    hub_state_dir,
+    node_partition,
+    node_sessions_root,
+};
 
 use state::persisted_messages;
 

@@ -730,8 +730,10 @@ state is still proposed.
 
 ## Hub state directory
 
-Decided (owner, 2026-12-21; not built): `--state-dir` holds the same tree as a
-local data dir, partitioned by node, plus hub-only state kept apart:
+Decided (owner, 2026-12-21) and built as a format contract (2027-01-02,
+[transcript-core](plan/transcript-core.md) Slice 5): `--state-dir` holds the
+same tree as a local data dir, partitioned by node, plus hub-only state kept
+apart:
 
 ```text
 <state-dir>/nodes/<node-fingerprint>/sessions/<cwd-slug>/<id>.json
@@ -739,6 +741,19 @@ local data dir, partitioned by node, plus hub-only state kept apart:
                                                          subagents/<id>/<NNN-label>.jsonl
 <state-dir>/hub/…   # epochs, cursors, child records, retention bookkeeping
 ```
+
+The partition directory is `node_partition(fingerprint)` in
+`crates/hrdr-agent/src/session/store.rs`: the fingerprint the hub pins
+(`sha256:<64 hex>`) with its colon replaced by `-` (`sha256-<hex>`), because a
+colon is not legal in a file name on Windows. It is canonicalised and validated
+by the hub's own `parse_node_allow_entry`, so a value that is not a node key
+names no partition rather than folding into another node's tree — exactly the
+collision the partition exists to prevent.
+`SessionStore::for_node(state_dir, fingerprint)` is the store rooted at
+`<state-dir>/nodes/<node-partition>/sessions` (its cwds slugged in the node's
+platform style through `with_windows_slugs`), and `hub_state_dir(state_dir)` is
+`<state-dir>/hub`. The hub's store, `--state-dir`/`HRDR_HUB_STATE_DIR` and the
+history routes are [agent-seam](plan/agent-seam.md) slice 5.2's.
 
 The node partition is needed because the same cwd on two machines produces the
 same `cwd_slug`, and session ids are unique only per machine. Two parts of the

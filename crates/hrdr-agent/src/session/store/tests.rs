@@ -139,6 +139,566 @@ fn store_state(cwd: &str, name: &str) -> crate::SessionState {
     }
 }
 
+/// A node's Noise static-key fingerprint, as the hub's handshake derives one:
+/// `sha256:` and 64 hex digits.
+fn node_fingerprint(pair: &str) -> String {
+    format!("sha256:{}", pair.repeat(32))
+}
+
+/// One attachment reference, as a message record carries it.
+fn shot_ref() -> crate::AttachmentRef {
+    crate::AttachmentRef {
+        filename: "shot.png".into(),
+        media_type: "image/png".into(),
+        len: 3,
+        sha256: "ab12".into(),
+    }
+}
+
+/// Every file under `from`, copied to the same relative place under `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Write one session the way a live hrdr does, through `store`: the snapshot,
+/// its transcript records (a user turn carrying an attachment, a reply and a
+/// tool call) and a sub-agent run with a transcript named relative to the
+/// session.
+fn write_session_with_run(store: &SessionStore, cwd: &str, id: &str, name: &str) {
+    use crate::transcript_log::{
+        Record,
+        TranscriptLog,
+    };
+
+    let mut state = store_state(cwd, name);
+    state.subagent_runs = vec![crate::PersistedSubagentRun {
+        transcript_dir: crate::session::relative::SessionRelativePath::parse(&format!(
+            "subagents/{}",
+            crate::session::naming::sanitize_name(id)
+        ))
+        .unwrap(),
+        transcript_stem: "000-explore".into(),
+        ..Default::default()
+    }];
+    crate::Session::new(state).save_in(store, id, true).unwrap();
+
+    let mut log = TranscriptLog::append(&store.session_jsonl(cwd, id)).unwrap();
+    log.write_stamped(
+        &Record::Steered {
+            text: "audit the config".into(),
+            attachments: vec![shot_ref()],
+        },
+        crate::EventStamp {
+            seq: 1,
+            at_ms: 1_000,
+        },
+    );
+    log.write_stamped(
+        &Record::Text {
+            chunk: "on it".into(),
+        },
+        crate::EventStamp {
+            seq: 2,
+            at_ms: 1_100,
+        },
+    );
+    log.write_stamped(
+        &Record::ToolStart {
+            id: "c1".into(),
+            name: "read".into(),
+            args: r#"{"path":"config.toml"}"#.into(),
+        },
+        crate::EventStamp {
+            seq: 3,
+            at_ms: 1_200,
+        },
+    );
+    log.write_stamped(
+        &Record::ToolEnd {
+            id: "c1".into(),
+            name: "read".into(),
+            result: "port = 8080".into(),
+            ok: true,
+        },
+        crate::EventStamp {
+            seq: 4,
+            at_ms: 1_300,
+        },
+    );
+    drop(log);
+
+    let run_dir = store.subagent_dir(cwd, id);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let mut run_log = TranscriptLog::create(&run_dir, "000-explore").unwrap();
+    run_log.write_framing(&Record::Start {
+        model: "local://model".into(),
+        label: "explorer".into(),
+        prompt: "explore the tree".into(),
+        ts: 0,
+        attachments: Vec::new(),
+    });
+    run_log.write_stamped(
+        &Record::Text {
+            chunk: "the layout is fine".into(),
+        },
+        crate::EventStamp { seq: 1, at_ms: 500 },
+    );
+    drop(run_log);
+}
+
+/// A node's durable sessions tree is `<state-dir>/nodes/<partition>/sessions`
+/// with the partition named for the node's fingerprint alone — one portable
+/// path component (`sha256-<hex>`, the colon being illegal in a file name on
+/// Windows) — and every file the local store lays out lands at the same
+/// relative place under it. Hub-only state sits apart from every partition.
+#[test]
+fn a_node_store_lays_the_local_tree_out_under_the_nodes_partition() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path();
+    let fingerprint = node_fingerprint("a1");
+    let partition = state_dir
+        .join("nodes")
+        .join(format!("sha256-{}", "a1".repeat(32)));
+    let root = partition.join("sessions");
+    let node = SessionStore::for_node(state_dir, &fingerprint).unwrap();
+    let local = SessionStore::new(tmp.path().join("local-sessions"));
+    let cwd = "/home/me/proj";
+
+    assert_eq!(
+        node_partition(&fingerprint).unwrap(),
+        format!("sha256-{}", "a1".repeat(32))
+    );
+    assert_eq!(node_sessions_root(state_dir, &fingerprint).unwrap(), root);
+    assert_eq!(node.root(), root.as_path());
+    // The per-node tree carries the node's platform style like any store.
+    assert_eq!(
+        node.clone().with_windows_slugs(true).cwd_dir(cwd),
+        root.join(cwd_slug(cwd))
+    );
+
+    for (node_path, local_path) in [
+        (node.cwd_dir(cwd), local.cwd_dir(cwd)),
+        (
+            node.session_json(cwd, "My Session"),
+            local.session_json(cwd, "My Session"),
+        ),
+        (
+            node.session_jsonl(cwd, "My Session"),
+            local.session_jsonl(cwd, "My Session"),
+        ),
+        (
+            node.journal(cwd, "My Session"),
+            local.journal(cwd, "My Session"),
+        ),
+        (
+            node.subagent_dir(cwd, "My Session"),
+            local.subagent_dir(cwd, "My Session"),
+        ),
+        (node.writer_start_lock(cwd), local.writer_start_lock(cwd)),
+    ] {
+        assert_eq!(
+            node_path.strip_prefix(&root).unwrap(),
+            local_path.strip_prefix(local.root()).unwrap(),
+            "a node store lays out the same tree a local store does"
+        );
+        assert!(
+            node_path.starts_with(&partition),
+            "{node_path:?} left the node's partition"
+        );
+    }
+
+    let hub_only = hub_state_dir(state_dir);
+    assert_eq!(hub_only, state_dir.join("hub"));
+    assert!(
+        !hub_only.starts_with(&partition) && !hub_only.starts_with(&root),
+        "hub-only state never sits inside a node's tree"
+    );
+}
+
+/// Only a node key names a partition. Anything that is not a pinned Noise
+/// fingerprint is refused rather than folded into a directory, so no value can
+/// climb out of `<state-dir>/nodes` or land in another node's tree — and one
+/// key spells one partition whatever case it was written in.
+#[test]
+fn only_a_node_fingerprint_names_a_partition() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bad = [
+        String::new(),
+        "../../escape".to_string(),
+        "sha256:".to_string(),
+        "sha256:abc".to_string(),
+        format!("sha256:{}", "zz".repeat(32)),
+        "a1".repeat(32),
+        "sha256-6f1d".to_string(),
+        format!("sha256-{}", "a1".repeat(32)),
+    ];
+    for value in &bad {
+        assert!(
+            node_partition(value).is_err(),
+            "{value:?} named a partition"
+        );
+        assert!(
+            SessionStore::for_node(tmp.path(), value).is_err(),
+            "{value:?} named a store root"
+        );
+    }
+
+    let upper = format!("sha256:{}", "AB".repeat(32));
+    assert_eq!(
+        node_partition(&upper).unwrap(),
+        format!("sha256-{}", "ab".repeat(32)),
+        "one key, one partition, whatever case it was written in"
+    );
+}
+
+/// A session tree the TUI wrote is read and restored by the hub's node store:
+/// the snapshot, the transcript records — a user turn's attachment references
+/// included — and a sub-agent run whose transcript is named relative to the
+/// session all come back from under the node's partition, entry for entry the
+/// same as the local store restores.
+#[test]
+fn a_tui_session_tree_is_read_and_restored_by_a_node_store() {
+    hrdr_test_support::with_test_env(|_| {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = "/home/me/proj";
+        let local = SessionStore::new(tmp.path().join("tui-sessions"));
+        let state_dir = tmp.path().join("hub-state");
+        let node = SessionStore::for_node(&state_dir, &node_fingerprint("a1")).unwrap();
+
+        write_session_with_run(&local, cwd, "shared", "Shared");
+
+        // The session's folder, laid out under the hub's node partition. Its
+        // absolute root changed and nothing stored inside names one.
+        copy_tree(&local.cwd_dir(cwd), &node.cwd_dir(cwd));
+        assert!(node.session_json(cwd, "shared").starts_with(node.root()));
+
+        let via_local = crate::Session::load_in(&local, cwd, "shared", true).unwrap();
+        let via_node = crate::Session::load_in(&node, cwd, "shared", true).unwrap();
+
+        assert_eq!(via_node.state.name, "Shared");
+        assert_eq!(via_node.state.messages.len(), 1);
+        assert_eq!(
+            via_node.state.transcript, via_local.state.transcript,
+            "the same session, restored entry for entry"
+        );
+        let kinds: Vec<&crate::EntryKind> =
+            via_node.state.transcript.iter().map(|e| &e.kind).collect();
+        assert!(
+            matches!(
+                kinds.as_slice(),
+                [
+                    crate::EntryKind::User(u),
+                    crate::EntryKind::Assistant(_),
+                    crate::EntryKind::Tool { .. }
+                ] if u == "audit the config"
+            ),
+            "folded from the node's own transcript file: {kinds:?}"
+        );
+        assert_eq!(
+            via_node.state.transcript[0].attachments,
+            vec![shot_ref()],
+            "the user turn's attachment references survived the move"
+        );
+
+        // The run's transcript resolves through the node's tree, not the one
+        // the TUI wrote it under.
+        let dir = node.cwd_dir(cwd);
+        let run = &via_node.state.subagent_runs[0];
+        let run_jsonl = node.subagent_dir(cwd, "shared").join("000-explore.jsonl");
+        assert!(
+            run_jsonl.starts_with(node.root()) && run_jsonl.exists(),
+            "the run's transcript moved with the session: {run_jsonl:?}"
+        );
+        let restored_run = run
+            .load(&dir, true)
+            .unwrap()
+            .expect("the run's transcript still restores under the node's root");
+        assert!(
+            restored_run
+                .state
+                .transcript
+                .iter()
+                .any(|e| matches!(&e.kind, crate::EntryKind::Assistant(t) if t.contains("the layout is fine"))),
+            "the sub-agent's own records folded: {:?}",
+            restored_run.state.transcript
+        );
+    });
+}
+
+/// And the other way round: a tree the hub's node store wrote opens in a
+/// local store, the same entries and the same run.
+#[test]
+fn a_hub_node_tree_is_read_and_restored_by_a_local_store() {
+    hrdr_test_support::with_test_env(|_| {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = "/home/me/proj";
+        let state_dir = tmp.path().join("hub-state");
+        let node = SessionStore::for_node(&state_dir, &node_fingerprint("a1")).unwrap();
+        let local = SessionStore::new(tmp.path().join("tui-sessions"));
+
+        write_session_with_run(&node, cwd, "hub-written", "Hub Written");
+        copy_tree(&node.cwd_dir(cwd), &local.cwd_dir(cwd));
+
+        let from_node = crate::Session::load_in(&node, cwd, "hub-written", true).unwrap();
+        let from_local = crate::Session::load_in(&local, cwd, "hub-written", true).unwrap();
+        assert_eq!(from_local.state.name, "Hub Written");
+        assert_eq!(
+            from_local.state.transcript, from_node.state.transcript,
+            "the same session, restored entry for entry"
+        );
+        assert_eq!(from_local.state.transcript[0].attachments, vec![shot_ref()]);
+        assert!(
+            crate::list_sessions_in(&local, true)
+                .iter()
+                .any(|m| m.id == "hub-written"),
+            "the local picker lists the hub's session"
+        );
+        let dir = local.cwd_dir(cwd);
+        let run = &from_local.state.subagent_runs[0];
+        assert!(
+            run.load(&dir, true).unwrap().is_some(),
+            "the run's transcript resolves under the local root"
+        );
+    });
+}
+
+/// The node partition is what keeps two machines' sessions apart: the same
+/// cwd and the same session id on two nodes are two sessions, each node reads
+/// only its own, and neither reaches the local sessions directory.
+#[test]
+fn the_same_session_id_on_two_nodes_is_two_sessions() {
+    hrdr_test_support::with_test_env(|_| {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("hub-state");
+        let cwd = "/home/me/proj";
+        let node_a = SessionStore::for_node(&state_dir, &node_fingerprint("a1")).unwrap();
+        let node_b = SessionStore::for_node(&state_dir, &node_fingerprint("b2")).unwrap();
+        assert_ne!(node_a.root(), node_b.root());
+
+        write_session_with_run(&node_a, cwd, "shared", "On A");
+
+        assert!(
+            node_a.session_json(cwd, "shared").exists(),
+            "node A's session landed in its own partition"
+        );
+        assert!(
+            !node_b.session_json(cwd, "shared").exists(),
+            "and not in node B's"
+        );
+        assert_eq!(
+            crate::list_sessions_in(&node_b, true).len(),
+            0,
+            "node B lists nothing of node A's"
+        );
+
+        // Node B has its own session under the very same id and cwd.
+        write_session_with_run(&node_b, cwd, "shared", "On B");
+        let a = crate::Session::load_in(&node_a, cwd, "shared", true).unwrap();
+        let b = crate::Session::load_in(&node_b, cwd, "shared", true).unwrap();
+        assert_eq!(a.state.name, "On A");
+        assert_eq!(b.state.name, "On B");
+        // Both files sit under the one per-cwd slug, in different partitions.
+        assert!(
+            node_a.session_json(cwd, "shared").starts_with(
+                state_dir
+                    .join("nodes")
+                    .join(node_partition(&node_fingerprint("a1")).unwrap())
+            ),
+            "node A's file lives in its own partition"
+        );
+        assert!(
+            node_b.session_json(cwd, "shared").starts_with(
+                state_dir
+                    .join("nodes")
+                    .join(node_partition(&node_fingerprint("b2")).unwrap())
+            ),
+            "node B's file lives in its own"
+        );
+        assert!(
+            !SessionStore::at_default()
+                .session_json(cwd, "shared")
+                .exists()
+        );
+    });
+}
+
+/// A transcript under a node's partition recovers from a torn tail the way a
+/// TUI's own does: the records written whole still fold, the half-written line
+/// costs only itself, and the next append starts a line of its own instead of
+/// gluing onto the fragment.
+#[test]
+fn a_torn_tail_in_a_node_stores_transcript_keeps_the_whole_records() {
+    hrdr_test_support::with_test_env(|_| {
+        use crate::transcript_log::{
+            Record,
+            TranscriptLog,
+            read_records,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("hub-state");
+        let node = SessionStore::for_node(&state_dir, &node_fingerprint("a1")).unwrap();
+        let cwd = "/home/me/proj";
+        crate::Session::new(store_state(cwd, "Torn"))
+            .save_in(&node, "torn", true)
+            .unwrap();
+
+        let path = node.session_jsonl(cwd, "torn");
+        let mut log = TranscriptLog::append(&path).unwrap();
+        log.write_stamped(
+            &Record::Steered {
+                text: "audit the config".into(),
+                attachments: Vec::new(),
+            },
+            crate::EventStamp {
+                seq: 1,
+                at_ms: 1_000,
+            },
+        );
+        log.write_stamped(
+            &Record::Text {
+                chunk: "on it".into(),
+            },
+            crate::EventStamp {
+                seq: 2,
+                at_ms: 1_100,
+            },
+        );
+        drop(log);
+
+        // The machine died mid-write: a fragment with no newline of its own.
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(br#"{"t":"text","chunk":"half an ans"#);
+        std::fs::write(&path, bytes).unwrap();
+
+        let records = read_records(&path).unwrap();
+        assert_eq!(
+            records.len(),
+            2,
+            "the whole records before the torn line survive: {records:?}"
+        );
+        let loaded = crate::Session::load_in(&node, cwd, "torn", true).unwrap();
+        assert!(
+            loaded
+                .state
+                .transcript
+                .iter()
+                .any(|e| matches!(&e.kind, crate::EntryKind::Assistant(t) if t == "on it")),
+            "and the session folds them: {:?}",
+            loaded.state.transcript
+        );
+
+        // A later append is a line of its own; the fragment stays one broken
+        // line rather than swallowing the record after it.
+        let mut log = TranscriptLog::append(&path).unwrap();
+        log.write_stamped(
+            &Record::Text {
+                chunk: " done".into(),
+            },
+            crate::EventStamp {
+                seq: 3,
+                at_ms: 1_200,
+            },
+        );
+        drop(log);
+        let records = read_records(&path).unwrap();
+        assert_eq!(records.len(), 3, "{records:?}");
+        assert!(
+            matches!(records.last(), Some(Record::Text { chunk }) if chunk == " done"),
+            "the record after the tear reads back: {records:?}"
+        );
+        let loaded = crate::Session::load_in(&node, cwd, "torn", true).unwrap();
+        assert!(
+            loaded
+                .state
+                .transcript
+                .iter()
+                .any(|e| matches!(&e.kind, crate::EntryKind::Assistant(t) if t == "on it done")),
+            "the reply picks up where the tear cut it: {:?}",
+            loaded.state.transcript
+        );
+    });
+}
+
+/// Retention compresses an idle session inside a node's partition to `.zst`
+/// and both sides still read it: the snapshot loads and the transcript is
+/// resolved and folded from its compressed copy.
+#[test]
+fn a_compressed_session_in_a_node_partition_still_loads() {
+    hrdr_test_support::with_test_env(|_| {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("hub-state");
+        let node = SessionStore::for_node(&state_dir, &node_fingerprint("a1")).unwrap();
+        let cwd = "/home/me/proj";
+
+        let mut state = store_state(cwd, "Idle");
+        state.transcript = Vec::new();
+        crate::Session {
+            version: 2,
+            created: 1,
+            updated: 1,
+            state,
+        }
+        .save_in(&node, "idle", true)
+        .unwrap();
+        let transcript = node.session_jsonl(cwd, "idle");
+        let mut log = crate::transcript_log::TranscriptLog::append(&transcript).unwrap();
+        log.write_stamped(
+            &crate::transcript_log::Record::Text {
+                chunk: "kept through the sweep".into(),
+            },
+            crate::EventStamp {
+                seq: 1,
+                at_ms: 1_000,
+            },
+        );
+        drop(log);
+
+        crate::sweep_sessions_in(&node, Some(1), None);
+
+        let compressed = node.cwd_dir(cwd).join("idle.json.zst");
+        assert!(
+            compressed.exists() && !node.session_json(cwd, "idle").exists(),
+            "the sweep compressed the snapshot in the node's own partition"
+        );
+        let compressed_transcript = crate::transcript_log::compressed_transcript_path(&transcript);
+        assert!(compressed_transcript.exists() && !transcript.exists());
+        assert_eq!(
+            crate::transcript_log::resolve_transcript_path(&transcript),
+            Some(compressed_transcript.clone()),
+            "the transcript resolves through its compressed copy"
+        );
+
+        let loaded = crate::Session::load_in(&node, cwd, "idle", true).unwrap();
+        assert_eq!(loaded.state.name, "Idle");
+        let folded = crate::transcript_log::read_transcript(&compressed_transcript);
+        assert!(
+            folded
+                .iter()
+                .any(|e| matches!(&e.kind, crate::EntryKind::Assistant(t) if t == "kept through the sweep")),
+            "the compressed transcript still folds: {folded:?}"
+        );
+        // And the local store reads the same compressed tree.
+        let local = SessionStore::new(node.root());
+        assert_eq!(
+            crate::Session::load_in(&local, cwd, "idle", true)
+                .unwrap()
+                .state
+                .name,
+            "Idle"
+        );
+    });
+}
+
 /// Every session entry point takes the store it is given: saving, loading,
 /// listing, resolving, locking and forking all stay under that root and leave
 /// the default sessions directory untouched.

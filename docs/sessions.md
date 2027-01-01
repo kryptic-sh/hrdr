@@ -148,6 +148,20 @@ The durable contract every writer of session files has to match
   `SessionStore::journal` is `journal_file` in the per-cwd directory. A
   path-based load (`Session::load_path`, `Session::open_path`) reads the files
   beside the path, and only the stale-folder check consults the store.
+- **Per-node partition (hub):** a hub's state directory holds one node's
+  sessions tree at `<state-dir>/nodes/<node-partition>/sessions`, with hub-only
+  state apart under `<state-dir>/hub`
+  ([transcript-core.md](transcript-core.md#hub-state-directory)).
+  `SessionStore::for_node(state_dir, fingerprint)` is that store,
+  `node_sessions_root` the path, `hub_state_dir` the hub-only directory, and
+  `node_partition` the partition name: the pinned Noise fingerprint
+  (`sha256:<64 hex>`) with its colon replaced by `-`, validated by the hub's own
+  `parse_node_allow_entry` so a value that is not a node key names no partition
+  at all. Everything under it is the tree above — the same directory names, file
+  names, record lines and relative run paths — so a tree written by one side is
+  read and restored by the other, and the same cwd and session id on two nodes
+  stay two sessions. `crates/hrdr-agent/src/session/store/tests.rs` holds the
+  interchange, collision, torn-tail and compression tests.
 - **Per-cwd directory:** `SessionStore::cwd_dir(cwd)` =
   `<root>/<cwd_slug(cwd)>`, where `cwd_slug` is the flattened path plus `-` and
   the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256

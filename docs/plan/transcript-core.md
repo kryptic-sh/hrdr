@@ -254,6 +254,20 @@ and its tests. [agent-seam](agent-seam.md) slice 5.2 implements the store
 against it, and [hub-tui-parity](hub-tui-parity.md) Slice 7 keeps only hub-only
 state, retention numbers and permissions.
 
+**In progress (2027-01-02):** the format contract landed in
+`crates/hrdr-agent/src/session/store.rs` — `SessionStore::for_node`,
+`node_sessions_root`, `node_partition` (a fingerprint's `sha256:` becomes the
+portable `sha256-` component) and `hub_state_dir` — with interchange, collision,
+torn-tail and compression tests beside it; and the attachment-reference field is
+on `Record::Steered`, `Record::Start` and `Entry`
+(`hrdr_transcript::AttachmentRef`, re-exported as
+`hrdr_agent::attachment_store::AttachmentRef`), with JSON round trip, fold and
+old-record tests. Still open: nothing writes the references yet — a TUI prompt
+still records its attachments only in the session snapshot, so filling
+`attachments` from a prompt belongs with the slices that carry them
+([hub-tui-parity](hub-tui-parity.md) Slices 15a–15c), and a hub history entry
+reads the field once 5.2 stores the tree.
+
 - The layout is per node, `<state-dir>/nodes/<node-fingerprint>/sessions/…`,
   with hub-only state under `<state-dir>/hub/`
   ([hub state directory](../transcript-core.md#hub-state-directory)): the same
