@@ -52,8 +52,8 @@ pub struct Theme {
     /// An expanded activity section's background: the member rows, the gap rows
     /// between them and the bodies opened under a row. Like the block
     /// backgrounds, a theme that names none gets one derived from the command
-    /// block's background and its page, so the section still reads apart from
-    /// the transcript.
+    /// block's background and its page, nudged off the page and every block
+    /// background so the section still reads apart from each of them.
     pub activity_bg: Color,
     /// Sent/relayed peer message block background.
     pub peer_sent_bg: Color,
@@ -118,19 +118,12 @@ impl Theme {
     fn from_palette(p: &ChatPalette, depth: ColorDepth) -> Self {
         let c =
             |rgb: Option<Rgb>, fb: Color| rgb.map(|(r, g, b)| Color::Rgb(r, g, b)).unwrap_or(fb);
-        let user_bg = c(p.user_bg, Color::Rgb(0, 48, 60));
+        let user_bg_rgb = p.user_bg.unwrap_or((0, 48, 60));
+        let user_bg = Color::Rgb(user_bg_rgb.0, user_bg_rgb.1, user_bg_rgb.2);
         let command_bg_rgb = p.command_bg.unwrap_or((32, 34, 58));
         let command_bg = Color::Rgb(command_bg_rgb.0, command_bg_rgb.1, command_bg_rgb.2);
-        let stats_bg = c(p.stats_bg, Color::Rgb(25, 27, 43));
-        // The expanded activity section's surface: the theme's own, or the
-        // command block's background blended toward the page — the prompt
-        // block's background when the theme names no page — so a theme naming
-        // none still gets a surface apart from the page and the blocks.
-        let activity_bg_rgb = p.activity_bg.unwrap_or_else(|| {
-            let towards = p.background.or(rgb(user_bg)).unwrap_or(command_bg_rgb);
-            mix_rgb(command_bg_rgb, towards, ACTIVITY_BG_PAGE_MIX)
-        });
-        let activity_bg = Color::Rgb(activity_bg_rgb.0, activity_bg_rgb.1, activity_bg_rgb.2);
+        let stats_bg_rgb = p.stats_bg.unwrap_or((25, 27, 43));
+        let stats_bg = Color::Rgb(stats_bg_rgb.0, stats_bg_rgb.1, stats_bg_rgb.2);
         let sent_accent = p.accent.unwrap_or((0x7a, 0xa2, 0xf7));
         let received_accent = distinct_accent(p.accent2.unwrap_or((0xbb, 0x9a, 0xf7)), sent_accent);
         let peer_sent_rgb =
@@ -141,6 +134,28 @@ impl Theme {
             received_accent,
             PEER_BG_ACCENT_MIX,
         ));
+        // The expanded activity section's surface: the theme's own, or the
+        // command block's background blended toward the page — the prompt
+        // block's background when the theme names no page — then nudged off the
+        // page and every block background, so a theme naming no activity surface
+        // still gets one the section reads apart on.
+        let activity_bg_rgb = p.activity_bg.unwrap_or_else(|| {
+            let towards = p.background.unwrap_or(user_bg_rgb);
+            let blended = mix_rgb(command_bg_rgb, towards, ACTIVITY_BG_PAGE_MIX);
+            let surfaces: Vec<Rgb> = [
+                p.background,
+                Some(user_bg_rgb),
+                Some(command_bg_rgb),
+                Some(stats_bg_rgb),
+                Some(peer_sent_rgb),
+                Some(peer_received_rgb),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            separate_from_surfaces(blended, &surfaces)
+        });
+        let activity_bg = Color::Rgb(activity_bg_rgb.0, activity_bg_rgb.1, activity_bg_rgb.2);
         let peer_sent_bg = Color::Rgb(peer_sent_rgb.0, peer_sent_rgb.1, peer_sent_rgb.2);
         let peer_received_bg = Color::Rgb(
             peer_received_rgb.0,
@@ -308,9 +323,14 @@ const PEER_BG_ACCENT_MIX: f32 = 0.22;
 
 /// How far an expanded activity section's fallback background is blended from
 /// the command block's background toward the page (or the prompt block's
-/// background when the theme names no page), so a theme naming no activity
-/// surface still gets one apart from the page and the blocks.
+/// background when the theme names no page), before it is nudged off the other
+/// surfaces.
 const ACTIVITY_BG_PAGE_MIX: f32 = 0.5;
+
+/// The per-channel distance an expanded activity section's surface keeps from
+/// the page and from every block background, so the expanded region reads apart
+/// from each of them.
+const ACTIVITY_BG_SURFACE_GAP: u8 = 5;
 
 /// Blend `from` toward `to` by `t`, rounded per channel.
 fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
@@ -319,6 +339,52 @@ fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
         blend(from.0, to.0),
         blend(from.1, to.1),
         blend(from.2, to.2),
+    )
+}
+
+/// `rgb` shifted — only when it sits too close to one of `surfaces` — by the
+/// least uniform per-channel step (down first, then up) that puts every channel
+/// at least [`ACTIVITY_BG_SURFACE_GAP`] from every surface's, so the fallback
+/// keeps the blend's hue rather than drifting one channel at a time. A theme
+/// whose surfaces leave no uniform step clear of them all takes the nearest
+/// colour that is.
+fn separate_from_surfaces(rgb: Rgb, surfaces: &[Rgb]) -> Rgb {
+    let clears = |c: Rgb| {
+        surfaces.iter().all(|s| {
+            [c.0.abs_diff(s.0), c.1.abs_diff(s.1), c.2.abs_diff(s.2)]
+                .iter()
+                .all(|&d| d >= ACTIVITY_BG_SURFACE_GAP)
+        })
+    };
+    if clears(rgb) {
+        return rgb;
+    }
+    let shifted = |delta: i16| -> Rgb {
+        let ch = |v: u8| (i16::from(v) + delta).clamp(0, i16::from(u8::MAX)) as u8;
+        (ch(rgb.0), ch(rgb.1), ch(rgb.2))
+    };
+    for step in 1..=i16::from(u8::MAX) {
+        for candidate in [shifted(-step), shifted(step)] {
+            if clears(candidate) {
+                return candidate;
+            }
+        }
+    }
+    let channel = |preferred: u8, pick: fn(&Rgb) -> u8| -> u8 {
+        let near = |v: u8| {
+            surfaces
+                .iter()
+                .any(|s| pick(s).abs_diff(v) < ACTIVITY_BG_SURFACE_GAP)
+        };
+        (0..=u8::MAX)
+            .filter(|&v| !near(v))
+            .min_by_key(|&v| (v.abs_diff(preferred), v))
+            .unwrap_or(preferred)
+    };
+    (
+        channel(rgb.0, |s| s.0),
+        channel(rgb.1, |s| s.1),
+        channel(rgb.2, |s| s.2),
     )
 }
 
@@ -749,7 +815,7 @@ mod theme_tests {
         assert_eq!(hex(t.user_bg), "#1e2030", "bg_dark (moon)");
         assert_eq!(hex(t.command_bg), "#24283b", "bg_storm");
         assert_eq!(hex(t.stats_bg), "#222436", "bg_moon");
-        assert_eq!(hex(t.activity_bg), "#1f2335", "bg_dark1");
+        assert_eq!(hex(t.activity_bg), "#292e42", "bg_highlight");
         assert_eq!(hex(t.peer_sent_bg), "#374364", "bg_peer_sent");
         assert_eq!(hex(t.peer_received_bg), "#454164", "bg_peer_received");
         assert_eq!(hex(t.prompt_border), "#c099ff", "magenta (moon)");
@@ -804,72 +870,85 @@ mod theme_tests {
     /// For every built-in theme, at TrueColor and at 256 colours: each
     /// derived colour reaches 4.5:1 on each surface it is drawn on, measured
     /// as `capr::map_colors` leaves the pair in a painted cell — the contrast
-    /// the reader actually gets, not the one the raw RGB suggests.
+    /// the reader actually gets, not the one the raw RGB suggests. A theme
+    /// naming no page is measured on the block backgrounds it has, the expanded
+    /// activity section's among them, so no role goes unchecked for want of a
+    /// page.
     #[test]
     fn every_builtin_theme_reads_at_contrast_at_truecolour_and_256() {
         assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
         for (name, _) in hrdr_app::BUILTIN_THEMES {
             for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
-                let t = Theme::load(Some(name), depth);
-
-                // `muted` on every surface it is drawn on: the page (measured
-                // as the theme's own background — the terminal's is unknown
-                // here) and the block backgrounds.
-                for surface in [
-                    t.background,
-                    Some(t.user_bg),
-                    Some(t.command_bg),
-                    Some(t.stats_bg),
-                    Some(t.activity_bg),
-                    Some(t.peer_sent_bg),
-                    Some(t.peer_received_bg),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    clears(name, "muted", t.muted, surface, depth);
-                }
-                // The readable error colour on the blocks error text is drawn
-                // in — the tool and command blocks, the /diff output, and a
-                // tool call's open body inside an expanded activity section.
-                clears(name, "error text", t.error_text, t.command_bg, depth);
-                clears(name, "error text", t.error_text, t.user_bg, depth);
-                clears(name, "error text", t.error_text, t.activity_bg, depth);
-                // The banner's text on the error colour it sits on.
-                clears(name, "banner text", t.error_banner_fg, t.error, depth);
-                // Every raised reasoning role on the page — and on an expanded
-                // section's surface, where an open thought body renders — and
-                // the reasoning code span on the surface the markdown renderer
-                // lifts either block background to. The rule is decoration.
-                if let Some(page) = t.background {
-                    let md = &t.reasoning_md;
-                    for (role, fg) in [
-                        ("reasoning text", md.text),
-                        ("reasoning heading 1", md.heading1),
-                        ("reasoning heading", md.heading),
-                        ("reasoning link", md.link),
-                        ("reasoning list bullet", md.list_bullet),
-                        ("reasoning bold", md.bold),
-                        ("reasoning italic", md.italic),
-                        ("reasoning code block", md.code_block),
-                    ] {
-                        clears(name, role, fg, page, depth);
-                        clears(name, role, fg, t.activity_bg, depth);
-                    }
-                }
-                for lifted in [
-                    lighten_block_bg(Color::Reset),
-                    lighten_block_bg(t.activity_bg),
-                ] {
-                    clears(
-                        name,
-                        "reasoning code span",
-                        t.reasoning_md.code_span,
-                        lifted,
-                        depth,
-                    );
-                }
+                assert_reaches_the_line(name, &Theme::load(Some(name), depth), depth);
             }
+        }
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            assert_reaches_the_line("no-page", &fixture(THEME_WITHOUT_BACKGROUND, depth), depth);
+        }
+    }
+
+    /// Every derived colour of `t` clears the AA line on each surface it is
+    /// drawn on, as the frame maps both to palette entries at `depth`.
+    fn assert_reaches_the_line(name: &str, t: &Theme, depth: ColorDepth) {
+        // `muted` on every surface it is drawn on: the page (measured as the
+        // theme's own background — the terminal's is unknown here) and the
+        // block backgrounds.
+        for surface in [
+            t.background,
+            Some(t.user_bg),
+            Some(t.command_bg),
+            Some(t.stats_bg),
+            Some(t.activity_bg),
+            Some(t.peer_sent_bg),
+            Some(t.peer_received_bg),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            clears(name, "muted", t.muted, surface, depth);
+        }
+        // The readable error colour on the blocks error text is drawn in — the
+        // tool and command blocks, the /diff output, and a tool call's open
+        // body inside an expanded activity section.
+        clears(name, "error text", t.error_text, t.command_bg, depth);
+        clears(name, "error text", t.error_text, t.user_bg, depth);
+        clears(name, "error text", t.error_text, t.activity_bg, depth);
+        // The banner's text on the error colour it sits on.
+        clears(name, "banner text", t.error_banner_fg, t.error, depth);
+        // Every raised reasoning role on the page — where the theme names one —
+        // and on an expanded section's surface, where an open thought body
+        // renders; and the reasoning code span on the surface the markdown
+        // renderer lifts either block background to. The rule is decoration.
+        let md = &t.reasoning_md;
+        let roles = [
+            ("reasoning text", md.text),
+            ("reasoning heading 1", md.heading1),
+            ("reasoning heading", md.heading),
+            ("reasoning link", md.link),
+            ("reasoning list bullet", md.list_bullet),
+            ("reasoning bold", md.bold),
+            ("reasoning italic", md.italic),
+            ("reasoning code block", md.code_block),
+        ];
+        if let Some(page) = t.background {
+            for &(role, fg) in &roles {
+                clears(name, role, fg, page, depth);
+            }
+        }
+        for &(role, fg) in &roles {
+            clears(name, role, fg, t.activity_bg, depth);
+        }
+        for lifted in [
+            lighten_block_bg(Color::Reset),
+            lighten_block_bg(t.activity_bg),
+        ] {
+            clears(
+                name,
+                "reasoning code span",
+                t.reasoning_md.code_span,
+                lifted,
+                depth,
+            );
         }
     }
 
@@ -999,45 +1078,74 @@ mod theme_tests {
     }
 
     /// The expanded activity section's surface is its own in every theme — dark,
-    /// light or a harness mimic: it differs from the transcript page and from
-    /// every member's own block background (the tool-call block's prompt
+    /// light or a harness mimic: it keeps apart from the transcript page and
+    /// from every member's own block background (the tool-call block's prompt
     /// surface, the terminal's own for a thought, and the other block
     /// backgrounds), painted at truecolour.
     #[test]
     fn every_theme_gives_the_expanded_section_its_own_surface() {
         assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
-        let themes: Vec<(String, Theme)> = hrdr_app::BUILTIN_THEMES
-            .iter()
-            .map(|(name, _)| {
-                (
-                    (*name).to_string(),
-                    Theme::load(Some(name), ColorDepth::TrueColor),
-                )
-            })
-            .chain([(
-                "light".to_string(),
-                fixture(LIGHT_THEME, ColorDepth::TrueColor),
-            )])
-            .collect();
+        for (name, _) in hrdr_app::BUILTIN_THEMES {
+            assert_activity_surface_is_its_own(
+                name,
+                &Theme::load(Some(name), ColorDepth::TrueColor),
+            );
+        }
+        assert_activity_surface_is_its_own("light", &fixture(LIGHT_THEME, ColorDepth::TrueColor));
+        assert_activity_surface_is_its_own(
+            "no-page",
+            &fixture(THEME_WITHOUT_BACKGROUND, ColorDepth::TrueColor),
+        );
+    }
+
+    /// Every channel of the theme's expanded activity surface sits at least
+    /// [`ACTIVITY_BG_SURFACE_GAP`] from the page's — where the theme names one
+    /// — and from every block background's, as painted at truecolour.
+    fn assert_activity_surface_is_its_own(name: &str, t: &Theme) {
         let as_painted = |c: Color| painted(c, c, ColorDepth::TrueColor).0;
-        for (name, t) in themes {
-            assert_ne!(t.activity_bg, Color::Reset, "{name}: it names a colour");
-            let activity = as_painted(t.activity_bg);
-            let others = [
-                ("page", t.background.unwrap_or(Color::Reset)),
-                ("user_bg", t.user_bg),
-                ("command_bg", t.command_bg),
-                ("stats_bg", t.stats_bg),
-                ("peer_sent_bg", t.peer_sent_bg),
-                ("peer_received_bg", t.peer_received_bg),
-            ];
-            for (role, color) in others {
-                assert_ne!(
-                    activity,
-                    as_painted(color),
-                    "{name}: activity_bg and {role} must differ"
+        assert_ne!(t.activity_bg, Color::Reset, "{name}: it names a colour");
+        let activity = as_painted(t.activity_bg);
+        let mut others: Vec<(&str, Color)> = Vec::new();
+        if let Some(page) = t.background {
+            others.push(("page", page));
+        }
+        others.extend([
+            ("user_bg", t.user_bg),
+            ("command_bg", t.command_bg),
+            ("stats_bg", t.stats_bg),
+            ("peer_sent_bg", t.peer_sent_bg),
+            ("peer_received_bg", t.peer_received_bg),
+        ]);
+        for (role, color) in others {
+            let other = as_painted(color);
+            for (channel, (a, b)) in [
+                ("red", (activity.0, other.0)),
+                ("green", (activity.1, other.1)),
+                ("blue", (activity.2, other.2)),
+            ] {
+                assert!(
+                    a.abs_diff(b) >= ACTIVITY_BG_SURFACE_GAP,
+                    "{name}: activity_bg {activity:?} and {role} {other:?} differ \
+                     by less than {ACTIVITY_BG_SURFACE_GAP} in {channel} ({a} vs {b})"
                 );
             }
+        }
+    }
+
+    /// A theme that names no activity surface gets one derived clear of the page
+    /// and every block background, even when its blocks share one colour or sit
+    /// within a few levels of the command-to-page blend — the two cases that
+    /// used to land on the prompt block's own background.
+    #[test]
+    fn the_derived_activity_surface_is_clear_of_every_other_surface() {
+        for (label, toml) in [
+            (
+                "default palette without bg_activity",
+                INCOMPLETE_TOKYONIGHT_THEME,
+            ),
+            ("one-colour blocks, no page", ONE_COLOUR_BLOCKS_THEME),
+        ] {
+            assert_activity_surface_is_its_own(label, &fixture(toml, ColorDepth::TrueColor));
         }
     }
 
@@ -1298,7 +1406,7 @@ mod theme_tests {
             );
         }
         for depth in [ColorDepth::Ansi256, ColorDepth::Ansi16] {
-            for bg in [dark, light] {
+            for bg in [dark, light, t.activity_bg] {
                 let hovered = hover_bg(bg, t.background, depth);
                 assert_ne!(
                     capr::map_color(bg, depth),
@@ -1447,15 +1555,52 @@ gutter = "$comment"
 "##;
 
     /// A dark theme with the page background removed: the block backgrounds
-    /// are all the surfaces muted text is drawn on.
+    /// are all the surfaces muted text is drawn on, and the expanded section's
+    /// surface is derived — the page it would have blended toward is absent.
     const THEME_WITHOUT_BACKGROUND: &str = r##"
 [palette]
 bg = "#16161e"
 fg = "#c0caf5"
 comment = "#565f89"
+cyan = "#7dcfff"
+yellow = "#e0af68"
+green = "#9ece6a"
+red = "#f7768e"
 bg_user = "#1e2030"
 bg_command = "#24283b"
 bg_stats = "#222436"
+
+[ui]
+foreground = "$fg"
+gutter = "$comment"
+"##;
+
+    /// The default theme's palette with `bg_activity` left out: the
+    /// command-to-page blend lands within a couple of levels of `bg_user`.
+    const INCOMPLETE_TOKYONIGHT_THEME: &str = r##"
+[palette]
+bg = "#1a1b26"
+fg = "#c0caf5"
+comment = "#565f89"
+bg_user = "#1e2030"
+bg_command = "#24283b"
+bg_stats = "#222436"
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+gutter = "$comment"
+"##;
+
+    /// A theme whose three blocks share one colour and which names no page: the
+    /// blend has nothing to sit apart from without a nudge.
+    const ONE_COLOUR_BLOCKS_THEME: &str = r##"
+[palette]
+fg = "#c0caf5"
+comment = "#565f89"
+bg_user = "#1c1e24"
+bg_command = "#1c1e24"
+bg_stats = "#1c1e24"
 
 [ui]
 foreground = "$fg"

@@ -46,7 +46,7 @@ red1    = "#db4b4b"
 bg_user      = "#1e2030"  # bg_dark (moon) — also the tool-call block's background
 bg_command   = "#24283b"  # bg_storm
 bg_stats     = "#222436"  # bg_moon
-bg_activity  = "#1f2335"  # bg_dark1 — the expanded activity section's surface
+bg_activity  = "#292e42"  # bg_highlight — the expanded activity section's surface
 bg_peer_sent     = "#374364"  # bg_command blended toward blue
 bg_peer_received = "#454164"  # bg_command blended toward magenta
 

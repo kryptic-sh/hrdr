@@ -28,7 +28,7 @@ magenta = "#d3869b" # purple
 bg_user          = "#1d2021" # bg0_h — also the tool-call block's background
 bg_command       = "#3c3836" # bg1
 bg_stats         = "#32302f" # bg0_s
-bg_activity      = "#302e2e" # bg0 blended toward bg1 — the expanded activity section's surface
+bg_activity      = "#423e3c" # brighter than bg1 — the expanded activity section's surface
 bg_peer_sent     = "#4c504c" # bg_command blended toward blue
 bg_peer_received = "#5d494c" # bg_command blended toward purple
 

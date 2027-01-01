@@ -28,7 +28,7 @@ pink    = "#ff79c6"
 bg_user          = "#21222c" # also the tool-call block's background
 bg_command       = "#343746"
 bg_stats         = "#191a21"
-bg_activity      = "#323443" # bg blended toward current_line — the expanded activity section's surface
+bg_activity      = "#3a3d4c" # lighter than bg_command — the expanded activity section's surface
 bg_peer_sent     = "#475e6e" # bg_command blended toward cyan
 bg_peer_received = "#524b6d" # bg_command blended toward magenta
 

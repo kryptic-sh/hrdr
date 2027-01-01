@@ -197,10 +197,12 @@ expanded activity section — its member rows, the gap rows between them and the
 bodies opened under a row — wears a surface of its own (`bg_activity`), apart
 from the page and from every member's block background; a theme that omits it
 gets the command background blended halfway toward the page (or the prompt
-background when the theme names no page). A theme that names no colours at all
-gets the terminal's grey for text and `DarkGray` for decoration. A theme without
-`foreground`, or with neither a dim colour nor a background, gets the terminal's
-grey.
+background when the theme names no page), then nudged off the page and every
+block background until each channel stands a few levels apart from each of them,
+and the bundled themes' `bg_activity` keeps that same margin. A theme that names
+no colours at all gets the terminal's grey for text and `DarkGray` for
+decoration. A theme without `foreground`, or with neither a dim colour nor a
+background, gets the terminal's grey.
 
 The calculation follows the colour depth the frame is painted at: at 256 colours
 each colour is measured as the palette entry it maps to, while at 16 colours the

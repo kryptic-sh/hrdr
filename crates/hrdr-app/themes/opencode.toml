@@ -32,7 +32,7 @@ red     = "#e0706f"
 bg_user          = "#1b1e23" # also the tool-call block's background
 bg_command       = "#20242a"
 bg_stats         = "#191c20"
-bg_activity      = "#1d2026" # bg blended toward bg_highlight — the expanded activity section's surface
+bg_activity      = "#2b303a" # bg_visual, nudged off the peer blocks — the expanded activity section's surface
 bg_peer_sent     = "#1e2b2d" # blended toward teal
 bg_peer_received = "#262235" # blended toward violet
 
