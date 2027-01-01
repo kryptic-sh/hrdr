@@ -846,6 +846,17 @@ async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_onc
     h.type_str("try dangerous");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    // A blocking approval has no id the model saw, so the title names it by
+    // kind rather than carrying a `question#N`.
+    let rendered = h.render();
+    assert!(
+        rendered.contains("approval"),
+        "a blocking approval is titled by kind:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("question#"),
+        "a blocking approval's title carries no question# id:\n{rendered}"
+    );
     let ask1_id = h.app.ask.as_ref().unwrap().request_id.clone();
     assert_eq!(
         h.app.ask.as_ref().unwrap().options,
@@ -996,17 +1007,22 @@ async fn two_open_questions_show_the_queue_and_answer_in_turn() {
     h.await_ask().await;
     await_queued(&mut h, 2).await;
 
-    // The page shows the front question and how many are open.
+    // The page shows the front question, titled with the id the model was
+    // told, and how many are open.
     let rendered = h.render();
     assert!(
         rendered.contains("2 open"),
         "the title says how many questions are open:\n{rendered}"
     );
+    let first = open_question(&h);
+    assert!(
+        rendered.contains(&first),
+        "the title names the front question {first}:\n{rendered}"
+    );
     assert!(
         rendered.contains("Which DB?"),
         "the page shows the oldest open question:\n{rendered}"
     );
-    let first = open_question(&h);
 
     // Answering it moves the page on to the next open question.
     h.press(KeyCode::Char('2'));
