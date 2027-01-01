@@ -21,13 +21,10 @@ old spelling is refused as an unknown key rather than aliased (see
 `docs/tui-guide.md`, `docs/tui.md` and the tests that pin the two settings, and
 the `--statusline-padded` references in `scope-cli-flags-per-command.md`.
 
-**Decision needed:** the default look. Today `layout` defaults to `comfy` while
-the status line defaults to snug (unpadded). Tying them makes `comfy` padded by
-default — a visible change to the default screen — unless the default layout
-changes too. Options: (a) keep `comfy` as the default and accept the padded
-status line as the default look; (b) make `compact` the default so the default
-screen stays snug; (c) keep the default look snug by making `comfy` imply the
-snug status line and adding a third style for the padded one.
+**Decision (owner, 2027-01-02):** `comfy` stays the default and carries the
+padded status line too — the default screen gains the status line's two pad
+rows; `compact` is snug throughout; `statusline_padded` and its flag/env go
+away.
 
 **Evidence:** `crates/hrdr-app/src/config.rs:101` (`statusline_padded`), `:657`
 (`LayoutStyle`), `docs/configuration.md:284`, `docs/tui-guide.md:285-297`,
