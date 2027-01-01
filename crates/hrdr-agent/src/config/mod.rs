@@ -726,10 +726,11 @@ pub struct AgentConfig {
     /// human input. Default `true`; `session_messaging = false` or
     /// `$HRDR_SESSION_MESSAGING=0` turns it off.
     pub session_messaging: bool,
-    /// Expose the `ask` tool so the interactive main agent can put a blocking
-    /// question with options in front of the user. Default [`DEFAULT_ASK_USER`];
-    /// `ask_user = false` or `$HRDR_ASK_USER=0` leaves the tool out entirely.
-    /// Never given to delegated sub-agents.
+    /// Expose the `ask` tool so the interactive main agent can put a question
+    /// with options in front of the user; the question is queued and the tool
+    /// returns at once. Default [`DEFAULT_ASK_USER`]; `ask_user = false` or
+    /// `$HRDR_ASK_USER=0` leaves the tool out entirely. Never given to delegated
+    /// sub-agents.
     pub ask_user: bool,
     /// Whether an interactive frontend that can perform the `rebirth` restart
     /// built this config. Runtime-only and never read from config: default

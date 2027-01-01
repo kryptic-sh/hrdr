@@ -210,9 +210,9 @@ impl Agent {
     }
 
     /// Attach the frontend's interactive question queue so the `ask` tool can
-    /// put blocking questions in front of the user. Headless runs leave this
-    /// unset (`None`), causing `ask` to fail immediately with a "no interactive
-    /// user" error.
+    /// put questions in front of the user; each one is queued and the tool
+    /// returns at once. Headless runs leave this unset (`None`), causing `ask`
+    /// to fail immediately with a "no interactive user" error.
     pub fn set_ask_queue(&mut self, queue: Option<hrdr_tools::AskQueue>) {
         self.ctx.ask = queue;
     }
