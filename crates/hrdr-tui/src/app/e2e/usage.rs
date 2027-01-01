@@ -290,6 +290,116 @@ async fn every_card_says_where_its_remote_usage_comes_from() {
     );
 }
 
+/// A ChatGPT subscription card with one `5h` quota meter, read off the model
+/// responses five minutes ago.
+fn subscription_card(
+    used_pct: f64,
+    resets_in_secs: u64,
+    now: u64,
+) -> hrdr_app::ProviderUsageSnapshot {
+    hrdr_app::ProviderUsageSnapshot {
+        billing: hrdr_app::ProviderBilling::Subscription {
+            tier: Some("plus".to_string()),
+            pools: vec![hrdr_app::QuotaPool {
+                id: "codex".to_string(),
+                label: None,
+                description: None,
+                url: None,
+                state: Some(hrdr_app::QuotaPoolState::Available),
+                meters: vec![hrdr_app::QuotaMeter {
+                    id: "primary".to_string(),
+                    label: Some("5h".to_string()),
+                    used_pct: Some(used_pct),
+                    resets_at: Some(now + resets_in_secs),
+                    ..Default::default()
+                }],
+            }],
+        },
+        source: hrdr_app::UsageSource::ResponseHeaders,
+        fetched_at: Some(now - 600),
+        ..card("openai", hrdr_app::ProviderAuthKind::OAuth)
+    }
+}
+
+/// The `/usage` page is laid out at the modal's content width: the app hands
+/// the renderer `terminal_width`, the width the modal gives the page's text,
+/// and falls back to the default row width before the first frame has measured
+/// the terminal.
+#[tokio::test]
+async fn the_usage_page_is_laid_out_at_the_terminal_width() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock past the epoch")
+        .as_secs();
+    h.app.provider_usage = vec![subscription_card(30.0, 2 * 3600 + 30, now)];
+
+    // No frame has measured the terminal yet: the page lays out at the default
+    // row width, where the meter row has room for its bar.
+    h.app.terminal_width = 0;
+    let default_width = h.app.render_usage_page();
+    assert!(
+        default_width
+            .lines()
+            .any(|l| l == "      5h             [███░░░░░░░]  30%  (resets in 2h)"),
+        "{default_width}"
+    );
+
+    // A narrow terminal carries its width through: the row keeps its figures
+    // and drops the bar it has no columns for.
+    h.app.terminal_width = 22;
+    let narrow = h.app.render_usage_page();
+    let row = narrow
+        .lines()
+        .find(|l| l.trim_start().starts_with("5h"))
+        .unwrap_or_else(|| panic!("a 5h meter row:\n{narrow}"));
+    assert_eq!(
+        row.trim_end(),
+        format!("      {:<14}  30%  (resets in 2h)", "5h")
+    );
+}
+
+/// A terminal resize while `/usage` is open re-renders the page at the new
+/// width, so a bar drawn for the old width never wraps mid-bar.
+#[tokio::test]
+async fn resizing_re_renders_the_open_usage_page_at_the_new_width() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock past the epoch")
+        .as_secs();
+    h.app.provider_usage = vec![subscription_card(30.0, 2 * 3600 + 30, now)];
+    h.app.terminal_width = 80;
+    let wide = h.app.render_usage_page();
+    assert!(
+        wide.contains("[███░░░░░░░]"),
+        "a wide page carries the meter bar:\n{wide}"
+    );
+    h.app.popup = Some(crate::app::NoticePopup::usage(wide, 80));
+
+    h.app.terminal_width = 22;
+    h.app.refresh_live_popup();
+    let popup = h.app.popup.as_ref().expect("the usage page stays open");
+    assert_eq!(popup.cols, 22, "the popup records the width it rendered at");
+    let row = popup
+        .text
+        .lines()
+        .find(|l| l.trim_start().starts_with("5h"))
+        .unwrap_or_else(|| panic!("a 5h meter row:\n{}", popup.text));
+    assert_eq!(
+        row.trim_end(),
+        format!("      {:<14}  30%  (resets in 2h)", "5h"),
+        "the bar dropped at the narrower width"
+    );
+    assert!(
+        !popup.text.contains(['█', '░']),
+        "no bar from the old width survives the resize:\n{}",
+        popup.text
+    );
+}
+
 /// The main agent's `agent_usage` call answers with the cards the `/usage`
 /// page shows, row for row: the page and the tool render one report.
 #[tokio::test]
@@ -309,30 +419,9 @@ async fn agent_usage_answers_with_the_cards_the_usage_page_shows() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("a clock past the epoch")
         .as_secs();
-    let subscription = hrdr_app::ProviderUsageSnapshot {
-        billing: hrdr_app::ProviderBilling::Subscription {
-            tier: Some("plus".to_string()),
-            pools: vec![hrdr_app::QuotaPool {
-                id: "codex".to_string(),
-                label: None,
-                description: None,
-                url: None,
-                state: Some(hrdr_app::QuotaPoolState::Available),
-                meters: vec![hrdr_app::QuotaMeter {
-                    id: "primary".to_string(),
-                    label: Some("5h".to_string()),
-                    used_pct: Some(40.0),
-                    // Half a minute past the hour, so the page and the call a
-                    // moment later both read "2h".
-                    resets_at: Some(now + 2 * 3600 + 30),
-                    ..Default::default()
-                }],
-            }],
-        },
-        source: hrdr_app::UsageSource::ResponseHeaders,
-        fetched_at: Some(now - 600),
-        ..card("openai", hrdr_app::ProviderAuthKind::OAuth)
-    };
+    // Half a minute past the hour, so the page and the call a moment later
+    // both read "2h".
+    let subscription = subscription_card(40.0, 2 * 3600 + 30, now);
     // A refresh lands the way the TUI's own does, so the cache the agent
     // reads is filled by the app's handling of it.
     h.app.on_turn_msg(TurnMsg::ProviderUsageRefreshed(vec![

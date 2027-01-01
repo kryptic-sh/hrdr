@@ -1,7 +1,8 @@
 //! The `/usage` report: the session's own figures and one card per connected
 //! provider, as text. The TUI's `/usage` page and the `agent_usage` tool render
 //! the provider cards with one builder ([`render_provider_cards`]), so what the
-//! agent reads cannot drift from what the page shows.
+//! agent reads cannot drift from what the page shows. A share the page has the
+//! numbers for is drawn as a text bar beside its figure (`usage_charts`).
 
 use std::collections::BTreeMap;
 use std::sync::{
@@ -17,6 +18,7 @@ use crate::acp::{
     AcpBilling,
     AcpBillingSource,
 };
+use crate::usage_charts::push_bar;
 use crate::{
     PaneSet,
     PeriodTotals,
@@ -115,27 +117,38 @@ impl ProviderUsageCache {
 
 /// Render the unified `/usage` page text (first line `"Usage"` is the page
 /// heading read by `popup_title_and_body`): the session summary from `panes`,
-/// then [`render_provider_cards`]. `refreshing` says a refresh is in flight;
-/// `ascii` draws the bars in ASCII; `now` (Unix seconds) decides which pools
-/// have lapsed, how far off a reset is and how old a card's figures are.
+/// then [`render_provider_cards`]'s section. `refreshing` says a refresh is in
+/// flight; `ascii` draws the bars in ASCII; `cols` is the columns a row may use
+/// — the TUI passes the width the modal gives its text, and a row that has
+/// already spent them keeps its figures and drops its bar rather than wrapping
+/// one mid-bar; `now` (Unix seconds) decides which pools have lapsed, how far
+/// off a reset is and how old a card's figures are.
 pub fn render_usage_page(
     panes: &PaneSet,
     cards: &[ProviderUsageSnapshot],
     refreshing: bool,
     ascii: bool,
     now: u64,
+    cols: usize,
 ) -> String {
     let mut lines = vec!["Usage".to_string()];
-    push_session_summary(&mut lines, panes);
+    push_session_summary(&mut lines, panes, ascii, cols);
     lines.push(String::new());
-    push_provider_cards(&mut lines, cards, refreshing, ascii, now);
+    push_provider_cards(&mut lines, cards, refreshing, ascii, now, cols);
     lines.join("\n")
 }
+
+/// Columns the `/usage` page lays a row out in when no render width is known:
+/// what the `/usage` modal gives a line on an 80-column terminal, and the
+/// width `render_agent_usage` renders the cards at. A row that has already
+/// spent them keeps its figures and drops its bar rather than wrapping one
+/// mid-bar.
+pub const PAGE_ROW_COLS: usize = 76;
 
 /// The `/usage` page's "Connected providers" section: one card per provider,
 /// each saying where its remote figures come from, how old they are (`as
 /// of`), what it reports and the error its last read met. The page and the
-/// `agent_usage` tool both render it.
+/// `agent_usage` tool both render it, the tool at [`PAGE_ROW_COLS`] columns.
 pub fn render_provider_cards(
     cards: &[ProviderUsageSnapshot],
     refreshing: bool,
@@ -143,11 +156,11 @@ pub fn render_provider_cards(
     now: u64,
 ) -> String {
     let mut lines = Vec::new();
-    push_provider_cards(&mut lines, cards, refreshing, ascii, now);
+    push_provider_cards(&mut lines, cards, refreshing, ascii, now, PAGE_ROW_COLS);
     lines.join("\n")
 }
 
-fn push_session_summary(lines: &mut Vec<String>, panes: &PaneSet) {
+fn push_session_summary(lines: &mut Vec<String>, panes: &PaneSet, ascii: bool, cols: usize) {
     // ── Current session summary ──────────────────────────────────────────
     lines.push("Session".to_string());
     // The session's spend is every agent's, whichever pane is focused: the
@@ -164,8 +177,8 @@ fn push_session_summary(lines: &mut Vec<String>, panes: &PaneSet) {
     // and every sub-agent has a row below: each agent appears exactly once.
     let main = panes.main();
     lines.push(format!("  main: {}://{}", main.provider(), main.model()));
-    lines.push(format!("  {}", format_tokens_line(session_usage)));
-    lines.push(format!("  {}", format_context_line(session_usage)));
+    lines.push(format_tokens_line(session_usage, ascii, cols));
+    lines.push(format_context_line(session_usage, ascii, cols));
 
     let subs = panes.subs();
     if !subs.is_empty() {
@@ -203,6 +216,7 @@ fn push_provider_cards(
     refreshing: bool,
     ascii: bool,
     now: u64,
+    cols: usize,
 ) {
     // ── Connected providers ──────────────────────────────────────────────
     if refreshing {
@@ -253,7 +267,7 @@ fn push_provider_cards(
                     if pools.is_empty() && snap.error.is_none() && snap.fetched_at.is_some() {
                         lines.push("    no quota pools reported".to_string());
                     }
-                    push_quota_pools(lines, pools, ascii, now);
+                    push_quota_pools(lines, pools, ascii, now, cols);
                     if has_period_activity(&snap.weekly) || has_period_activity(&snap.monthly) {
                         lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
                         lines.push(format!(
@@ -291,7 +305,7 @@ fn push_provider_cards(
                     if pools.is_empty() && snap.error.is_none() && snap.source == UsageSource::Acp {
                         lines.push("    no quota pools reported".to_string());
                     }
-                    push_quota_pools(lines, pools, ascii, now);
+                    push_quota_pools(lines, pools, ascii, now, cols);
                     lines.push(format!("    {}", format_period_totals("7d", &snap.weekly)));
                     lines.push(format!(
                         "    {}",
@@ -317,18 +331,32 @@ fn push_provider_cards(
     }
 }
 
-fn format_tokens_line(u: &SessionUsage) -> String {
-    let mut line = format!("tokens: ↑{} input · ↓{} output", u.tokens_in, u.tokens_out);
-    if let Some(rate) = u.cache_hit_rate() {
-        line.push_str(&format!(
-            " · prompt cache: {:.0}% read ({}), {} written",
-            rate * 100.0,
-            fmt_count(u.cache_read_tokens),
-            fmt_count(u.cache_write_tokens)
-        ));
-    }
-    if let Some(cost) = fmt_own_cost(u) {
-        line.push_str(&format!(" · {cost}"));
+fn format_tokens_line(u: &SessionUsage, ascii: bool, cols: usize) -> String {
+    let mut line = format!(
+        "  tokens: ↑{} input · ↓{} output",
+        u.tokens_in, u.tokens_out
+    );
+    let cost = fmt_own_cost(u);
+    match u.cache_hit_rate() {
+        Some(rate) => {
+            line.push_str(&format!(" · prompt cache: {:.0}%", rate * 100.0));
+            // The figures after the bar are the row's tail: they count against
+            // its width, so the bar is sized from the finished row.
+            let mut tail = format!(
+                " read ({}), {} written",
+                fmt_count(u.cache_read_tokens),
+                fmt_count(u.cache_write_tokens)
+            );
+            if let Some(cost) = &cost {
+                tail.push_str(&format!(" · {cost}"));
+            }
+            push_bar(&mut line, rate, ascii, cols, &tail);
+        }
+        None => {
+            if let Some(cost) = cost {
+                line.push_str(&format!(" · {cost}"));
+            }
+        }
     }
     line
 }
@@ -347,18 +375,20 @@ fn fmt_own_cost(u: &SessionUsage) -> Option<String> {
     }
 }
 
-fn format_context_line(u: &SessionUsage) -> String {
+fn format_context_line(u: &SessionUsage, ascii: bool, cols: usize) -> String {
     match u.context_window {
         Some(w) if w > 0 => {
-            let pct = ((u.ctx_used() as f64 / w as f64) * 100.0).clamp(0.0, 100.0);
-            format!(
-                "context: {} / {} ({:.0}%)",
+            let share = u.ctx_used() as f64 / w as f64;
+            let mut line = format!(
+                "  context: {} / {} ({:.0}%)",
                 fmt_count(u.ctx_used()),
                 fmt_count(w as usize),
-                pct
-            )
+                (share * 100.0).clamp(0.0, 100.0)
+            );
+            push_bar(&mut line, share, ascii, cols, "");
+            line
         }
-        _ => format!("context: {}", fmt_count(u.ctx_used())),
+        _ => format!("  context: {}", fmt_count(u.ctx_used())),
     }
 }
 
@@ -400,7 +430,13 @@ fn usage_source_line(snap: &ProviderUsageSnapshot) -> &'static str {
 /// available one, adds nothing — its description and URL when given), then
 /// one row per meter with a bar when a share used is known. A lapsed pool
 /// (exhausted, and reset since) is left out.
-fn push_quota_pools(lines: &mut Vec<String>, pools: &[QuotaPool], ascii: bool, now: u64) {
+fn push_quota_pools(
+    lines: &mut Vec<String>,
+    pools: &[QuotaPool],
+    ascii: bool,
+    now: u64,
+    cols: usize,
+) {
     for pool in pools.iter().filter(|p| !p.lapsed(now)) {
         let mut heading = format!("    {}", pool.display_label());
         match pool.state {
@@ -416,16 +452,13 @@ fn push_quota_pools(lines: &mut Vec<String>, pools: &[QuotaPool], ascii: bool, n
             lines.push(format!("      {url}"));
         }
         for meter in &pool.meters {
-            lines.push(format_quota_meter(meter, ascii, now));
+            lines.push(format_quota_meter(meter, ascii, now, cols));
         }
     }
 }
 
-fn format_quota_meter(meter: &QuotaMeter, ascii: bool, now: u64) -> String {
+fn format_quota_meter(meter: &QuotaMeter, ascii: bool, now: u64, cols: usize) -> String {
     let mut row = format!("      {:<14}", meter.display_label());
-    if let Some(pct) = meter.percent_used() {
-        row.push_str(&format!(" {} {pct:>3.0}%", format_progress_bar(pct, ascii)));
-    }
     let unit = meter.unit.as_deref().unwrap_or("");
     let amount = |v: f64| format_quota_amount(v, unit);
     let figures = match (meter.used, meter.limit, meter.remaining) {
@@ -434,22 +467,33 @@ fn format_quota_meter(meter: &QuotaMeter, ascii: bool, now: u64) -> String {
         (Some(used), None, None) => Some(format!("{} used", amount(used))),
         (None, _, None) => None,
     };
+    // Everything the row carries after the bar is its tail: the percentage,
+    // figures, status and reset count all count against the row's width, so the
+    // bar is sized from the finished row.
+    let mut tail = String::new();
+    if let Some(pct) = meter.percent_used() {
+        tail.push_str(&format!(" {pct:>3.0}%"));
+    }
     if let Some(figures) = figures {
-        row.push_str(&format!(" · {figures}"));
+        tail.push_str(&format!(" · {figures}"));
         if !unit.is_empty() {
-            row.push_str(&format!(" {unit}"));
+            tail.push_str(&format!(" {unit}"));
         }
     }
     match meter.status {
-        Some(QuotaMeterStatus::Warning) => row.push_str(" · warning"),
-        Some(QuotaMeterStatus::Exceeded) => row.push_str(" · exceeded"),
+        Some(QuotaMeterStatus::Warning) => tail.push_str(" · warning"),
+        Some(QuotaMeterStatus::Exceeded) => tail.push_str(" · exceeded"),
         Some(QuotaMeterStatus::Ok | QuotaMeterStatus::Unknown) | None => {}
     }
     if let Some(resets_at) = meter.resets_at {
-        row.push_str(&format!(
+        tail.push_str(&format!(
             "  (resets in {})",
             format_reset_countdown(resets_at, now)
         ));
+    }
+    match meter.percent_used() {
+        Some(pct) => push_bar(&mut row, pct / 100.0, ascii, cols, &tail),
+        None => row.push_str(&tail),
     }
     row.trim_end().to_string()
 }
@@ -464,29 +508,6 @@ fn format_quota_amount(value: f64, unit: &str) -> String {
     } else {
         format!("{value:.2}")
     }
-}
-
-fn format_progress_bar(used_pct: f64, ascii: bool) -> String {
-    const BAR_WIDTH: usize = 10;
-    let clamped = if used_pct.is_finite() {
-        used_pct.clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    let filled = ((clamped / 100.0) * BAR_WIDTH as f64).round() as usize;
-    let filled = filled.min(BAR_WIDTH);
-    let empty = BAR_WIDTH - filled;
-    let (fill_ch, empty_ch) = if ascii { ('#', '.') } else { ('█', '░') };
-    let mut bar = String::with_capacity(BAR_WIDTH * 4 + 2);
-    bar.push('[');
-    for _ in 0..filled {
-        bar.push(fill_ch);
-    }
-    for _ in 0..empty {
-        bar.push(empty_ch);
-    }
-    bar.push(']');
-    bar
 }
 
 fn format_reset_countdown(resets_at: u64, now: u64) -> String {
@@ -720,6 +741,7 @@ impl hrdr_tools::Tool for AgentUsageTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage_charts::BAR_MIN_COLS;
 
     #[test]
     fn fmt_count_ranges() {
@@ -882,7 +904,13 @@ mod tests {
             },
         );
         let mut lines = Vec::new();
-        push_quota_pools(&mut lines, std::slice::from_ref(&unknown), true, 0);
+        push_quota_pools(
+            &mut lines,
+            std::slice::from_ref(&unknown),
+            true,
+            0,
+            PAGE_ROW_COLS,
+        );
         assert_eq!(lines[0], "    plan", "no state word for an unknown state");
     }
 
@@ -906,11 +934,11 @@ mod tests {
         };
         let pools = std::slice::from_ref(&spent);
         let mut lines = Vec::new();
-        push_quota_pools(&mut lines, pools, true, 999);
+        push_quota_pools(&mut lines, pools, true, 999, PAGE_ROW_COLS);
         assert_eq!(lines[0], "    5 hour · exhausted");
 
         let mut lines = Vec::new();
-        push_quota_pools(&mut lines, pools, true, 1_000);
+        push_quota_pools(&mut lines, pools, true, 1_000, PAGE_ROW_COLS);
         assert!(lines.is_empty(), "{lines:?}");
     }
 
@@ -1027,7 +1055,14 @@ mod tests {
     #[test]
     fn the_usage_page_and_agent_usage_render_the_same_cards() {
         let cached = fixture_cache();
-        let page = render_usage_page(&PaneSet::new(), &cached.cards, false, true, NOW);
+        let page = render_usage_page(
+            &PaneSet::new(),
+            &cached.cards,
+            false,
+            true,
+            NOW,
+            PAGE_ROW_COLS,
+        );
         let tool = render_agent_usage(Some(&cached), NOW);
         let (_, cards) = tool.split_once("\n\n").expect("a heading, then the cards");
         assert!(cards.starts_with("Connected providers\n"), "{tool}");
@@ -1088,6 +1123,199 @@ mod tests {
                 cards: fixture_cards(),
                 collected_at: NOW - 60,
             })
+        );
+    }
+
+    /// A session a tenth through its context window, whose prompt cache served
+    /// most of its measured prompt: the two shares the page draws a bar for.
+    fn fixture_panes() -> PaneSet {
+        let mut panes = PaneSet::new();
+        panes.main_mut().state_mut().usage = SessionUsage {
+            tokens_in: 12_400,
+            tokens_out: 3_200,
+            last_prompt_tokens: Some(20_000),
+            context_window: Some(200_000),
+            cache_read_tokens: 8_000,
+            cache_write_tokens: 1_000,
+            cache_measured_tokens: 10_000,
+            ..SessionUsage::default()
+        };
+        panes
+    }
+
+    /// The page draws a bar beside each session share — the context's of its
+    /// window, the prompt cache's of the measured prompt — filled to its share,
+    /// with the figure still printed beside it. Rendered at a width that holds
+    /// both finished rows and their bars.
+    #[test]
+    fn a_session_share_is_drawn_as_a_bar_beside_its_figure() {
+        let page = render_usage_page(&fixture_panes(), &[], false, false, NOW, 100);
+        assert!(
+            page.lines()
+                .any(|l| l == "  context: 20.0k / 200.0k (10%) [█░░░░░░░░░]"),
+            "{page}"
+        );
+        assert!(
+            page.lines().any(|l| l
+                == "  tokens: ↑12400 input · ↓3200 output · prompt cache: 80% [████████░░] read (8.0k), 1.0k written"),
+            "{page}"
+        );
+    }
+
+    /// In the ASCII glyph mode the bars are ASCII too, and nothing else on the
+    /// page changes: the ASCII page is the block-glyph page with its bars'
+    /// glyphs swapped.
+    #[test]
+    fn an_ascii_page_draws_ascii_bars() {
+        let blocks = render_usage_page(&fixture_panes(), &[], false, false, NOW, 100);
+        let ascii = render_usage_page(&fixture_panes(), &[], false, true, NOW, 100);
+        assert!(
+            blocks.contains("[████████░░]") && blocks.contains("[█░░░░░░░░░]"),
+            "the block page carries both bars:\n{blocks}"
+        );
+        assert_eq!(
+            ascii,
+            blocks.replace('█', "#").replace('░', "."),
+            "only the bars' glyphs change:\n{ascii}"
+        );
+        assert!(
+            ascii
+                .lines()
+                .any(|l| l == "  context: 20.0k / 200.0k (10%) [#.........]"),
+            "{ascii}"
+        );
+        assert!(
+            ascii.lines().any(|l| l
+                == "  tokens: ↑12400 input · ↓3200 output · prompt cache: 80% [########..] read (8.0k), 1.0k written"),
+            "{ascii}"
+        );
+        assert!(!ascii.contains(['█', '░']), "{ascii}");
+    }
+
+    /// A context that has outgrown its window fills the bar rather than growing
+    /// past it: the bar clamps, and the figures beside it stay printed.
+    #[test]
+    fn a_context_over_its_window_fills_the_bar() {
+        let mut panes = fixture_panes();
+        panes.main_mut().state_mut().usage.last_prompt_tokens = Some(250_000);
+        let page = render_usage_page(&panes, &[], false, false, NOW, PAGE_ROW_COLS);
+        assert!(
+            page.lines()
+                .any(|l| l == "  context: 250.0k / 200.0k (100%) [██████████]"),
+            "{page}"
+        );
+    }
+
+    /// A session with no figures has no share to chart, so the page draws no
+    /// bar. Its red partner is `a_session_share_is_drawn_as_a_bar_beside_its_figure`.
+    #[test]
+    fn a_page_with_no_figures_draws_no_bar() {
+        let page = render_usage_page(&PaneSet::new(), &[], false, false, NOW, PAGE_ROW_COLS);
+        assert!(
+            page.lines().any(|l| l == "  tokens: ↑0 input · ↓0 output"),
+            "{page}"
+        );
+        assert!(page.lines().any(|l| l == "  context: 0"), "{page}");
+        assert!(
+            !page.contains(['█', '░', '[', ']']),
+            "nothing to measure, nothing drawn:\n{page}"
+        );
+    }
+
+    /// The page renders at the width it is handed, not a fixed one: at 66
+    /// columns (a 70-column terminal's modal) the fixture's tokens row is 83
+    /// columns of figures alone, so it drops its bar rather than splitting one
+    /// across the wrap, while the context row and the quota meter still carry
+    /// bars that end inside the width.
+    #[test]
+    fn a_narrow_page_drops_the_bars_its_rows_cannot_hold() {
+        let page = render_usage_page(&fixture_panes(), &fixture_cards(), false, false, NOW, 66);
+        assert!(
+            page.lines().any(|l| l
+                == "  tokens: ↑12400 input · ↓3200 output · prompt cache: 80% read (8.0k), 1.0k written"),
+            "the tokens row keeps its figures and draws no bar:\n{page}"
+        );
+        assert!(
+            page.lines()
+                .any(|l| l == "  context: 20.0k / 200.0k (10%) [█░░░░░░░░░]"),
+            "the context row's bar still fits:\n{page}"
+        );
+        assert!(
+            page.lines()
+                .any(|l| l == "      5h             [███░░░░░░░]  30%  (resets in 2h)"),
+            "the meter row's bar still fits:\n{page}"
+        );
+        for line in page.lines().filter(|l| l.contains(['█', '░'])) {
+            assert!(
+                line.chars().count() <= 66,
+                "a bar ends inside the width: {line:?}"
+            );
+        }
+    }
+
+    /// At the default row width — the modal on an 80-column terminal — the
+    /// tokens row's figures alone run past the width, so it carries no
+    /// prompt-cache bar there while the context row's bar still fits. Pins the
+    /// limit `docs/tui.md` and `docs/usage.md` state.
+    #[test]
+    fn the_default_width_keeps_the_tokens_figures_without_a_bar() {
+        let page = render_usage_page(
+            &fixture_panes(),
+            &fixture_cards(),
+            false,
+            false,
+            NOW,
+            PAGE_ROW_COLS,
+        );
+        assert!(
+            page.lines().any(|l| l
+                == "  tokens: ↑12400 input · ↓3200 output · prompt cache: 80% read (8.0k), 1.0k written"),
+            "the tokens row keeps its figures and draws no bar:\n{page}"
+        );
+        assert!(
+            page.lines()
+                .any(|l| l == "  context: 20.0k / 200.0k (10%) [█░░░░░░░░░]"),
+            "the context row's bar still fits:\n{page}"
+        );
+    }
+
+    /// A row keeps its figures and drops its bar once the page is too narrow
+    /// for one: the narrowest page that draws a bar is the row's own columns
+    /// plus the bar's space, ends and fewest cells. A quota meter's bar goes
+    /// the same way.
+    #[test]
+    fn a_narrow_page_keeps_the_figures_and_drops_the_bars() {
+        let panes = fixture_panes();
+        let context_row = "  context: 20.0k / 200.0k (10%)";
+        let narrowest = context_row.chars().count() + 3 + BAR_MIN_COLS;
+
+        let mut narrow = Vec::new();
+        push_session_summary(&mut narrow, &panes, false, narrowest - 1);
+        assert!(
+            narrow.iter().any(|l| l == context_row),
+            "the row keeps its figures: {narrow:?}"
+        );
+        assert!(
+            !narrow.iter().any(|l| l.contains(['█', '░'])),
+            "and drops the bar it has no room for: {narrow:?}"
+        );
+
+        let mut fits = Vec::new();
+        push_session_summary(&mut fits, &panes, false, narrowest);
+        assert!(
+            fits.iter().any(|l| l == &format!("{context_row} [█░░]")),
+            "one column more and a {BAR_MIN_COLS}-cell bar fits: {fits:?}"
+        );
+
+        let mut meter = Vec::new();
+        push_provider_cards(&mut meter, &fixture_cards(), false, true, NOW, 22);
+        let row = meter
+            .iter()
+            .find(|l| l.trim_start().starts_with("5h"))
+            .unwrap_or_else(|| panic!("a 5h meter row: {meter:?}"));
+        assert!(
+            !row.contains('[') && row.ends_with("30%  (resets in 2h)"),
+            "too narrow for a meter's bar, it keeps the figure: {row:?}"
         );
     }
 }

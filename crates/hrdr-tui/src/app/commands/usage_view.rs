@@ -9,8 +9,9 @@ impl super::App {
     /// off a non-blocking background refresh across all connected providers.
     pub(super) fn usage_cmd(&mut self) {
         self.provider_usage_loading = true;
+        let cols = self.usage_page_cols();
         let text = self.render_usage_page();
-        self.popup = Some(NoticePopup::usage(text));
+        self.popup = Some(NoticePopup::usage(text, cols));
         self.spawn_provider_usage_refresh();
     }
 
@@ -24,9 +25,11 @@ impl super::App {
             .as_ref()
             .is_some_and(|p| p.kind == PopupKind::Usage)
         {
+            let cols = self.usage_page_cols();
             let text = self.render_usage_page();
             if let Some(popup) = &mut self.popup {
                 popup.text = text;
+                popup.cols = cols;
             }
         }
         self.spawn_provider_usage_refresh();
@@ -127,9 +130,11 @@ impl super::App {
             .as_ref()
             .is_some_and(|p| p.kind == PopupKind::Usage)
         {
+            let cols = self.usage_page_cols();
             let text = self.render_usage_page();
             if let Some(popup) = &mut self.popup {
                 popup.text = text;
+                popup.cols = cols;
             }
         }
     }
@@ -281,7 +286,10 @@ impl super::App {
     }
 
     /// Render the unified `/usage` page text (first line `"Usage"` is the page
-    /// heading read by `popup_title_and_body`).
+    /// heading read by `popup_title_and_body`). The rows are laid out at the
+    /// width `terminal_width` holds — the modal's content width, which the
+    /// modal gives the page's text — and at [`hrdr_agent::PAGE_ROW_COLS`]
+    /// before the first frame has measured it.
     pub(crate) fn render_usage_page(&self) -> String {
         hrdr_agent::render_usage_page(
             &self.panes,
@@ -289,7 +297,18 @@ impl super::App {
             self.provider_usage_loading,
             self.glyphs.is_ascii(),
             now_unix_secs(),
+            self.usage_page_cols() as usize,
         )
+    }
+
+    /// The row width the `/usage` page lays out at: the measured terminal's
+    /// modal content width, or [`hrdr_agent::PAGE_ROW_COLS`] before the first
+    /// frame has measured it.
+    pub(crate) fn usage_page_cols(&self) -> u32 {
+        match self.terminal_width as usize {
+            0 => hrdr_agent::PAGE_ROW_COLS as u32,
+            width => width as u32,
+        }
     }
 }
 

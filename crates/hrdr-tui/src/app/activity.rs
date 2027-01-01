@@ -239,7 +239,20 @@ impl App {
                     };
                 }
             }
-            PopupKind::Notice | PopupKind::Usage => {}
+            PopupKind::Usage => {
+                // The page's bars were sized for the width it was rendered at;
+                // a resize re-renders at the new width instead of re-wrapping
+                // them mid-bar.
+                let cols = self.usage_page_cols();
+                if self.popup.as_ref().is_some_and(|p| p.cols != cols) {
+                    let text = self.render_usage_page();
+                    if let Some(popup) = &mut self.popup {
+                        popup.text = text;
+                        popup.cols = cols;
+                    }
+                }
+            }
+            PopupKind::Notice => {}
         }
     }
 

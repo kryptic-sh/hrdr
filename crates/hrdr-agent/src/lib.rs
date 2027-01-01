@@ -361,6 +361,7 @@ pub use delegation::{
 };
 mod provider_usage;
 mod usage;
+mod usage_charts;
 mod usage_report;
 pub use config::{
     // Config types
@@ -512,6 +513,7 @@ pub use provider_usage::{
 pub use usage::AgentUsage;
 pub use usage_report::{
     CachedProviderUsage,
+    PAGE_ROW_COLS,
     ProviderUsageCache,
     fmt_cost,
     fmt_cost_maybe_partial,

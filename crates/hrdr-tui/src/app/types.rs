@@ -106,6 +106,10 @@ pub(crate) struct NoticePopup {
     /// Distinguishes interactive data pages like `/usage` (which support `r`
     /// to refresh and live in-place updates) from static notices.
     pub(crate) kind: PopupKind,
+    /// For [`PopupKind::Usage`], the row width the page text was rendered at;
+    /// a terminal resize re-renders it at the new width instead of re-wrapping
+    /// bars drawn for the old one. Zero for other popups.
+    pub(crate) cols: u32,
 }
 
 impl NoticePopup {
@@ -116,16 +120,18 @@ impl NoticePopup {
             max_scroll: 0,
             page: 0,
             kind: PopupKind::Notice,
+            cols: 0,
         }
     }
 
-    pub(crate) fn usage(text: String) -> Self {
+    pub(crate) fn usage(text: String, cols: u32) -> Self {
         Self {
             text,
             scroll: 0,
             max_scroll: 0,
             page: 0,
             kind: PopupKind::Usage,
+            cols,
         }
     }
 
@@ -136,6 +142,7 @@ impl NoticePopup {
             max_scroll: 0,
             page: 0,
             kind: PopupKind::BackgroundList { selected: 0, items },
+            cols: 0,
         }
     }
 
@@ -155,6 +162,7 @@ impl NoticePopup {
                 owner,
                 from_list,
             },
+            cols: 0,
         }
     }
 }

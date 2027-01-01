@@ -2127,7 +2127,14 @@ mod tests {
             .expect("a deepseek card");
         assert!(deepseek.error.is_some(), "the refused read is on the card");
 
-        let page = crate::render_usage_page(&crate::PaneSet::new(), &snapshots, false, true, now);
+        let page = crate::render_usage_page(
+            &crate::PaneSet::new(),
+            &snapshots,
+            false,
+            true,
+            now,
+            crate::usage_report::PAGE_ROW_COLS,
+        );
         let tool = crate::usage_report::render_agent_usage(
             Some(&crate::CachedProviderUsage {
                 cards: snapshots.clone(),
