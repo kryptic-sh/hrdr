@@ -12,14 +12,17 @@ use crossterm::event::{
 const MOUSE_SCROLL_LINES: usize = 3;
 
 impl App {
-    /// Whether an active selector modal intercepts all mouse events beyond `[X]`.
-    fn selector_owns_mouse(&self) -> bool {
+    /// Whether an active modal other than the notice popup — a selector or the
+    /// login modal — intercepts all mouse events beyond `[X]`. The ask page is
+    /// even stricter and is checked before this. The notice popup swallows
+    /// clicks too, but leaves the status bar's running-command count live.
+    fn modal_swallows_all_mouse(&self) -> bool {
         self.model_selector.is_some()
             || self.session_selector.is_some()
             || self.theme_selector.is_some()
             || self.effort_selector.is_some()
             || self.command_selector.is_some()
-            || matches!(self.login_modal, Some(LoginModal::Providers(_)))
+            || self.login_modal.is_some()
     }
 
     /// The clickable rectangle currently under the pointer, if any.
@@ -27,9 +30,10 @@ impl App {
     /// Mirrors [`Self::on_mouse`] priority: when a full-page modal owns the
     /// transcript, its `[X]` close button wins and widgets behind the modal are
     /// never hovered, while the status bar's background count stays live under
-    /// a notice popup (selectors intercept all mouse events beyond `[X]`).
-    /// Otherwise checks the floating jump buttons, the status bar's background
-    /// count, live-panel rows, and tool/thought blocks in that order.
+    /// a notice popup (selectors and the login modal intercept all mouse events
+    /// beyond `[X]`). Otherwise checks the floating jump buttons, the status
+    /// bar's background count, live-panel rows, and tool/thought blocks in that
+    /// order.
     ///
     /// Hover targets are exactly the published click/expand targets, so a block
     /// with no action (a verbose-expanded section, a full-fit `edit`/`replace`
@@ -51,7 +55,7 @@ impl App {
                 }
                 return None;
             }
-            if !self.selector_owns_mouse()
+            if !self.modal_swallows_all_mouse()
                 && let Some(rect) = self.background_button
                 && rect.contains(col, row)
             {
@@ -146,6 +150,13 @@ impl App {
             ));
             return true;
         }
+        // A full-page modal owns the mouse beyond its `[X]`: a drag or release
+        // still in flight when the page took over is dropped rather than left
+        // armed for the surface it hides.
+        if self.modal_owns_page() {
+            self.scrollbar_dragging = false;
+            self.selection = None;
+        }
         if self.ask_open() {
             if let MouseEventKind::Down(MouseButton::Left) = m.kind
                 && let Some((_, row)) = self
@@ -184,39 +195,62 @@ impl App {
             selector_wheel(sel, m.kind);
             return true;
         }
-        if let Some(popup) = &mut self.popup
-            && matches!(
+        // The login modal's other phases (the key field, the browser wait) own
+        // the mouse outright: no list to scroll, and every click and wheel is
+        // swallowed.
+        if self.login_modal.is_some() {
+            return true;
+        }
+        if self.popup.is_some() {
+            // The wheel scrolls the page; everything else is the page's and
+            // swallowed, so a click never reaches the composer or the transcript
+            // under it. The one exception is the status bar's running-command
+            // count: it is a live control below the page, and its rect is
+            // published from the laid-out bar, so this only fires while the count
+            // is actually on screen.
+            if matches!(
                 m.kind,
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-            )
-        {
-            match &mut popup.kind {
-                PopupKind::BackgroundList { selected, items } => {
-                    if !items.is_empty() {
+            ) {
+                let popup = self.popup.as_mut().expect("popup just checked as Some");
+                match &mut popup.kind {
+                    PopupKind::BackgroundList { selected, items } => {
+                        if !items.is_empty() {
+                            match m.kind {
+                                MouseEventKind::ScrollUp => {
+                                    *selected = selected.saturating_sub(1);
+                                }
+                                MouseEventKind::ScrollDown => {
+                                    *selected = (*selected + 1).min(items.len() - 1);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    PopupKind::Notice
+                    | PopupKind::Usage
+                    | PopupKind::Diff
+                    | PopupKind::BackgroundDetail { .. } => {
+                        let step = MOUSE_SCROLL_LINES as u16;
                         match m.kind {
-                            MouseEventKind::ScrollUp => *selected = selected.saturating_sub(1),
+                            MouseEventKind::ScrollUp => {
+                                popup.scroll = popup.scroll.saturating_sub(step);
+                            }
                             MouseEventKind::ScrollDown => {
-                                *selected = (*selected + 1).min(items.len() - 1);
+                                popup.scroll =
+                                    popup.scroll.saturating_add(step).min(popup.max_scroll);
                             }
                             _ => {}
                         }
                     }
                 }
-                PopupKind::Notice
-                | PopupKind::Usage
-                | PopupKind::Diff
-                | PopupKind::BackgroundDetail { .. } => {
-                    let step = MOUSE_SCROLL_LINES as u16;
-                    match m.kind {
-                        MouseEventKind::ScrollUp => {
-                            popup.scroll = popup.scroll.saturating_sub(step);
-                        }
-                        MouseEventKind::ScrollDown => {
-                            popup.scroll = popup.scroll.saturating_add(step).min(popup.max_scroll);
-                        }
-                        _ => {}
-                    }
-                }
+                return true;
+            }
+            if let MouseEventKind::Down(MouseButton::Left) = m.kind
+                && let Some(rect) = self.background_button
+                && rect.contains(m.column, m.row)
+            {
+                self.background_cmd("");
             }
             return true;
         }
@@ -243,41 +277,44 @@ impl App {
                 self.scroll_offset = self.scroll_offset.saturating_sub(MOUSE_SCROLL_LINES);
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                // The predicate enforces the swallow itself, whatever arm above
+                // handled (or failed to handle) the modal: a press on the layout
+                // under the page never starts a selection. The popup's live
+                // status-bar count was already given its click above.
+                if self.modal_owns_page() {
+                    return true;
+                }
                 self.selection = None;
                 self.scrollbar_dragging = false;
-                // The END/HOME buttons ride on the transcript, so a page over it
-                // hides them; the status bar's count below the page stays live.
                 // The buttons are hit-tested before the scrollbar because at a
                 // narrow width the HOME pill reaches the scrollbar column and
                 // the button is the specific target there.
-                if !self.modal_owns_page() {
-                    if let Some(rect) = self.end_button
-                        && rect.contains(m.column, m.row)
-                    {
-                        self.scroll_offset = 0; // jump to the newest output
-                        return true;
-                    }
-                    if let Some(rect) = self.home_button
-                        && rect.contains(m.column, m.row)
-                    {
-                        self.scroll_offset = self.max_scroll; // jump to the top
-                        return true;
-                    }
-                    // The sticky excerpt band: jump the transcript to the user
-                    // message it names, the same jump `/goto` takes.
-                    if let Some((rect, msg)) = self.sticky_hit
-                        && rect.contains(m.column, m.row)
-                    {
-                        self.pending_goto = Some(msg);
-                        return true;
-                    }
-                    // A press on the scrollbar starts a scroll drag; the column
-                    // holds no text, so it never starts a selection.
-                    if self.scrollbar_rect.contains(m.column, m.row) {
-                        self.scrollbar_dragging = true;
-                        self.scroll_to_scrollbar_row(m.row);
-                        return true;
-                    }
+                if let Some(rect) = self.end_button
+                    && rect.contains(m.column, m.row)
+                {
+                    self.scroll_offset = 0; // jump to the newest output
+                    return true;
+                }
+                if let Some(rect) = self.home_button
+                    && rect.contains(m.column, m.row)
+                {
+                    self.scroll_offset = self.max_scroll; // jump to the top
+                    return true;
+                }
+                // The sticky excerpt band: jump the transcript to the user
+                // message it names, the same jump `/goto` takes.
+                if let Some((rect, msg)) = self.sticky_hit
+                    && rect.contains(m.column, m.row)
+                {
+                    self.pending_goto = Some(msg);
+                    return true;
+                }
+                // A press on the scrollbar starts a scroll drag; the column
+                // holds no text, so it never starts a selection.
+                if self.scrollbar_rect.contains(m.column, m.row) {
+                    self.scrollbar_dragging = true;
+                    self.scroll_to_scrollbar_row(m.row);
+                    return true;
                 }
                 // The status bar's running-command count opens the command list.
                 // Its rect is published from the laid-out bar, so this only fires
@@ -312,14 +349,8 @@ impl App {
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 // The scrollbar drag follows the pointer's row, clamped to its
-                // track; no text selection is in flight from that press. A
-                // modal that took the page mid-drag owns the transcript now, so
-                // the drag is dropped rather than scrolling what it hides.
+                // track; no text selection is in flight from that press.
                 if self.scrollbar_dragging {
-                    if self.modal_owns_page() {
-                        self.scrollbar_dragging = false;
-                        return true;
-                    }
                     self.scroll_to_scrollbar_row(m.row);
                     return true;
                 }
@@ -377,10 +408,12 @@ impl App {
             .map(|(_, id)| *id)
     }
 
-    /// Whether a full-page modal owns the transcript area. The popup and the
-    /// selectors render over that whole region, so a click there belongs to the
-    /// page and never reaches the blocks the page is covering.
-    fn modal_owns_page(&self) -> bool {
+    /// Whether a full-page modal owns the page — the transcript area and the
+    /// composer's rows. The popup, the selectors, the login modal and the ask
+    /// question page all paint over that whole region, so draw leaves the input
+    /// pane out, a paste goes nowhere, and a click belongs to the page and never
+    /// reaches the blocks or composer it is covering.
+    pub(crate) fn modal_owns_page(&self) -> bool {
         self.ask_open()
             || self.model_selector.is_some()
             || self.session_selector.is_some()

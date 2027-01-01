@@ -62,8 +62,9 @@ async fn notice_popup_scroll_clamps_to_the_wrapped_content() {
 }
 
 /// The notice popup is a full page over the transcript, not a floating box: it
-/// covers every row the conversation was drawn in, leaves the input and status
-/// rows below it alone, and carries a `[X]` at the right end of its title row.
+/// covers every row above the status bar, carries a `[X]` at the right end of
+/// its title row, and the status bar (its background count is a live control)
+/// stays below it.
 #[tokio::test]
 async fn notice_popup_is_a_full_page_over_the_transcript() {
     let mut h = Harness::new(vec![MockReply::Text("TRANSCRIPT-MARKER".to_string())]).await;
@@ -73,7 +74,6 @@ async fn notice_popup_is_a_full_page_over_the_transcript() {
         before.contains("TRANSCRIPT-MARKER"),
         "the reply is in the transcript:\n{before}"
     );
-    let page_height = h.app.transcript_height as usize;
 
     h.type_str("/cost");
     h.press(KeyCode::Enter);
@@ -82,6 +82,7 @@ async fn notice_popup_is_a_full_page_over_the_transcript() {
     h.app.toasts = hjkl_holler::HollerBus::new();
     let screen = h.render();
     let rows: Vec<&str> = screen.lines().collect();
+    let page_height = h.app.transcript_height as usize;
 
     assert!(
         screen.contains("tokens: ↑"),
@@ -91,17 +92,16 @@ async fn notice_popup_is_a_full_page_over_the_transcript() {
         !screen.contains("TRANSCRIPT-MARKER"),
         "the page covers the transcript under it:\n{screen}"
     );
-    // The page owns every row of the transcript area: its ┃ edge runs through
-    // the area's last row, and the next row down (the separator above the
-    // input) is outside it.
+    // The page owns every row above the status bar: its ┃ edge runs through the
+    // area's last row, and the next row down is the status bar, outside it.
     assert!(
         rows[page_height - 1].starts_with(crate::ui::BORDER_BAR),
-        "the page reaches the bottom of the transcript area: {:?}",
+        "the page reaches the bottom of the page area: {:?}",
         rows[page_height - 1]
     );
     assert!(
         !rows[page_height].starts_with(crate::ui::BORDER_BAR),
-        "the page stops above the input: {:?}",
+        "the page stops above the status bar: {:?}",
         rows[page_height]
     );
     // Title row: the heading on the left, `[X]` at the far right.
@@ -114,6 +114,64 @@ async fn notice_popup_is_a_full_page_over_the_transcript() {
         title_row.starts_with("┃ Usage"),
         "the /cost alias opens the unified Usage page: {title_row:?}"
     );
+}
+
+/// A full-page notice popup owns the whole page, composer included: the input
+/// pane is neither laid out nor drawn while the page is open (its draft is
+/// off-screen, no input rect is published), the page's body runs down to the
+/// status bar whose live background count stays on screen, and Esc brings the
+/// composer back with the draft intact.
+#[tokio::test]
+async fn a_notice_popup_hides_the_composer_until_esc() {
+    let mut h = Harness::native().await;
+    push_background_command(&mut h, 7, "shell: sleep 30", "started");
+    h.app.editor.set_content("DRAFT-MARKER");
+    let before = h.render();
+    assert!(
+        before.contains("DRAFT-MARKER"),
+        "the draft is in the composer:\n{before}"
+    );
+    let input_h = h.app.input_rect.h;
+    assert!(
+        input_h > 0,
+        "the composer is drawn while no modal owns the page"
+    );
+    let transcript_before = h.app.transcript_height;
+
+    h.app.popup = Some(crate::app::NoticePopup::new("Usage\nbody-line".to_string()));
+    let screen = h.render();
+    let rows: Vec<&str> = screen.lines().collect();
+    assert!(
+        !screen.contains("DRAFT-MARKER"),
+        "the composer's draft is hidden under the page:\n{screen}"
+    );
+    assert_eq!(
+        h.app.input_rect.h, 0,
+        "no input pane is laid out under the page"
+    );
+    assert_eq!(
+        h.app.transcript_height,
+        transcript_before + input_h + 1,
+        "the page takes the composer's rows and its separator"
+    );
+    assert!(
+        rows[h.app.transcript_height as usize - 1].starts_with(crate::ui::BORDER_BAR),
+        "the page's edge runs down to the status bar: {:?}",
+        rows[h.app.transcript_height as usize - 1]
+    );
+    assert!(
+        h.app.background_button.is_some(),
+        "the status bar's live background count stays on screen"
+    );
+
+    h.press(KeyCode::Esc);
+    let after = h.render();
+    assert!(
+        after.contains("DRAFT-MARKER"),
+        "the composer returns after Esc:\n{after}"
+    );
+    assert_eq!(h.app.input_rect.h, input_h);
+    assert_eq!(h.app.transcript_height, transcript_before);
 }
 
 /// Clicking the page's `[X]` closes it, and clicking anywhere else in the page

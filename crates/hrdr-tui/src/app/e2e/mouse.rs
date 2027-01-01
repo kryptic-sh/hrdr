@@ -1450,6 +1450,207 @@ async fn a_scrollbar_drag_stops_when_a_modal_takes_the_page() {
     assert!(h.app.selection.is_none(), "and leaves no selection behind");
 }
 
+/// A notice popup swallows clicks the way the selectors do: a click where the
+/// composer was or a click on a transcript row under the page starts no
+/// selection and toggles nothing, while the page's `[X]` and the status bar's
+/// live background count still take their clicks.
+#[tokio::test]
+async fn a_notice_popup_swallows_clicks_outside_its_close_button() {
+    use crossterm::event::{
+        KeyModifiers,
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
+
+    let mut h = Harness::native().await;
+    push_background_command(&mut h, 42, "shell: sleep 30", "");
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "c1".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "SELECTABLE".into(),
+        ok: true,
+        done: true,
+    }));
+
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let composer_row = h.app.input_rect.y + 1;
+    let (tool_rect, _) = h.app.tool_hits.first().copied().expect("a tool hit rect");
+    let bg_btn = h
+        .app
+        .background_button
+        .expect("running command publishes background_button");
+
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(h.app.popup.is_some(), "the help page is open");
+
+    let mouse = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    };
+    let click = |app: &mut App, column, row| {
+        app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, row));
+        app.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), column, row));
+    };
+
+    // Where the composer was: the page owns those rows now, so the press starts
+    // no selection and focuses nothing.
+    h.app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        10,
+        composer_row,
+    ));
+    assert!(
+        h.app.selection.is_none(),
+        "a click where the composer was starts no selection"
+    );
+    h.app.on_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        10,
+        composer_row,
+    ));
+    assert!(
+        h.app.selection.is_none(),
+        "and leaves nothing behind on release"
+    );
+
+    // A transcript row under the page: the press starts no selection, and the
+    // release toggles no block.
+    h.app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        tool_rect.x + 2,
+        tool_rect.y + 1,
+    ));
+    assert!(
+        h.app.selection.is_none(),
+        "a click on the covered transcript starts no selection"
+    );
+    h.app.on_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        tool_rect.x + 2,
+        tool_rect.y + 1,
+    ));
+    assert!(
+        h.app.tool_groups.is_empty() && h.app.open_entries.is_empty(),
+        "a click on the covered transcript toggles nothing"
+    );
+    assert!(h.app.popup.is_some(), "the click leaves the page open");
+
+    // The status bar's background count stays a live control under the page.
+    click(&mut h.app, bg_btn.x + 1, bg_btn.y);
+    assert!(
+        matches!(
+            h.app.popup.as_ref().map(|p| &p.kind),
+            Some(crate::app::PopupKind::BackgroundList { .. })
+        ),
+        "clicking the count opens the background list under the page"
+    );
+    h.press(KeyCode::Esc);
+    assert!(h.app.popup.is_none(), "Esc closes the list");
+
+    // The page's own `[X]` still closes it.
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let close = h.app.modal_close.expect("the page publishes its [X]");
+    click(&mut h.app, close.x + 1, close.y);
+    assert!(h.app.popup.is_none(), "clicking [X] closes the page");
+}
+
+/// Every full-page modal swallows a left click on the transcript beneath it:
+/// the press starts no selection and the release toggles no block, whichever
+/// modal's arm handles it (here the theme selector and the login key field).
+#[tokio::test]
+async fn every_full_page_modal_swallows_transcript_clicks() {
+    use crossterm::event::{
+        KeyModifiers,
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
+
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "c1".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "SELECTABLE".into(),
+        ok: true,
+        done: true,
+    }));
+    let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let (tool_rect, _) = h.app.tool_hits.first().copied().expect("a tool hit rect");
+    let (col, row) = (tool_rect.x + 2, tool_rect.y + 1);
+    let click = |app: &mut App| {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.on_mouse(MouseEvent {
+                kind,
+                column: col,
+                row,
+                modifiers: KeyModifiers::empty(),
+            });
+        }
+    };
+
+    // A selector modal.
+    h.type_str("/theme");
+    h.press(KeyCode::Enter);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(h.app.theme_selector.is_some(), "the theme picker is open");
+    click(&mut h.app);
+    assert!(
+        h.app.selection.is_none(),
+        "a click under a selector starts no selection"
+    );
+    assert!(
+        h.app.tool_groups.is_empty() && h.app.open_entries.is_empty(),
+        "a click under a selector toggles nothing"
+    );
+    assert!(
+        h.app.theme_selector.is_some(),
+        "the click leaves the picker open"
+    );
+    h.press(KeyCode::Esc);
+
+    // The login modal's key field: no list to scroll, and clicks are swallowed.
+    h.app.login_modal = Some(LoginModal::Key {
+        name: "openai".to_string(),
+        label: "OpenAI".to_string(),
+        warning: String::new(),
+        input: String::new(),
+    });
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    click(&mut h.app);
+    assert!(
+        h.app.selection.is_none(),
+        "a click under the login modal starts no selection"
+    );
+    assert!(
+        h.app.tool_groups.is_empty() && h.app.open_entries.is_empty(),
+        "a click under the login modal toggles nothing"
+    );
+    assert!(
+        h.app.login_modal.is_some(),
+        "the click leaves the login modal open"
+    );
+}
+
 /// `MouseEventKind::Moved` reports a redraw only when the hovered hit rect
 /// changes (not across non-clickable cells or within the same rect); under a
 /// notice popup `[X]` and `background_button` stay hoverable while underlying

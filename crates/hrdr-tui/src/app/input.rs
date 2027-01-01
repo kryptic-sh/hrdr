@@ -337,7 +337,8 @@ impl App {
     }
 
     /// Route pasted text: the `/login` key field takes it whole (an API key
-    /// paste must not leak into the editor/history); otherwise it goes to the
+    /// paste must not leak into the editor/history); a paste while any other
+    /// full-page modal owns the page goes nowhere; otherwise it goes to the
     /// input editor.
     ///
     /// A terminal paste that happens to be a file path stays text, even when the
@@ -350,6 +351,12 @@ impl App {
     pub(crate) fn on_paste(&mut self, text: &str) {
         self.note_user_input();
         self.disarm();
+        // A modal that owns the page captures every input: only the login key
+        // field takes a paste, and the rest swallow it rather than typing into
+        // the composer hidden under the page.
+        if self.modal_owns_page() && !matches!(self.login_modal, Some(LoginModal::Key { .. })) {
+            return;
+        }
         // A clipboard or terminal paste can be poisoned with a multi-MB blob (a
         // web page can set the text clipboard). The editor buffer is re-wrapped
         // per frame, so an unbounded paste is an allocation + O(n) wrap cost per

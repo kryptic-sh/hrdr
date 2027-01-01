@@ -439,6 +439,41 @@ async fn an_oversized_login_paste_is_capped_too() {
     );
 }
 
+/// A paste belongs to the modal that owns the page: while a notice popup or a
+/// selector is open, pasted text must not reach the composer under it (the
+/// login key field keeps the paste; see the cap test above).
+#[tokio::test]
+async fn a_paste_does_not_reach_the_composer_while_a_modal_owns_the_page() {
+    let mut h = Harness::new(vec![]).await;
+
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+    assert!(h.app.popup.is_some(), "the help page is open");
+    h.app.on_paste("PASTED-INTO-POPUP");
+    assert_eq!(
+        h.app.editor.content(),
+        "",
+        "a paste under a notice popup does not reach the composer"
+    );
+    assert!(h.app.popup.is_some(), "the paste leaves the page open");
+    h.press(KeyCode::Esc);
+
+    h.type_str("/theme");
+    h.press(KeyCode::Enter);
+    assert!(h.app.theme_selector.is_some(), "the theme picker is open");
+    h.app.on_paste("PASTED-INTO-SELECTOR");
+    assert_eq!(
+        h.app.editor.content(),
+        "",
+        "a paste under a selector does not reach the composer"
+    );
+    let sel = h.app.theme_selector.as_ref().expect("theme picker open");
+    assert_eq!(
+        sel.filter, "",
+        "the paste does not type into the picker's search either"
+    );
+}
+
 /// In vim, Esc and Enter go to a half-finished editor state before the app:
 /// during a turn Esc leaves Visual instead of arming the cancel, and Enter
 /// finishes a `/search` instead of sending the draft.

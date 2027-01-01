@@ -186,7 +186,16 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             constraints.len() - 1
         })
     };
-    let input_idx = section(&mut constraints, input_height).expect("the input pane always renders");
+    // A full-page modal (the ask page, a selector, the login modal, a notice
+    // popup) owns the page: the input pane and its separator are neither laid
+    // out nor drawn, so the modal takes their rows. The status bar stays — its
+    // running-command count is a live control under the notice popup.
+    let modal_owns_page = app.modal_owns_page();
+    let input_idx = if modal_owns_page {
+        None
+    } else {
+        Some(section(&mut constraints, input_height).expect("the input pane always renders"))
+    };
     // Status bar: hidden (0 rows), one row (truncate or any custom line), or
     // wrapped (≤4 rows). It renders as a block, so it carries the same
     // horizontal padding as the transcript's — two columns either side — and,
@@ -226,15 +235,29 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         constraints.len() - 1
     });
     // With no status bar there's nothing to separate the tinted input pane from
-    // the bottom of the screen, so supply the blank row directly.
-    if sb_height == 0 {
+    // the bottom of the screen, so supply the blank row directly. A modal page
+    // with no status bar below it takes the whole screen.
+    if sb_height == 0 && !modal_owns_page {
         constraints.push(Constraint::Length(1));
     }
 
     let chunks = Layout::vertical(constraints).split(area);
 
     app.logo_visible = draw_transcript(f, app, chunks[0]);
-    draw_input(f, app, chunks[input_idx]);
+    if let Some(i) = input_idx {
+        draw_input(f, app, chunks[i]);
+    } else {
+        // No composer on this frame: drop the previous frame's rects so a click
+        // cannot select text nothing painted.
+        app.input_rect = HitRect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+        app.end_button = None;
+        app.home_button = None;
+    }
     if let Some(i) = statusbar_idx {
         draw_statusbar(f, app, chunks[i], &sb_left, &sb_right, sb_background);
         // Ask the status-line command for a fresh line when the document it
@@ -303,7 +326,9 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         if let Some(comp) = app.active_completions() {
             // Completion popup (slash command or `@file`), overlaid above the input.
             app.completion_idx = app.completion_idx.min(comp.items.len() - 1);
-            draw_completion(f, app, chunks[input_idx], &comp);
+            if let Some(i) = input_idx {
+                draw_completion(f, app, chunks[i], &comp);
+            }
         }
         None
     };

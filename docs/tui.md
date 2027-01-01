@@ -153,6 +153,22 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   cached per viewport in `CAP_CACHE` (dropped with the transcript caches), so a
   terminal resize re-splits the diff, and closing the popup returns to the
   transcript at the scroll position it was opened from.
+- **A full-page modal owns the page, composer included** (owner, 2027-01-02).
+  While one is open — the `ask` question page, the `/model`, `/resume`,
+  `/theme`, `/effort`, `/commands` and `/login` pickers, and the notice popup
+  (`/help`, `/usage`, `/status`, `/background`, `/background <id>`, the
+  truncated diff) — `App::modal_owns_page()` is the one predicate the draw,
+  paste and mouse paths share. `ui::draw` lays out and draws neither the input
+  pane nor its separator row, so the modal takes those rows and paints down to
+  the status bar; the draft stays in the editor and the composer returns with
+  its rects on Esc (the frame drops `input_rect` and the END/HOME buttons while
+  the page is up). The status bar stays: under the notice popup its
+  background-command count is still a live control (hover and click open the
+  list), while the ask page, the selectors and the login modal swallow every
+  mouse event beyond `[X]`. A paste reaches the login key field and is swallowed
+  by every other modal, and a left click outside `[X]` (or a drag or selection
+  in flight when the page takes over) is dropped rather than reaching the
+  transcript or composer.
 - **The transcript belongs to the conversation; frontend chrome is toast or
   popup, never an entry.** A slash command's status line toasts and its data
   output opens a dismissible popup, so nothing a command prints can split a

@@ -35,6 +35,13 @@ same row. A narrow pane shortens the name with `…` to the room the bits leave 
 — the name gives way first, and the bits clip at the band's edge only when they
 alone overflow — and an unnamed session leaves the right side empty.
 
+A full-page modal — a picker (`/model`, `/resume`, `/theme`, `/effort`,
+`/commands`, `/login`), a notice popup (`/help`, `/usage`, `/status`,
+`/background`, `/errors`, the full diff), or an `ask` question — hides the input
+box and captures every key, paste and click while it is open; `Esc` or its `[X]`
+closes it and the input box returns with your draft. The status bar stays below
+the page, and under a notice popup its `bg N` count is still clickable.
+
 ## Agent list
 
 Once a sub-agent is delegated, the panel below the last message lists the
