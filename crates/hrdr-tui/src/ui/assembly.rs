@@ -1050,7 +1050,7 @@ fn assemble_transcript(
                 } else {
                     BodySource::CachedAnimated { rows: body }
                 };
-                hit_target = diff_block::diff_hit_target(i, name, ok, done);
+                hit_target = diff_block::diff_hit_target(i, entry.id(), name, ok, done);
                 (BlockKind::Tool, BlockRole::Other, body)
             }
             // Slash-command output and status notices read like assistant output

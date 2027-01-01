@@ -516,9 +516,9 @@ pub(crate) enum ChunkTarget {
     /// A rendered entry block, keyed by its transcript index.
     Entry(usize),
     /// A large `edit`/`replace` diff block middle-truncated to the transcript
-    /// viewport, keyed by its transcript index. Clicking it opens the
-    /// full-diff popup; a diff that fits the viewport publishes no target.
-    Diff(usize),
+    /// viewport, keyed by its transcript index and entry id. Clicking it opens
+    /// the full-diff popup; a diff that fits the viewport publishes no target.
+    Diff(usize, hrdr_transcript::EntryId),
 }
 
 impl ChunkTarget {
@@ -530,7 +530,7 @@ impl ChunkTarget {
             Self::ActivityMember(index) => Self::ActivityMember(index.saturating_add(offset)),
             Self::ActivityListGap(index) => Self::ActivityListGap(index.saturating_add(offset)),
             Self::Entry(index) => Self::Entry(index.saturating_add(offset)),
-            Self::Diff(index) => Self::Diff(index.saturating_add(offset)),
+            Self::Diff(index, id) => Self::Diff(index.saturating_add(offset), id),
         }
     }
 }

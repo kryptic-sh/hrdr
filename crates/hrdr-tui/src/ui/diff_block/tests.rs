@@ -20,7 +20,8 @@ fn a_tall_diff_keeps_its_top_and_bottom_halves_around_one_marker_row() {
         "every row is shown or counted hidden"
     );
 
-    // An odd viewport gives the spare row to the bottom half.
+    // An even viewport leaves an odd number of half rows, so the spare row
+    // goes to the bottom half.
     let split = split_diff_rows(100, 20).expect("does not fit");
     assert_eq!((split.top, split.bottom), (9, 10));
     assert_eq!(split.hidden, 81);
@@ -51,19 +52,57 @@ fn a_degenerate_viewport_still_keeps_a_row_of_each_half() {
         split_diff_rows(50, 0).map(|s| (s.top, s.bottom)),
         Some((1, 1))
     );
+    let split = split_diff_rows(4, 2).expect("4 rows do not fit the 3-row floor");
+    assert_eq!((split.top, split.bottom, split.hidden), (1, 1, 2));
 }
 
-/// The marker names the count it hides and how to open the rest.
+/// The floor never invents rows: a block no taller than the capped height
+/// renders in full instead of growing a marker row it cannot afford, and a
+/// split never hides a single row.
+#[test]
+fn a_block_no_taller_than_the_three_row_floor_is_not_split() {
+    for (rows, viewport) in [(1, 0), (2, 0), (2, 1), (3, 2), (3, 1), (3, 0)] {
+        assert_eq!(
+            split_diff_rows(rows, viewport),
+            None,
+            "{rows} rows fit the 3-row floor in a {viewport}-row viewport"
+        );
+    }
+    for rows in 1..40usize {
+        for viewport in 0..8usize {
+            let Some(split) = split_diff_rows(rows, viewport) else {
+                continue;
+            };
+            assert_eq!(
+                split.top + 1 + split.bottom,
+                viewport.max(MIN_TRUNCATED_ROWS),
+                "{rows} rows in {viewport}: the capped block is the viewport-or-floor height"
+            );
+            assert!(
+                split.hidden >= 2,
+                "{rows} rows in {viewport}: a split hides at least the rows both halves drop"
+            );
+            assert_eq!(
+                split.top + split.bottom + split.hidden,
+                rows,
+                "{rows} rows in {viewport}: every row is shown or counted hidden"
+            );
+        }
+    }
+}
+
+/// The marker names the count it hides and how to open the rest. A split
+/// always keeps a row of each half, so the count is at least two and the
+/// wording stays plural.
 #[test]
 fn the_marker_names_the_hidden_count_and_the_click() {
     assert_eq!(
         marker_text(80),
         "⋮ 80 lines hidden — click to open the full diff"
     );
-    assert!(
-        marker_text(1).contains("1 line hidden "),
-        "one line is singular: {}",
-        marker_text(1)
+    assert_eq!(
+        marker_text(2),
+        "⋮ 2 lines hidden — click to open the full diff"
     );
 }
 

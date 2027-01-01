@@ -5,10 +5,11 @@ use super::*;
 
 impl App {
     /// Open the full-diff popup for the truncated `edit`/`replace` diff block at
-    /// transcript index `idx`. A stale index — a pruned or replaced entry — does
-    /// nothing.
-    pub(crate) fn open_diff_popup(&mut self, idx: usize) {
-        let Some(text) = self.diff_popup_text(idx) else {
+    /// transcript index `idx`, provided entry `id` is still the one there. A
+    /// stale index — an entry pruned or replaced since the frame that published
+    /// the hit — does nothing.
+    pub(crate) fn open_diff_popup(&mut self, idx: usize, id: hrdr_transcript::EntryId) {
+        let Some(text) = self.diff_popup_text(idx, id) else {
             return;
         };
         self.popup = Some(NoticePopup::diff(text));
@@ -16,10 +17,14 @@ impl App {
 
     /// The popup's text for the diff block at `idx`: its heading (`edit
     /// src/lib.rs`) on the title row, then the call's whole diff, which the
-    /// modal colors like the transcript does.
-    fn diff_popup_text(&self, idx: usize) -> Option<String> {
+    /// modal colors like the transcript does. `None` when entry `id` is no
+    /// longer at `idx` or is not a finished, successful `edit`/`replace`.
+    fn diff_popup_text(&self, idx: usize, id: hrdr_transcript::EntryId) -> Option<String> {
         let transcript = self.panes.active_transcript();
         let entry = transcript.get(idx)?;
+        if entry.id() != id {
+            return None;
+        }
         let DisplayEntry::Tool {
             name,
             args,

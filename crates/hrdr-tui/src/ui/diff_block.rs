@@ -7,9 +7,10 @@ use super::*;
 use crate::ui::assembly::BlockKey;
 
 /// The fewest rows a truncated block may occupy: one row of each half around
-/// the marker row. The transcript area never goes below this in `ui::draw`
-/// (`Constraint::Min(3)`), so a real viewport always fits the marker; a
-/// degenerate height is raised to it rather than dropping a half.
+/// the marker row. `Constraint::Min(3)` in `ui::draw` is not a floor — the
+/// layout solver can shrink the transcript below it on a one- or two-row
+/// terminal — so this is used as a minimum only when the block is taller than
+/// it, and never grows a block that fits.
 pub(super) const MIN_TRUNCATED_ROWS: usize = 3;
 
 /// How a diff block's rows are split around the marker row: the rows kept on
@@ -25,13 +26,16 @@ pub(super) struct DiffSplit {
 }
 
 /// Split a diff block of `rows` screen rows into its top and bottom halves
-/// around one marker row, so the block occupies at most `viewport` rows.
-/// `None` when the block already fits `viewport`, which renders it in full.
+/// around one marker row, so the block occupies `viewport.max(MIN_TRUNCATED_ROWS)`
+/// rows — always fewer than the block itself. `None` when the block already
+/// fits that height, which renders it in full: the floor keeps a row of each
+/// half around the marker, so a block no taller than the floor is left alone
+/// rather than grown or cut into overlapping halves.
 pub(super) fn split_diff_rows(rows: usize, viewport: usize) -> Option<DiffSplit> {
-    if rows <= viewport {
+    let cap = viewport.max(MIN_TRUNCATED_ROWS);
+    if rows <= cap {
         return None;
     }
-    let cap = viewport.max(MIN_TRUNCATED_ROWS);
     let halves = cap - 1;
     let top = halves / 2;
     let bottom = halves - top;
@@ -44,10 +48,10 @@ pub(super) fn split_diff_rows(rows: usize, viewport: usize) -> Option<DiffSplit>
 
 /// The marker row's text: a muted `⋮` naming how many rows are hidden and what
 /// opens the full diff. The count is screen rows (a long diff line that wraps
-/// counts once per row it takes).
+/// counts once per row it takes). A split keeps a row of each half and drops
+/// the rows neither keeps, so the count is at least two and stays plural.
 pub(super) fn marker_text(hidden: usize) -> String {
-    let plural = if hidden == 1 { "" } else { "s" };
-    format!("⋮ {hidden} line{plural} hidden — click to open the full diff")
+    format!("⋮ {hidden} lines hidden — click to open the full diff")
 }
 
 /// One diff block's rows for this viewport, and whether it was truncated —
@@ -81,10 +85,16 @@ impl CapStyle {
 }
 
 /// The click target a finished tool call's block opts into: an `edit`/`replace`
-/// diff that succeeded, keyed by its transcript index. `flush` drops the target
-/// again when the diff fits the viewport in full.
-pub(super) fn diff_hit_target(idx: usize, name: &str, ok: bool, done: bool) -> Option<ChunkTarget> {
-    (ok && done && hrdr_transcript::is_always_full_tool(name)).then_some(ChunkTarget::Diff(idx))
+/// diff that succeeded, keyed by its transcript index and entry id. `flush`
+/// drops the target again when the diff fits the viewport in full.
+pub(super) fn diff_hit_target(
+    idx: usize,
+    id: hrdr_transcript::EntryId,
+    name: &str,
+    ok: bool,
+    done: bool,
+) -> Option<ChunkTarget> {
+    (ok && done && hrdr_transcript::is_always_full_tool(name)).then_some(ChunkTarget::Diff(idx, id))
 }
 
 /// Cap the block `hit_target` points at to `viewport` rows: a block that was
@@ -99,7 +109,7 @@ pub(super) fn cap_hit_target(
     viewport: usize,
     style: CapStyle,
 ) -> Rows {
-    let Some(ChunkTarget::Diff(_)) = *hit_target else {
+    let Some(ChunkTarget::Diff(..)) = *hit_target else {
         return rows;
     };
     let marker = |hidden: usize| {

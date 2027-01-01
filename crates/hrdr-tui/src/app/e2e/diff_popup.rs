@@ -35,7 +35,7 @@ fn diff_hit(h: &Harness, idx: usize) -> Option<HitRect> {
     h.app
         .tool_hits
         .iter()
-        .find(|(_, target)| *target == ui::ChunkTarget::Diff(idx))
+        .find(|(_, target)| matches!(*target, ui::ChunkTarget::Diff(i, _) if i == idx))
         .map(|(rect, _)| *rect)
 }
 
@@ -137,6 +137,43 @@ async fn a_tall_diff_is_middle_truncated_and_opens_the_full_diff_on_click() {
     );
 }
 
+/// A click target whose index still names a finished `edit` but whose entry
+/// was replaced by another one opens nothing: the target carries the entry id
+/// the frame that published it was drawn for.
+#[tokio::test]
+async fn a_diff_target_published_for_another_entry_opens_nothing() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app
+        .push_entry(edit_entry("e1", "src/lib.rs", edit_result("FIRST", 20)));
+    h.app
+        .push_entry(edit_entry("e2", "src/other.rs", edit_result("SECOND", 20)));
+    let first_id = h.app.transcript()[0].id();
+    let second_id = h.app.transcript()[1].id();
+    assert_ne!(first_id, second_id);
+
+    h.app
+        .click_tool_target(ui::ChunkTarget::Diff(0, second_id), 0);
+    assert!(
+        h.app.popup.is_none(),
+        "the target's entry id no longer matches the entry at its index"
+    );
+    h.app
+        .click_tool_target(ui::ChunkTarget::Diff(0, first_id), 0);
+    assert_eq!(
+        h.app.popup.as_ref().map(|p| &p.kind),
+        Some(&crate::app::PopupKind::Diff),
+        "the target published for the entry opens that entry's diff"
+    );
+    let text = &h.app.popup.as_ref().expect("popup open").text;
+    assert!(
+        text.contains("FIRST line 0") && !text.contains("SECOND line 0"),
+        "the popup shows the entry the target was published for:\n{text}"
+    );
+}
+
 /// A diff that already fits the transcript viewport renders in full: no
 /// marker, no click target and no hover action.
 #[tokio::test]
@@ -219,13 +256,29 @@ async fn the_full_diff_popup_scrolls_and_closing_returns_to_the_same_scroll() {
     h.press(KeyCode::PageDown);
     assert_eq!(
         h.app.popup.as_ref().expect("popup open").scroll,
-        1 + page.min(max),
-        "PgDn scrolls the popup one page"
+        (1 + page).min(max),
+        "PgDn scrolls the popup one page, clamped to the last row"
     );
     let scrolled = h.render();
     assert!(
         !scrolled.contains("LONG line 0"),
         "the first page has scrolled away:\n{scrolled}"
+    );
+
+    // Page down past the end: the scroll stops at `max_scroll` instead of
+    // running past the content.
+    for _ in 0..max.div_ceil(page.max(1)) {
+        h.press(KeyCode::PageDown);
+        let scroll = h.app.popup.as_ref().expect("popup open").scroll;
+        assert!(
+            scroll <= max,
+            "PgDn never scrolls past max_scroll ({scroll} > {max})"
+        );
+    }
+    assert_eq!(
+        h.app.popup.as_ref().expect("popup open").scroll,
+        max,
+        "paging past the end pins the scroll at the last row"
     );
 
     h.press(KeyCode::Esc);

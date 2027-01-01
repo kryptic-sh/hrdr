@@ -33,8 +33,8 @@ impl App {
     ///
     /// Hover targets are exactly the published click/expand targets, so a block
     /// with no action (a verbose-expanded section, a full-fit `edit`/`replace`
-    /// diff) has no rect here, and a future clickable panel (a truncated diff)
-    /// becomes hoverable by publishing its rect in `tool_hits`. The scrollbar is
+    /// diff) has no rect here, while a truncated diff is hoverable because it
+    /// publishes its rect in `tool_hits`. The scrollbar is
     /// deliberately click-only: its rect spans the whole column, so a hover
     /// highlight would paint the entire strip rather than the thumb.
     pub(crate) fn hovered_rect(&self) -> Option<HitRect> {
