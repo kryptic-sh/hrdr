@@ -16,6 +16,7 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [A full-page popup leaves the composer live and visible](tui-modal-hides-input.md)
 - [One layout setting: fold the status line's padding into `layout`](tui-layout-includes-statusline-padding.md)
 - [Live panels: what is left after the bounded window landed](tui-panels-scrollable.md)
 - [The prompt never tells an agent to tell an issue's reporter when its fix lands](prompt-notify-issue-reporter.md)
