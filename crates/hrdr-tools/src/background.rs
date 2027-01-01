@@ -110,8 +110,9 @@ const COMMAND_INTERPRETERS: [&str; 13] = [
 
 /// A background row's label in its compact display form, for the live panel and
 /// the `/background` list: the `<type>: ` prefix is kept and the command after it
-/// is compacted ([`compact_command`]). [`BackgroundTask::label`] itself stays
-/// full for the detail popup and the opened pane.
+/// is compacted ([`compact_command`]). A running command's
+/// [`BackgroundTask::label`] itself stays full for the detail popup and the
+/// opened pane; a watch run's own label is already compact (`deliver_watch_run`).
 pub fn compact_background_label(label: &str) -> String {
     compact_background_label_with_home(label, crate::sandbox::home_dir().as_deref())
 }
