@@ -212,8 +212,8 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 ///   CLOSED but only for that one file: it's skipped, with an `eprintln!`
 ///   naming the file and the YAML error, and discovery continues with the
 ///   rest of the directory.
-/// - A `model:` the identity parser refuses (or any other parse error) is a
-///   hard error, named by path, that fails the whole directory.
+/// - A `model:` the identity parser refuses is a hard error, named by path,
+///   that fails the whole directory.
 ///
 /// Every file whose profile could not be loaded as written (unreadable, not
 /// UTF-8, too large, skipped by the cap, invalid frontmatter including an

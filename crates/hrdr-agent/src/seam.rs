@@ -80,22 +80,6 @@ impl AgentId {
         }
         digits.parse::<u64>().ok().map(Self::Task)
     }
-
-    /// Parse a model-supplied target agent argument (`"main"`, `"task#<id>"`, or
-    /// `"#<id>"`).
-    pub fn parse_tool_arg(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        if trimmed == "main" {
-            return Some(Self::Main);
-        }
-        let digits = trimmed
-            .strip_prefix("task#")
-            .or_else(|| trimmed.strip_prefix('#'))?;
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse::<u64>().ok().map(Self::Task)
-    }
 }
 
 impl std::fmt::Display for AgentId {

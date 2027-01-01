@@ -230,10 +230,11 @@ pub fn sweep_sessions_with_policy_keeping_in(
     let Some(_sweep_lock) = acquire_sweep_lock(&base) else {
         return;
     };
-    // Each per-cwd session directory. `subagents/` sits under a cwd dir (not a
-    // direct child of base) and holds `.jsonl` files, so it is swept by
-    // `sweep_subagents_dir` rather than as a session dir. The legacy flat layout
-    // — snapshots and `subagents/` directly under the root — is not swept.
+    // Each directory directly under the root, not the root itself: the legacy
+    // flat layout (snapshots at the root, `subagents/` directly under it) is
+    // not swept. A cwd dir's own `subagents/` sits one level below it and
+    // holds `.jsonl` files, so it is swept by `sweep_subagents_dir` rather
+    // than as a session dir.
     let mut dirs = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&base) {
         for entry in entries.flatten() {

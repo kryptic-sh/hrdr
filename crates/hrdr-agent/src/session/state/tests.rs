@@ -1176,7 +1176,9 @@ mod roundtrip_audit {
     }
 }
 
-/// The on-disk migration: an old session file is DATA, and opens without a word.
+/// The on-disk migration: an old session file is DATA, not a load failure —
+/// every old shape the reader still maps opens without a word, while the v1
+/// split `model`/`provider` identity is refused.
 #[cfg(test)]
 mod migration_tests {
     use super::*;
