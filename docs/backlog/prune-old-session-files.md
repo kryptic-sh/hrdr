@@ -30,6 +30,9 @@ Two gaps in the retention sweep explain the pile:
 Must not be touched: the two live sessions (`session-5` hrdr, `session-4` infr,
 open-locks), hub-registered sessions, and anything the policy below keeps.
 
+**Decided (owner, 2027-01-01): option A** — fix the sweep, then let it run (the
+recommended one). Thresholds stay at their defaults; no manual deletes.
+
 ## Decision (owner) — options
 
 - **A (recommended): fix the sweep, then let it run.** Age a ts-less transcript
