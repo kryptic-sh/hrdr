@@ -68,10 +68,29 @@ impl App {
         // Stable IDs keep surviving thoughts associated with their own rows.
         // Remove only expansion state for main-pane entries actually evicted;
         // another pane's open thought must survive main scrollback pruning.
-        for entry in &self.panes.main().transcript()[head..keep_start] {
-            self.open_entries.remove(&entry.id());
+        // Evicting a section's head also closes the member bodies that section
+        // held open — the survivors form a new section, and their ids would
+        // otherwise open a body the reader never opened there.
+        let evicted: Vec<EntryId> = {
+            let transcript = self.panes.main().transcript();
+            let mut ids = Vec::new();
+            for (idx, entry) in transcript.iter().enumerate().take(keep_start).skip(head) {
+                ids.push(entry.id());
+                if let Some(section) = hrdr_transcript::activity_section_at(transcript, idx) {
+                    ids.extend(
+                        section
+                            .members
+                            .iter()
+                            .filter_map(|&j| transcript.get(j).map(Entry::id)),
+                    );
+                }
+            }
+            ids
+        };
+        for id in evicted {
+            self.open_entries.remove(&id);
             if let Some(groups) = self.tool_groups.get_mut(&hrdr_app::PaneId::MAIN) {
-                groups.remove(&entry.id());
+                groups.remove(&id);
             }
         }
         if self

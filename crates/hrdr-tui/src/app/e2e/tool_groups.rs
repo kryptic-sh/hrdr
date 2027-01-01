@@ -2251,6 +2251,64 @@ async fn a_list_cursor_scrolled_out_of_view_stops_taking_keys() {
     );
 }
 
+/// Pruning that evicts a section's head closes the member bodies it held open:
+/// the surviving members form a new section, and listing it must not show a
+/// body the reader never opened there.
+#[tokio::test]
+async fn pruning_a_section_head_closes_the_member_bodies_it_held_open() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    for (id, name, args, result) in [
+        ("a", "shell", r#"{"command":"ls"}"#, "RESULT-A"),
+        ("b", "read", r#"{"path":"x.rs"}"#, ""),
+        ("c", "shell", r#"{"command":"cat"}"#, "RESULT-C"),
+    ] {
+        h.app.push_entry(Entry::now(EntryKind::Tool {
+            id: id.into(),
+            name: name.into(),
+            args: args.into(),
+            result: result.into(),
+            ok: true,
+            done: true,
+        }));
+    }
+    let head = h.app.active_tool_entry("a");
+    let opened = h.app.active_tool_entry("c");
+    h.app.active_tool_groups_mut().insert(head);
+    h.app.open_entries.insert(opened);
+
+    // Evict the section's head — the first of its three entries.
+    h.app.scrollback = 2;
+    h.app.prune_scrollback();
+    assert_eq!(h.app.transcript().len(), 2, "only the head was evicted");
+    assert!(
+        !h.app.open_entries.contains(&opened),
+        "the evicted section's open member went with it"
+    );
+    assert!(
+        !h.app.active_tool_group_is_open(head),
+        "and its listing key went too"
+    );
+
+    // List the surviving section: no member reads as already open.
+    let new_head = h.app.active_tool_entry("b");
+    h.app.active_tool_groups_mut().insert(new_head);
+    assert_eq!(
+        h.app.section_state(0),
+        hrdr_transcript::ActivitySectionState::Listed,
+        "listing the surviving section shows no member body at once"
+    );
+    let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("RESULT-C"),
+        "no member body opens uninvited:\n{screen}"
+    );
+}
+
 /// Expanding or collapsing a tool group while following the newest output must
 /// not scroll away from the bottom: the view is already pinned there, and
 /// there's nothing to keep in place. (The summary is the only group toggle —
