@@ -42,6 +42,7 @@ use crate::session_host::TurnOutcome;
 use crate::{
     AgentEvent,
     AgentRef,
+    AskReply,
     CommandAck,
     FailureKind,
     Narrowing,
@@ -159,6 +160,38 @@ impl AcpSession {
             .unwrap_or_else(PoisonError::into_inner)
             .cancel_requested
     }
+
+    /// Whether a `session/prompt` loop is currently reading this session's
+    /// events and can bridge its asks.
+    pub(super) fn is_prompt_active(&self) -> bool {
+        self.prompt_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active
+    }
+
+    /// Answer every ask still open as cancelled now that no prompt loop is
+    /// reading the session's events.
+    fn fail_closed_open_asks(&self) {
+        let pending = self.handle.snapshot().pending_asks;
+        if pending.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let handle = self.handle.clone();
+        runtime.spawn(async move {
+            for ask in pending {
+                let _ = handle
+                    .command(SessionCommand::Answer {
+                        id: ask.id,
+                        reply: AskReply::Cancelled,
+                    })
+                    .await;
+            }
+        });
+    }
 }
 
 /// Marks a prompt active for its whole lifetime, including the response write.
@@ -169,6 +202,7 @@ pub(super) struct PromptGuard {
 impl Drop for PromptGuard {
     fn drop(&mut self) {
         self.session.finish_prompt();
+        self.session.fail_closed_open_asks();
     }
 }
 
@@ -241,12 +275,53 @@ pub(super) async fn create_session(
         .await
         .map_err(session_error_to_rpc)?;
     let session = state.sessions.insert(handle);
+    spawn_ask_watcher(state, &session);
     let result = SessionNewResult {
         session_id: session.id.clone(),
         ..Default::default()
     };
     serde_json::to_value(result)
         .map_err(|error| RpcError::internal(format!("failed to encode session/new: {error}")))
+}
+
+/// Watch a session's asks for its whole life and fail closed every ask that
+/// arrives while no prompt is in flight for the session.
+///
+/// A detached sub-agent keeps running after its prompt was cancelled or
+/// failed and can still raise a guardrail ask on the host's interactive ask
+/// queue. No prompt loop is reading the session's events then, so nothing
+/// would bridge or answer it: the tool waits forever and the session never
+/// idles again. With no prompt there is no client to ask, so the ask is
+/// answered cancelled.
+pub(super) fn spawn_ask_watcher(state: &Arc<ServerState>, session: &Arc<AcpSession>) {
+    let handle = session.handle.clone();
+    let session = Arc::clone(session);
+    let task = tokio::spawn(async move {
+        let mut cursor = handle.snapshot().event_head;
+        loop {
+            let Ok(page) = handle.wait(cursor, PROMPT_WAIT_TIMEOUT).await else {
+                return;
+            };
+            cursor = page.next;
+            for event in page.events {
+                match event.body {
+                    SessionEventBody::Ask { ask } if !session.is_prompt_active() => {
+                        let _ = handle
+                            .command(SessionCommand::Answer {
+                                id: ask.id,
+                                reply: AskReply::Cancelled,
+                            })
+                            .await;
+                    }
+                    SessionEventBody::Closed => return,
+                    _ => {}
+                }
+            }
+        }
+    });
+    let mut tasks = state.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+    tasks.retain(|task| !task.is_finished());
+    tasks.push(task);
 }
 
 /// Submit a prompt and stream its `session/update`s until the turn settles.
@@ -336,7 +411,14 @@ pub(super) async fn run_prompt(
                     }
                 }
                 SessionEventBody::Ask { ask } => {
-                    let tool_call_id = translator.latest_open_tool_id();
+                    // Only the main agent's own open call names a client tool
+                    // call; a sub-agent's ask falls back to its own ask id so
+                    // the request never points at the wrong call.
+                    let tool_call_id = if ask.agent == AgentRef::Main {
+                        translator.latest_open_tool_id()
+                    } else {
+                        None
+                    };
                     permission::handle_ask(state, handle, &session.id, ask, tool_call_id).await?;
                 }
                 SessionEventBody::AskClosed { id } => permission::close_ask(state, id),
@@ -833,7 +915,7 @@ mod tests {
     }
 
     #[test]
-    fn session_new_params_ignore_client_meta_and_config_id() {
+    fn session_new_params_parse_with_client_meta_and_config_id_present() {
         let request: SessionNewRequest = serde_json::from_value(json!({
             "cwd": "/tmp/project",
             "mcpServers": [],
@@ -848,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn session_prompt_params_ignore_client_meta_and_config_id() {
+    fn session_prompt_params_parse_with_client_meta_and_config_id_present() {
         let params: SessionPromptParams = serde_json::from_value(json!({
             "sessionId": "sess-1",
             "prompt": [{ "type": "text", "text": "hello" }],

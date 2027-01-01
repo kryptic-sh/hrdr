@@ -74,15 +74,26 @@ pub(super) fn permission_options(ask: &PendingAsk) -> Option<Vec<PermissionOptio
 }
 
 /// The `session/request_permission` parameters for one guardrail ask.
+///
+/// A sub-agent's ask names itself in the title and falls back to its own ask
+/// id for `toolCallId`, so the client is never pointed at the parent's open
+/// call without explanation.
 pub(super) fn request_params(
     session_id: &str,
     ask: &PendingAsk,
-    tool_call_id: &str,
+    tool_call_id: Option<&str>,
     options: Vec<PermissionOption>,
 ) -> PermissionRequestParams {
+    let subagent = matches!(ask.agent, crate::AgentRef::Sub(_));
+    let tool_call_id = tool_call_id.map_or_else(|| format!("ask-{}", ask.id.get()), str::to_string);
+    let title = if subagent {
+        "Approve sub-agent shell command"
+    } else {
+        "Approve shell command"
+    };
     let mut tool_call = json!({
         "toolCallId": tool_call_id,
-        "title": "Approve shell command",
+        "title": title,
         "kind": "execute",
         "status": "in_progress",
         "content": [{
@@ -152,12 +163,7 @@ pub(super) async fn handle_ask(
     };
     let request_id = state.next_request_id.fetch_add(1, Ordering::Relaxed);
     let id = Value::from(request_id);
-    let params = request_params(
-        session_id,
-        &ask,
-        &tool_call_id.unwrap_or_else(|| format!("ask-{}", ask.id.get())),
-        options,
-    );
+    let params = request_params(session_id, &ask, tool_call_id.as_deref(), options);
     let key = rpc::request_id_key(&id).expect("a numeric request id always has a canonical key");
     let (reply, outcome_rx) = oneshot::channel();
     {
@@ -325,9 +331,10 @@ mod tests {
     fn the_permission_request_names_the_command_and_the_ask() {
         let ask = guardrail_ask();
         let options = permission_options(&ask).expect("options");
-        let params = request_params("sess-1", &ask, "call_1", options);
+        let params = request_params("sess-1", &ask, Some("call_1"), options);
         assert_eq!(params.session_id, "sess-1");
         assert_eq!(params.tool_call["toolCallId"], json!("call_1"));
+        assert_eq!(params.tool_call["title"], json!("Approve shell command"));
         assert_eq!(params.tool_call["kind"], json!("execute"));
         assert_eq!(
             params.tool_call["rawInput"],
@@ -338,6 +345,39 @@ mod tests {
             .expect("question text");
         assert!(text.contains("git push origin --delete feature"), "{text}");
         assert!(text.contains("deleting a remote branch"), "{text}");
+    }
+
+    #[test]
+    fn a_sub_agent_ask_names_itself_and_falls_back_to_its_own_ask_id() {
+        let mut ask = guardrail_ask();
+        ask.agent = crate::AgentRef::Sub(crate::SubagentId::new("003-edit"));
+        let options = permission_options(&ask).expect("options");
+        let params = request_params("sess-1", &ask, None, options);
+        assert_eq!(
+            params.tool_call["title"],
+            json!("Approve sub-agent shell command"),
+            "the title says a sub-agent is asking"
+        );
+        assert_eq!(
+            params.tool_call["toolCallId"],
+            json!("ask-7"),
+            "never the parent's open tool call id"
+        );
+        assert_eq!(
+            params.tool_call["rawInput"],
+            json!({ "command": "git push origin --delete feature" })
+        );
+
+        // A main-agent ask with no open call also falls back to its ask id.
+        let main_ask = guardrail_ask();
+        let params = request_params(
+            "sess-1",
+            &main_ask,
+            None,
+            permission_options(&main_ask).expect("options"),
+        );
+        assert_eq!(params.tool_call["title"], json!("Approve shell command"));
+        assert_eq!(params.tool_call["toolCallId"], json!("ask-7"));
     }
 
     #[test]

@@ -1502,6 +1502,187 @@ fn cross_session_messaging_tools_are_absent_in_session_prompt_turn() {
 }
 
 #[test]
+fn a_subagent_guardrail_ask_after_cancel_does_not_hang_the_session() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let agent_args = json!({ "prompt": "subtask-marker", "description": "probe" }).to_string();
+        let shell_args = json!({
+            "command": "git branch -D feature",
+            "timeout_secs": 30
+        })
+        .to_string();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let server = MockServer::start(vec![
+            Chat::When {
+                matches: Box::new(|body| body.contains("user cancelled approval")),
+                lines: vec![
+                    text_chunk("report", "subagent final report"),
+                    stop_chunk("report"),
+                    "[DONE]".to_string(),
+                ],
+            },
+            Chat::When {
+                matches: Box::new(|body| body.contains("second prompt")),
+                lines: vec![
+                    text_chunk("second", "second answer"),
+                    stop_chunk("second"),
+                    "[DONE]".to_string(),
+                ],
+            },
+            Chat::WhenGated {
+                matches: Box::new(|body| {
+                    body.contains("subtask-marker") && !body.contains("delegate-please")
+                }),
+                release: release_rx,
+                lines: vec![
+                    tool_start_chunk("shell-1", "call_1", "shell"),
+                    tool_args_chunk("shell-1", &shell_args),
+                    tool_calls_stop_chunk("shell-1"),
+                    "[DONE]".to_string(),
+                ],
+            },
+            Chat::When {
+                matches: Box::new(|body| {
+                    body.contains("delegate-please")
+                        && body.contains("subtask-marker")
+                        && !body.contains("subagent final report")
+                }),
+                lines: vec![
+                    text_chunk("waiting", "main waiting on the sub-agent"),
+                    stop_chunk("waiting"),
+                    "[DONE]".to_string(),
+                ],
+            },
+            Chat::When {
+                matches: Box::new(|body| body.contains("delegate-please")),
+                lines: vec![
+                    tool_start_chunk("delegate-1", "call_1", "agent"),
+                    tool_args_chunk("delegate-1", &agent_args),
+                    tool_calls_stop_chunk("delegate-1"),
+                    "[DONE]".to_string(),
+                ],
+            },
+        ]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let permission_requests = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&permission_requests);
+            let mut updates = Vec::new();
+            let prompt_task = {
+                let client = Arc::clone(&process.client);
+                let session_id = session.session_id.clone();
+                tokio::spawn(async move {
+                    client
+                        .session_prompt(
+                            &session_id,
+                            vec![ContentBlock::text("delegate-please")],
+                            |notification| updates.push(notification),
+                            move |params| {
+                                sink.lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .push(params);
+                                async { PermissionOutcome::Cancelled }
+                            },
+                        )
+                        .await
+                })
+            };
+            // Wait until the delegated sub-agent's first model request is at
+            // the mock (holding its response), then cancel the main turn.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let arrived = server.chat_bodies().iter().any(|body| {
+                    let body = body.to_string();
+                    body.contains("subtask-marker") && !body.contains("delegate-please")
+                });
+                if arrived {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the sub-agent never asked the model: {:?}",
+                    server.chat_bodies()
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            process
+                .client
+                .session_cancel(&session.session_id)
+                .await
+                .expect("session/cancel");
+            let result = timeout(Duration::from_secs(30), prompt_task)
+                .await
+                .expect("first prompt settles")
+                .expect("prompt task")
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "cancelled");
+
+            // Let the detached sub-agent run its guardrail-tripping shell call.
+            let _ = release_tx.send(());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let answered = server
+                    .chat_bodies()
+                    .iter()
+                    .any(|body| body.to_string().contains("user cancelled approval"));
+                if answered {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the sub-agent's guardrail ask was never answered: {:?}",
+                    server.chat_bodies()
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                permission_requests
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty(),
+                "no permission request goes to a client with no prompt in flight"
+            );
+
+            // The next prompt completes instead of waiting forever on the
+            // sub-agent whose ask had no prompt loop to bridge it.
+            let raw = Arc::clone(&process.stdout);
+            let mut second_updates = Vec::new();
+            let result = timeout(
+                Duration::from_secs(30),
+                process.client.session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("second prompt")],
+                    |notification| second_updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                ),
+            )
+            .await
+            .expect("the second prompt completes")
+            .expect("second session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            assert!(
+                message_text(&second_updates).contains("second answer"),
+                "{second_updates:?}"
+            );
+
+            let raw = String::from_utf8_lossy(&raw.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned();
+            process.finish().await;
+            assert!(
+                !raw.contains("session/request_permission"),
+                "the whole run sent no permission request: {raw}"
+            );
+        });
+    });
+}
+
+#[test]
 fn prompt_waits_for_a_delegated_subagent_report_turn() {
     hrdr_test_support::with_test_env(|tmp| {
         let agent_args = json!({ "prompt": "subtask-marker", "description": "probe" }).to_string();

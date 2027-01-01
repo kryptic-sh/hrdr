@@ -216,16 +216,22 @@ pub(super) fn text_content(text: &str) -> Value {
 }
 
 /// Build the ACP `plan` entries from the main agent's todo list.
+///
+/// ACP's `PlanEntryStatus` is exactly `pending`, `in_progress` and `completed`,
+/// and a client with schema-generated types rejects the whole update over an
+/// unknown status. A `cancelled` todo is neither in progress nor completed, so
+/// it is left out of the plan rather than misreported; the persisted hrdr todo
+/// list still holds it.
 pub(super) fn plan_entries(todos: &[TodoItem]) -> Vec<PlanEntry> {
     todos
         .iter()
+        .filter(|todo| todo.status != "cancelled")
         .map(|todo| PlanEntry {
             content: todo.content.clone(),
             priority: "medium".to_string(),
             status: match todo.status.as_str() {
                 "in_progress" => "in_progress",
                 "completed" => "completed",
-                "cancelled" => "cancelled",
                 _ => "pending",
             }
             .to_string(),
@@ -1168,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_entries_mirror_the_todo_statuses() {
+    fn plan_entries_use_only_the_acp_plan_statuses_and_drop_cancelled_todos() {
         let todos: Vec<TodoItem> = [
             ("Inspect", "completed"),
             ("Edit", "in_progress"),
@@ -1204,12 +1210,8 @@ mod tests {
                     priority: "medium".to_string(),
                     status: "pending".to_string(),
                 },
-                PlanEntry {
-                    content: "Drop".to_string(),
-                    priority: "medium".to_string(),
-                    status: "cancelled".to_string(),
-                },
-            ]
+            ],
+            "a cancelled todo is left out of the plan"
         );
         let frame = OutgoingUpdate::Plan(entries).notification("sess-1");
         assert_eq!(
@@ -1219,11 +1221,31 @@ mod tests {
                 "entries": [
                     { "content": "Inspect", "priority": "medium", "status": "completed" },
                     { "content": "Edit", "priority": "medium", "status": "in_progress" },
-                    { "content": "Run", "priority": "medium", "status": "pending" },
-                    { "content": "Drop", "priority": "medium", "status": "cancelled" }
+                    { "content": "Run", "priority": "medium", "status": "pending" }
                 ]
             })
         );
+        for entry in frame["params"]["update"]["entries"]
+            .as_array()
+            .expect("entries array")
+        {
+            assert!(
+                matches!(
+                    entry["status"].as_str(),
+                    Some("pending" | "in_progress" | "completed")
+                ),
+                "status is inside ACP's PlanEntryStatus enum: {entry}"
+            );
+        }
+
+        let only_cancelled = vec![TodoItem {
+            content: "Drop".to_string(),
+            id: 1,
+            status: "cancelled".to_string(),
+            evidence: None,
+            waits_on: None,
+        }];
+        assert!(plan_entries(&only_cancelled).is_empty());
     }
 
     fn snapshot_with(
