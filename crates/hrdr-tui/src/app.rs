@@ -650,8 +650,10 @@ pub(crate) struct App {
     /// it dismisses the modal exactly as Esc does. `None` when no modal is open,
     /// or when the open one has no close button (the `/login` switch).
     pub(crate) modal_close: Option<HitRect>,
-    /// Queued `ask` tool requests awaiting a user answer (or abort/flush
-    /// cancellation), mirrored from the host's ask events.
+    /// Queued `ask` requests awaiting a user answer (or abort/flush
+    /// cancellation), mirrored from the host's ask events. The front of it is
+    /// the ask the page shows; a queued question stays here until the user
+    /// answers or dismisses it, with or without a turn in flight.
     pub(crate) pending_asks: Arc<Mutex<std::collections::VecDeque<hrdr_agent::PendingAsk>>>,
     /// Pulsed with `notify_one()` whenever the session pump pushes a request
     /// into [`Self::pending_asks`], so [`Self::interrupt_and_flush`] wakes even
@@ -662,8 +664,9 @@ pub(crate) struct App {
     /// Monotonic generation of the attached main session; events from an older
     /// host are dropped.
     session_generation: u64,
-    /// View state for the open `ask` question page, built from the front of
-    /// [`Self::pending_asks`].
+    /// View state for the open `ask` page, built from the front of
+    /// [`Self::pending_asks`]: a queued question waiting for the user, or a
+    /// blocking approval whose tool call is waiting for its answer.
     pub(crate) ask: Option<AskModal>,
     /// Clickable screen rects for each visible row of the open `ask` page
     /// (model options plus the fixed "Chat about this" row) → 0-based row index,

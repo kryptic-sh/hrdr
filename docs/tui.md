@@ -328,6 +328,31 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   attached); no general process supervisor — one Unix `exec` path, with Windows
   refused rather than claimed.
 
+## Question page
+
+The `ask` tool queues a question (`AskKind::Question`, `question#N`) and returns
+at once, so the turn carries on; the user's answer reaches the asking agent
+later as a user message naming the question. The page (`draw_ask_modal`,
+`App::pending_asks`, `crates/hrdr-tui/src/app/ask.rs`) is the front of the open
+queue:
+
+- **Answerable at any time.** A queued question opens the page whether or not a
+  turn is in flight, and stays open across the end of the turn that asked it.
+  Only a blocking ask — a guardrail approval or an ACP provider permission,
+  whose tool call is waiting — needs a live turn.
+- **It is the queue's front.** The title names the ask (`question#N`), the
+  asking agent when it is a sub-agent (`task#N`) and how many asks are open
+  (`· 2 open`), read live from the queue. Answering one pops it and moves the
+  page to the next open ask; answering the last closes the page.
+- **Esc or `[X]` settles the front ask.** For a queued question that is a
+  dismissal: the asking agent is told the user dismissed `question#N` without an
+  answer, and no option is assumed. A blocking ask's Esc still cancels the tool
+  call. Cancelling the turn (`Ctrl+C`, `Ctrl+Enter` flush) settles only blocking
+  asks — a queued question stays open and answerable.
+- **Hub parity.** `AskPrompt` carries the open page's request id, question and
+  options, and `HubCommand::AskReply` applies to the same page; the hub's own
+  queue view is not built yet (see the backlog item).
+
 ## Behaviour by design
 
 - **Input-path unification UX.** Since "every user message is a queued `Steer`",

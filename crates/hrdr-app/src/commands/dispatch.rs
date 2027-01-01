@@ -904,7 +904,11 @@ Follow these rules:
 1. Explore the codebase first: if a question can be answered by reading existing \
    files, tests, config, or git history, look it up with your read-only tools \
    instead of asking me.
-2. Ask ONE question at a time. Never batch multiple questions into a single turn.
+2. Ask ONE question at a time. Never batch multiple questions into a single \
+   turn. The `ask` tool queues the question and returns at once: it is not \
+   answered yet. Keep going — ask the next question that does not depend on the \
+   answer, and treat the answer as a message that arrives later naming its \
+   `question#N`. Do not wait for one and do not repeat one.
 3. Offer a concise recommended answer first, prefixed with `(Recommended)`, whenever \
    there is a clear default or best option.
 4. Use the `ask` tool when it is available (single-choice options; the UI adds a \

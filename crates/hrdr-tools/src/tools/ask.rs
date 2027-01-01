@@ -63,6 +63,16 @@ pub enum AskKind {
     },
 }
 
+impl AskKind {
+    /// Whether the tool call that asked is waiting for the answer: a guardrail
+    /// approval and a provider permission gate safety and block until settled,
+    /// while a queued question's tool call has already returned and its answer
+    /// arrives later as a message.
+    pub fn is_blocking(&self) -> bool {
+        !matches!(self, Self::Question)
+    }
+}
+
 /// What the interactive frontend sends back when the user settles an
 /// [`AskRequest`].
 ///

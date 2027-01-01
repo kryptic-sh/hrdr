@@ -46,6 +46,8 @@ async fn host_events(h: &Harness) -> Vec<hrdr_agent::SessionEvent> {
 async fn interrupt_and_flush_relaunch_renders_its_turn_events() {
     let mut h = Harness::new(vec![
         ask_call("Which one?", &["A", "B"]),
+        // No reply: the asking turn is still in flight when the flush lands.
+        MockReply::Silence,
         MockReply::Text("after the flush".to_string()),
     ])
     .await;
@@ -57,11 +59,19 @@ async fn interrupt_and_flush_relaunch_renders_its_turn_events() {
         .await
         .expect("interrupt_and_flush settles");
     h.pump().await;
-
+    // The relaunched turn's reply is in the transcript; the open question page
+    // covers it on screen, so it is read off the transcript itself.
     assert!(
-        h.render().contains("after the flush"),
-        "the relaunched turn's text renders through the host stream:\n{}",
-        h.render()
+        h.app.transcript().iter().any(|entry| matches!(
+            &entry.kind,
+            crate::app::EntryKind::Assistant(text) if text.contains("after the flush")
+        )),
+        "the relaunched turn's text renders through the host stream: {:?}",
+        h.app.transcript()
+    );
+    assert!(
+        h.app.ask_open(),
+        "the queued question stays open across the flush"
     );
     assert!(
         h._mock
@@ -124,8 +134,13 @@ async fn main_prompt_and_events_stream_through_the_session_handle() {
 }
 
 #[tokio::test]
-async fn cancel_goes_through_the_session_handle_and_settles_the_turn() {
-    let mut h = Harness::new(vec![ask_call("Still there?", &["Yes", "No"])]).await;
+async fn cancel_goes_through_the_session_handle_and_keeps_the_question_open() {
+    let mut h = Harness::new(vec![
+        ask_call("Still there?", &["Yes", "No"]),
+        // No reply: the asking turn is still in flight when the cancel lands.
+        MockReply::Silence,
+    ])
+    .await;
     h.type_str("start");
     h.press(KeyCode::Enter);
     h.await_ask().await;
@@ -144,15 +159,19 @@ async fn cancel_goes_through_the_session_handle_and_settles_the_turn() {
         .expect("session attached")
         .handle()
         .snapshot();
-    assert!(snapshot.pending_asks.is_empty());
+    assert_eq!(
+        snapshot.pending_asks.len(),
+        1,
+        "the queued question stays open in the host across the cancel"
+    );
+    assert_eq!(snapshot.pending_asks[0].id, ask_id);
     assert_eq!(snapshot.status, hrdr_agent::SessionStatus::Idle);
     let events = host_events(&h).await;
     assert!(
-        events.iter().any(|event| matches!(
-            event.body,
-            hrdr_agent::SessionEventBody::AskClosed { id } if id == ask_id
-        )),
-        "the host closed the pending ask: {events:?}"
+        !events
+            .iter()
+            .any(|event| matches!(event.body, hrdr_agent::SessionEventBody::AskClosed { .. })),
+        "a cancelled turn does not close a queued question: {events:?}"
     );
     assert!(
         events.iter().any(|event| matches!(
@@ -166,7 +185,10 @@ async fn cancel_goes_through_the_session_handle_and_settles_the_turn() {
         "the host recorded the cancelled turn: {events:?}"
     );
     assert!(!h.app.running());
-    assert!(h.app.ask.is_none());
+    assert!(
+        h.app.ask_open(),
+        "the question page stays open after the cancel"
+    );
 }
 
 #[tokio::test]
@@ -330,13 +352,10 @@ async fn interactive_ask_is_answered_through_the_session_handle() {
     h.press(KeyCode::Char('2'));
     h.pump().await;
 
+    let answered = h.await_body("the user answered question#").await;
     assert!(
-        h._mock
-            .bodies()
-            .iter()
-            .any(|body| body.contains("the user chose option 2 of 2: \\\"No\\\"")),
-        "the answer reached the model through the host: {:?}",
-        h._mock.bodies()
+        answered.contains("they chose option 2 of 2: \\\"No\\\""),
+        "the answer reached the model through the host:\n{answered}"
     );
     assert!(h.render().contains("Then ship."));
     let snapshot = h

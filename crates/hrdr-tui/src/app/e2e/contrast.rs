@@ -130,11 +130,8 @@ async fn secondary_text_is_muted_and_decoration_is_faint() {
             question: "which one?".to_string(),
             options: vec!["first".to_string()],
         });
-    h.app.ask = Some(crate::app::ask::AskModal::new(
-        hrdr_agent::AskId::new(1),
-        "which one?".to_string(),
-        vec!["first".to_string()],
-    ));
+    let ask = h.app.pending_asks.lock().unwrap().front().cloned().unwrap();
+    h.app.ask = Some(crate::app::ask::AskModal::new(&ask));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let buf = term.backend().buffer();
     let (x, y) = find_text(buf, W, "Enter to pick")

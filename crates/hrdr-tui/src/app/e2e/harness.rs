@@ -328,6 +328,35 @@ impl Harness {
         .expect("the ask modal opened within 10s");
     }
 
+    /// The request body that carried `needle`, waiting for it to reach the
+    /// model.
+    ///
+    /// A queued question's answer is delivered to the asking agent as a user
+    /// message, so it lands in the request of the turn that message starts or
+    /// steers — never in the one that asked the question.
+    pub(super) async fn await_body(&mut self, needle: &str) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(body) = self
+                ._mock
+                .bodies()
+                .into_iter()
+                .find(|body| body.contains(needle))
+            {
+                return body;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no request carried {needle:?}: {:?}",
+                self._mock.bodies()
+            );
+            if self.app.running() {
+                self.pump().await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     /// Pump agent events until the transcript shows `name`'s call open (started,
     /// not done) — the point at which its tool task exists, so whatever the test
     /// does next is what decides that task's fate.

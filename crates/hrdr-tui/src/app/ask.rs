@@ -1,10 +1,17 @@
-//! Interactive `ask` modal state, key routing, and queue lifecycle.
+//! Interactive `ask` page state, key routing, and queue lifecycle.
 //!
-//! The `ask` tool blocks on a one-shot reply while the TUI paints the question
-//! page. The pending asks mirrored from the session host's ask events live in
+//! The page shows the front of the ask queue: a queued question (`AskKind::Question`,
+//! which the `ask` tool returns from at once) and a blocking ask (a guardrail
+//! approval or a provider permission, whose tool call is waiting for the
+//! answer). Answering is the same `SessionCommand::Answer` either way; the host
+//! delivers a queued question's answer to the asking agent as a message, so the
+//! page is answerable at any time, with or without a turn in flight. The
+//! pending asks mirrored from the session host's ask events live in
 //! [`App::pending_asks`] rather than on [`AskModal`] so abort and flush paths
 //! can settle every queued request even before its `TurnMsg::Session` wake is
 //! processed.
+
+use std::collections::VecDeque;
 
 use crossterm::event::{
     KeyCode,
@@ -24,10 +31,10 @@ use super::{
 /// `max_ask_options`. Picking it sends [`AskReply::ChatAboutIt`].
 pub(crate) const CHAT_ABOUT_THIS: &str = "Chat about this";
 
-/// View state for the currently displayed `ask` question page.
+/// View state for the currently displayed `ask` page.
 ///
-/// Carries no reply sender: the live pending ask stays at the front of
-/// [`App::pending_asks`], and settling the modal pops and answers it from there.
+/// Carries no reply sender: the ask stays in [`App::pending_asks`], and
+/// settling the modal answers it from there.
 pub(crate) struct AskModal {
     pub(crate) ask_id: hrdr_agent::AskId,
     pub(crate) request_id: String,
@@ -36,16 +43,23 @@ pub(crate) struct AskModal {
     /// Selected row index in `0..=options.len()`, where `options.len()` is
     /// [`CHAT_ABOUT_THIS`].
     pub(crate) selected: usize,
+    /// The agent that asked, when it is not this session's main agent.
+    pub(crate) asker: Option<String>,
+    /// Whether the tool call that asked is waiting for this answer (a guardrail
+    /// approval or a provider permission) rather than a queued question.
+    pub(crate) blocking: bool,
 }
 
 impl AskModal {
-    pub(crate) fn new(ask_id: hrdr_agent::AskId, question: String, options: Vec<String>) -> Self {
+    pub(crate) fn new(ask: &hrdr_agent::PendingAsk) -> Self {
         Self {
-            ask_id,
+            ask_id: ask.id,
             request_id: hrdr_agent::messaging::identity::generate_request_id(),
-            question,
-            options,
+            question: ask.question.clone(),
+            options: ask.options.clone(),
             selected: 0,
+            asker: asker_label(ask),
+            blocking: ask.kind.is_blocking(),
         }
     }
 
@@ -80,9 +94,27 @@ impl AskModal {
     }
 }
 
+/// The asking agent as the page names it, when it is not the main agent.
+fn asker_label(ask: &hrdr_agent::PendingAsk) -> Option<String> {
+    match &ask.agent {
+        hrdr_agent::AgentRef::Main => None,
+        hrdr_agent::AgentRef::Sub(id) => Some(format!("task#{id}")),
+    }
+}
+
+/// The page for the front of `queue`, when it may take over the screen: a
+/// queued question is answerable at any time, while a blocking ask belongs to
+/// the tool call waiting on it and only opens while a turn is in flight.
+fn front_modal(queue: &VecDeque<hrdr_agent::PendingAsk>, active_turn: bool) -> Option<AskModal> {
+    let front = queue.front()?;
+    if front.kind.is_blocking() && !active_turn {
+        return None;
+    }
+    Some(AskModal::new(front))
+}
+
 impl App {
-    /// Whether an `ask` question page is currently open and backed by a live
-    /// queued request.
+    /// Whether the open `ask` page is backed by an ask still in the queue.
     ///
     /// Both halves must hold: a stale `Some(AskModal)` with an empty queue
     /// never owns keys, clicks, or the draw dispatch.
@@ -96,23 +128,20 @@ impl App {
         })
     }
 
-    /// Install a modal for the front pending ask when a turn is active.
+    /// Install a modal for the front pending ask.
     ///
-    /// If a modal is already open and its front request is still alive, keep it
+    /// The open queue is shown whenever a queued question is waiting — with no
+    /// turn in flight too — so the user can work through it at any time. If a
+    /// modal is already open and its front request is still alive, keep it
     /// untouched (preserving `selected`) while later requests wait behind it.
     pub(super) fn install_next_ask(&mut self) {
         let active_turn = self.running() || self.turn_handle.is_some();
         let next = {
             let queue = self.pending_asks.lock().unwrap();
-            if !active_turn {
-                None
-            } else if self.ask.is_some() && !queue.is_empty() {
+            if self.ask.is_some() && !queue.is_empty() {
                 return;
-            } else {
-                queue
-                    .front()
-                    .map(|ask| AskModal::new(ask.id, ask.question.clone(), ask.options.clone()))
             }
+            front_modal(&queue, active_turn)
         };
         self.ask = next;
         self.ask_hits.clear();
@@ -131,14 +160,7 @@ impl App {
         let (front, next) = {
             let mut queue = self.pending_asks.lock().unwrap();
             let front = queue.pop_front();
-            let next = if active_turn {
-                queue
-                    .front()
-                    .map(|ask| AskModal::new(ask.id, ask.question.clone(), ask.options.clone()))
-            } else {
-                None
-            };
-            (front, next)
+            (front, front_modal(&queue, active_turn))
         };
         if let Some(ask) = front {
             self.answer_session_ask(ask.id, reply);
@@ -160,7 +182,9 @@ impl App {
         }
     }
 
-    /// Cancel the front queued `ask` request (Esc or `[X]`).
+    /// Dismiss the front queued ask (Esc or `[X]`): the confirming tool is told
+    /// the user cancelled, and a queued question is reported as dismissed
+    /// without an answer.
     pub(super) fn cancel_front_ask(&mut self) {
         self.answer_front_ask(AskReply::Cancelled);
     }
@@ -208,38 +232,76 @@ impl App {
         }
     }
 
-    /// Cancel every remaining queued ask locally and close the modal, without
-    /// answering the host (its cancel or detach settles those asks itself).
+    /// Drop every blocking ask from the local queue and close its page, without
+    /// answering the host (its cancel or detach settles those itself). A queued
+    /// question is kept: the host leaves it open, so it stays in the queue for
+    /// the user to answer.
     pub(super) fn clear_pending_asks_local(&mut self) {
-        {
+        let dropped = {
             let mut queue = self.pending_asks.lock().unwrap();
-            queue.clear();
+            let before = queue.len();
+            queue.retain(|ask| !ask.kind.is_blocking());
+            queue.len() != before
+        };
+        let modal_gone = self.ask.as_ref().is_some_and(|ask| {
+            !self
+                .pending_asks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.id == ask.ask_id)
+        });
+        if !dropped && !modal_gone {
+            return;
         }
-        if self.ask.take().is_some() {
+        if modal_gone {
+            self.ask = None;
             self.modal_close = None;
+            self.ask_hits.clear();
         }
-        self.ask_hits.clear();
+        self.install_next_ask();
     }
 
-    /// Answer every remaining queued ask as cancelled, then close the modal.
+    /// Settle every blocking ask as cancelled, then close its page.
     pub(super) fn drain_asks_cancelled(&mut self) {
         self.answer_pending_asks_cancelled();
     }
 
-    /// Answer every remaining queued ask as cancelled, then close the modal.
-    /// Used while a flush waits out calls a cancel could not settle.
+    /// Answer every remaining blocking ask as cancelled, then close its page.
+    /// Used while a flush waits out calls a cancel could not settle. A queued
+    /// question is left open: its tool call has already returned, so its answer
+    /// still reaches the agent when the user gives it.
+    ///
+    /// With nothing blocking to settle this is a no-op, so the end of an
+    /// ordinary turn leaves the page and the hub registration alone.
     pub(super) fn answer_pending_asks_cancelled(&mut self) {
-        let drained: Vec<_> = {
+        let settled: Vec<_> = {
             let mut queue = self.pending_asks.lock().unwrap();
-            queue.drain(..).collect()
+            let (settled, kept): (Vec<_>, Vec<_>) =
+                queue.drain(..).partition(|ask| ask.kind.is_blocking());
+            queue.extend(kept);
+            settled
         };
-        for ask in drained {
+        if settled.is_empty() {
+            return;
+        }
+        for ask in settled {
             self.answer_session_ask(ask.id, AskReply::Cancelled);
         }
-        if self.ask.take().is_some() {
+        let modal_gone = self.ask.as_ref().is_some_and(|ask| {
+            !self
+                .pending_asks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.id == ask.ask_id)
+        });
+        if modal_gone {
+            self.ask = None;
             self.modal_close = None;
+            self.ask_hits.clear();
         }
-        self.ask_hits.clear();
+        self.install_next_ask();
     }
 
     /// Handle a key event while [`Self::ask_open`] is true.

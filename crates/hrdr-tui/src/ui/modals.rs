@@ -111,9 +111,13 @@ fn popup_title_and_body(text: &str) -> (&str, &str) {
     }
 }
 
-/// Full-page modal for the `ask` tool: wraps the question, lists each model
-/// option plus the fixed "Chat about this" row as clickable rows, and publishes
-/// their [`HitRect`]s into `app.ask_hits` for click and hover handling.
+/// Full-page `ask` page: wraps the question, lists each model option plus the
+/// fixed "Chat about this" row as clickable rows, and publishes their
+/// [`HitRect`]s into `app.ask_hits` for click and hover handling.
+///
+/// The title names the ask (`question#N`), the asking agent when it is a
+/// sub-agent and how many asks are open, so a reader can see the queue the page
+/// is the front of.
 ///
 /// Returns `None` when `modal_frame` cannot lay out the page (terminal too
 /// small), leaving `app.ask_hits` empty while keeping the request answerable
@@ -121,7 +125,17 @@ fn popup_title_and_body(text: &str) -> (&str, &str) {
 pub(super) fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option<HitRect> {
     let ask = app.ask.as_ref()?;
     let theme = &app.theme;
-    let (inner, close) = modal_frame(f, theme, area, "question", true)?;
+    let mut title = format!("question#{}", ask.ask_id);
+    if let Some(asker) = &ask.asker {
+        title.push_str(&format!(" · {asker}"));
+    }
+    // How many asks are open, read live from the queue the page is the front
+    // of, so a question queued while the page is open is counted too.
+    let open = app.pending_asks.lock().map_or(1, |queue| queue.len());
+    if open > 1 {
+        title.push_str(&format!(" · {open} open"));
+    }
+    let (inner, close) = modal_frame(f, theme, area, &title, true)?;
     let bg = theme.user_bg;
     let inner_w = inner.width as usize;
     let bottom = inner.y.saturating_add(inner.height);
@@ -213,7 +227,12 @@ pub(super) fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option
     // Blank row + muted key hint when there is vertical room.
     let hint_y = y.saturating_add(1);
     if hint_y < bottom {
-        let hint = truncate_columns("Up/Down · 1-9 · Enter to pick · Esc to cancel", inner_w);
+        let esc = if ask.blocking {
+            "Esc to cancel"
+        } else {
+            "Esc to dismiss"
+        };
+        let hint = truncate_columns(&format!("Up/Down · 1-9 · Enter to pick · {esc}"), inner_w);
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 hint,

@@ -19,6 +19,63 @@ fn ask_call(question: &str, options: &[&str]) -> MockReply {
     }
 }
 
+/// The `question#N` id the open page is showing.
+fn open_question(h: &Harness) -> String {
+    format!(
+        "question#{}",
+        h.app.ask.as_ref().expect("the ask page is open").ask_id
+    )
+}
+
+/// Uploads to the hub up to and including the next `TurnEnd`, draining turn
+/// messages as they arrive so a turn the host started reaches `Done`.
+async fn uploads_until_turn_end(
+    h: &mut Harness,
+    hub: &mut TestHub,
+) -> Vec<hrdr_agent::hub::HubEventUpload> {
+    let mut uploads = Vec::new();
+    loop {
+        tokio::select! {
+            msg = h.rx.recv() => {
+                h.app.on_turn_msg(msg.expect("turn channel open"));
+            }
+            upload = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                hub.event_rx.recv(),
+            ) => {
+                let upload = upload
+                    .expect("hub upload within timeout")
+                    .expect("hub event channel open");
+                let done = matches!(upload.event, hrdr_agent::hub::HubEvent::TurnEnd { .. });
+                uploads.push(upload);
+                if done {
+                    return uploads;
+                }
+            }
+        }
+    }
+}
+
+/// Pump until `n` questions are queued: a turn that asks twice queues both
+/// without waiting for either answer.
+async fn await_queued(h: &mut Harness, n: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if h.app.pending_asks.lock().unwrap().len() >= n {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "only {} of {n} questions were queued",
+            h.app.pending_asks.lock().unwrap().len()
+        );
+        if h.app.running() {
+            h.pump().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 fn rect_all_background_changed(before: &Buffer, after: &Buffer, rect: crate::app::HitRect) -> bool {
     (rect.y..rect.y + rect.h).all(|y| {
         (rect.x..rect.x + rect.w).all(|x| {
@@ -136,23 +193,25 @@ async fn ask_modal_renders_question_options_and_chat_row_and_hover_highlights_op
     );
 
     // Pick option 2 via number key while composer is empty.
+    let id = open_question(&h);
     h.press(KeyCode::Char('2'));
     h.pump().await;
 
-    let bodies = h._mock.bodies();
+    // The turn carried on with the queued result, and the answer reached the
+    // asking agent later as a message naming the question.
+    let queued = h.await_body(&format!("{id} is queued for the user")).await;
     assert!(
-        bodies.len() >= 2,
-        "expected follow-up request after answering ask, got {}",
-        bodies.len()
+        queued.contains("there is no answer yet"),
+        "the asking turn was told the question is queued:\n{queued}"
     );
+    let answered = h.await_body(&format!("the user answered {id}")).await;
     assert!(
-        bodies[1].contains("the user chose option 2 of 2: \\\"Postgres\\\""),
-        "next request should carry the chosen option result:\n{}",
-        bodies[1]
+        answered.contains("they chose option 2 of 2: \\\"Postgres\\\""),
+        "the answer message should carry the chosen option:\n{answered}"
     );
     assert!(
         h.render().contains("Using Postgres."),
-        "turn should finish with the assistant's text reply"
+        "the asking turn should finish with the assistant's text reply"
     );
 }
 
@@ -168,17 +227,17 @@ async fn arrows_plus_enter_and_click_on_row_each_pick_the_selected_ask_option() 
     h.type_str("start");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    let id = open_question(&h);
 
     h.press(KeyCode::Down);
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     h.pump().await;
 
-    let bodies = h._mock.bodies();
+    let answered = h.await_body(&format!("the user answered {id}")).await;
     assert!(
-        bodies[1].contains("the user chose option 3 of 3: \\\"Gamma\\\""),
-        "Down+Down+Enter should pick option 3:\n{}",
-        bodies[1]
+        answered.contains("they chose option 3 of 3: \\\"Gamma\\\""),
+        "Down+Down+Enter should pick option 3:\n{answered}"
     );
 
     // 2. Click on row
@@ -192,16 +251,16 @@ async fn arrows_plus_enter_and_click_on_row_each_pick_the_selected_ask_option() 
     h.press(KeyCode::Enter);
     h.await_ask().await;
     let _ = h.frame();
+    let id = open_question(&h);
 
     let row1 = h.app.ask_hits[1].0;
     click_at(&mut h.app, row1.x + 1, row1.y);
     h.pump().await;
 
-    let bodies = h._mock.bodies();
+    let answered = h.await_body(&format!("the user answered {id}")).await;
     assert!(
-        bodies[1].contains("the user chose option 2 of 2: \\\"Blue\\\""),
-        "clicking row 2 should pick Blue:\n{}",
-        bodies[1]
+        answered.contains("they chose option 2 of 2: \\\"Blue\\\""),
+        "clicking row 2 should pick Blue:\n{answered}"
     );
 }
 
@@ -267,6 +326,7 @@ async fn chat_about_this_row_returns_chat_reply_with_question_echoed() {
     h.type_str("check deploy");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    let id = open_question(&h);
 
     // Move to the fixed third row ("Chat about this") and pick with Enter.
     h.press(KeyCode::Down);
@@ -274,23 +334,19 @@ async fn chat_about_this_row_returns_chat_reply_with_question_echoed() {
     h.press(KeyCode::Enter);
     h.pump().await;
 
-    let bodies = h._mock.bodies();
+    let chat = h
+        .await_body(&format!("the user wants to chat about {id}"))
+        .await;
     assert!(
-        bodies.len() >= 2,
-        "expected follow-up request after Chat about this"
-    );
-    assert!(
-        bodies[1].contains("the user wants to talk about this")
-            && bodies[1].contains("Deploy to staging now?"),
-        "Chat about this reply must echo the question:\n{}",
-        bodies[1]
+        chat.contains("Deploy to staging now?") && chat.contains("they did not pick an option"),
+        "Chat about this reply must echo the question and say no option was picked:\n{chat}"
     );
     assert!(h.render().contains("Let's discuss staging first."));
 }
 
 #[tokio::test]
-async fn esc_and_clicking_close_button_cancel_ask_and_turn_runs_to_text_reply() {
-    // 1. Esc
+async fn esc_and_clicking_close_button_dismiss_ask_and_tell_the_asking_agent() {
+    // 1. Esc: the question is dismissed, not answered, and the agent is told.
     let mut h = Harness::new(vec![
         ask_call("Proceed?", &["A", "B"]),
         MockReply::Text("Understood, cancelled.".to_string()),
@@ -300,19 +356,19 @@ async fn esc_and_clicking_close_button_cancel_ask_and_turn_runs_to_text_reply() 
     h.type_str("go");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    let id = open_question(&h);
 
     h.press(KeyCode::Esc);
     h.pump().await;
 
-    let bodies = h._mock.bodies();
+    let dismissed = h.await_body(&format!("the user dismissed {id}")).await;
     assert!(
-        bodies[1].contains("the user cancelled without answering"),
-        "Esc should return the cancelled result:\n{}",
-        bodies[1]
+        dismissed.contains("Proceed?") && dismissed.contains("without answering"),
+        "Esc should deliver a dismissal naming the question:\n{dismissed}"
     );
     assert!(h.render().contains("Understood, cancelled."));
 
-    // 2. Click on [X]
+    // 2. Click on [X] dismisses the same way.
     let mut h = Harness::new(vec![
         ask_call("Proceed again?", &["A", "B"]),
         MockReply::Text("Closed via X.".to_string()),
@@ -323,19 +379,16 @@ async fn esc_and_clicking_close_button_cancel_ask_and_turn_runs_to_text_reply() 
     h.press(KeyCode::Enter);
     h.await_ask().await;
     let _ = h.frame();
+    let id = open_question(&h);
 
-    let close = h
-        .app
-        .modal_close
-        .expect("ask modal should publish [X] rect");
+    let close = h.app.modal_close.expect("ask page should publish [X] rect");
     click_at(&mut h.app, close.x, close.y);
     h.pump().await;
 
-    let bodies = h._mock.bodies();
+    let dismissed = h.await_body(&format!("the user dismissed {id}")).await;
     assert!(
-        bodies[1].contains("the user cancelled without answering"),
-        "clicking [X] should return the cancelled result:\n{}",
-        bodies[1]
+        dismissed.contains("Proceed again?") && dismissed.contains("without answering"),
+        "clicking [X] should deliver a dismissal naming the question:\n{dismissed}"
     );
     assert!(h.render().contains("Closed via X."));
 }
@@ -429,18 +482,21 @@ async fn ask_modal_swallows_chords_and_blocks_fallthrough_to_covered_model_selec
 }
 
 #[tokio::test]
-async fn ctrl_c_while_ask_is_open_ends_turn_drains_queue_and_next_turn_carries_interrupted() {
+async fn ctrl_c_ends_the_turn_and_leaves_a_queued_question_open() {
     let mut h = Harness::new(vec![
         ask_call("Which branch?", &["main", "dev"]),
-        MockReply::Text("Second turn reply.".to_string()),
+        // No reply: the turn stays in flight until Ctrl+C ends it.
+        MockReply::Silence,
     ])
     .await;
 
     h.type_str("first turn");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    let id = open_question(&h);
 
-    // Ctrl+C ends the turn and drains the ask queue.
+    // Ctrl+C ends the turn. A queued question is not a parked tool call, so it
+    // stays open and stays on the page.
     let action = h
         .app
         .on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
@@ -452,43 +508,45 @@ async fn ctrl_c_while_ask_is_open_ends_turn_drains_queue_and_next_turn_carries_i
     .await
     .expect("aborted turn reaped within 5s");
 
-    assert!(
-        h.app.pending_asks.lock().unwrap().is_empty(),
-        "Ctrl+C must drain pending_asks"
+    assert_eq!(
+        h.app.pending_asks.lock().unwrap().len(),
+        1,
+        "Ctrl+C must leave the queued question open"
     );
-    assert!(h.app.ask.is_none(), "Ctrl+C must clear App.ask");
+    assert!(
+        h.app.ask_open(),
+        "the question page stays open for the queued question"
+    );
     assert!(!h.app.running(), "agent must be idle after Ctrl+C");
 
-    // Submit a second turn and verify the dangling ask call was repaired with [interrupted].
-    h.type_str("second turn");
-    h.press(KeyCode::Enter);
+    // The question is still answerable, and the answer reaches the agent.
+    h.press(KeyCode::Char('1'));
     h.pump().await;
-
-    let bodies = h._mock.bodies();
+    let answered = h.await_body(&format!("the user answered {id}")).await;
     assert!(
-        bodies.len() >= 2,
-        "expected second turn request body, got {}",
-        bodies.len()
+        answered.contains("they chose option 1 of 2: \\\"main\\\""),
+        "the question opened before Ctrl+C is still answerable:\n{answered}"
     );
     assert!(
-        bodies[1].contains("[interrupted]"),
-        "second turn after Ctrl+C must report the ask call as [interrupted]:\n{}",
-        bodies[1]
+        !answered.contains("dismissed"),
+        "cancelling the turn must not dismiss the question:\n{answered}"
     );
 }
 
 #[tokio::test]
-async fn interrupt_and_flush_parks_ask_settles_with_cancel_and_delivers_background_result() {
+async fn interrupt_and_flush_leaves_a_queued_question_open_and_delivers_the_steer() {
     let mut h = Harness::new(vec![
         ask_call("Which region?", &["us-east", "eu-west"]),
+        // No reply: the asking turn is still in flight when the flush lands.
+        MockReply::Silence,
         MockReply::Text("Steer handled.".to_string()),
-        MockReply::Text("Background noticed.".to_string()),
     ])
     .await;
 
     h.type_str("first turn");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    let id = open_question(&h);
 
     // Type a steer message into the composer, then invoke interrupt_and_flush
     // directly (since the ask page swallows Ctrl+Enter).
@@ -498,35 +556,36 @@ async fn interrupt_and_flush_parks_ask_settles_with_cancel_and_delivers_backgrou
         h.app.interrupt_and_flush(),
     )
     .await
-    .expect("interrupt_and_flush settled the parked ask without hanging");
+    .expect("interrupt_and_flush settled without hanging");
 
     h.pump().await;
 
-    let bodies = h._mock.bodies();
     assert!(
-        bodies.len() >= 2,
-        "expected flushed turn request body, got {}",
-        bodies.len()
+        h.app.ask_open(),
+        "the flush must leave the queued question open"
     );
-    let combined = bodies[1..].join("\n---\n");
+    let combined = h._mock.bodies().join("\n---\n");
     assert!(
-        combined.contains("[moved to background task #"),
-        "flushed ask call should be answered as moved to background:\n{combined}"
+        combined.contains("change of plans"),
+        "the flushed steer still reaches the model:\n{combined}"
     );
     assert!(
         !combined.contains("[interrupted]"),
-        "flushed ask call must not be reported as [interrupted]:\n{combined}"
+        "the queued question is no parked call to interrupt:\n{combined}"
     );
+
+    // Answering it afterwards still delivers the answer to the asking agent.
+    h.press(KeyCode::Char('2'));
+    h.pump().await;
+    let answered = h.await_body(&format!("the user answered {id}")).await;
     assert!(
-        combined.contains("[Background task #")
-            && combined.contains("(ask) finished")
-            && combined.contains("the user cancelled without answering"),
-        "parked ask's cancelled result should arrive as a background task result:\n{combined}"
+        answered.contains("they chose option 2 of 2: \\\"eu-west\\\""),
+        "the flushed question is still answerable:\n{answered}"
     );
 }
 
 #[tokio::test]
-async fn too_small_area_draws_nothing_leaves_ask_hits_empty_and_esc_still_cancels() {
+async fn too_small_area_draws_nothing_leaves_ask_hits_empty_and_esc_still_dismisses() {
     let mut h = Harness::new(vec![
         ask_call("Tiny terminal question?", &["One", "Two"]),
         MockReply::Text("Recovered after tiny frame.".to_string()),
@@ -536,6 +595,7 @@ async fn too_small_area_draws_nothing_leaves_ask_hits_empty_and_esc_still_cancel
     h.type_str("go");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    let id = open_question(&h);
 
     // Draw into an area too small for modal_frame (inner.width < 6 or inner.height < 2).
     let mut term = Terminal::new(TestBackend::new(8, 5)).unwrap();
@@ -562,15 +622,14 @@ async fn too_small_area_draws_nothing_leaves_ask_hits_empty_and_esc_still_cancel
         "click on a too-small frame must not settle the ask"
     );
 
-    // Esc still cancels cleanly and the turn finishes.
+    // Esc still settles it cleanly from the keyboard.
     h.press(KeyCode::Esc);
     h.pump().await;
 
-    let bodies = h._mock.bodies();
+    let dismissed = h.await_body(&format!("the user dismissed {id}")).await;
     assert!(
-        bodies[1].contains("the user cancelled without answering"),
-        "Esc after a too-small frame must still cancel the ask:\n{}",
-        bodies[1]
+        dismissed.contains("Tiny terminal question?") && dismissed.contains("without answering"),
+        "Esc after a too-small frame must still settle the ask:\n{dismissed}"
     );
 }
 
@@ -594,8 +653,12 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     h.type_str("go");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    // One turn asks all three, and none of them blocks it: the queue holds
+    // every open question and the page is its front.
+    await_queued(&mut h, 3).await;
     let ask1_id = h.app.ask.as_ref().unwrap().request_id.clone();
     assert_eq!(h.app.ask.as_ref().unwrap().options, vec!["A", "B"]);
+    assert_eq!(h.app.ask.as_ref().unwrap().question, "Q1");
     h.press(KeyCode::Down);
     assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
 
@@ -627,7 +690,7 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     assert!(h.app.ask_open());
     assert_eq!(h.app.ask.as_ref().unwrap().request_id, ask1_id);
     assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
-    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 1);
+    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 3);
 
     // Out-of-range option (including the fixed chat row index) is rejected.
     let req = hub.send(HubCommand::AskReply {
@@ -640,7 +703,7 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     assert!(err.unwrap_or_default().contains("out of range"));
     assert!(h.app.ask_open());
     assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
-    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 1);
+    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 3);
 
     // Specifying both option and chat_about_it is rejected.
     let req = hub.send(HubCommand::AskReply {
@@ -653,9 +716,10 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     assert!(err.unwrap_or_default().contains("both"));
     assert!(h.app.ask_open());
     assert_eq!(h.app.ask.as_ref().unwrap().selected, 1);
-    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 1);
+    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 3);
 
-    // Valid option reply is applied and opens the next ask (emitting AskPrompt).
+    // Valid option reply moves the page on to the next open question (Q2),
+    // emitting its AskPrompt.
     let req = hub.send(HubCommand::AskReply {
         request_id: ask1_id.clone(),
         option: Some(1),
@@ -663,10 +727,10 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     });
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
     assert!(ok, "valid option accepted: {err:?}");
-    h.await_ask().await;
     let ask2_id = h.app.ask.as_ref().unwrap().request_id.clone();
     assert_ne!(ask2_id, ask1_id);
     assert_eq!(h.app.ask.as_ref().unwrap().options, vec!["C", "D"]);
+    assert_eq!(h.app.ask.as_ref().unwrap().question, "Q2");
     let event = wait_hub_event(
         &mut hub,
         |event| matches!(event, HubEvent::AskPrompt { question, .. } if question == "Q2"),
@@ -681,7 +745,7 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     };
     assert_eq!(second_prompt_id, ask2_id);
 
-    // None/false cancels the pending ask; next ask emits its own AskPrompt.
+    // None/false dismisses the open question; the page moves to Q3.
     let req = hub.send(HubCommand::AskReply {
         request_id: ask2_id,
         option: None,
@@ -689,9 +753,9 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     });
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
     assert!(ok, "cancel reply accepted: {err:?}");
-    h.await_ask().await;
     let ask3_id = h.app.ask.as_ref().unwrap().request_id.clone();
     assert_eq!(h.app.ask.as_ref().unwrap().options, vec!["E", "F"]);
+    assert_eq!(h.app.ask.as_ref().unwrap().question, "Q3");
     let event = wait_hub_event(
         &mut hub,
         |event| matches!(event, HubEvent::AskPrompt { question, .. } if question == "Q3"),
@@ -706,7 +770,7 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     };
     assert_eq!(third_prompt_id, ask3_id);
 
-    // chat_about_it reply is applied and completes the turn.
+    // chat_about_it reply is applied, the queue empties and the page closes.
     let req = hub.send(HubCommand::AskReply {
         request_id: ask3_id,
         option: None,
@@ -715,26 +779,20 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
     assert!(ok, "chat reply accepted: {err:?}");
     h.pump().await;
-    let bodies = h._mock.bodies();
+    assert!(h.app.pending_asks.lock().unwrap().is_empty());
+    assert!(!h.app.ask_open());
+    let bodies = h._mock.bodies().join("\n---\n");
     assert!(
-        bodies.len() >= 4,
-        "expected four requests, got {}",
-        bodies.len()
+        bodies.contains("they chose option 2 of 2: \\\"B\\\""),
+        "option reply reached the model: {bodies}"
     );
     assert!(
-        bodies[1].contains("the user chose option 2 of 2: \\\"B\\\""),
-        "option reply reached the model: {}",
-        bodies[1]
+        bodies.contains("the user dismissed question#") && bodies.contains("without answering"),
+        "dismissal reached the model: {bodies}"
     );
     assert!(
-        bodies[2].contains("the user cancelled without answering"),
-        "cancel reply reached the model: {}",
-        bodies[2]
-    );
-    assert!(
-        bodies[3].contains("the user wants to talk about this") && bodies[3].contains("Q3"),
-        "chat reply reached the model: {}",
-        bodies[3]
+        bodies.contains("the user wants to chat about question#") && bodies.contains("Q3"),
+        "chat reply reached the model: {bodies}"
     );
     assert!(h.render().contains("all done"));
 }
@@ -866,7 +924,7 @@ async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_onc
 }
 
 #[tokio::test]
-async fn hub_prompt_queued_while_ask_is_open_delivers_after_the_ask_is_answered() {
+async fn hub_prompt_is_delivered_while_a_queued_question_is_open() {
     use hrdr_agent::hub::HubCommand;
 
     let mut h = Harness::new(vec![
@@ -880,37 +938,125 @@ async fn hub_prompt_queued_while_ask_is_open_delivers_after_the_ask_is_answered(
     h.type_str("start");
     h.press(KeyCode::Enter);
     h.await_ask().await;
+    let id = open_question(&h);
 
+    // A queued question does not hold the mailbox: the prompt is delivered as
+    // its own turn while the question waits for the user.
     let req = hub.send(HubCommand::Prompt {
         text: "prompt after ask".to_string(),
     });
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
-    assert!(ok, "prompt while ask is open accepted: {err:?}");
-    assert!(h.app.ask_open(), "ask remains open");
+    assert!(ok, "prompt while a question is queued accepted: {err:?}");
+    let body = h.await_body("prompt after ask").await;
     assert!(
-        h.app
-            .pending()
-            .iter()
-            .any(|msg| msg.contains("prompt after ask")),
-        "prompt waits on the mailbox until the ask settles: {:?}",
-        h.app.pending()
+        !body.contains(&format!("the user answered {id}")),
+        "the question is still unanswered:\n{body}"
     );
+    assert!(h.app.ask_open(), "the queued question stays open");
+    assert_eq!(h.app.pending_asks.lock().unwrap().len(), 1);
+
+    // Answering it then delivers the answer to the asking agent.
+    h.press(KeyCode::Char('1'));
+    h.pump().await;
+    let answered = h.await_body(&format!("the user answered {id}")).await;
+    assert!(
+        answered.contains("they chose option 1 of 2: \\\"Yes\\\""),
+        "the answer reaches the model after the prompt:\n{answered}"
+    );
+    assert!(
+        !h.app.ask_open(),
+        "answering the only question closes the page"
+    );
+}
+
+#[tokio::test]
+async fn two_open_questions_show_the_queue_and_answer_in_turn() {
+    let mut h = Harness::new(vec![
+        ask_call("Which DB?", &["SQLite", "Postgres"]),
+        ask_call("Which cache?", &["Memory", "Redis"]),
+        MockReply::Text("noted both".to_string()),
+    ])
+    .await;
+
+    h.type_str("set it up");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    await_queued(&mut h, 2).await;
+
+    // The page shows the front question and how many are open.
+    let rendered = h.render();
+    assert!(
+        rendered.contains("2 open"),
+        "the title says how many questions are open:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("Which DB?"),
+        "the page shows the oldest open question:\n{rendered}"
+    );
+    let first = open_question(&h);
+
+    // Answering it moves the page on to the next open question.
+    h.press(KeyCode::Char('2'));
+    h.pump().await;
+    let rendered = h.render();
+    assert!(
+        rendered.contains("Which cache?"),
+        "the page moves to the next queued question:\n{rendered}"
+    );
+    let second = open_question(&h);
+    assert_ne!(first, second, "each open question is its own");
 
     h.press(KeyCode::Char('1'));
     h.pump().await;
-    let bodies = h._mock.bodies();
-    assert!(bodies.len() >= 2);
     assert!(
-        bodies[1].contains("prompt after ask"),
-        "queued prompt reached the next request after the ask: {}",
-        bodies[1]
+        !h.app.ask_open(),
+        "answering the last question closes the page"
     );
+
+    // Each answer reaches the asking agent naming its own question.
+    let first_body = h.await_body(&format!("the user answered {first}")).await;
     assert!(
-        bodies[1].contains("the user chose option 1 of 2"),
-        "ask answer and prompt both reached the model: {}",
-        bodies[1]
+        first_body.contains("Which DB?") && first_body.contains("option 2 of 2"),
+        "the first answer names its question and choice:\n{first_body}"
     );
-    assert!(h.render().contains("reply after ask"));
+    let second_body = h.await_body(&format!("the user answered {second}")).await;
+    assert!(
+        second_body.contains("Which cache?") && second_body.contains("option 1 of 2"),
+        "the second answer names its question and choice:\n{second_body}"
+    );
+}
+
+#[tokio::test]
+async fn queued_question_stays_answerable_after_the_asking_turn_ends() {
+    let mut h = Harness::new(vec![
+        ask_call("Which branch?", &["main", "dev"]),
+        MockReply::Text("carrying on without it".to_string()),
+    ])
+    .await;
+
+    h.type_str("ship it");
+    h.press(KeyCode::Enter);
+    h.await_ask().await;
+    let id = open_question(&h);
+
+    // The asking turn finishes without waiting for the answer.
+    h.pump().await;
+    assert!(!h.app.running(), "the asking turn has ended");
+    assert!(
+        h.app.ask_open(),
+        "the question outlives the turn that asked it"
+    );
+    assert!(h.render().contains("Which branch?"));
+
+    // Answering it afterwards delivers the answer as a message in a new turn.
+    h.press(KeyCode::Char('2'));
+    h.pump().await;
+    let answered = h.await_body(&format!("the user answered {id}")).await;
+    assert!(
+        answered.contains("Which branch?") && answered.contains("option 2 of 2: \\\"dev\\\""),
+        "the answer reaches the agent after the asking turn ended:\n{answered}"
+    );
+    assert!(!h.app.ask_open(), "the answered question leaves the page");
 }
 
 #[tokio::test]
@@ -936,49 +1082,42 @@ async fn hub_ask_lifecycle_publishes_waiting_ask_running_and_idle_states() {
         .wait_registration(|reg| reg.run_state == HubRunState::WaitingAsk)
         .await;
     assert_eq!(waiting.run_state, HubRunState::WaitingAsk);
-    let prompt = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::AskPrompt { .. })).await;
-    let HubEvent::AskPrompt { question, .. } = prompt.event else {
-        unreachable!();
-    };
-    assert_eq!(question, "Pick one");
 
+    // The asking turn finishes with the question still queued; the hub saw the
+    // waiting ask and its prompt on the way.
+    let asking = uploads_until_turn_end(&mut h, &mut hub).await;
+    assert!(
+        asking.iter().any(|upload| matches!(
+            &upload.event,
+            HubEvent::AskPrompt { question, .. } if question == "Pick one"
+        )),
+        "the ask prompt was published: {asking:?}"
+    );
+    let end = asking.last().expect("turn end upload");
+    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+    assert!(h.app.ask_open(), "the queued question stays open");
+
+    // Answering it delivers the answer to the asking agent and empties the page.
     h.press(KeyCode::Char('1'));
     h.pump().await;
-    let mut uploads = Vec::new();
-    loop {
-        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
-            .await
-            .expect("ask answer uploads within timeout")
-            .expect("hub event channel open");
-        let done = matches!(upload.event, HubEvent::TurnEnd { .. });
-        uploads.push(upload);
-        if done {
-            break;
-        }
-    }
-    let states: Vec<HubRunState> = uploads
-        .iter()
-        .filter_map(|upload| match upload.event {
-            HubEvent::StatusUpdate { run_state, .. } => Some(run_state),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        states,
-        vec![HubRunState::Running, HubRunState::Idle],
-        "answering an ask returns to Running and then Idle"
-    );
-    let end = uploads.last().expect("turn end upload");
-    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+    let answered = h.await_body("the user answered question#").await;
     assert!(
-        uploads
-            .iter()
-            .all(|upload| upload.session_id == end.session_id),
-        "ask lifecycle uploads share the session id"
+        answered.contains("they chose option 1 of 2: \\\"A\\\""),
+        "the answer reaches the asking agent:\n{answered}"
+    );
+    assert!(
+        !h.app.ask_open(),
+        "answering the only question closes the page"
     );
 
-    // Ctrl+C while an ask is open cancels the turn and publishes Idle.
-    let mut h = Harness::new(vec![ask_call("Stop?", &["Yes", "No"])]).await;
+    // Ctrl+C while a queued question is open cancels the turn and leaves the
+    // question waiting: the hub sees the turn end, with the ask still open.
+    let mut h = Harness::new(vec![
+        ask_call("Stop?", &["Yes", "No"]),
+        // No reply: the asking turn is still in flight when Ctrl+C lands.
+        MockReply::Silence,
+    ])
+    .await;
     let mut hub = TestHub::start().await;
     connect_to_test_hub(&mut h, &mut hub).await;
     h.type_str("go");
@@ -990,32 +1129,22 @@ async fn hub_ask_lifecycle_publishes_waiting_ask_running_and_idle_states() {
     let _ = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::AskPrompt { .. })).await;
 
     h.ctrl('c');
-    assert!(!h.app.ask_open(), "cancel closes the ask page");
+    assert!(
+        h.app.ask_open(),
+        "cancel leaves the queued question open on the page"
+    );
     assert!(!h.app.running(), "cancel stops the turn");
-    let mut uploads = Vec::new();
-    loop {
-        let upload = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
-            .await
-            .expect("ask cancel uploads within timeout")
-            .expect("hub event channel open");
-        let done = matches!(upload.event, HubEvent::TurnEnd { .. });
-        uploads.push(upload);
-        if done {
-            break;
-        }
-    }
-    assert!(uploads.iter().any(|upload| matches!(
-        upload.event,
-        HubEvent::StatusUpdate {
-            run_state: HubRunState::Idle,
-            ..
-        }
-    )));
+    let uploads = uploads_until_turn_end(&mut h, &mut hub).await;
     let end = uploads.last().expect("turn end upload");
     assert_eq!(end.event, HubEvent::TurnEnd { error: None });
-    let _ = hub
+    let waiting = hub
         .wait_registration(|reg| {
-            reg.session_id == end.session_id && reg.run_state == HubRunState::Idle
+            reg.session_id == end.session_id && reg.run_state == HubRunState::WaitingAsk
         })
         .await;
+    assert_eq!(
+        waiting.run_state,
+        HubRunState::WaitingAsk,
+        "the question is still open after the turn was cancelled"
+    );
 }
