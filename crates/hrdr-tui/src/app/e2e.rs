@@ -77,6 +77,7 @@ mod refused_default;
 mod reload;
 mod resume;
 mod resume_busy;
+mod screenshots;
 mod scroll;
 mod seam;
 mod startup;
