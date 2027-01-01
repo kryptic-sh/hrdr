@@ -76,6 +76,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   provider, model or `provider://model` (a value that is not a string is
   ignored). Picking a theme with `/theme` turns following off for the session,
   and a config reload keeps it off (`crates/hrdr-app`, `crates/hrdr-tui`).
+- **`/usage` page text bars:** ascii/text bars beside the shares the page has
+  both numbers for — quota meters, the main agent's context share, and its
+  prompt cache read share — drawn from block glyphs (`#`/`.` in the ASCII glyph
+  mode), sized to the width the page renders at and dropped under three cells so
+  the figures stay when the terminal is narrow; a resize re-renders the open
+  page (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Changed
 

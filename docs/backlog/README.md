@@ -17,7 +17,6 @@ TUI front-end/UI polish mixed in.
 
 - [The input wrap model and the cursor column disagree about tabs](input-wrap-tab-width-mismatch.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
-- [The `/usage` page shows no graphs](usage-page-graphs.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
