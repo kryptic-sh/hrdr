@@ -7,15 +7,16 @@
 (`HubSessionRecord`'s `replay`/`replay_max_bytes`, `hub/server/store.rs`), but
 nothing bounds the total across sessions. Measured on 2027-01-01 (method and
 numbers in [Hub cost under load](../performance.md#hub-cost-under-load)): one
-session filled to the byte cap held 500 entries / 8,270,000 bytes with an 18.5
-MB RSS delta; 200 connected sessions at ~265KB of replay each held 52,919,440
-bytes with a 117.2 MB RSS delta. After all 200 went offline,
-`evict_excess_offline_sessions` kept `HUB_MAX_OFFLINE_SESSIONS` records, still
-holding 33,868,480 bytes of replay; `mark_connection_offline`
-(`hub/server/state.rs`) retains the ring and RSS does not fall because the
-allocator keeps the freed memory. The ceiling is the product of the session
-caps: connected `DEFAULT_HUB_MAX_CONNECTED_SESSIONS`, offline
-`HUB_MAX_OFFLINE_SESSIONS`, plus
+session filled to its entry cap held 500 entries / 8,268,000 bytes, under
+`DEFAULT_HUB_REPLAY_MAX_BYTES`, with a 21.6 MB RSS delta; 200 connected sessions
+at ~100 kB of replay each held 19,955,350 bytes with a 79.5 MB RSS delta. After
+all 200 went offline, `evict_excess_offline_sessions` kept
+`HUB_MAX_OFFLINE_SESSIONS` records, still holding 12,773,690 bytes of replay;
+`mark_connection_offline` (`hub/server/state.rs`) retains the ring and RSS does
+not fall, likely because the allocator keeps the freed memory. The ceiling is
+the product of the caps: connected `DEFAULT_HUB_MAX_CONNECTED_SESSIONS` and
+offline `HUB_MAX_OFFLINE_SESSIONS` parent records, each with its own ring up to
+`DEFAULT_HUB_REPLAY_MAX_BYTES` (8 MiB), plus
 `HUB_MAX_CHILDREN_PER_SESSION × HUB_CHILD_REPLAY_MAX_BYTES` per parent for
 sub-agent views — no global budget.
 

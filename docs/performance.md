@@ -147,41 +147,47 @@ node over loopback with 0–16 SSE subscribers, a `hrdr-transcript` test
 attributing the core's per-event cost, and a Node script loading the checked-in
 `wasm/transcript_core.js` + `transcript_core_bg.wasm` via `initSync` and calling
 `Transcript.apply`, `view` and `fold`. Catch-up plan and frame times are medians
-of three or five runs; the rest are single release runs. A synthetic transcript
-entry is one model turn, alternating a tool call (`ToolStart`, two `ToolOutput`
-chunks, `ToolEnd`), a reasoning run (four deltas), or an assistant reply (16
-text deltas) — 10 hub events per entry; the wasm log uses reasoning+text and
-tool+text groups producing 3.5 events per entry.
+of three or five runs; the rest are single release runs. The synthetic stream is
+one repeating two-entry cycle: a tool call (`ToolStart`, two `ToolOutput`
+chunks, `ToolEnd`) and an assistant reply of 16 text deltas — 20 hub events per
+two entries, 10 per entry, each text a few bytes long; the wasm log uses
+reasoning+text and tool+text groups producing 3.5 events per entry.
 
-`HubServerState::record_event` (validation, `bound_hub_event`,
-`HubSessionRecord::push_event` with one cached envelope serialization and the
-broadcast send) and default-config catch-up after the stream:
+The probe called `HubServerState::record_event` directly with already-bounded
+events: it validates the upload (`validate_hub_event_upload`), then
+`HubSessionRecord::push_event` serializes the envelope once and sends it to the
+broadcast channel. `bound_hub_event` is not on that path — it runs node-side in
+`enqueue_upload_event` (`hub/client.rs`). Default-config catch-up after the
+stream:
 
 | entries | events  | `record_event` | µs/event | replay ring at end    | catch-up plan | catch-up frames |
 | ------- | ------- | -------------- | -------- | --------------------- | ------------- | --------------- |
-| 500     | 5,000   | 2.7ms          | 0.53µs   | 531 entries, 157,060B | 1.9µs         | 0.07ms          |
-| 5000    | 50,000  | 23.6ms         | 0.47µs   | 531 entries, 158,953B | 2.0µs         | 0.08ms          |
-| 20000   | 200,000 | 92.2ms         | 0.46µs   | 531 entries, 160,846B | 2.0µs         | 0.08ms          |
+| 500     | 5,000   | 2.46ms         | 0.49µs   | 515 entries, 100,060B | 1.9µs         | 0.07ms          |
+| 5000    | 50,000  | 20.04ms        | 0.40µs   | 515 entries, 101,465B | 2.0µs         | 0.07ms          |
+| 20000   | 200,000 | 80.43ms        | 0.40µs   | 515 entries, 102,495B | 1.9µs         | 0.07ms          |
 
-Per event kind at 5000 entries: text delta 0.34µs, reasoning delta 0.37µs, tool
-output 0.44µs, tool start 2.48µs, tool end 0.91µs. Fold work (the `#[cfg(test)]`
-`DeltaRuns` counters, bytes folded per byte pushed) was 2.59 / 1.09 / 0.97
-across the rows while per-event cost stays flat. Catch-up frames are formatting
-the frames a subscriber is sent, as `write_sse_event` (`hub/server/sse.rs`)
-does.
+Per event kind, pushing 10,000 events of one kind alone into a fresh session and
+timing the last 5,000: text delta 0.43µs, reasoning delta 0.41µs, tool output
+0.47µs, tool start 0.40µs, tool end 0.39µs — flat across kinds. Fold work (the
+`#[cfg(test)]` `DeltaRuns` counters, bytes folded per byte pushed) was 2.10 /
+1.00 / 0.91 across the rows while per-event cost stays flat. Catch-up frames are
+formatting the frames a subscriber is sent, as `write_sse_event`
+(`hub/server/sse.rs`) does.
 
-- **The default replay ring bounds what a newly connected PWA gets.**
-  `plan_stream_catch_up` (`hub/server/sse.rs`) took 1.9–2.0µs over the 531
-  retained entries above, and formatting one subscriber's frames 0.07–0.08ms.
-  With the ring raised to retain the whole stream (a hypothetical config, since
-  `DEFAULT_HUB_REPLAY_CAPACITY` and `DEFAULT_HUB_REPLAY_MAX_BYTES` cap it by
-  default), catch-up is linear in retained events:
+- **The default replay ring bounds what a newly connected PWA gets.** A trailing
+  run of consecutive deltas takes one slot until it folds, so the 500-slot ring
+  tops out at 515 entries on this stream (the final 16-delta reply):
+  `plan_stream_catch_up` (`hub/server/sse.rs`) took 1.9–2.0µs over them, and
+  formatting one subscriber's frames 0.07ms. With the ring raised to retain the
+  whole stream (a hypothetical config, since `DEFAULT_HUB_REPLAY_CAPACITY` and
+  `DEFAULT_HUB_REPLAY_MAX_BYTES` cap it by default), catch-up is linear in
+  retained events:
 
   | entries | retained events | retained bytes | plan    | frames (one subscriber) |
   | ------- | --------------- | -------------- | ------- | ----------------------- |
-  | 500     | 5,000           | 891,924        | 18.5µs  | 0.63ms                  |
-  | 5000    | 50,000          | 9,074,176      | 228.7µs | 7.26ms                  |
-  | 20000   | 200,000         | 36,776,678     | 912.0µs | 33.95ms                 |
+  | 500     | 5,000           | 813,346        | 18.0µs  | 0.60ms                  |
+  | 5000    | 50,000          | 8,243,348      | 182.6µs | 7.84ms                  |
+  | 20000   | 200,000         | 33,253,350     | 771.3µs | 38.86ms                 |
 
 - **Broadcast and SSE fan-out are negligible.** The broadcast send in
   `HubSessionRecord::push_event` cost 0.48 / 0.47 / 0.46 / 0.46 µs per event
@@ -210,21 +216,25 @@ does.
 
 - **Hub memory is bounded per session and flat over a long stream.** In-process
   RSS read from `/proc/self/status`: growing one session from 25,000 to 200,000
-  events left RSS at 15,568 kB (5.1 MB above start) with the ring at 531 entries
-  and 157,891–159,253 bytes. Filling one session with 600 max-size
-  (`HUB_EVENT_TEXT_MAX_BYTES`) text events held 500 entries / 8,270,000 bytes,
-  under `DEFAULT_HUB_REPLAY_MAX_BYTES`, with an 18.5 MB RSS delta. The other
-  server structures are capped too: `producer_cursors` by
+  events left RSS at 14,732 kB (4.3 MB above start) with the ring at 515 entries
+  and 101,465–102,495 bytes. Filling one session with 600 max-size
+  (`HUB_EVENT_TEXT_MAX_BYTES`) text events held 500 entries / 8,268,000 bytes —
+  the entry cap, under `DEFAULT_HUB_REPLAY_MAX_BYTES` — with a 21.6 MB RSS
+  delta. The other server structures are capped too: `producer_cursors` by
   `HUB_PRODUCER_EPOCH_MAX`, `children` by `HUB_MAX_CHILDREN_PER_SESSION`,
   `pending_acks` by `HUB_MAX_PENDING_ACKS`, the broadcast channel by
   `HUB_BROADCAST_CAPACITY`, and the session map by
-  `DEFAULT_HUB_MAX_CONNECTED_SESSIONS` plus `HUB_MAX_OFFLINE_SESSIONS`. The
-  aggregate ceiling is the product of those caps with no global memory budget:
-  200 connected sessions at ~265KB of replay each held 52,919,440 bytes with a
-  117.2 MB RSS delta; after all 200 went offline, 128 remained (offline
-  eviction) holding 33,868,480 bytes and RSS stayed 116.9 MB above start because
-  the allocator kept the freed memory. The decision on whether to cap offline
-  rings or add a global budget is
+  `DEFAULT_HUB_MAX_CONNECTED_SESSIONS` plus `HUB_MAX_OFFLINE_SESSIONS`. Both
+  session caps count only parent-less records, so up to
+  `HUB_MAX_CHILDREN_PER_SESSION` child records per parent sit beside them, each
+  with its own ring under `HUB_CHILD_REPLAY_CAPACITY` /
+  `HUB_CHILD_REPLAY_MAX_BYTES` and counting against neither cap. The aggregate
+  ceiling is the product of those caps with no global memory budget: 200
+  connected sessions at ~100 kB of replay each (the synthetic stream's full
+  ring) held 19,955,350 bytes with a 79.5 MB RSS delta; after all 200 went
+  offline, `HUB_MAX_OFFLINE_SESSIONS` remained holding 12,773,690 bytes and RSS
+  stayed 79.6 MB above start, likely because the allocator kept the freed
+  memory. The decision on whether to cap offline rings or add a global budget is
   [hub-replay-memory-ceiling](backlog/hub-replay-memory-ceiling.md).
 
 - **The wasm core's patch path is fast; its live cost is linear in cached
@@ -237,22 +247,22 @@ does.
   | 5000    | 17,500 | 53.66ms (3.07µs/apply)  | 3.16ms / 1,299,655B  | 3.389µs         | 10.666µs       | 19.67ms           |
   | 20000   | 70,000 | 281.75ms (4.02µs/apply) | 11.43ms / 5,229,655B | 6.165µs         | 13.630µs       | 69.30ms           |
 
-  A full default ring of worst-case 16KB events (495 events, view 8,110,216
-  bytes) replayed through `apply` in 157.51ms (318.20µs per event), with
-  `view()` taking 3.73ms; event size, not transcript length, drives that row.
-  Attributed in `hrdr-transcript`: `activity_sections_delta` alone is 0.21 /
-  0.89 / 3.73µs at 500 / 5000 / 20000 entries (250 / 2500 / 10000 cached
-  sections), `apply_event` 0.02–0.03µs, and the rest is the JSON bridge. Today
-  the PWA trims its transcript at `MAX_RETAINED_ITEMS`
+  The hub's default ring filled to its entry cap with 16KB text events (500
+  events, view 8,192,136 bytes) replayed through `apply` in 163.72ms (327.43µs
+  per event), with `view()` taking 3.20ms; event size, not transcript length,
+  drives that row. Attributed in `hrdr-transcript`: `activity_sections_delta`
+  alone is 0.21 / 0.89 / 3.73µs at 500 / 5000 / 20000 entries (250 / 2500 /
+  10000 cached sections), `apply_event` 0.02–0.03µs, and the rest is the JSON
+  bridge. Today the PWA trims its transcript at `MAX_RETAINED_ITEMS`
   (`web/hub/src/lib/window.js`) and the core's patch path is not yet on the PWA
   live path ([transcript-core](plan/transcript-core.md) Slice 6 pending); these
   are what that path would pay.
 
 **Verdict: not a problem at any measured size or subscriber count, and no hub
-optimization is warranted.** At the default config the hub spends 0.46–0.53µs
+optimization is warranted.** At the default config the hub spends 0.40–0.49µs
 per event, and an end-to-end event costs 11–42µs including the node's own
-upload; a reconnecting PWA gets at most the replay ring's retained events (531
-entries, ~160KB on the synthetic stream; up to the byte cap with max-size
+upload; a reconnecting PWA gets at most the replay ring's retained events (515
+entries, ~100 kB on the synthetic stream; just under the byte cap with max-size
 events), planned in ~2µs and formatted in ≤0.08ms at default config. Sixteen SSE
 subscribers add ~10–11µs per event, and a session-list poll at the session cap
 is 92µs. The one real limit is aggregate memory: bounded by the product of the
