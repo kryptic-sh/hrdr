@@ -274,10 +274,13 @@ impl TranscriptState {
 
 /// The patch operation for one core [`EntryOp`].
 fn patch_op<'a>(op: &'a EntryOp, entries: &'a [Entry]) -> Result<PatchOp<'a>, BridgeError> {
+    // Every op names an entry the state must hold, so the lookup happens for
+    // all kinds, not only the two that carry the entry.
+    let entry = entry_at(entries, op.index())?;
     Ok(match op {
         EntryOp::Push { index } => PatchOp::Push {
             index: *index,
-            entry: entry_at(entries, *index)?,
+            entry,
         },
         EntryOp::AppendText { index, delta } => PatchOp::AppendText {
             index: *index,
@@ -293,7 +296,7 @@ fn patch_op<'a>(op: &'a EntryOp, entries: &'a [Entry]) -> Result<PatchOp<'a>, Br
         },
         EntryOp::Replace { index } => PatchOp::Replace {
             index: *index,
-            entry: entry_at(entries, *index)?,
+            entry,
         },
     })
 }

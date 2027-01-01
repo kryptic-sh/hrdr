@@ -921,3 +921,33 @@ fn the_wasm_highlight_export_maps_themes_and_refuses_unknown_ones() {
     assert!(matches!(err, BridgeError::Theme(_)), "{err:?}");
     assert!(err.to_string().contains("unknown highlight theme"), "{err}");
 }
+
+/// Every patch operation names an entry the state holds: an out-of-range
+/// index is refused as a state error whatever the op kind, not only for the
+/// two ops that carry the entry.
+#[test]
+fn a_patch_op_for_an_entry_the_state_does_not_hold_is_refused() {
+    let entries: Vec<Entry> = Vec::new();
+    for op in [
+        EntryOp::Push { index: 0 },
+        EntryOp::AppendText {
+            index: 0,
+            delta: "x".to_string(),
+        },
+        EntryOp::AppendResult {
+            index: 0,
+            delta: "x".to_string(),
+        },
+        EntryOp::SettleThought {
+            index: 0,
+            took_ms: 5,
+        },
+        EntryOp::Replace { index: 0 },
+    ] {
+        let err = match patch_op(&op, &entries) {
+            Ok(_) => panic!("{op:?} names an entry the empty state does not hold"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, BridgeError::State(_)), "{op:?}: {err:?}");
+    }
+}

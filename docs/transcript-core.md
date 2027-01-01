@@ -379,18 +379,17 @@ S4-B wires it into `dist/assets`, `build.rs` embedding and the service worker
 alongside the PWA loader. `linux` CI installs the pinned toolchain and CLI and
 runs `node scripts/check-wasm.mjs`. Built size at S4-A: 254,317 bytes wasm
 (83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061 bytes gzip -9). The S4-B
-part 1 rebuild (incremental `apply` patch) measures 1,814,028 bytes wasm against
-the 1,809,858 bytes of the artifact it replaces, the highlighter rebuild, with
-the JS glue unchanged at 14,456 bytes — within the 2 MiB / 16 KiB budgets, and
-`check:wasm` reports it fresh and reproducible. The module embeds no
-machine-specific paths: the Cargo registry is remapped to `/cargo-home`, the
-workspace is relative, and the precompiled `std` contributes `/cargo/registry/…`
-(dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0
-fold sanity on a synthetic log (two reasoning chunks, a tool call with two
-output chunks, and a reply in two text chunks per turn; median of five folds):
-160 records / 13,369 JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049
-in 3.64 ms (view 146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041
-bytes).
+part 1 rebuild (incremental `apply` patch) measures 1,813,897 bytes wasm against
+the 1,809,858 bytes of the artifact at the parent commit, with the JS glue
+unchanged at 14,456 bytes — within the 2 MiB / 16 KiB budgets, and `check:wasm`
+reports it fresh and reproducible. The module embeds no machine-specific paths:
+the Cargo registry is remapped to `/cargo-home`, the workspace is relative, and
+the precompiled `std` contributes `/cargo/registry/…` (dlmalloc) and
+`/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0 fold sanity on
+a synthetic log (two reasoning chunks, a tool call with two output chunks, and a
+reply in two text chunks per turn; median of five folds): 160 records / 13,369
+JSONL bytes in 0.40 ms (view 14,564 bytes), 1,600 / 136,049 in 3.64 ms (view
+146,775 bytes), 8,000 / 686,449 in 9.18 ms (view 739,041 bytes).
 
 **The shared code highlighter's cost (2027-01-01):** syntect compiles for
 `wasm32-unknown-unknown` with its `fancy-regex` engine, and its bundled syntax
