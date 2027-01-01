@@ -476,6 +476,57 @@ describe('per-tool hub cards', () => {
     ).toEqual(['1. Yes', '2. No']);
   });
 
+  it('shows a failed goal call’s error instead of the no-goal empty state', () => {
+    const view = renderTool({
+      name: 'goal_pause',
+      args: '{}',
+      result: 'no goal is set, so there is nothing to pause.',
+      status: 'err',
+    });
+    expect(card(view).querySelector('.tool-empty')).toBeNull();
+    expect(card(view).querySelector('.tool-pre-error')).toHaveTextContent(
+      'no goal is set, so there is nothing to pause.',
+    );
+  });
+
+  it('shows a failed memory call’s error instead of an empty body', () => {
+    const view = renderTool({
+      name: 'memory_view',
+      args: JSON.stringify({ name: 'missing' }),
+      result: "no project memory named 'missing' (No such file or directory)",
+      status: 'err',
+    });
+    expect(card(view).querySelector('.tool-empty')).toBeNull();
+    expect(card(view).querySelector('.tool-pre-error')).toHaveTextContent(
+      "no project memory named 'missing'",
+    );
+  });
+
+  it('says a clean git status is clean, not that it wrote no output', () => {
+    const view = renderTool({
+      name: 'git',
+      args: JSON.stringify({ args: ['status', '--short'] }),
+      result: '',
+    });
+    expect(card(view).querySelector('.tool-empty')).toHaveTextContent(
+      'working tree clean',
+    );
+    expect(card(view)).not.toHaveTextContent('no output');
+  });
+
+  it('draws a replace card’s pattern in the diff colour rules', () => {
+    const view = renderTool({
+      name: 'replace',
+      args: JSON.stringify({ pattern: 'foo', replace: 'bar', path: 'src' }),
+      result: 'Replaced 1 occurrence across 1 file:\nsrc/a.rs\n\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-foo\n+bar\n',
+    });
+    const pattern = card(view).querySelector('.tool-pattern');
+    // The <pre> carries both classes, so the one .tool-diff colour set applies.
+    expect(pattern).toHaveClass('tool-diff');
+    expect(pattern.querySelector('.diff-remove')).toHaveTextContent('foo');
+    expect(pattern.querySelector('.diff-add')).toHaveTextContent('bar');
+  });
+
   it('shows a failed call’s own error text instead of an empty state', () => {
     const view = renderTool({
       name: 'grep',

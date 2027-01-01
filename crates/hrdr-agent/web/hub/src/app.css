@@ -1022,18 +1022,6 @@
       font-size: 12px;
     }
 
-    /* The replace pattern and replacement wear the diff colours too, so the
-       pattern reads as the removed text and the replacement as the added one. */
-    .tool-pattern .diff-add {
-      color: var(--green);
-      background: rgba(63, 185, 80, 0.1);
-    }
-
-    .tool-pattern .diff-remove {
-      color: var(--red);
-      background: rgba(248, 81, 73, 0.1);
-    }
-
     /* grep / find */
 
     .match-group { margin-bottom: 6px; }

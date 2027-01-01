@@ -98,13 +98,49 @@ describe('shell card', () => {
     );
     expect(inline.detail.exitCode).toBeNull();
 
-    // A run stopped by a signal has no code, and says so.
+    // A run stopped by a signal has no code, and says so: the marker already
+    // says it is a signal, so the prefix is not repeated in the chip.
     const killed = toolView(
-      item('shell', { command: 'sleep 99' }, 'killed\n[killed by signal: 9]', 'err'),
+      item(
+        'shell',
+        { command: 'sleep 99' },
+        'killed\n[killed by signal: signal: 9 (SIGKILL)]',
+        'err',
+      ),
     );
     expect(killed.detail.exitCode).toBeNull();
-    expect(killed.detail.signal).toBe('9');
-    expect(killed.chips.map((chip) => chip.text)).toEqual(['signal 9', '2 lines']);
+    expect(killed.detail.signal).toBe('9 (SIGKILL)');
+    expect(killed.chips.map((chip) => chip.text)).toEqual([
+      'signal 9 (SIGKILL)',
+      '2 lines',
+    ]);
+  });
+
+  it('takes the tool’s own ending over a marker line the command printed', () => {
+    // `echo '[exit status: 0]'; exit 3` ends with the tool's marker after the
+    // command's own line: the call failed, and the card must say so.
+    const failed = toolView(
+      item(
+        'shell',
+        { command: "echo '[exit status: 0]'; exit 3" },
+        '[exit status: 0]\n[exit status: 3]',
+        'err',
+      ),
+    );
+    expect(failed.detail.exitCode).toBe(3);
+    expect(failed.chips[0]).toEqual({ kind: 'remove', text: 'exit 3' });
+
+    // And a successful command that printed one has no ending at all: the tool
+    // writes a marker only for a command that failed.
+    const printed = toolView(
+      item(
+        'shell',
+        { command: "printf '[exit status: 0]\\n'" },
+        '[exit status: 0]\nsecond line',
+      ),
+    );
+    expect(printed.detail.exitCode).toBeNull();
+    expect(printed.chips.map((chip) => chip.text)).toEqual(['2 lines']);
   });
 });
 

@@ -2,19 +2,31 @@
 //
 // The shell tool writes its ending on a line of its own — `[exit status: N]`,
 // or `[killed by signal: …]` when a signal stopped it (run.rs in
-// crates/hrdr-tools/src/tools/shell) — and appends its own notes after that, so
-// the marker is looked for on its own line anywhere in the result rather than
-// only in the last few lines.
+// crates/hrdr-tools/src/tools/shell) — and writes it only for a command that
+// failed, after its output and before its own notes. So the marker is read only
+// for a failed call, anywhere in the result rather than only in the last few
+// lines.
 
 import { argString, parseArgs, splitLines } from "./args.js";
 import { shellDescription } from "../presentation.js";
 
 const EXIT_RE = /^\[exit status: (\d+)\]$/;
-const SIGNAL_RE = /^\[killed by signal: (.+)\]$/;
+// `{s}` is `ExitStatus`'s own Display, which on Unix reads
+// `signal: 9 (SIGKILL)` — the marker already says it is a signal.
+const SIGNAL_RE = /^\[killed by signal: (?:signal: )?(.+)\]$/;
 
-/** How a shell call ended: `{ code, signal }`, each null when unstated. */
-function shellEnding(result) {
-  for (const line of splitLines(result)) {
+/**
+ * How a shell call ended: `{ code, signal }`, each null when unstated. A
+ * successful call writes no marker, so its output is never read as one; a failed
+ * call's marker comes after the command's output, so the last marker line wins.
+ */
+function shellEnding(result, failed) {
+  if (!failed) {
+    return { code: null, signal: "" };
+  }
+  const lines = splitLines(result);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
     const exit = EXIT_RE.exec(line);
     if (exit) {
       return { code: Number(exit[1]), signal: "" };
@@ -38,7 +50,7 @@ export function shellView(item) {
     : String(raw ?? "").trim();
   const description = shellDescription(item?.args);
   const output = typeof item?.result === "string" ? item.result : "";
-  const ending = shellEnding(output);
+  const ending = shellEnding(output, item?.status === "err");
   return {
     command,
     description,

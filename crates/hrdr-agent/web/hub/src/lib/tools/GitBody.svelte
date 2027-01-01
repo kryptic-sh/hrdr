@@ -93,6 +93,11 @@
       label="Output"
     />
   </div>
+{:else if groups}
+  <div class="tool-section">
+    <div class="tool-label">Status</div>
+    <div class="tool-empty">working tree clean</div>
+  </div>
 {:else}
   <div class="tool-section"><div class="tool-empty">no output</div></div>
 {/if}

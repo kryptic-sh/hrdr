@@ -41,7 +41,12 @@
     failure={view.failure}
   />
 {:else if view.family === "goal" || view.family === "agent" || view.family === "memory" || view.family === "ask"}
-  <TextBody family={view.family} detail={view.detail} {status} />
+  <TextBody
+    family={view.family}
+    detail={view.detail}
+    {status}
+    failure={view.failure}
+  />
 {:else}
   <GenericBody detail={view.detail} {status} />
 {/if}

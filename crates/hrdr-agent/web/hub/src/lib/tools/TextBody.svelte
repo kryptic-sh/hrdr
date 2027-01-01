@@ -1,9 +1,11 @@
 <script>
   // The text-shaped cards: a goal and its state, an `agent` call's prompt and
-  // report, a memory tool's body or outcome, and an `ask` call's question.
+  // report, a memory tool's body or outcome, and an `ask` call's question. A
+  // failed call draws its own error text rather than an empty state.
+  import FailureText from "./FailureText.svelte";
   import ToolOutput from "./ToolOutput.svelte";
 
-  let { family, detail, status } = $props();
+  let { family, detail, status, failure = "" } = $props();
 
   const RESULT_LIMIT = 20;
   const PROMPT_PREVIEW_CHARS = 200;
@@ -20,22 +22,28 @@
 {#if family === "goal"}
   <div class="tool-section">
     <div class="tool-label">Goal</div>
-    {#if detail.content}
-      <div class="goal-text">{detail.content}</div>
-    {:else if !detail.note}
-      <div class="tool-empty">no goal</div>
-    {/if}
-    {#if detail.reason}
-      <div class="goal-reason">{detail.reason}</div>
-    {/if}
-    {#if detail.note === "no goal"}
-      <div class="tool-empty">no goal set</div>
+    {#if status === "err"}
+      <FailureText text={failure} fallback="goal call failed" />
+    {:else}
+      {#if detail.content}
+        <div class="goal-text">{detail.content}</div>
+      {:else if !detail.note}
+        <div class="tool-empty">no goal</div>
+      {/if}
+      {#if detail.reason}
+        <div class="goal-reason">{detail.reason}</div>
+      {/if}
+      {#if detail.note === "no goal"}
+        <div class="tool-empty">no goal set</div>
+      {/if}
     {/if}
   </div>
 {:else if family === "agent"}
   <div class="tool-section">
     <div class="tool-label">Prompt</div>
-    {#if detail.prompt}
+    {#if status === "err"}
+      <FailureText text={failure} fallback="sub-agent call failed" />
+    {:else if detail.prompt}
       <div class="agent-prompt">{showPrompt ? detail.prompt : promptPreview}</div>
       {#if promptClipped}
         <button
@@ -52,12 +60,11 @@
       <div class="tool-note">cwd {detail.cwd}</div>
     {/if}
   </div>
-  {#if detail.result.trim()}
+  {#if detail.result.trim() && status !== "err"}
     <div class="tool-section">
       <ToolOutput
         lines={detail.result.split("\n")}
         limit={RESULT_LIMIT}
-        tone={status === "err" ? "error" : ""}
         label="Report"
       />
     </div>
@@ -65,19 +72,23 @@
 {:else if family === "memory"}
   <div class="tool-section">
     <div class="tool-label">Memory</div>
-    {#if detail.description}
-      <div class="memory-description">{detail.description}</div>
-    {/if}
-    {#if detail.body}
-      <ToolOutput lines={detail.body.split("\n")} limit={RESULT_LIMIT} label="Body" />
-    {:else if detail.result.trim()}
-      <ToolOutput
-        lines={detail.result.split("\n")}
-        limit={RESULT_LIMIT}
-        tone={status === "err" ? "error" : ""}
-      />
+    {#if status === "err"}
+      <FailureText text={failure} fallback="memory call failed" />
     {:else}
-      <div class="tool-empty">no content</div>
+      {#if detail.description}
+        <div class="memory-description">{detail.description}</div>
+      {/if}
+      {#if detail.body}
+        <ToolOutput
+          lines={detail.body.split("\n")}
+          limit={RESULT_LIMIT}
+          label="Body"
+        />
+      {:else if detail.result.trim()}
+        <ToolOutput lines={detail.result.split("\n")} limit={RESULT_LIMIT} />
+      {:else}
+        <div class="tool-empty">no content</div>
+      {/if}
     {/if}
   </div>
 {:else if family === "ask"}

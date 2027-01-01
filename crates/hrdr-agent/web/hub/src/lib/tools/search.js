@@ -10,7 +10,9 @@
 import { argString, parseArgs, pathLabel, splitLines } from "./args.js";
 
 // Lazy, so the leftmost `:<line>:` wins: a match whose text itself holds
-// `01:02:03` stays one row, and the path keeps its own colons.
+// `01:02:03` stays one row, and a colon in a path (`C:\dir\a.rs`, or one not
+// followed by digits) stays part of the path. A path that itself holds
+// `:<digits>:` is the one shape this cannot tell apart from the split.
 const GREP_MATCH_RE = /^(.*?):(\d+):(.*)$/;
 const GREP_CONTEXT_RE = /^(.*?)-(\d+)-(.*)$/;
 const NOTE_PREFIX = "… [";

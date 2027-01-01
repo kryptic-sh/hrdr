@@ -132,10 +132,11 @@ export function toolView(item) {
   };
 }
 
-// A call whose args are not the JSON object a family reads — an ACP title, a
-// shell call with a bare command string — falls back instead of drawing an
-// empty card: `shell` reads the raw string as its command, and every other
-// family hands the call to the generic card.
+// A call whose args are a non-empty string that is not the JSON object its
+// family reads — bare string args, an ACP title — falls back instead of
+// drawing an empty card: `shell` reads the string as its command, and every
+// other family hands the call to the generic card. A call with no args at all
+// keeps its own family.
 function effectiveFamily(name, item) {
   const family = toolFamily(name);
   const raw = item?.args;

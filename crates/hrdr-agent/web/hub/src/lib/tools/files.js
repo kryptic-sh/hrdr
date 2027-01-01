@@ -11,9 +11,9 @@ const NUMBERED_RE = /^\s*(\d+): ?(.*)$/;
 const READ_NOTE_RE = /^… \[showing lines (\d+)–(\d+) of (\d+)/;
 
 /**
- * A read result as numbered rows: `{ rows, first, last, total, note }`, where
- * each row is `{ no, text }`. A result with no numbered line at all (an error
- * or a plain body) comes back as `rows: null` with the raw text in `text`.
+ * A read result as numbered rows: `{ path, lang, rows, text, range, note,
+ * lineCount }`, where each row is `{ no, text }`. A result with no numbered
+ * line at all comes back as `rows: null` with the raw body in `text`.
  */
 export function readView(item) {
   const parsed = parseArgs(item?.args) ?? {};
