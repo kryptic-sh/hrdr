@@ -17,7 +17,6 @@ TUI front-end/UI polish mixed in.
 
 - [Make the hub PWA work well on a phone](hub-mobile-ux.md)
 - [The input cursor sits on the last column instead of wrapping to the next row](input-cursor-at-wrapped-line-end.md)
-- [Nudge the model to save memories before it compacts and on an interval](pre-compaction-memory-nudge.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 - [Show the session name on the right of the input box](session-name-in-input-padding.md)
 - [The hub update banner prints full commit hashes](hub-update-banner-short-hashes.md)
