@@ -62,6 +62,7 @@ pub(super) fn activity_summary_block(
     PendingBlock {
         idx: section.head,
         kind: BlockKind::Assistant,
+        role: BlockRole::Summary,
         body,
         lent: Vec::new(),
         body_key,
@@ -114,6 +115,7 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
     PendingBlock {
         idx,
         kind: BlockKind::Tool,
+        role: BlockRole::Other,
         body: if done {
             BodySource::Cached(body)
         } else {

@@ -35,9 +35,9 @@ use super::tool_render::{
 pub(super) type BodyKey = (u64, u16, bool, bool, bool);
 
 /// Cache key for a finished *block* — the body plus the chrome that frames it,
-/// which the body key can't see: the block kind, the timestamp/stats rows lent to
-/// it by a following entry, and whether its bottom pad is dropped because the
-/// block after it is untinted too.
+/// which the body key can't see: the block kind, the role that pairs a summary
+/// line with the model text below it, the timestamp/stats rows lent to it by a
+/// following entry, and which vertical pad rows it keeps around the body.
 type BlockKey = (BodyKey, u64);
 
 /// A render cache: one slot per transcript entry, holding the key it was rendered
@@ -192,12 +192,15 @@ pub(crate) fn block_cache_ptr(cache_id: u64, idx: usize) -> Option<usize> {
 }
 
 /// Fingerprint the parts of a block that its body key can't see: the kind (which
-/// picks the background and border), the rows lent to it by a following entry (a
-/// stats line), and whether its bottom pad is dropped.
-fn chrome_hash(kind: BlockKind, lent: &[Lent], drop_bottom: bool) -> u64 {
+/// picks the background and border), the role (which pairs a summary line with
+/// the model text below it), the rows lent to it by a following entry (a stats
+/// line), and which vertical pad rows it keeps.
+fn chrome_hash(kind: BlockKind, role: BlockRole, lent: &[Lent], pad: VerticalPad) -> u64 {
     let mut h = DefaultHasher::new();
     (kind as u8).hash(&mut h);
-    drop_bottom.hash(&mut h);
+    (role as u8).hash(&mut h);
+    pad.top.hash(&mut h);
+    pad.bottom.hash(&mut h);
     lent.len().hash(&mut h);
     for l in lent {
         // Scalars only — never the rendered text. This runs for every entry on
@@ -227,6 +230,9 @@ pub(super) struct PendingBlock {
     /// Transcript index — the cache slot this block owns.
     pub(super) idx: usize,
     pub(super) kind: BlockKind,
+    /// What the body is, for the vertical-pad rule shared with its neighbours
+    /// (a summary line owns the gap row below it).
+    pub(super) role: BlockRole,
     /// The entry's own content.
     pub(super) body: BodySource,
     /// What a following entry lent this block. Sits below the body.
@@ -479,31 +485,54 @@ struct DynamicFrame<'a> {
     spinner: &'static str,
 }
 
+/// What sits next to a block: the untinted summary line above it (whose bottom
+/// pad owns the gap row) and the background of the block below it, if any.
+/// Together they pick the block's vertical pad rows and whether a separator
+/// follows it.
+#[derive(Clone, Copy)]
+struct Neighbours {
+    prev_untinted_summary: bool,
+    next_bg: Option<Color>,
+}
+
 /// Paint a held block, recording where its messages start and (for a tool call)
 /// the row span a click can hit.
 ///
-/// `next_bg` is the background of the block that follows, if any. Every block
-/// carries a blank padded row above and below, so the gap between two blocks is
-/// tuned by what sits on either side:
+/// `neighbours` carries the background of the block that follows, if any, and
+/// whether the block before this one was an untinted summary line, which owns
+/// the gap row below it — an untinted block here drops its top pad for it.
+/// Every block carries a blank padded row above and below, so the gap between
+/// two blocks is tuned by what sits on either side:
 ///
 /// * **tinted → tinted** — those pads carry their backgrounds, so a prompt and
 ///   the tool call it triggered (or two tool calls) would merge into one slab.
 ///   A separator row is added between them.
 /// * **untinted → untinted** — both pads are plain blank rows, and two of them
-///   is one too many between the model's thought and its output. One is dropped.
+///   is one too many between the model's thought and its output. One is dropped:
+///   the follower's top pad, unless the block above is a summary line, which
+///   keeps its own bottom pad instead (so a hover over the summary covers pad +
+///   text + pad).
 /// * **mixed** — the two pads already read as a single gap. Left alone.
 /// * **anything → nothing** — the last block gets no separator of its own; the
 ///   layout keeps a blank row between the transcript and the input pane below.
+///
+/// Returns whether the block emitted any rows: a zero-row block (a stale
+/// descriptor that no longer matches the transcript) is transparent to the gap
+/// state the block after it sees.
 fn flush<'a>(
     chunks: &mut Vec<Chunk<'a>>,
     msg_at: &mut Vec<usize>,
     pending: Option<PendingBlock>,
-    next_bg: Option<Color>,
+    neighbours: Neighbours,
     width: usize,
     theme: &Theme,
     frame_context: DynamicFrame<'a>,
-) {
-    let Some(block) = pending else { return };
+) -> bool {
+    let Neighbours {
+        prev_untinted_summary,
+        next_bg,
+    } = neighbours;
+    let Some(block) = pending else { return false };
     let (idx, msgs, hit_target) = (block.idx, block.msgs, block.hit_target);
     let animated = matches!(block.body, BodySource::Dynamic(_));
     // A live thinking summary re-wraps as the elapsed label grows, so its
@@ -525,18 +554,25 @@ fn flush<'a>(
     let border = block.kind.border(theme);
     let untinted = bg == Color::Reset;
     let next_untinted = next_bg.map(|n| n == Color::Reset);
-    // Drop this block's bottom pad; the next block's top pad is the gap.
-    let drop_bottom = untinted && next_untinted == Some(true);
+    let summary = block.role == BlockRole::Summary;
+    // Two untinted blocks share one gap row: a summary line keeps it as its
+    // bottom pad (so a hover covers pad + text + pad) and the untinted block
+    // after it drops its top pad; every other pair drops this block's bottom
+    // pad and keeps the follower's top pad.
+    let pad = VerticalPad {
+        top: !(untinted && prev_untinted_summary),
+        bottom: !(untinted && next_untinted == Some(true) && !summary),
+    };
     // Two tinted blocks would merge into one slab; give them a separator row.
     let separate = !untinted && next_untinted == Some(false);
 
     let key = (
         block.body_key,
-        chrome_hash(block.kind, &block.lent, drop_bottom),
+        chrome_hash(block.kind, block.role, &block.lent, pad),
     );
     // Lay the block out: the body, then whatever a following entry lent it —
-    // all through the one `render_block` call, so no entry paints its own
-    // chrome.
+    // all through the one `render_block_padded` call, so no entry paints its
+    // own chrome.
     let render = move || -> Rows {
         let mut body: Vec<Line<'static>> = Vec::with_capacity(8);
         match &block.body {
@@ -562,10 +598,7 @@ fn flush<'a>(
             body.push(Line::raw(""));
             body.extend(rows.iter().cloned());
         }
-        let mut rows = render_block(body, width, bg, border);
-        if drop_bottom {
-            rows.pop();
-        }
+        let rows = render_block_padded(body, width, bg, border, pad);
         Rc::new(rows)
     };
 
@@ -603,6 +636,7 @@ fn flush<'a>(
     for _ in 0..msgs {
         msg_at.push(chunks.len());
     }
+    let emitted = rows.height() > 0;
     chunks.push(Chunk {
         rows,
         logo: block.kind == BlockKind::Header && dynamic_valid,
@@ -612,6 +646,7 @@ fn flush<'a>(
     if separate {
         chunks.push(separator());
     }
+    emitted
 }
 
 /// A one-row gap between two blocks. Its `Rc` is cloned, not rebuilt: the row is
@@ -653,6 +688,7 @@ fn reasoning_block(
         PendingBlock {
             idx,
             kind: BlockKind::Reasoning,
+            role: BlockRole::ModelText,
             body: BodySource::Cached(body),
             lent: Vec::new(),
             body_key: ck,
@@ -660,9 +696,17 @@ fn reasoning_block(
             msgs: 0,
         }
     } else {
+        // A folded thought is a summary line; one opened in full is the
+        // model's text.
+        let role = if open {
+            BlockRole::ModelText
+        } else {
+            BlockRole::Summary
+        };
         PendingBlock {
             idx,
             kind: BlockKind::Reasoning,
+            role,
             body: BodySource::Dynamic(DynamicBody::Reasoning {
                 entry_idx: idx,
                 entry_id: entry.id(),
@@ -831,17 +875,18 @@ fn assemble_transcript(
             _ => entry_content_hash(entry),
         };
         let ck: BodyKey = (base_hash, width, app.verbose, app.thinking, false);
-        // Every arm produces (kind, header rows, cached body rows) and is then
-        // funneled through the one `render_block` call below — no entry paints
-        // its own chrome.
+        // Every arm produces (kind, role, body) and is then funneled through
+        // the one `render_block_padded` call below — no entry paints its own
+        // chrome.
         // Numbered messages starting at the block this entry produces.
         let mut msg_here = 0usize;
-        let (kind, body) = match entry.display() {
+        let (kind, role, body) = match entry.display() {
             // Rebuilt every frame it is *seen*: the logo animation advances with
             // the wall clock, and the details mirror the live model/provider. A
             // frame that has scrolled past it doesn't build it at all.
             DisplayEntry::Header => (
                 BlockKind::Header,
+                BlockRole::Other,
                 BodySource::Dynamic(DynamicBody::Header {
                     entry_idx: i,
                     entry_id: entry.id(),
@@ -878,7 +923,7 @@ fn assemble_transcript(
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     text_lines(&text, Style::default().fg(md_theme.text))
                 });
-                (BlockKind::User, BodySource::Cached(body))
+                (BlockKind::User, BlockRole::Other, BodySource::Cached(body))
             }
             // Assistant text is rendered as markdown (headings, lists, emphasis,
             // inline/code spans) via hjkl-markdown; fenced code blocks are pulled
@@ -888,7 +933,11 @@ fn assemble_transcript(
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     markdown_lines(&text, &md_theme, BlockKind::Assistant.bg(theme), inner)
                 });
-                (BlockKind::Assistant, BodySource::Cached(body))
+                (
+                    BlockKind::Assistant,
+                    BlockRole::ModelText,
+                    BodySource::Cached(body),
+                )
             }
             // `edit`/`replace` are always-full breakers: they render here in
             // full and never join an activity section.
@@ -920,7 +969,7 @@ fn assemble_transcript(
                 } else {
                     BodySource::CachedAnimated { rows: body }
                 };
-                (BlockKind::Tool, body)
+                (BlockKind::Tool, BlockRole::Other, body)
             }
             // Slash-command output and status notices read like assistant output
             // — same markdown, same colors, no dimming — on their own background.
@@ -946,7 +995,7 @@ fn assemble_transcript(
                     };
                     text_lines(&shown, Style::default().fg(theme.error_text))
                 });
-                (kind, BodySource::Cached(body))
+                (kind, BlockRole::Other, BodySource::Cached(body))
             }
             // A message exchanged with a peer reads as a message, not as a
             // notice: its own surface and left bar, a header naming the
@@ -959,14 +1008,22 @@ fn assemble_transcript(
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     super::peer::received_lines(sender, &text, theme, &md_theme, bg, inner)
                 });
-                (BlockKind::PeerReceived, BodySource::Cached(body))
+                (
+                    BlockKind::PeerReceived,
+                    BlockRole::Other,
+                    BodySource::Cached(body),
+                )
             }
             DisplayEntry::PeerRelayed { from, to, text } => {
                 let bg = BlockKind::PeerSent.bg(theme);
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     super::peer::relayed_lines(from, to, &text, theme, &md_theme, bg, inner)
                 });
-                (BlockKind::PeerSent, BodySource::Cached(body))
+                (
+                    BlockKind::PeerSent,
+                    BlockRole::Other,
+                    BodySource::Cached(body),
+                )
             }
             // The per-turn stats line belongs to the turn that just ended, so it
             // closes that turn's block rather than opening one of its own.
@@ -981,7 +1038,7 @@ fn assemble_transcript(
                     }
                     // Nothing to attach to (it opens the transcript): fall back
                     // to a block of its own.
-                    None => (BlockKind::Stats, BodySource::Cached(body)),
+                    None => (BlockKind::Stats, BlockRole::Other, BodySource::Cached(body)),
                 }
             }
             // `/diff` is slash-command output too, but with diff coloring
@@ -997,7 +1054,11 @@ fn assemble_transcript(
                         })
                         .collect()
                 });
-                (BlockKind::Command, BodySource::Cached(body))
+                (
+                    BlockKind::Command,
+                    BlockRole::Other,
+                    BodySource::Cached(body),
+                )
             }
         };
         // Flush the previous block, then hold this one: a text-less assistant
@@ -1006,6 +1067,7 @@ fn assemble_transcript(
         pending = Some(PendingBlock {
             idx: i,
             kind,
+            role,
             body,
             lent: Vec::new(),
             body_key: ck,
@@ -1053,6 +1115,7 @@ fn materialize_transcript<'a>(
     let mut chunks = Vec::new();
     let mut msg_at = Vec::new();
     let mut leading = assembly.leading_msgs.iter().copied().peekable();
+    let mut prev_untinted_summary = false;
     for (block_idx, finalized) in assembly.blocks.iter().enumerate() {
         while let Some(&(at, count)) = leading.peek()
             && at == block_idx
@@ -1060,15 +1123,27 @@ fn materialize_transcript<'a>(
             msg_at.extend(std::iter::repeat_n(chunks.len(), count));
             leading.next();
         }
-        flush(
+        let block = finalized.block.clone();
+        let untinted = block.kind.bg(theme) == Color::Reset;
+        let summary = block.role == BlockRole::Summary;
+        let emitted = flush(
             &mut chunks,
             &mut msg_at,
-            Some(finalized.block.clone()),
-            finalized.next_bg,
+            Some(block),
+            Neighbours {
+                prev_untinted_summary,
+                next_bg: finalized.next_bg,
+            },
             width as usize,
             theme,
             frame_context,
         );
+        // A block that rendered no rows (a stale descriptor) passes the gap
+        // state through untouched, so the page blocks either side keep their
+        // one blank gap row.
+        if emitted {
+            prev_untinted_summary = untinted && summary;
+        }
     }
     for (_, count) in leading {
         msg_at.extend(std::iter::repeat_n(chunks.len(), count));

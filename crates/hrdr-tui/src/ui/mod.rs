@@ -100,10 +100,13 @@ pub(crate) use block::{
     BLOCK_PAD_X,
     BORDER_BAR,
     BlockKind,
+    BlockRole,
+    VerticalPad,
     inner_width,
     pad_line,
     render_block,
     render_block_flush,
+    render_block_padded,
     wrap_spans,
 };
 pub(crate) use modals::{

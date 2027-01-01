@@ -889,8 +889,8 @@ async fn a_thought_and_the_output_after_it_share_one_blank_row() {
         1,
         "thought → output:\n{screen}"
     );
-    // Untinted → tinted: the summary's first row IS the tool summary now (no
-    // pad above it), so only the assistant block's own bottom pad separates it.
+    // Untinted → untinted: the summary keeps its top pad and the output above
+    // it dropped its bottom pad, so the same one blank row separates them.
     assert_eq!(
         gap(row_of("the output"), row_of("listed 1 directory")),
         1,

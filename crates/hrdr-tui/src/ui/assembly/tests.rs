@@ -24,16 +24,21 @@ mod cache_tests {
         BLOCK_CACHE,
         BODY_CACHE,
         BlockKind,
+        BlockRole,
         BodySource,
         Chunk,
         ChunkRows,
         DynamicBody,
         DynamicFrame,
+        FinalizedBlock,
         Lent,
+        Neighbours,
         PendingBlock,
         Rc,
         SPINNER,
         SPINNER_FRAME_MS,
+        TranscriptAssembly,
+        VerticalPad,
         assembly_entry_visits,
         cached_assembly,
         cached_block,
@@ -42,6 +47,7 @@ mod cache_tests {
         clear_transcript_cache,
         entry_content_hash,
         flush,
+        materialize_transcript,
         reset_assembly_entry_visits,
         transcript_chunks,
     };
@@ -809,6 +815,7 @@ mod cache_tests {
             let block = || PendingBlock {
                 idx: 0,
                 kind: BlockKind::Header,
+                role: BlockRole::Other,
                 body: BodySource::Dynamic(DynamicBody::Header {
                     entry_idx: 0,
                     entry_id: header_id,
@@ -828,7 +835,10 @@ mod cache_tests {
                 &mut chunks,
                 &mut Vec::new(),
                 Some(block()),
-                None,
+                Neighbours {
+                    prev_untinted_summary: false,
+                    next_bg: None,
+                },
                 80,
                 &app.theme,
                 frame,
@@ -849,7 +859,10 @@ mod cache_tests {
                 &mut stale,
                 &mut Vec::new(),
                 Some(block()),
-                None,
+                Neighbours {
+                    prev_untinted_summary: false,
+                    next_bg: None,
+                },
                 80,
                 &app.theme,
                 DynamicFrame {
@@ -1084,16 +1097,43 @@ mod cache_tests {
 
         let body_key = (0x3333, 80, false, false, false);
         let none: &[Lent] = &[];
-        let h = chrome_hash(BlockKind::User, none, false);
+        let full = VerticalPad::FULL;
+        let h = chrome_hash(BlockKind::User, BlockRole::Other, none, full);
         assert_ne!(
             h,
-            chrome_hash(BlockKind::User, none, true),
+            chrome_hash(
+                BlockKind::User,
+                BlockRole::Other,
+                none,
+                VerticalPad {
+                    top: true,
+                    bottom: false,
+                }
+            ),
             "dropping the bottom pad must change the hash"
         );
         assert_ne!(
             h,
-            chrome_hash(BlockKind::Assistant, none, false),
+            chrome_hash(
+                BlockKind::User,
+                BlockRole::Other,
+                none,
+                VerticalPad {
+                    top: false,
+                    bottom: true,
+                }
+            ),
+            "dropping the top pad must change the hash"
+        );
+        assert_ne!(
+            h,
+            chrome_hash(BlockKind::Assistant, BlockRole::Other, none, full),
             "the block kind picks the background — it must change the hash"
+        );
+        assert_ne!(
+            h,
+            chrome_hash(BlockKind::User, BlockRole::Summary, none, full),
+            "the role changes the vertical pad rule — it must change the hash"
         );
 
         let stale = vec![Line::from(Span::raw("with 1m ago"))];
@@ -1619,6 +1659,210 @@ mod cache_tests {
         };
         assert_eq!(text, &raw, "the stored thought stays raw");
     }
+
+    /// A summary line owns the blank row below it: its chunk ends with a pad
+    /// row (so a hover covers pad + text + pad) and the model text beneath it
+    /// starts with its text instead of a leading pad. The pair keeps the rows
+    /// it had before: the gap row moved from the text's top to the summary's
+    /// bottom.
+    #[test]
+    fn a_summary_keeps_its_bottom_pad_and_the_text_below_loses_its_top_pad() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "c1".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "RES".into(),
+            ok: true,
+            done: true,
+        }));
+        app.transcript_mut().push(Entry::assistant("REPLY"));
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 60);
+        let chunks = chunk_snapshot(chunks);
+        assert_eq!(chunks.len(), 2, "the summary and its reply, no separator");
+        let (summary, summary_height, summary_target, _) = &chunks[0];
+        let (text, text_height, _, _) = &chunks[1];
+        let blank = |row: &str| row.trim().is_empty();
+
+        assert_eq!(
+            summary_target,
+            &Some(crate::ui::ChunkTarget::SectionSummary(0))
+        );
+        assert_eq!(*summary_height, 3, "top pad + summary line + bottom pad");
+        assert!(blank(&summary[0]), "top pad row: {summary:?}");
+        assert!(summary[1].contains("ran 1 command"), "{summary:?}");
+        assert!(blank(&summary[2]), "trailing pad row: {summary:?}");
+
+        assert_eq!(*text_height, 2, "the reply and its trailing pad");
+        assert!(
+            text[0].contains("REPLY"),
+            "the model text starts with its text, no leading pad: {text:?}"
+        );
+        assert!(blank(&text[1]), "trailing pad row: {text:?}");
+
+        assert_eq!(
+            summary_height + text_height,
+            5,
+            "the pair keeps the rows it had with the gap row owned by the summary"
+        );
+    }
+
+    /// In an expanded section a folded thought is a summary line like the
+    /// section's own summary: the upper summary owns the one gap row between
+    /// them and the folded thought drops its top pad. Opened, the thought is
+    /// model text — still no top pad under the summary, and the pair keeps its
+    /// rows.
+    #[test]
+    fn expanded_thought_lines_pair_with_the_summary_above_them() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.thinking = false;
+        let thought_entry = Entry::now(EntryKind::Reasoning {
+            text: "THOUGHT-BODY".into(),
+            took_ms: Some(5_000),
+        });
+        let thought_id = thought_entry.id();
+        app.transcript_mut().push(thought_entry);
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "c1".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "RES".into(),
+            ok: true,
+            done: true,
+        }));
+        app.transcript_mut().push(Entry::assistant("REPLY"));
+        let head = app.transcript()[0].id();
+        app.active_tool_groups_mut().insert(head);
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 60);
+        let chunks = chunk_snapshot(chunks);
+        let blank = |row: &str| row.trim().is_empty();
+
+        // The section summary keeps its bottom pad; the folded thought below
+        // it drops its top pad and keeps its own bottom pad.
+        assert_eq!(chunks[0].1, 3, "summary: top pad + line + bottom pad");
+        assert!(blank(&chunks[0].0[0]), "{:?}", chunks[0].0);
+        assert!(chunks[0].0[1].contains("Thought for"), "{:?}", chunks[0].0);
+        assert!(blank(&chunks[0].0[2]), "{:?}", chunks[0].0);
+        assert_eq!(chunks[1].1, 2, "folded thought: line + bottom pad");
+        assert!(
+            chunks[1].0[0].contains("Thought for"),
+            "the folded thought starts with its summarising line: {:?}",
+            chunks[1].0
+        );
+        assert!(blank(&chunks[1].0[1]), "{:?}", chunks[1].0);
+
+        // Opened, the thought is model text: no top pad under the summary,
+        // and its trailing pad stays against the tinted call below.
+        app.open_entries.insert(thought_id);
+        clear_transcript_cache();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 60);
+        let chunks = chunk_snapshot(chunks);
+        let opened = &chunks[1];
+        assert!(
+            opened.0[0].contains("THOUGHT-BODY"),
+            "the opened thought starts at its own text: {:?}",
+            opened.0
+        );
+        assert!(
+            blank(&opened.0[opened.1 - 1]),
+            "trailing pad row: {:?}",
+            opened.0
+        );
+        assert_eq!(
+            chunks[0].1 + opened.1,
+            5,
+            "summary + opened thought keep the pair's rows"
+        );
+    }
+
+    /// A block that renders no rows (a stale descriptor) is transparent to the
+    /// gap-row ownership: the page blocks on either side keep exactly one blank
+    /// row between them, as they did before, whichever of them is the summary.
+    #[test]
+    fn a_zero_row_summary_block_does_not_swallow_the_gap_row() {
+        use ratatui::style::Color;
+
+        let (_tmp, app) = test_app();
+        let block = |idx: usize, role: BlockRole, rows: Vec<Line<'static>>| PendingBlock {
+            idx,
+            kind: BlockKind::Assistant,
+            role,
+            body: BodySource::Cached(Rc::new(rows)),
+            lent: Vec::new(),
+            body_key: (idx as u64, 10, false, false, false),
+            hit_target: None,
+            msgs: 0,
+        };
+        let text = || vec![Line::from(Span::raw("x"))];
+        let gap_between = |blocks: Vec<FinalizedBlock>| -> (Vec<String>, usize) {
+            let assembly = TranscriptAssembly {
+                blocks,
+                leading_msgs: Vec::new(),
+                panel_above: None,
+                user_msgs: Vec::new(),
+            };
+            let (chunks, _, _) = materialize_transcript(&assembly, &app, 10);
+            let rows: Vec<String> = chunks
+                .iter()
+                .flat_map(|c| {
+                    let chunk_rows = c.rows.rows();
+                    chunk_rows
+                        .iter()
+                        .map(|row| row.to_string().trim().to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let x_rows: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.as_str() == "x")
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(x_rows.len(), 2, "both page blocks rendered: {rows:?}");
+            (rows, x_rows[1] - x_rows[0] - 1)
+        };
+
+        // text → zero-row summary → text
+        let (rows, gap) = gap_between(vec![
+            FinalizedBlock {
+                block: block(0, BlockRole::ModelText, text()),
+                next_bg: Some(Color::Reset),
+            },
+            FinalizedBlock {
+                block: block(1, BlockRole::Summary, Vec::new()),
+                next_bg: Some(Color::Reset),
+            },
+            FinalizedBlock {
+                block: block(2, BlockRole::ModelText, text()),
+                next_bg: None,
+            },
+        ]);
+        assert_eq!(gap, 1, "text → zero-row summary → text: {rows:?}");
+
+        // summary → zero-row untinted text → text: the summary's bottom pad is
+        // the gap and the follower still drops its top pad.
+        let (rows, gap) = gap_between(vec![
+            FinalizedBlock {
+                block: block(0, BlockRole::Summary, text()),
+                next_bg: Some(Color::Reset),
+            },
+            FinalizedBlock {
+                block: block(1, BlockRole::ModelText, Vec::new()),
+                next_bg: Some(Color::Reset),
+            },
+            FinalizedBlock {
+                block: block(2, BlockRole::ModelText, text()),
+                next_bg: None,
+            },
+        ]);
+        assert_eq!(gap, 1, "summary → zero-row text → text: {rows:?}");
+    }
 }
 
 #[cfg(test)]
@@ -1628,9 +1872,15 @@ mod block_tests {
     /// A one-content-row block of `kind`, rendered fresh (never cached, so these
     /// tests can't serve each other's rows out of the thread-local cache).
     fn test_block(kind: BlockKind) -> PendingBlock {
+        test_block_with_role(kind, BlockRole::Other)
+    }
+
+    /// A one-content-row block `kind` with the given vertical-pad role.
+    fn test_block_with_role(kind: BlockKind, role: BlockRole) -> PendingBlock {
         PendingBlock {
             idx: 0,
             kind,
+            role,
             body: BodySource::Cached(Rc::new(vec![Line::from(Span::raw("x"))])),
             lent: Vec::new(),
             body_key: (0, 10, false, false, false),
@@ -1647,13 +1897,16 @@ mod block_tests {
             .collect()
     }
 
-    /// The gap between two blocks, for every pairing of tinted / untinted.
+    /// The gap between two blocks, for every pairing of tinted / untinted and
+    /// summary / model-text roles.
     ///
     /// Each block carries a blank padded row above and below, so a naive
     /// concatenation always yields two blank rows between them. The rule tunes
     /// that: a separator is added between two tinted blocks (whose pads carry
     /// their backgrounds and would otherwise merge into one slab), and one pad
     /// is dropped between two untinted ones (two plain blanks is one too many).
+    /// A summary line owns that one remaining row as its bottom pad, so the
+    /// untinted block after it drops its top pad instead.
     #[test]
     fn the_gap_between_blocks_depends_on_both_backgrounds() {
         let theme = Theme::default();
@@ -1666,14 +1919,20 @@ mod block_tests {
 
         // Paint `first`, then `second`, and count the blank rows between their
         // one content row each.
-        let gap = |first: BlockKind, second: Option<BlockKind>| -> usize {
+        let gap = |first: (BlockKind, BlockRole),
+                   second: Option<(BlockKind, BlockRole)>|
+         -> usize {
             let mut chunks = Vec::new();
             let mut starts = Vec::new();
+            let prev_summary = first.0.bg(&theme) == Color::Reset && first.1 == BlockRole::Summary;
             flush(
                 &mut chunks,
                 &mut starts,
-                Some(test_block(first)),
-                second.map(|k| k.bg(&theme)),
+                Some(test_block_with_role(first.0, first.1)),
+                Neighbours {
+                    prev_untinted_summary: false,
+                    next_bg: second.map(|(k, _)| k.bg(&theme)),
+                },
                 10,
                 &theme,
                 DynamicFrame {
@@ -1683,12 +1942,15 @@ mod block_tests {
                 },
             );
             let after_first: usize = chunks.iter().map(|c| c.rows.height()).sum();
-            if let Some(second) = second {
+            if let Some((kind, role)) = second {
                 flush(
                     &mut chunks,
                     &mut starts,
-                    Some(test_block(second)),
-                    None,
+                    Some(test_block_with_role(kind, role)),
+                    Neighbours {
+                        prev_untinted_summary: prev_summary,
+                        next_bg: None,
+                    },
                     10,
                     &theme,
                     DynamicFrame {
@@ -1717,6 +1979,9 @@ mod block_tests {
                 .unwrap_or(out.len());
             next_content - first_content - 1
         };
+        let tinted = (tinted, BlockRole::Other);
+        let text = (plain, BlockRole::ModelText);
+        let summary = (plain, BlockRole::Summary);
 
         // tinted → tinted: bottom pad + separator + top pad.
         assert_eq!(
@@ -1725,10 +1990,27 @@ mod block_tests {
             "two tinted blocks merge without a separator"
         );
         // untinted → untinted: one pad is dropped.
-        assert_eq!(gap(plain, Some(plain)), 1, "a thought and its output");
+        assert_eq!(gap(text, Some(text)), 1, "a thought and its output");
+        assert_eq!(
+            gap(summary, Some(text)),
+            1,
+            "a summary keeps its bottom pad and the text drops its top pad"
+        );
+        assert_eq!(
+            gap(text, Some(summary)),
+            1,
+            "a summary after model text keeps its top pad"
+        );
+        assert_eq!(
+            gap(summary, Some(summary)),
+            1,
+            "two summaries keep one gap row"
+        );
         // Mixed: the two pads already read as one gap.
-        assert_eq!(gap(tinted, Some(plain)), 2, "tinted → untinted");
-        assert_eq!(gap(plain, Some(tinted)), 2, "untinted → tinted");
+        assert_eq!(gap(tinted, Some(text)), 2, "tinted → untinted");
+        assert_eq!(gap(text, Some(tinted)), 2, "untinted → tinted");
+        assert_eq!(gap(summary, Some(tinted)), 2, "summary → tinted");
+        assert_eq!(gap(tinted, Some(summary)), 2, "tinted → summary");
 
         // Nothing follows: neither kind trails a separator of its own. The blank
         // row between the transcript and the input pane is the layout's, not the
@@ -1740,7 +2022,10 @@ mod block_tests {
                 &mut chunks,
                 &mut starts,
                 Some(test_block(kind)),
-                None,
+                Neighbours {
+                    prev_untinted_summary: false,
+                    next_bg: None,
+                },
                 10,
                 &theme,
                 DynamicFrame {
@@ -1751,8 +2036,75 @@ mod block_tests {
             );
             flatten(&chunks).len() - 2 // minus the content row and the top pad
         };
-        assert_eq!(trailing(tinted), 1, "bottom pad only");
+        assert_eq!(trailing(tinted.0), 1, "bottom pad only");
         assert_eq!(trailing(plain), 1, "bottom pad only");
+        assert_eq!(
+            gap(summary, None),
+            1,
+            "a trailing summary keeps its bottom pad"
+        );
+    }
+
+    /// The rows a one-content-row block paints: trimmed, in order.
+    fn rows_of(block: PendingBlock, prev_summary: bool, next_bg: Option<Color>) -> Vec<String> {
+        let theme = Theme::default();
+        let mut chunks = Vec::new();
+        let mut starts = Vec::new();
+        flush(
+            &mut chunks,
+            &mut starts,
+            Some(block),
+            Neighbours {
+                prev_untinted_summary: prev_summary,
+                next_bg,
+            },
+            10,
+            &theme,
+            DynamicFrame {
+                app: None,
+                now: jiff::Timestamp::now(),
+                spinner: SPINNER[0],
+            },
+        );
+        chunks[0]
+            .rows
+            .rows()
+            .iter()
+            .map(|line| line.to_string().trim().to_string())
+            .collect()
+    }
+
+    /// A summary line owns the gap row below it: its chunk ends with the pad
+    /// row, and the model text after it starts with its text. Two summaries in
+    /// a row keep one gap row, owned by the upper one.
+    #[test]
+    fn a_summary_line_owns_the_gap_row_below_it() {
+        let summary = |prev_summary, next_bg| {
+            rows_of(
+                test_block_with_role(BlockKind::Assistant, BlockRole::Summary),
+                prev_summary,
+                next_bg,
+            )
+        };
+        let text = |prev_summary, next_bg| {
+            rows_of(
+                test_block_with_role(BlockKind::Assistant, BlockRole::ModelText),
+                prev_summary,
+                next_bg,
+            )
+        };
+
+        // After a tinted block, or as the first block: top pad, text, bottom pad.
+        assert_eq!(summary(false, Some(Color::Reset)), ["", "x", ""]);
+        // The model text after a summary drops its top pad; its trailing pad
+        // stays while a non-untinted block follows.
+        assert_eq!(text(true, Some(Color::Blue)), ["x", ""]);
+        // Another summary after a summary: the upper one kept the gap row.
+        assert_eq!(summary(true, Some(Color::Reset)), ["x", ""]);
+        // Model text after model text keeps its top pad and drops its bottom.
+        assert_eq!(text(false, Some(Color::Reset)), ["", "x"]);
+        // Non-summary blocks keep their own bottom pad against a tinted follower.
+        assert_eq!(text(false, Some(Color::Blue)), ["", "x", ""]);
     }
 
     /// `flush` still records which chunk a block's messages start at and, for a
@@ -1770,7 +2122,10 @@ mod block_tests {
             &mut chunks,
             &mut starts,
             Some(block),
-            None,
+            Neighbours {
+                prev_untinted_summary: false,
+                next_bg: None,
+            },
             10,
             &theme,
             DynamicFrame {

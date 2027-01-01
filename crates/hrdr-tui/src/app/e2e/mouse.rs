@@ -995,6 +995,150 @@ async fn non_actionable_blocks_are_not_hover_targets() {
     );
 }
 
+/// Hovering a summary line highlights the pad row above its text, the text
+/// and the pad row below it. The rows themselves keep the layout they had
+/// before: the gap row between the summary and the model's reply is the
+/// summary's own bottom pad, and the reply starts with its text. The reply is
+/// not a hover target, so the highlight stops at the summary's bottom pad.
+#[tokio::test]
+async fn hovering_a_summary_covers_the_pad_rows_around_its_text() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::user("PROMPT"));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "c1".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RES".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::assistant("REPLY"));
+
+    let mut term = Terminal::new(TestBackend::new(40, 20)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let baseline = term.backend().buffer().clone();
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+    let row = |y: u16| -> String {
+        (0..buf.area.width.saturating_sub(1))
+            .filter_map(|x| {
+                buf.cell(Position::new(x, y))
+                    .map(|c| c.symbol().to_string())
+            })
+            .collect()
+    };
+    let blank = |y: u16| without_bar(&row(y)).is_empty();
+
+    let prompt = screen_row_of(&term, "PROMPT").expect("prompt rendered");
+    let summary = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    let reply = screen_row_of(&term, "REPLY").expect("reply rendered");
+    // The visible layout: prompt (top pad, text, bottom pad), summary (top pad,
+    // text, bottom pad), reply (text, bottom pad).
+    assert_eq!(prompt, 1, "{screen}");
+    assert_eq!(summary, prompt + 3, "{screen}");
+    assert_eq!(reply, summary + 2, "{screen}");
+    for y in [0, prompt + 1, summary - 1, summary + 1, reply + 1] {
+        assert!(blank(y), "row {y} is a blank pad row:\n{screen}");
+    }
+
+    // Hover the summary text row: its rect spans the pad above, the text and
+    // the pad below.
+    assert!(h.app.on_mouse(mouse_move(2, summary)));
+    let rect = h.app.hovered_rect().expect("the summary is a hover target");
+    assert_eq!(rect.y, summary - 1, "starts on the pad row above the text");
+    assert_eq!(rect.h, 3, "pad row + text + pad row");
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let after = term.backend().buffer();
+
+    let hovered = summary - 1..=summary + 1;
+    for y in 0..h.app.transcript_height {
+        let changed = (0..after.area.width).any(|x| {
+            let pos = Position::new(x, y);
+            match (baseline.cell(pos), after.cell(pos)) {
+                (Some(before), Some(after)) => {
+                    before.bg != after.bg
+                        || before.fg != after.fg
+                        || before.symbol() != after.symbol()
+                }
+                _ => false,
+            }
+        });
+        assert_eq!(
+            changed,
+            hovered.contains(&y),
+            "row {y} highlight membership:\n{}",
+            buffer_to_string(after)
+        );
+    }
+    // Painting the hover moves no symbol: the visible layout is unchanged.
+    for y in 0..after.area.height {
+        for x in 0..after.area.width {
+            let pos = Position::new(x, y);
+            assert_eq!(
+                baseline.cell(pos).map(|c| c.symbol()),
+                after.cell(pos).map(|c| c.symbol()),
+                "symbol at ({x}, {y}) moved under hover"
+            );
+        }
+    }
+}
+
+/// A wrapped summary line still owns both pad rows, and every wrapped text row
+/// sits inside its hover rect.
+#[tokio::test]
+async fn a_wrapped_summary_hover_covers_every_text_row_and_both_pads() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "A".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "read".into(),
+        args: r#"{"path":"x.rs"}"#.into(),
+        result: "B".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::assistant("REPLY"));
+
+    let mut term = Terminal::new(TestBackend::new(24, 20)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    let first = screen_row_of(&term, "ran 1 command").expect("first summary row rendered");
+    let last = screen_row_of(&term, "read 1 file")
+        .unwrap_or_else(|| panic!("the summary wraps to a second row:\n{screen}"));
+    assert!(last > first, "the summary wraps:\n{screen}");
+
+    assert!(h.app.on_mouse(mouse_move(2, first)));
+    let rect = h.app.hovered_rect().expect("the summary is a hover target");
+    assert_eq!(
+        rect.y,
+        first - 1,
+        "starts on the pad row above the first text row:\n{screen}"
+    );
+    assert_eq!(
+        rect.y + rect.h - 1,
+        last + 1,
+        "ends on the pad row below the last text row:\n{screen}"
+    );
+    assert_eq!(
+        rect.h,
+        (last - first + 1) + 2,
+        "pad row + every wrapped text row + pad row:\n{screen}"
+    );
+}
+
 /// Clicking a position on the transcript's scrollbar scrolls the transcript to
 /// that position: the arrow heads jump to the top and bottom, the track maps in
 /// order across the session, and a drag follows the pointer without starting a

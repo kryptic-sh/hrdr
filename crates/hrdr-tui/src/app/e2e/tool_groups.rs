@@ -518,8 +518,8 @@ async fn clicking_a_gap_between_calls_collapses_the_group() {
         buffer_to_string(term.backend().buffer()).contains("RESULT-A"),
         "the group is expanded"
     );
-    // The summary is the first row of the chunk; the row below it is the
-    // first box's top padding — a gap between the summary and the call.
+    // The row below the summary text is the summary's own bottom pad — the gap
+    // between the summary and the first call's box.
     let summary_row =
         screen_row_of(&term, "ran 1 command · read 1 file").expect("the summary on screen");
     click_at(&mut h.app, 5, summary_row + 1);
@@ -721,11 +721,11 @@ async fn a_running_thought_reads_thinking_with_the_loader_mark() {
     );
 }
 
-/// The tool summary is the group's first row — no pad above it — with exactly
-/// one blank row under it, so an expanded group's first call never sits flush
-/// against the summary line.
+/// The summary line keeps one blank pad row above it (its own top pad, the
+/// previous block having dropped its bottom pad against it) and one below it,
+/// so an expanded group's first call never sits flush against the summary line.
 #[tokio::test]
-async fn a_tool_summary_has_no_pad_above_and_one_blank_below() {
+async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -776,8 +776,9 @@ async fn a_tool_summary_has_no_pad_above_and_one_blank_below() {
             .is_empty()
     };
     let summary = row_of("ran 1 command · read 1 file");
-    // The row above the summary is the previous block's own bottom pad — and
-    // text above that — so the group adds no pad of its own above the line.
+    // The row above the summary is its own top pad — the previous block dropped
+    // its bottom pad against it — and text sits above that, so the group adds
+    // no extra gap above the line.
     assert!(
         blank(summary - 1),
         "one pad row above the summary:\n{}",

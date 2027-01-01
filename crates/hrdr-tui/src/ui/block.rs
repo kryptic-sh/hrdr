@@ -14,12 +14,14 @@ use unicode_width::UnicodeWidthChar;
 use crate::theme::Theme;
 
 // Every transcript entry is a *block*: a full-width rectangle on its own
-// background with one column of padding on the left/right and one blank row
-// above/below. `render_block` is the single code path all entry kinds go
-// through, so a change to block chrome lands everywhere at once.
+// background with one column of padding on the left/right and, by default, one
+// blank row above/below. `render_block` is the single code path all entry kinds
+// go through, so a change to block chrome lands everywhere at once; a summary
+// line's gap row is its own bottom pad (see [`BlockRole`]).
 
 /// Columns of padding between a block's edge and its content, per side. The
-/// vertical padding is one blank row above and below (see [`render_block`]).
+/// vertical padding is one blank row above and below by default (see
+/// [`VerticalPad`] and [`render_block`]).
 pub(crate) const BLOCK_PAD_X: usize = 2;
 
 /// The bar drawn down the left edge of a block that wears one: the user's own
@@ -87,9 +89,46 @@ impl BlockKind {
     }
 }
 
+/// What a block's body is, for the one vertical-padding rule that pairs a
+/// summary line with the model text below it.
+///
+/// The model text and a summary line are the untinted page blocks. Two untinted
+/// blocks keep a single blank gap row between them: normally the follower's top
+/// pad, but a summary line takes it as its own bottom pad — so a hover over the
+/// summary covers pad + text + pad — and the block beneath drops its top pad.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockRole {
+    /// An activity section's summary line or a folded thought: it keeps its
+    /// bottom pad row against an untinted follower.
+    Summary,
+    /// The model's own text output — its reply, or a thought shown in full: it
+    /// yields its top pad row to an untinted summary directly above it.
+    ModelText,
+    /// Every other block: the unchanged block chrome.
+    Other,
+}
+
 /// Width available to a block's *content*, i.e. minus the horizontal padding.
 pub(crate) fn inner_width(width: usize) -> u16 {
     width.saturating_sub(BLOCK_PAD_X * 2).max(1) as u16
+}
+
+/// Which blank pad rows surround a block's body. The horizontal padding and
+/// the background fill are always there; only these rows vary, so a summary
+/// line can own the gap row below it while the block after it starts flush
+/// with its text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VerticalPad {
+    pub(crate) top: bool,
+    pub(crate) bottom: bool,
+}
+
+impl VerticalPad {
+    /// The full chrome: one blank pad row above and below.
+    pub(crate) const FULL: Self = Self {
+        top: true,
+        bottom: true,
+    };
 }
 
 /// Wrap `body` (built at [`inner_width`]) in the shared block chrome: a blank
@@ -102,13 +141,28 @@ pub(crate) fn render_block(
     bg: Color,
     border: Option<Color>,
 ) -> Vec<Line<'static>> {
+    render_block_padded(body, width, bg, border, VerticalPad::FULL)
+}
+
+/// [`render_block`] with the vertical pad rows chosen by the caller.
+pub(crate) fn render_block_padded(
+    body: Vec<Line<'static>>,
+    width: usize,
+    bg: Color,
+    border: Option<Color>,
+    pad: VerticalPad,
+) -> Vec<Line<'static>> {
     if body.is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::with_capacity(body.len() + 2);
-    out.push(pad_line(Vec::new(), width, bg, border));
+    let mut out = Vec::with_capacity(body.len() + usize::from(pad.top) + usize::from(pad.bottom));
+    if pad.top {
+        out.push(pad_line(Vec::new(), width, bg, border));
+    }
     out.extend(render_block_flush(body, width, bg, border));
-    out.push(pad_line(Vec::new(), width, bg, border));
+    if pad.bottom {
+        out.push(pad_line(Vec::new(), width, bg, border));
+    }
     out
 }
 
