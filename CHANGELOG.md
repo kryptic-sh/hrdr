@@ -104,6 +104,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The hub PWA now folds and renders its transcript through the shared
+  `hrdr-transcript` core loaded as WebAssembly: entries, activity sections and
+  each section's summary line (`summary_text`) come from the core and the page
+  reconciles its render items from it after every patch, so a repeat of a
+  tool-call id no longer overwrites a finished card and a reply whose first
+  chunk is whitespace is drawn. Events that arrive before the core loads are
+  queued up to a bounded cap (`crates/hrdr-agent`,
+  `crates/hrdr-transcript-wasm`).
 - The collapsed activity summary line now reports only what has finished: no
   spinner, no progressive wording and no ticking time. Its mark is `✓`, `✗` when
   a settled call failed, or a quiet `·` while nothing has finished
