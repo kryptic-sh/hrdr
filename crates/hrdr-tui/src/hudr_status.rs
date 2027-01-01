@@ -18,6 +18,7 @@ use hrdr_app::{
     UsageExtras,
 };
 use hrdr_tools::SandboxMode;
+use hudr::config::SegmentId;
 use hudr::state::{
     HarnessKind,
     HudInput,
@@ -178,39 +179,34 @@ fn render_with(
     {
         problems.push(err.to_string());
     }
-    // Jail and every other mode but the default `Write` get hudr's own sandbox
-    // segment beside the context gauge — an unconfined `--yolo` session must
-    // not look like a confined one — but only where the segments are where
-    // hudr puts them: a config that moved them placed them itself, and padding,
-    // mode or width alone moves nothing. hudr ships the segment off, so hrdr
-    // switches it on with the layout entry.
-    if facts.sandbox != SandboxMode::Write && segments_at_hudrs_default(&config.layout) {
-        // The default split layout puts the context gauge on the right side;
-        // the segment goes in after it wherever it sits.
-        let layout = &mut config.layout;
-        let after_ctx = layout
-            .left
-            .iter()
-            .position(|id| *id == hudr::config::SegmentId::Context)
-            .map(|idx| (true, idx + 1))
-            .or_else(|| {
-                layout
-                    .right
-                    .iter()
-                    .position(|id| *id == hudr::config::SegmentId::Context)
-                    .map(|idx| (false, idx + 1))
-            });
-        match after_ctx {
-            Some((true, idx)) => layout.left.insert(idx, hudr::config::SegmentId::Sandbox),
-            Some((false, idx)) => layout.right.insert(idx, hudr::config::SegmentId::Sandbox),
-            None => layout.left.push(hudr::config::SegmentId::Sandbox),
-        }
-        config.segments.sandbox.common.enabled = true;
-        // `--yolo` is the one badge that warns: hudr's named `yellow` is the
-        // theme's warn colour rather than a pinned index, and a colour the
-        // reader picked for the segment themselves stays.
-        if facts.sandbox == SandboxMode::None && config.palette.sandbox_fg.is_none() {
-            config.palette.sandbox_fg = Some(hudr::theme::ColorSpec::Text("yellow".to_string()));
+    // The default split layout puts the segments where hrdr draws them, so
+    // hrdr sets the right side's order itself: the context gauge rightmost,
+    // after the quota bars, so a sandbox badge whose label changes width
+    // cannot shift the gauge — the badge goes in left of the bars, between
+    // the token counts and the quota. A config that moved the segments placed
+    // them itself; padding, mode or width alone moves nothing.
+    if segments_at_hudrs_default(&config.layout) {
+        reorder_telemetry_right(&mut config.layout.right);
+        // Jail and every other mode but the default `Write` get hudr's own
+        // sandbox segment — an unconfined `--yolo` session must not look like
+        // a confined one. hudr ships the segment off, so hrdr switches it on
+        // with the layout entry.
+        if facts.sandbox != SandboxMode::Write {
+            let right = &mut config.layout.right;
+            let before = right
+                .iter()
+                .position(|id| *id == SegmentId::Quota)
+                .or_else(|| right.iter().position(|id| *id == SegmentId::Context))
+                .unwrap_or(right.len());
+            right.insert(before, SegmentId::Sandbox);
+            config.segments.sandbox.common.enabled = true;
+            // `--yolo` is the one badge that warns: hudr's named `yellow` is
+            // the theme's warn colour rather than a pinned index, and a colour
+            // the reader picked for the segment themselves stays.
+            if facts.sandbox == SandboxMode::None && config.palette.sandbox_fg.is_none() {
+                config.palette.sandbox_fg =
+                    Some(hudr::theme::ColorSpec::Text("yellow".to_string()));
+            }
         }
     }
     // The frame's decisions come last: neither the table nor hudr's own file
@@ -232,6 +228,43 @@ fn render_with(
         .map(run_span)
         .collect();
     (spans, problems)
+}
+
+/// hrdr's order for the default split layout's right side: the token counts,
+/// the quota bars, and the context gauge last, rightmost.
+///
+/// The gauge stays rightmost because the segments left of it keep their
+/// width: the sandbox badge's label changes with the session's mode, and a
+/// gauge reading that shifts when the badge changes width is a gauge nobody
+/// can compare across sessions. hudr 0.8's own default puts the gauge before
+/// the quota, so hrdr reorders it until hudr's default matches.
+const TELEMETRY_RIGHT: [SegmentId; 4] = [
+    SegmentId::TokensIn,
+    SegmentId::TokensOut,
+    SegmentId::Quota,
+    SegmentId::Context,
+];
+
+/// Put the segments of [`TELEMETRY_RIGHT`] that `right` holds into that order,
+/// keeping any other segment where it was.
+///
+/// The rewrite is by segment, not by position, so a side already in this order
+/// — hudr's own default once upstream makes the same swap — comes out
+/// unchanged.
+fn reorder_telemetry_right(right: &mut [SegmentId]) {
+    let ordered: Vec<SegmentId> = TELEMETRY_RIGHT
+        .iter()
+        .copied()
+        .filter(|id| right.contains(id))
+        .collect();
+    let mut ordered = ordered.into_iter();
+    for slot in right.iter_mut() {
+        if !TELEMETRY_RIGHT.contains(slot) {
+            continue;
+        }
+        let Some(id) = ordered.next() else { break };
+        *slot = id;
+    }
 }
 
 /// Whether `layout` places its segments as hudr's default does — the four
@@ -637,6 +670,126 @@ mod tests {
                 "an own left places the segments: {own_line}"
             );
         }
+    }
+
+    /// The offset `needle` sits at in the rendered row: a test asserting the
+    /// order segments are drawn in compares these.
+    fn at(row: &str, needle: &str) -> usize {
+        row.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} is drawn on the row: {row:?}"))
+    }
+
+    /// The default split layout's right side keeps hrdr's order in every
+    /// sandbox mode: the token counts, the sandbox badge where the mode has
+    /// one, the quota bars, and the context gauge rightmost — the gauge last
+    /// so a badge whose label changes width cannot shift it.
+    #[test]
+    fn the_right_side_keeps_the_context_gauge_rightmost_in_every_sandbox_mode() {
+        let overrides = table("color = \"never\"\nicons = \"none\"");
+
+        for (mode, label, badge) in [
+            (SandboxMode::Write, "Write", None),
+            (SandboxMode::None, "Yolo", Some("Yolo")),
+            (SandboxMode::Read, "Read Only", Some("Read Only")),
+            (SandboxMode::Jail, "Jail", Some("Jail")),
+        ] {
+            // Distinct figures, so each segment's text names that segment
+            // alone on the row: "1.2k" in, "345" out, "requests 82%" quota,
+            // "(90%)" context.
+            let inputs = StatusInputs {
+                tokens_in: 1200,
+                tokens_out: 345,
+                sandbox: Some(label),
+                ..inputs()
+            };
+            let input = typed_from(&inputs, &extras());
+            let (spans, problems) = render(&input, 160, &facts_in(mode, Some(&overrides)));
+            assert!(
+                problems.is_empty(),
+                "{mode:?}: a good table is not an error: {problems:?}"
+            );
+            let row = text(&spans);
+
+            let mut order = vec![at(&row, "1.2k"), at(&row, "345")];
+            if let Some(badge) = badge {
+                order.push(at(&row, badge));
+            }
+            order.push(at(&row, "requests 82%"));
+            order.push(at(&row, "(90%)"));
+            assert!(
+                order.windows(2).all(|pair| pair[0] < pair[1]),
+                "{mode:?}: the right side reads tokens in, tokens out, badge, quota, context — \
+                 offsets {order:?} on the row: {row:?}"
+            );
+        }
+    }
+
+    /// A right side the reader laid out themselves is left alone: hrdr neither
+    /// reorders it nor adds the sandbox badge to it.
+    #[test]
+    fn a_custom_right_side_keeps_the_readers_order_and_no_badge() {
+        let overrides = table(
+            "color = \"never\"\nicons = \"none\"\n\
+             layout.right = [\"context\", \"quota\", \"tokens_in\", \"tokens_out\"]",
+        );
+        let inputs = StatusInputs {
+            tokens_in: 1200,
+            tokens_out: 345,
+            sandbox: Some("Yolo"),
+            ..inputs()
+        };
+        let input = typed_from(&inputs, &extras());
+        let (spans, problems) = render(&input, 160, &facts_in(SandboxMode::None, Some(&overrides)));
+        assert!(
+            problems.is_empty(),
+            "a good table is not an error: {problems:?}"
+        );
+        let row = text(&spans);
+
+        assert!(
+            at(&row, "(90%)") < at(&row, "requests 82%"),
+            "the reader put the context gauge before the quota: {row:?}"
+        );
+        assert!(
+            !row.contains("Yolo"),
+            "no badge where the reader placed the segments: {row:?}"
+        );
+    }
+
+    /// The reorder is by segment, so it is idempotent: hrdr's order stays on a
+    /// second pass, and a side upstream already reordered comes out unchanged.
+    #[test]
+    fn reordering_the_right_side_is_idempotent() {
+        let mut right = hudr::config::LayoutConfig::default().right;
+        reorder_telemetry_right(&mut right);
+        assert_eq!(
+            right, TELEMETRY_RIGHT,
+            "hudr's default is put in hrdr's order"
+        );
+
+        let once = right.clone();
+        reorder_telemetry_right(&mut right);
+        assert_eq!(right, once, "a second pass changes nothing");
+
+        // A segment hudr might add to that side keeps the place it had.
+        let mut with_extra = vec![
+            SegmentId::TokensIn,
+            SegmentId::TokensOut,
+            SegmentId::Cost,
+            SegmentId::Context,
+            SegmentId::Quota,
+        ];
+        reorder_telemetry_right(&mut with_extra);
+        assert_eq!(
+            with_extra,
+            vec![
+                SegmentId::TokensIn,
+                SegmentId::TokensOut,
+                SegmentId::Cost,
+                SegmentId::Quota,
+                SegmentId::Context,
+            ]
+        );
     }
 
     /// The default `Write` mode has nothing to say, so hudr's sandbox segment

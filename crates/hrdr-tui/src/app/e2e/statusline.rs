@@ -739,6 +739,23 @@ async fn the_default_status_row_is_hudrs_bar_with_no_hit_rects() {
         row.contains("\u{f0483} Yolo"),
         "the unconfined session's badge is on hudr's row: {row:?}\n{painted}"
     );
+    // hrdr's order for the right side: the input and output token counts,
+    // then the sandbox badge — left of the quota bars and the context gauge,
+    // which the row keeps rightmost so a badge whose label changes width
+    // cannot shift the gauge.
+    let tokens_in = row
+        .find("\u{f062}")
+        .unwrap_or_else(|| panic!("hudr's input token count is on the row: {row:?}"));
+    let tokens_out = row
+        .find("\u{f063}")
+        .unwrap_or_else(|| panic!("hudr's output token count is on the row: {row:?}"));
+    let badge = row
+        .find("\u{f0483} Yolo")
+        .unwrap_or_else(|| panic!("the badge is on the row: {row:?}"));
+    assert!(
+        tokens_in < tokens_out && tokens_out < badge,
+        "the right side reads tokens in, tokens out, then the badge: {row:?}"
+    );
     assert!(
         h.app.background_button.is_none(),
         "hudr's row publishes no hit rects"
