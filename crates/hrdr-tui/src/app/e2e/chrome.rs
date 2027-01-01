@@ -240,7 +240,7 @@ async fn the_compacting_indicator_shows_even_in_normal_mode() {
             && !screen.contains("generating")
             && !screen.contains("waiting for")
             && !screen.contains("running tools")
-            && !screen.contains(" writing "),
+            && !screen.contains("writing…"),
         "no loader without a turn:\n{screen}"
     );
 }
@@ -342,9 +342,9 @@ async fn the_loader_stops_while_the_models_tools_run() {
         "no stats row while tools run:\n{screen}"
     );
     // The turn is still going, and the short row says so — one row, the model
-    // idle behind it.
+    // idle behind it, naming the tool when the calls have no description.
     assert!(
-        screen.contains("running tools"),
+        screen.contains("running 2 tools: shell"),
         "the working line names the tool phase:\n{screen}"
     );
     // The clock is frozen: the banked time doesn't advance across a pause.
@@ -466,7 +466,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         "no stats row while the agent's own tool runs:\n{screen}"
     );
     assert!(
-        screen.contains("running tools"),
+        screen.contains("searching for a pattern"),
         "the working line follows the pane on screen:\n{screen}"
     );
 }
@@ -573,10 +573,11 @@ async fn the_stats_rows_are_still_verbose_only() {
 }
 
 /// The working line names every phase of a turn without `/verbose` — waiting
-/// for the model, writing, running tools, then the second round's own wait and
-/// its writing after the tools return — as one row at every width: the Esc
-/// hint drops first, then the model's name, and the row never wraps, so the
-/// layout does not move when a turn changes phase.
+/// for the model, writing, the running tool's own description, then the second
+/// round's own wait and its writing after the tools return — as one row at
+/// every width: the Esc hint drops first, then the description shortens to the
+/// kind of work, and the row never wraps, so the layout does not move when a
+/// turn changes phase.
 #[tokio::test]
 async fn the_working_line_names_every_phase_without_verbose() {
     use hrdr_agent::AgentEvent;
@@ -590,17 +591,29 @@ async fn the_working_line_names_every_phase_without_verbose() {
                 Some(std::time::Instant::now() - std::time::Duration::from_millis(ago_ms));
         });
     };
+    // The working rows: the loader is the one row drawn at the left edge (one
+    // leading space, no block pad) that leads with a spinner frame — an
+    // activity summary running mid-turn wears its block's two-column pad and
+    // the spinner past it.
+    let working_rows = |screen: &str| -> Vec<String> {
+        screen
+            .lines()
+            .filter(|l| {
+                let mut chars = l.chars();
+                chars.next() == Some(' ')
+                    && chars
+                        .next()
+                        .is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
+            })
+            .map(str::to_string)
+            .collect()
+    };
     // Exactly one working row on screen, leading with a spinner frame, whose
     // text after that frame is `tail`. Returns the frame, so a caller can pin
     // that the spinner moves.
     let expect_row = |h: &mut Harness, width: u16, tail: &str| -> char {
         let screen = h.render_w(width);
-        let rows: Vec<&str> = screen
-            .lines()
-            .filter(|l| {
-                l.contains(" waiting ") || l.contains("running tools") || l.contains(" writing ")
-            })
-            .collect();
+        let rows = working_rows(&screen);
         assert_eq!(
             rows.len(),
             1,
@@ -630,7 +643,7 @@ async fn the_working_line_names_every_phase_without_verbose() {
     // No turn, no row.
     let idle = h.render();
     assert!(
-        !idle.contains(" waiting ") && !idle.contains("running tools"),
+        working_rows(&idle).is_empty(),
         "no working row without a turn:\n{idle}"
     );
 
@@ -642,27 +655,35 @@ async fn the_working_line_names_every_phase_without_verbose() {
     expect_row(
         &mut h,
         120,
-        " waiting for test-model · 6s · Esc Esc to stop",
+        " waiting for test-model… · 6s · Esc Esc to stop",
     );
     pin(&mut h, 5_500);
-    expect_row(&mut h, 60, " waiting for test-model · 6s · Esc Esc to stop");
+    expect_row(
+        &mut h,
+        60,
+        " waiting for test-model… · 6s · Esc Esc to stop",
+    );
     pin(&mut h, 5_500);
-    expect_row(&mut h, 40, " waiting for test-model · 6s");
+    expect_row(&mut h, 40, " waiting for test-model… · 6s");
     pin(&mut h, 5_500);
-    expect_row(&mut h, 24, " waiting · 6s");
+    expect_row(&mut h, 24, " waiting… · 6s");
     // Exactly the width of the full row: the row gives way to the named one
     // instead of losing its last cell to the scrollbar's strip, and one column
     // more shows it whole.
     pin(&mut h, 5_500);
-    expect_row(&mut h, 48, " waiting for test-model · 6s");
+    expect_row(&mut h, 49, " waiting for test-model… · 6s");
     pin(&mut h, 5_500);
-    expect_row(&mut h, 49, " waiting for test-model · 6s · Esc Esc to stop");
+    expect_row(
+        &mut h,
+        50,
+        " waiting for test-model… · 6s · Esc Esc to stop",
+    );
 
     // The first token arrived: writing.
     h.inject(AgentEvent::Text("ok".into()));
     for width in [120, 60, 40] {
         pin(&mut h, 5_500);
-        expect_row(&mut h, width, " writing · 6s · Esc Esc to stop");
+        expect_row(&mut h, width, " writing… · 6s · Esc Esc to stop");
     }
 
     // The round reports before its tools run, as a real round does — the
@@ -681,18 +702,29 @@ async fn the_working_line_names_every_phase_without_verbose() {
         quota: None,
     });
 
-    // A tool round opens: running tools, still one row. The transcript
-    // reserves its rightmost column for the scrollbar, so at 40 columns the
-    // loader has 39 and the hint gives way there.
+    // A tool round opens: running the call's own description, still one row.
+    // The transcript reserves its rightmost column for the scrollbar, so at 40
+    // columns the loader has 39 and the description gives way to the kind of
+    // work there.
     h.inject(AgentEvent::ToolStart {
         id: "t1".into(),
         name: "shell".into(),
-        args: "{}".into(),
+        args: serde_json::json!({
+            "command": "cargo test -p hrdr-tui",
+            "description": "run the session tests",
+        })
+        .to_string(),
     });
     for (width, tail) in [
-        (120, " running tools · 34s · Esc Esc to stop"),
-        (60, " running tools · 34s · Esc Esc to stop"),
-        (40, " running tools · 34s"),
+        (
+            120,
+            " running \"run the session tests\" · 34s · Esc Esc to stop",
+        ),
+        (
+            60,
+            " running \"run the session tests\" · 34s · Esc Esc to stop",
+        ),
+        (40, " running a command · 34s"),
     ] {
         pin(&mut h, 33_500);
         expect_row(&mut h, width, tail);
@@ -701,9 +733,9 @@ async fn the_working_line_names_every_phase_without_verbose() {
     // own working clock is frozen on a tool call: the same row pinned two
     // frames apart must lead with two different frames.
     pin(&mut h, 5_280);
-    let first_frame = expect_row(&mut h, 40, " running tools · 6s · Esc Esc to stop");
+    let first_frame = expect_row(&mut h, 40, " running \"run the session tests\" · 6s");
     pin(&mut h, 5_520);
-    let second_frame = expect_row(&mut h, 40, " running tools · 6s · Esc Esc to stop");
+    let second_frame = expect_row(&mut h, 40, " running \"run the session tests\" · 6s");
     assert_ne!(
         second_frame, first_frame,
         "the spinner advances while tools run"
@@ -722,14 +754,18 @@ async fn the_working_line_names_every_phase_without_verbose() {
     expect_row(
         &mut h,
         120,
-        " waiting for test-model · 6s · Esc Esc to stop",
+        " waiting for test-model… · 6s · Esc Esc to stop",
     );
     pin(&mut h, 5_500);
-    expect_row(&mut h, 60, " waiting for test-model · 6s · Esc Esc to stop");
+    expect_row(
+        &mut h,
+        60,
+        " waiting for test-model… · 6s · Esc Esc to stop",
+    );
     pin(&mut h, 5_500);
-    expect_row(&mut h, 40, " waiting for test-model · 6s");
+    expect_row(&mut h, 40, " waiting for test-model… · 6s");
     pin(&mut h, 5_500);
-    expect_row(&mut h, 24, " waiting · 6s");
+    expect_row(&mut h, 24, " waiting… · 6s");
 
     // A long model name must not swap places with the hint: when neither the
     // named row nor the hint fits, the row drops to the bare phase — never the
@@ -738,22 +774,20 @@ async fn the_working_line_names_every_phase_without_verbose() {
         e.model = "a-very-long-model-name!".to_string();
     });
     pin(&mut h, 5_500);
-    expect_row(&mut h, 40, " waiting · 6s");
+    expect_row(&mut h, 40, " waiting… · 6s");
 
     // The second round streams: writing again.
     h.inject(AgentEvent::Text("more".into()));
     for width in [120, 60, 40] {
         pin(&mut h, 5_500);
-        expect_row(&mut h, width, " writing · 6s · Esc Esc to stop");
+        expect_row(&mut h, width, " writing… · 6s · Esc Esc to stop");
     }
 
     // The turn ends: the row goes with it.
     h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
     let done = h.render();
     assert!(
-        !done.contains(" waiting ")
-            && !done.contains("running tools")
-            && !done.contains(" writing "),
+        working_rows(&done).is_empty(),
         "no working row after the turn:\n{done}"
     );
 }

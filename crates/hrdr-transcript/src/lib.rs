@@ -30,6 +30,7 @@ pub use activity::{
     ActivitySection,
     ActivitySummary,
     ActivityToolCount,
+    ToolAction,
     activity_role,
     activity_section_at,
     activity_section_head,
@@ -37,6 +38,7 @@ pub use activity::{
     human_duration,
     is_activity_member,
     is_always_full_tool,
+    tool_action,
 };
 pub use display::DisplayEntry;
 pub use event::{

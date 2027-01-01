@@ -764,3 +764,547 @@ gutter = "$comment"
         assert_eq!(subagent_scroll(6, 4), 2, "two oldest scrolled off");
     }
 }
+
+#[cfg(test)]
+mod working_line_tests {
+    use super::*;
+
+    /// How long the turn's pinned wall clock has run: just past a whole second,
+    /// so the row reads `6s` (`human_duration` rounds up) and the spinner's
+    /// step still has most of its time left before it advances.
+    const PINNED_MS: u64 = 5_010;
+
+    /// A test app with a turn open on the main pane and its wall clock pinned.
+    fn app_in_turn() -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().expect("temporary cwd");
+        let mut app = App::new(
+            hrdr_agent::AgentConfig {
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                model: "local://test-model".parse().expect("test model"),
+                cwd: tmp.path().to_path_buf(),
+                sandbox: hrdr_tools::SandboxMode::None,
+                ..Default::default()
+            },
+            hrdr_app::UiConfig {
+                auto_resume: false,
+                ..Default::default()
+            },
+            "logo",
+        )
+        .expect("test app");
+        app.transcript_mut().clear();
+        app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+        pin_clock(&app);
+        app.sync_panes();
+        (tmp, app)
+    }
+
+    /// Pin the turn's start so the row's wall time is fixed at `6s`.
+    fn pin_clock(app: &App) {
+        app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+            entry.turn.started =
+                Some(std::time::Instant::now() - std::time::Duration::from_millis(PINNED_MS));
+        });
+    }
+
+    /// Record one of the main agent's events and bring the pane up to date, the
+    /// way the turn loop does, with the clock re-pinned first so the row the
+    /// test reads off is the one the pin describes.
+    fn record(app: &mut App, ev: hrdr_agent::AgentEvent) {
+        app.registry.record(hrdr_agent::MAIN_KEY, ev);
+        pin_clock(app);
+        app.sync_panes();
+    }
+
+    /// The working row for the main pane at `width`.
+    fn row(app: &App, width: u16) -> String {
+        working_line(app, app.panes.active_pane(), width)
+    }
+
+    /// What the row says after its spinner frame, asserting the frame is one:
+    /// the frame rides the wall clock, so the text after it is what a test
+    /// pins.
+    fn after_frame(row: &str) -> &str {
+        let mut chars = row.chars();
+        assert_eq!(chars.next(), Some(' '), "the row leads with a space");
+        let frame = chars.next().expect("a spinner frame follows it");
+        assert!(
+            ('\u{2800}'..='\u{28FF}').contains(&frame),
+            "a braille spinner frame, got {frame:?} in {row:?}"
+        );
+        chars
+            .as_str()
+            .strip_prefix(' ')
+            .expect("a space follows the frame")
+    }
+
+    /// Every `(width, text after the frame)` a row renders at that width: the
+    /// row is one line at each, so the layout never moves between them.
+    fn assert_ladder(app: &App, ladder: &[(u16, &str)]) {
+        for (width, tail) in ladder {
+            let line = row(app, *width);
+            assert!(
+                !line.contains('\n'),
+                "the row stays one line at {width}: {line:?}"
+            );
+            assert_eq!(after_frame(&line), *tail, "the row at {width} columns");
+        }
+    }
+
+    /// Waiting for the round's first token: the row names the model, and gives
+    /// up the Esc hint first, then the model's name, then the word itself.
+    #[test]
+    fn the_waiting_row_names_the_model_then_shortens_to_the_phase() {
+        let (_tmp, app) = app_in_turn();
+        assert_ladder(
+            &app,
+            &[
+                (120, "waiting for test-model… · 6s · Esc Esc to stop"),
+                (49, "waiting for test-model… · 6s · Esc Esc to stop"),
+                (48, "waiting for test-model… · 6s"),
+                (31, "waiting for test-model… · 6s"),
+                (30, "waiting… · 6s"),
+                (16, "waiting… · 6s"),
+                (15, "waiting… · …"),
+            ],
+        );
+    }
+
+    /// A streamed round reads `writing…`, and `thinking…` while its thought is
+    /// still open — the transcript's open thought block is what tells the two
+    /// apart, since reasoning and reply text arrive as the same kind of delta.
+    #[test]
+    fn a_streamed_round_writes_and_an_open_thought_thinks() {
+        let (_tmp, mut app) = app_in_turn();
+        record(&mut app, hrdr_agent::AgentEvent::Text("ok".into()));
+        assert_ladder(
+            &app,
+            &[
+                (120, "writing… · 6s · Esc Esc to stop"),
+                (34, "writing… · 6s · Esc Esc to stop"),
+                (33, "writing… · 6s"),
+                (16, "writing… · 6s"),
+            ],
+        );
+
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::Reasoning("let me look".into()),
+        );
+        assert_ladder(
+            &app,
+            &[
+                (120, "thinking… · 6s · Esc Esc to stop"),
+                (35, "thinking… · 6s · Esc Esc to stop"),
+                (34, "thinking… · 6s"),
+            ],
+        );
+
+        // The reply text closes the thought: writing again.
+        record(&mut app, hrdr_agent::AgentEvent::Text("done".into()));
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "writing… · 6s · Esc Esc to stop"
+        );
+    }
+
+    /// A running `shell` call is named by its own `description` — what the
+    /// command does, not the command — and the row shortens description → kind
+    /// → bare phase as the width runs out.
+    #[test]
+    fn a_running_shell_call_is_named_by_its_description() {
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "t1".into(),
+                name: "shell".into(),
+                args: serde_json::json!({
+                    "command": "cargo test -p hrdr-tui",
+                    "description": "run the session tests",
+                })
+                .to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (
+                    120,
+                    "running \"run the session tests\" · 6s · Esc Esc to stop",
+                ),
+                (
+                    57,
+                    "running \"run the session tests\" · 6s · Esc Esc to stop",
+                ),
+                (56, "running \"run the session tests\" · 6s"),
+                (39, "running \"run the session tests\" · 6s"),
+                (38, "running a command · 6s"),
+                (25, "running a command · 6s"),
+                (24, "running a tool · 6s"),
+                (22, "running a tool · 6s"),
+                (21, "running a tool · …"),
+            ],
+        );
+
+        // A shell call with no description falls back to the kind of work, and
+        // the tool's own name once the count is all the words there is room
+        // for.
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "t1".into(),
+                name: "shell".into(),
+                args: serde_json::json!({ "command": "cargo test" }).to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (120, "running a command · 6s · Esc Esc to stop"),
+                (43, "running a command · 6s · Esc Esc to stop"),
+                (42, "running a command · 6s"),
+                (25, "running a command · 6s"),
+                (24, "running a tool · 6s"),
+                (22, "running a tool · 6s"),
+            ],
+        );
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "t2".into(),
+                name: "shell".into(),
+                args: serde_json::json!({ "command": "cargo build" }).to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (120, "running 2 tools: shell · 6s · Esc Esc to stop"),
+                (48, "running 2 tools: shell · 6s · Esc Esc to stop"),
+                (47, "running 2 tools: shell · 6s"),
+                (30, "running 2 tools: shell · 6s"),
+                (29, "running 2 tools · 6s"),
+                (23, "running 2 tools · 6s"),
+                (22, "running tools · 6s"),
+                (21, "running tools · 6s"),
+            ],
+        );
+    }
+
+    /// A tool with no description argument is named by the tool line's own
+    /// summary, behind the verb the collapsed activity summary gives it.
+    #[test]
+    fn a_tool_without_a_description_is_named_by_its_tool_line_summary() {
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "e1".into(),
+                name: "edit".into(),
+                args: serde_json::json!({ "path": "src/lib.rs" }).to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (120, "editing src/lib.rs · 6s · Esc Esc to stop"),
+                (44, "editing src/lib.rs · 6s · Esc Esc to stop"),
+                (43, "editing src/lib.rs · 6s"),
+                (26, "editing src/lib.rs · 6s"),
+                (25, "editing a file · 6s"),
+                (22, "editing a file · 6s"),
+                (21, "running a tool · …"),
+            ],
+        );
+
+        // The same for a `read`: its path is the summary the tool block wears.
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "r1".into(),
+                name: "read".into(),
+                args: serde_json::json!({ "path": "src/main.rs" }).to_string(),
+            },
+        );
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "reading src/main.rs · 6s · Esc Esc to stop"
+        );
+    }
+
+    /// A tool outside the verb table is named by its own name — with its
+    /// summary when the tool line has one (`git status --short`), without when
+    /// it has none (`task`).
+    #[test]
+    fn a_tool_outside_the_verb_table_is_named_by_its_own_name() {
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "g1".into(),
+                name: "git".into(),
+                args: serde_json::json!({ "args": ["status", "--short"] }).to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (120, "running git status --short · 6s · Esc Esc to stop"),
+                (52, "running git status --short · 6s · Esc Esc to stop"),
+                (51, "running git status --short · 6s"),
+                (34, "running git status --short · 6s"),
+                (33, "running a tool · 6s"),
+                (22, "running a tool · 6s"),
+            ],
+        );
+
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "k1".into(),
+                name: "task".into(),
+                args: serde_json::json!({ "agent": "coder", "prompt": "do it" }).to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (120, "running task · 6s · Esc Esc to stop"),
+                (38, "running task · 6s · Esc Esc to stop"),
+                (37, "running task · 6s"),
+                (20, "running task · 6s"),
+            ],
+        );
+    }
+
+    /// Several calls in flight name the newest and say how many are running:
+    /// the description gives way to the count, then to the bare phase.
+    #[test]
+    fn several_running_tools_name_the_newest_and_count_them() {
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "r1".into(),
+                name: "read".into(),
+                args: serde_json::json!({ "path": "src/main.rs" }).to_string(),
+            },
+        );
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "s1".into(),
+                name: "shell".into(),
+                args: serde_json::json!({
+                    "command": "cargo test",
+                    "description": "run the session tests",
+                })
+                .to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (
+                    120,
+                    "running 2 tools: \"run the session tests\" · 6s · Esc Esc to stop",
+                ),
+                (
+                    66,
+                    "running 2 tools: \"run the session tests\" · 6s · Esc Esc to stop",
+                ),
+                (65, "running 2 tools: \"run the session tests\" · 6s"),
+                (48, "running 2 tools: \"run the session tests\" · 6s"),
+                (47, "running 2 tools · 6s"),
+                (23, "running 2 tools · 6s"),
+                (22, "running tools · 6s"),
+                (21, "running tools · 6s"),
+                (20, "running tools · …"),
+            ],
+        );
+
+        // The newest call is whatever started last, not the first of the two.
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "g1".into(),
+                name: "grep".into(),
+                args:
+                    serde_json::json!({ "pattern": "working_line", "path": "crates/hrdr-tui/src" })
+                        .to_string(),
+            },
+        );
+        // And a call that returns leaves the rest counted on their own.
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolEnd {
+                id: "g1".into(),
+                name: "grep".into(),
+                result: String::new(),
+                ok: true,
+            },
+        );
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "running 2 tools: \"run the session tests\" · 6s · Esc Esc to stop"
+        );
+    }
+
+    /// A model-supplied `description` is display text, not terminal bytes or
+    /// unbounded width: the sanitizer keeps it to one clean line and every
+    /// ladder rung is measured in display columns, so an escape sequence never
+    /// reaches the row and a wide (CJK) description never overruns it.
+    #[test]
+    fn a_model_supplied_description_stays_one_clean_row() {
+        use unicode_width::UnicodeWidthStr;
+
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "s1".into(),
+                name: "shell".into(),
+                args: serde_json::json!({
+                    "command": "cargo test",
+                    "description": "run\u{1b}[2J tests\nsecond",
+                })
+                .to_string(),
+            },
+        );
+        for width in [40u16, 120] {
+            let line = row(&app, width);
+            assert!(
+                !line.contains('\u{1b}'),
+                "no escape reaches the row at {width}: {line:?}"
+            );
+            assert!(
+                !line.contains('\n'),
+                "the row stays one line at {width}: {line:?}"
+            );
+            assert!(
+                UnicodeWidthStr::width(line.as_str()) <= width as usize,
+                "the row fits {width} columns: {line:?}"
+            );
+        }
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "running \"run[2J tests\" · 6s · Esc Esc to stop",
+            "the sanitizer keeps the first line and drops the escape"
+        );
+
+        // `tool_display` sanitizes a shell call's description itself; a grep
+        // pattern it hands back raw, so this is what proves the sanitizer call
+        // in `tool_words`.
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "g1".into(),
+                name: "grep".into(),
+                args: serde_json::json!({
+                    "pattern": "run\u{1b}[2J tests\nsecond",
+                })
+                .to_string(),
+            },
+        );
+        for width in [40u16, 120] {
+            let line = row(&app, width);
+            assert!(
+                !line.contains('\u{1b}'),
+                "no escape reaches the row at {width}: {line:?}"
+            );
+            assert!(
+                !line.contains('\n'),
+                "the row stays one line at {width}: {line:?}"
+            );
+            assert!(
+                UnicodeWidthStr::width(line.as_str()) <= width as usize,
+                "the row fits {width} columns: {line:?}"
+            );
+        }
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "searching for run[2J tests · 6s · Esc Esc to stop",
+            "the pattern's escape is dropped and its newline cut"
+        );
+
+        // Sixty wide characters are 120 cells but only 60 chars: at 100 columns
+        // the phrase row must lose to the kind row rather than be chosen on a
+        // char count and overrun the row.
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "s2".into(),
+                name: "shell".into(),
+                args: serde_json::json!({
+                    "command": "cargo test",
+                    "description": "测".repeat(60),
+                })
+                .to_string(),
+            },
+        );
+        for width in [40u16, 100, 120] {
+            let line = row(&app, width);
+            assert!(
+                !line.contains('\n'),
+                "the row stays one line at {width}: {line:?}"
+            );
+            assert!(
+                UnicodeWidthStr::width(line.as_str()) <= width as usize,
+                "the row fits {width} columns: {line:?}"
+            );
+        }
+        assert_eq!(
+            after_frame(&row(&app, 100)),
+            "running a command · 6s",
+            "measured in display columns the wide phrase does not fit"
+        );
+    }
+
+    /// A grep is named by its pattern and where it looked, in the activity
+    /// summary's own words: `searching for <pattern> in <path>`.
+    #[test]
+    fn a_grep_is_named_by_its_pattern() {
+        let (_tmp, mut app) = app_in_turn();
+        record(
+            &mut app,
+            hrdr_agent::AgentEvent::ToolStart {
+                id: "g1".into(),
+                name: "grep".into(),
+                args: serde_json::json!({
+                    "pattern": "working_line",
+                    "path": "crates/hrdr-tui/src",
+                })
+                .to_string(),
+            },
+        );
+        assert_ladder(
+            &app,
+            &[
+                (
+                    120,
+                    "searching for working_line in crates/hrdr-tui/src · 6s · Esc Esc to stop",
+                ),
+                (
+                    79,
+                    "searching for working_line in crates/hrdr-tui/src · 6s · Esc Esc to stop",
+                ),
+                (
+                    75,
+                    "searching for working_line in crates/hrdr-tui/src · 6s · Esc Esc to stop",
+                ),
+                (74, "searching for working_line in crates/hrdr-tui/src · 6s"),
+                (57, "searching for working_line in crates/hrdr-tui/src · 6s"),
+                (56, "searching for a pattern · 6s"),
+                (31, "searching for a pattern · 6s"),
+                (30, "running a tool · 6s"),
+                (22, "running a tool · 6s"),
+            ],
+        );
+    }
+}

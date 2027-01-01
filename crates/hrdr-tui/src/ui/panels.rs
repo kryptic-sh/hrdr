@@ -1,5 +1,6 @@
 use super::assembly::separator;
 use super::modals::truncate_columns;
+use super::working_line::working_phrases;
 use super::*;
 
 use hrdr_app::relative_time;
@@ -440,13 +441,16 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
 /// agent on screen isn't working.
 ///
 /// While a turn runs on the pane in view, one row shows it **without
-/// `/verbose`** — `⣾ waiting for <model>`, `⣾ writing` or `⣾ running tools`,
-/// each with the wall time since the turn began and (on the main pane) the
-/// Esc-Esc hint. The row is one line at every width — the hint drops first,
-/// then the model's name — so the layout does not move as a turn passes from
-/// one phase to the next. With `/verbose` the statistics rows stay as they are
-/// while the model works; during a tool call, where they hide, the short row
-/// takes over. Compaction's row is unchanged.
+/// `/verbose`** — what it is doing (`⣾ waiting for <model>…`, `⣾ editing
+/// src/lib.rs`, `⣾ running 2 tools: "run the session tests"`), the wall time
+/// since the turn began and (on the main pane) the Esc-Esc hint. The row is
+/// one line at every width — the hint drops first, then the description
+/// shortens ([`working_phrases`]), then the row is cut at its tail (which cuts
+/// the time, and past the spinner on a very narrow terminal) — so the layout
+/// does not move as a turn passes from one phase to the next. With `/verbose`
+/// the statistics rows stay as they are while the model works; during a tool
+/// call, where they hide, the short row takes over. Compaction's row is
+/// unchanged.
 ///
 /// The stats are packed into lines of at most `width` cells, breaking between
 /// ` · `-delimited segments: on a narrow terminal the line wraps by section, so
@@ -545,57 +549,64 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
     )
 }
 
-/// The one-row working line: `⣾ waiting for <model> · 6s · Esc Esc to stop`,
-/// `⣾ writing · …` or `⣾ running tools · …` — the whole turn in one row, at
-/// every width.
+/// The one-row working line: `⣾ waiting for <model>… · 6s · Esc Esc to stop`,
+/// `⣾ editing src/lib.rs · …` or `⣾ running 2 tools: "run the session
+/// tests" · …` — what the turn is doing right now, at every width.
+///
+/// The description is **what is actually running**: the live call's own words,
+/// which the collapsed activity summary hides while the call is a section
+/// member — a `shell` call's `description` in quotes, any other tool's
+/// tool-line summary behind its progressive verb (`tool_words`). Every
+/// phase reads as a phrase rather than a fragment: `waiting for <model>…`
+/// before the round's first token, `writing…` while its reply streams,
+/// `thinking…` while a thought block is still open at the tail
+/// (`reasoning_open` — no delta alone tells reasoning apart from reply
+/// text), and `running …` while tools run.
 ///
 /// The time is wall time since the turn began ([`hrdr_agent::TurnStats::started`],
 /// the turn clock's own monotonic start), not the model's working time: while
 /// tools run the working clock freezes, and this row is exactly what says the
 /// turn is still going. The spinner rides the same wall clock so it keeps
 /// turning through every phase. Width rules, in order — the first candidate
-/// that fits is the row: name and hint, name, the bare phase, cut. The bare
-/// phase never carries the hint, so the waiting row never promises `Esc Esc`
-/// while dropping the model's name; the row is cut last rather than wrapped —
-/// one row is what keeps the layout still across phases.
+/// that fits is the row: the descriptive phrase and the hint, the descriptive
+/// phrase, then each shorter level [`working_phrases`] offers for the phase,
+/// then the bare row cut. A single mapped call goes phrase → kind (`editing
+/// a file`) → `running a tool`, one the verb table does not name phrase →
+/// `running a tool`; several calls go `running N tools: <detail>`
+/// → `running N tools` → `running tools`, with no kind level; waiting goes
+/// `waiting for <model>…` → `waiting…`; `writing…` and `thinking…` have one
+/// phrase, so they are cut once the hint drops. No level but the first carries
+/// the hint, so the waiting row never promises `Esc Esc` while dropping the
+/// model's name; the row is cut last rather than wrapped — one row is what
+/// keeps the layout still across phases.
 fn working_line(app: &App, pane: &hrdr_agent::Pane, width: u16) -> String {
     let turn = &pane.turn;
     let wall = turn.started.map(|t| t.elapsed()).unwrap_or_default();
     let frame = spinner_frame(wall);
     let time = human_duration(wall.as_millis() as u64);
-    let (named, bare) = if turn.tools_running > 0 {
-        ("running tools".to_string(), "running tools".to_string())
-    } else if !turn.round_has_streamed() {
-        // The round in flight's own first token, not the turn's: after a tool
-        // round the turn has streamed before, but this round has not yet.
-        (
-            format!("waiting for {}", pane.model()),
-            "waiting".to_string(),
-        )
-    } else {
-        ("writing".to_string(), "writing".to_string())
-    };
+    let rows: Vec<String> = working_phrases(app, pane)
+        .into_iter()
+        .map(|phrase| format!(" {frame} {phrase} · {time}"))
+        .collect();
     // Esc-Esc stops this turn only on the main pane: elsewhere the chord
     // cancels the *main* turn (or a `!command`), never the one on screen, so
     // promising it there would be a lie.
-    let hint = if app.panes.active().is_main() {
-        " · Esc Esc to stop"
-    } else {
-        ""
+    let Some(descriptive) = rows.first() else {
+        return String::new();
     };
-    let named_row = format!(" {frame} {named} · {time}");
-    let with_hint = format!("{named_row}{hint}");
+    let with_hint = if app.panes.active().is_main() {
+        format!("{descriptive} · Esc Esc to stop")
+    } else {
+        descriptive.clone()
+    };
     if with_hint.width() <= width as usize {
         return with_hint;
     }
-    if named_row.width() <= width as usize {
-        return named_row;
+    if let Some(fit) = rows.iter().find(|row| row.width() <= width as usize) {
+        return fit.clone();
     }
-    let bare_row = format!(" {frame} {bare} · {time}");
-    if bare_row.width() <= width as usize {
-        return bare_row;
-    }
-    truncate_columns(&bare_row, width as usize)
+    let bare = rows.last().map(String::as_str).unwrap_or_default();
+    truncate_columns(bare, width as usize)
 }
 
 /// Pack ` · `-delimited loader segments into lines of at most `width` cells,

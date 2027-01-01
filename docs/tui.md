@@ -238,21 +238,44 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
 
 - **A running turn always shows one working row** (owner, 2026-12-27), without
   `/verbose`: a row below the last message, above the todo and agent panels; it
-  scrolls away with them. It reads
-  `spinner waiting for <model> · 6s · Esc Esc to stop` until the first token,
-  `spinner writing · …` while text or thinking streams,
-  `spinner running tools · …` while its calls run. The time is wall time since
-  the turn began (the turn clock's `started`), in whole seconds through
-  `human_duration`, and the spinner rides the same clock so it keeps turning
-  while the model's own working clock is frozen on a tool call. The `Esc Esc`
-  hint appears only on the main pane — the chord cancels the main agent's turn
-  (or a `!command`), never a sub-agent's, so offering it there would be a lie.
-  One row at every width: the hint drops first, then the model's name, and the
-  row truncates rather than wraps, so the layout does not move between phases.
-  With `/verbose` the statistics rows stay as they are while the model works;
-  the short row covers the tool phase there too, and compaction's row is
-  unchanged. The redraw ticker runs while the row shows and stops when the turn
-  does.
+  scrolls away with them. It says what the turn is **actually doing**, so the
+  row still describes the work while the activity summary is collapsed and the
+  transcript hides the call's words (a running `edit` or `replace` still shows
+  its own block) (owner, 2027-01-01):
+  `spinner waiting for <model>… · 6s · Esc Esc to stop` before the round's first
+  token, `spinner thinking… · …` while a thought block is still open at the tail
+  of the transcript, `spinner writing… · …` while reply text streams, and
+  `spinner running <description> · …` while a tool runs. The description is the
+  live call's own words: a `shell` call's `description` argument, quoted
+  (`running "run the session tests"`), else the tool line's one-line summary
+  behind the tool's progressive verb (`editing src/lib.rs`,
+  `searching for pattern in docs/`) — the verb table is
+  `hrdr_transcript::tool_action`, the same one the collapsed activity summary
+  uses. A tool outside that table is named by its own name (`running task`,
+  `running git status --short`). Several calls in flight count them and, when
+  the transcript holds the open call, name the newest
+  (`running 2 tools: "run the session tests"`); a `ToolEnd` recorded between the
+  turn snapshot and the transcript read leaves the count alone for a frame. The
+  time is wall time since the turn began (the turn clock's `started`), in whole
+  seconds through `human_duration`, and the spinner rides the same clock so it
+  keeps turning while the model's own working clock is frozen on a tool call.
+  The `Esc Esc` hint appears only on the main pane — the chord cancels the main
+  agent's turn (or a `!command`), never a sub-agent's, so offering it there
+  would be a lie. One row at every width: the hint drops first, then the
+  description shortens along its phase's own ladder, and the row is cut at its
+  tail last (which cuts the time, and even the spinner on a very narrow
+  terminal). One mapped running call: phrase → kind (`editing a file`,
+  `running a command`) → `running a tool`, one the verb table does not name:
+  phrase → `running a tool`. Several calls: `running 2 tools: "…"` →
+  `running 2 tools` → `running tools`, with no kind level. Waiting:
+  `waiting for <model>…` → `waiting…`. `writing…` and `thinking…` have a single
+  phrase. The row truncates rather than wraps, so the layout does not move
+  between phases. `thinking…` needs no new provider signal: it is the open
+  thought block at the tail of the transcript, which no delta alone can tell
+  apart from reply text. With `/verbose` the statistics rows stay as they are
+  while the model works; the short row covers the tool phase there too, and
+  compaction's row is unchanged. The redraw ticker runs while the row shows and
+  stops when the turn does.
 
 - `agent_names` is "best-effort under lock" (`hrdr-app` `helpers.rs`): empty
   while a turn holds the agent, so `@name` completion offers no sub-agents

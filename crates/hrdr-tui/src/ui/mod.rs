@@ -65,6 +65,7 @@ mod status;
 mod sticky;
 mod tool_group;
 mod tool_render;
+mod working_line;
 
 use assembly::{
     cached_assembly,

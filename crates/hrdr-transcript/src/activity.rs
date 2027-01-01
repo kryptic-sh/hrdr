@@ -107,10 +107,14 @@ impl ActivityToolCount {
     /// unrecognised tool), using progressive verbs while a call runs.
     pub fn text(&self, running: bool) -> String {
         match tool_action(&self.name) {
-            Some((past, progressive, noun, has_for)) => {
-                let verb = if running { progressive } else { past };
-                let noun = plural(noun, self.count);
-                if has_for {
+            Some(action) => {
+                let verb = if running {
+                    action.progressive
+                } else {
+                    action.past
+                };
+                let noun = action.noun_for(self.count);
+                if action.has_for {
                     format!("{verb} for {} {noun}", self.count)
                 } else {
                     format!("{verb} {} {noun}", self.count)
@@ -443,21 +447,53 @@ fn file_path_arg(name: &str, args: &str) -> Option<String> {
     })
 }
 
-/// The verb phrases for one tool's summary section: `(past, progressive,
-/// noun, has-for)` — "ran 2 commands" once settled, "running 2 commands" while
-/// any call still runs; `has-for` inserts the "for" in "searched for 2
-/// patterns". Unmapped tools fall back to their bare name and count.
-fn tool_action(name: &str) -> Option<(&'static str, &'static str, &'static str, bool)> {
+/// What one tool family is called in prose: `ran 2 commands` once settled,
+/// `running` while a call is in flight, and the "for" in `searching for 2
+/// patterns`. Unmapped tools have none — their own name stands in for the verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolAction {
+    /// Past tense, for a settled call: `ran`, `read`.
+    pub past: &'static str,
+    /// Progressive form, for a call in flight: `running`, `reading`.
+    pub progressive: &'static str,
+    /// What one call works on, singular: `command`, `file`, `pattern`.
+    pub noun: &'static str,
+    /// Whether the noun takes "for": `searching for 2 patterns`.
+    pub has_for: bool,
+}
+
+impl ToolAction {
+    /// The noun for `count` calls: singular at one, plural beyond (`directory`
+    /// → `directories`).
+    pub fn noun_for(&self, count: usize) -> String {
+        plural(self.noun, count)
+    }
+}
+
+/// The words for one tool family, or `None` for a tool with no mapping. Shared
+/// by the collapsed activity summary and every row that names a running tool,
+/// so a tool is called the same thing everywhere.
+pub fn tool_action(name: &str) -> Option<ToolAction> {
+    let action = |past, progressive, noun, has_for| {
+        Some(ToolAction {
+            past,
+            progressive,
+            noun,
+            has_for,
+        })
+    };
     match name {
-        "shell" => Some(("ran", "running", "command", false)),
-        "read" => Some(("read", "reading", "file", false)),
-        "write" => Some(("wrote", "writing", "file", false)),
+        "shell" => action("ran", "running", "command", false),
+        "read" => action("read", "reading", "file", false),
+        "write" => action("wrote", "writing", "file", false),
+        "edit" => action("edited", "editing", "file", false),
+        "replace" => action("replaced", "replacing", "file", false),
         // "loaded", not "used": `shell`'s own noun is also `command`, and the
         // verb is all that keeps "ran 2 commands" and this apart in one summary.
-        "command" => Some(("loaded", "loading", "command", false)),
-        "skill" => Some(("loaded", "loading", "skill", false)),
-        "grep" | "find" => Some(("searched", "searching", "pattern", true)),
-        "ls" | "tree" => Some(("listed", "listing", "directory", false)),
+        "command" => action("loaded", "loading", "command", false),
+        "skill" => action("loaded", "loading", "skill", false),
+        "grep" | "find" => action("searched", "searching", "pattern", true),
+        "ls" | "tree" => action("listed", "listing", "directory", false),
         _ => None,
     }
 }
@@ -1090,5 +1126,24 @@ mod tests {
         assert_eq!(human_duration(92_000), "1m 32s");
         assert_eq!(human_duration(3_600_000), "1h");
         assert_eq!(human_duration(5_520_000), "1h 32m");
+    }
+
+    /// `edit` and `replace` never join a section summary, but the shared table
+    /// still names them: a row that has to name a running call reads
+    /// `editing a file`, not the tool's bare name. A tool outside the table has
+    /// no words of its own.
+    #[test]
+    fn the_verb_table_names_the_editing_tools_too() {
+        let edit = tool_action("edit").expect("edit is mapped");
+        assert_eq!(edit.past, "edited");
+        assert_eq!(edit.progressive, "editing");
+        assert_eq!(edit.noun_for(1), "file");
+        assert_eq!(edit.noun_for(2), "files");
+        assert!(!edit.has_for);
+        assert_eq!(
+            tool_action("replace").map(|action| action.progressive),
+            Some("replacing")
+        );
+        assert_eq!(tool_action("task"), None);
     }
 }
