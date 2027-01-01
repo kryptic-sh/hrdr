@@ -104,6 +104,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A listed activity section now wears its own surface (`Theme::activity_bg`,
+  palette key `bg_activity` in every bundled theme, with a derived fallback at
+  least `ACTIVITY_BG_SURFACE_GAP` away from the page and the other block
+  surfaces): the member rows, the blank separator rows between them and any
+  member body opened under a row all paint on it, so an expanded section reads
+  as one delimited block; the collapsed summary line stays on the page
+  (`crates/hrdr-tui`, `crates/hrdr-app`).
 - The live background panel, the `/background` list and a watch run's own label
   now lay a row out in columns: a muted `spinner #id` column, a compact label (a
   script's basename when an interpreter runs it, `$HOME` shortened to `~`)

@@ -21,7 +21,6 @@ TUI front-end/UI polish mixed in.
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
-- [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
 - [The hub does not mark queued messages](hub-queued-message-markers.md)
 - [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
@@ -183,7 +182,6 @@ TUI front-end/UI polish mixed in.
 - [Truncate large diffs to transcript height with click-to-open full diff window](tui-truncated-diff-popup.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
 - [Vim mode — proper support](vim-mode-ux.md)
-- [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [A TUI resume does not re-apply the persisted agent profile](tui-resume-does-not-reapply-agent-profile.md)
 
 ## Testing and flakes
