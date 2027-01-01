@@ -62,6 +62,7 @@ mod diff_block;
 mod modals;
 mod panels;
 mod peer;
+mod pulse;
 mod section;
 mod status;
 mod sticky;
@@ -906,7 +907,15 @@ pub(crate) const SPINNER_FRAME_MS: u64 = 120;
 /// The spinner frame for `elapsed`: one step per [`SPINNER_FRAME_MS`], wrapping
 /// around [`SPINNER`]'s length.
 pub(crate) fn spinner_frame(elapsed: std::time::Duration) -> &'static str {
-    SPINNER[(elapsed.as_millis() / SPINNER_FRAME_MS as u128) as usize % SPINNER.len()]
+    SPINNER[animation_tick(elapsed) % SPINNER.len()]
+}
+
+/// The animation's tick for `elapsed`: a counter stepping once per
+/// [`SPINNER_FRAME_MS`], unwrapped. The braille spinner takes it modulo
+/// [`SPINNER`]'s length, and the loader row's colour pulse sweeps on it so the
+/// band and the spinner move on one clock.
+pub(crate) fn animation_tick(elapsed: std::time::Duration) -> usize {
+    (elapsed.as_millis() / SPINNER_FRAME_MS as u128) as usize
 }
 
 /// Paint a pane wearing the chrome of the user's own surfaces: the prompt's

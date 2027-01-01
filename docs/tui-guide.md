@@ -219,6 +219,17 @@ never goes past the text colour toward black or white. hrdr paints no page of
 its own: `muted` is measured against the theme's background, so on the page the
 promise holds as far as the terminal's own background is like the theme's.
 
+The loader row — the working line and, under `/verbose`, the statistics rows —
+wears a colour pulse: a highlight band crosses its text on the spinner's clock
+([tui.md](tui.md#behaviour-by-design)). It uses the theme's own colours and
+nothing invented: at truecolour and 256 colours each cell's tool/loader accent
+is blended toward the theme's second accent as the band passes over it, while at
+16 colours (whose names the terminal picks its own RGB for) the band's peak
+wears that accent outright. With no colour at all (`NO_COLOR`, `--color never`
+or a `TERM=dumb` auto-detect) and in the ASCII glyph set
+(`glyph_mode = "ascii"`, `--glyph-mode ascii`) the row stays static in the
+loader accent, like every other status row.
+
 Configuration (CLI flags override env):
 
 | Env            | Default                            | Meaning                                                                                                           |

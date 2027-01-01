@@ -1,5 +1,6 @@
 use super::assembly::separator;
 use super::modals::truncate_columns;
+use super::pulse::loader_pulse;
 use super::working_line::working_phrases;
 use super::*;
 
@@ -543,15 +544,20 @@ fn background_preview(line: &str) -> String {
 /// ` · `-delimited segments: on a narrow terminal the line wraps by section, so
 /// a continuation row never starts with the `·` separator. A single segment
 /// wider than the terminal still wraps at word boundaries downstream.
+///
+/// Every row here wears the colour pulse ([`loader_pulse`]) on the same tick
+/// its spinner steps on — this is the active row, and no other row on screen
+/// pulses.
 fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
     if app.auto_resume_in_flight && app.panes.active().is_main() {
-        let frame = spinner_frame(app.header_anchor.elapsed());
-        let style = Style::default().fg(app.theme.warn);
+        let elapsed = app.header_anchor.elapsed();
+        let frame = spinner_frame(elapsed);
+        let tick = animation_tick(elapsed);
         let segments = [format!(" {frame} resuming session…")];
         return Some(
             pack_loader_segments(&segments, width as usize)
                 .into_iter()
-                .map(|text| Line::from(Span::styled(text, style)))
+                .map(|text| loader_pulse(&text, app, tick))
                 .collect(),
         );
     }
@@ -566,10 +572,12 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
     // works. Without it — and during a tool call, where the stats hide because
     // the model is idle — the short row carries the phase instead.
     if !(pane.compacting || (app.verbose && pane.turn.inferring())) {
-        return Some(vec![Line::from(Span::styled(
-            working_line(app, pane, width),
-            Style::default().fg(app.theme.warn),
-        ))]);
+        let text = working_line(app, pane, width);
+        return Some(vec![loader_pulse(
+            &text,
+            app,
+            animation_tick(working_wall(pane)),
+        )]);
     }
     // The loader describes **the agent you are looking at**, and the clock it reads
     // is that agent's own. Watching a sub-agent work used to show the *main* agent's
@@ -625,15 +633,22 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
             started,
         ]
     };
-    // Warn-colored, normal weight: the loader is a status row, not a heading,
-    // and the spinner already carries the animation's emphasis.
-    let style = Style::default().fg(app.theme.warn);
+    // Warn-colored, normal weight: the loader is a status row, not a heading —
+    // the spinner and the pulse carry the animation's emphasis.
+    let tick = animation_tick(elapsed);
     Some(
         pack_loader_segments(&segments, width as usize)
             .into_iter()
-            .map(|text| Line::from(Span::styled(text, style)))
+            .map(|text| loader_pulse(&text, app, tick))
             .collect(),
     )
+}
+
+/// The wall time since `pane`'s turn began: the clock the working row's spinner
+/// and its colour pulse ride, so both keep moving while the model's own working
+/// clock ([`hrdr_agent::TurnStats::infer_elapsed`]) is frozen on a tool call.
+fn working_wall(pane: &hrdr_agent::Pane) -> std::time::Duration {
+    pane.turn.started.map(|t| t.elapsed()).unwrap_or_default()
 }
 
 /// The one-row working line: `⣾ waiting for <model>… · 6s · Esc Esc to stop`,
@@ -667,8 +682,7 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
 /// model's name; the row is cut last rather than wrapped — one row is what
 /// keeps the layout still across phases.
 fn working_line(app: &App, pane: &hrdr_agent::Pane, width: u16) -> String {
-    let turn = &pane.turn;
-    let wall = turn.started.map(|t| t.elapsed()).unwrap_or_default();
+    let wall = working_wall(pane);
     let frame = spinner_frame(wall);
     let time = human_duration(wall.as_millis() as u64);
     let rows: Vec<String> = working_phrases(app, pane)

@@ -358,6 +358,18 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   compaction's row is unchanged. The redraw ticker runs while the row shows and
   stops when the turn does.
 
+  **The loader row's colour pulses** (owner, 2026-12-30): a highlight band
+  travels across the row's text, one step per `SPINNER_FRAME_MS` frame on the
+  same clock the braille spinner steps on (`ui::animation_tick` —
+  `ui/pulse.rs`), so the row reads as working rather than merely printed. It is
+  the loader row's own chrome and nothing else's: a streaming thought's block
+  line, a listed member row and a settled activity summary keep the static
+  colours they had, since the summary counts only settled work. The pulse moves
+  no cells — every glyph and every column stays where it was, so the layout and
+  the hit rects never shift. Which colours it may use depends on the frame's
+  colour depth and glyph set ([tui-guide.md](tui-guide.md#theme)); with no
+  colour and in the ASCII glyph set the row is static.
+
 - `agent_names` is "best-effort under lock" (`hrdr-app` `helpers.rs`): empty
   while a turn holds the agent, so `@name` completion offers no sub-agents
   mid-turn; the completion memo is invalidated on `TurnMsg::Done`, so the empty

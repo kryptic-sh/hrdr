@@ -1045,3 +1045,98 @@ async fn a_deferred_frame_wakes_the_event_wait_when_due() {
     assert!(matches!(wake, crate::tui::Wake::Animation));
     assert!(Instant::now() >= due, "woke before the frame was due");
 }
+
+/// The colour pulse belongs to the active loader row alone: one frame apart it
+/// paints the working row in different colours, while the settled activity
+/// summary and its listed member row keep every colour they had.
+#[tokio::test]
+async fn the_working_row_pulses_while_settled_rows_keep_their_colour() {
+    use std::time::{
+        Duration,
+        Instant,
+    };
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    // A settled thought behind its summary, and a settled reply below it.
+    h.app.push_entry(Entry::now(EntryKind::Reasoning {
+        text: "SETTLED-THOUGHT".into(),
+        took_ms: Some(92_000),
+    }));
+    h.app.push_entry(Entry::assistant("the answer"));
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+
+    // List the section so its member row is on screen too.
+    let _ = h.frame();
+    let head =
+        hrdr_transcript::activity_section_head(h.app.transcript(), 0).expect("a section head");
+    let summary_row = h
+        .app
+        .tool_hits
+        .iter()
+        .find(|(_, target)| *target == crate::ui::ChunkTarget::SectionSummary(head))
+        .map(|(rect, _)| rect.y)
+        .expect("the section summary has a clickable rect");
+    click_at(&mut h.app, 2, summary_row);
+
+    // Draw one frame at a pinned animation tick: the turn's own wall clock is
+    // the loader's clock, so pinning its start pins the frame index.
+    let frame_at = |h: &mut Harness, tick: u64| -> Buffer {
+        let millis = tick * crate::ui::SPINNER_FRAME_MS + crate::ui::SPINNER_FRAME_MS / 2;
+        h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+            entry.turn.started = Some(Instant::now() - Duration::from_millis(millis));
+        });
+        h.frame()
+    };
+    let first = frame_at(&mut h, 42);
+    let next = frame_at(&mut h, 43);
+
+    let row_with = |buf: &Buffer, needle: &str| -> u16 {
+        (0..buf.area.height)
+            .find(|&y| {
+                (0..buf.area.width)
+                    .filter_map(|x| {
+                        buf.cell(Position::new(x, y))
+                            .map(|c| c.symbol().to_string())
+                    })
+                    .collect::<String>()
+                    .contains(needle)
+            })
+            .unwrap_or_else(|| panic!("no row with {needle:?} in:\n{}", buffer_to_string(buf)))
+    };
+    let row_fgs = |buf: &Buffer, y: u16| -> Vec<Color> {
+        (0..buf.area.width)
+            .filter_map(|x| buf.cell(Position::new(x, y)).map(|c| c.fg))
+            .collect()
+    };
+
+    let working = row_with(&first, "waiting for test-model");
+    assert_eq!(
+        working,
+        row_with(&next, "waiting for test-model"),
+        "the working row sits on the same screen row in both frames"
+    );
+    let first_fgs = row_fgs(&first, working);
+    assert!(
+        first_fgs.iter().any(|&fg| fg != first_fgs[0]),
+        "the band shows on the working row in one frame: {first_fgs:?}"
+    );
+    assert_ne!(
+        first_fgs,
+        row_fgs(&next, working),
+        "the working row's colours move with the tick"
+    );
+
+    // Settled work: the activity summary and its listed member row keep their
+    // colours frame to frame.
+    for needle in ["Thought for 1m 32s", "▸ thinking — SETTLED-THOUGHT"] {
+        let row = row_with(&first, needle);
+        assert_eq!(row, row_with(&next, needle), "{needle:?} holds its row");
+        assert_eq!(
+            row_fgs(&first, row),
+            row_fgs(&next, row),
+            "{needle:?} does not pulse"
+        );
+    }
+}

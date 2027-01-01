@@ -333,7 +333,7 @@ const ACTIVITY_BG_PAGE_MIX: f32 = 0.5;
 const ACTIVITY_BG_SURFACE_GAP: u8 = 5;
 
 /// Blend `from` toward `to` by `t`, rounded per channel.
-fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
+pub(crate) fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
     let blend = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
     (
         blend(from.0, to.0),
@@ -537,7 +537,7 @@ fn md_theme_for(
 
 /// The RGB components of a color, `None` for the named/indexed/Reset ones that
 /// have no measurable value.
-fn rgb(c: Color) -> Option<(u8, u8, u8)> {
+pub(crate) fn rgb(c: Color) -> Option<(u8, u8, u8)> {
     match c {
         Color::Rgb(r, g, b) => Some((r, g, b)),
         _ => None,
