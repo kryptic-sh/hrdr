@@ -145,7 +145,7 @@ impl Agent {
                 let messages_before = Arc::clone(&self.messages);
                 let last_prompt_tokens_before = self.last_prompt_tokens;
                 let self_compact_failed_at_before = self.self_compact_failed_at;
-                let compaction_memory_nudged_before = self.compaction_memory_nudged;
+                let compaction_memory_nudge_before = self.compaction_memory_nudge;
                 let system_cache_split_before = self.client.system_cache_split();
                 let pending_notices_before = self.pending_notices.clone();
                 let announced_notices_before = self.announced_notices.clone();
@@ -153,7 +153,7 @@ impl Agent {
                     agent.messages = messages_before;
                     agent.last_prompt_tokens = last_prompt_tokens_before;
                     agent.self_compact_failed_at = self_compact_failed_at_before;
-                    agent.compaction_memory_nudged = compaction_memory_nudged_before;
+                    agent.compaction_memory_nudge = compaction_memory_nudge_before;
                     agent
                         .client
                         .set_system_cache_split(system_cache_split_before);

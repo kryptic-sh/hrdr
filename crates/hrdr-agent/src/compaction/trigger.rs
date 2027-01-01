@@ -26,7 +26,10 @@ use crate::config::{
 use crate::{
     Agent,
     AgentEvent,
+    ChatMessage,
     MessageOrigin,
+    Role,
+    strip_user_timestamp,
 };
 
 /// The context-full trigger: `context_window − reserved`. It is what an agent
@@ -276,34 +279,90 @@ pub fn should_auto_compact(last_prompt_tokens: Option<u32>, policy: &CompactionP
     policy.fire_at().is_some_and(|at| prompt >= at)
 }
 
-/// The body both memory reminders share: durable facts only, and nothing the
-/// repo, git history or `AGENTS.md` already records.
-pub(crate) const MEMORY_NUDGE_TAIL: &str = "anything durable you learned with \
-`memory_write` now — user preferences, corrections, decisions, gotchas — and \
-nothing the repo, git history or AGENTS.md already records.]";
+/// How many times the pre-compaction memory nudge may hold compaction off in
+/// one compaction cycle: the first nudge and its repeats while the model has
+/// not answered it. Bounds the wait so a model that never answers — one that
+/// only calls other tools, round after round — cannot delay compaction forever.
+pub(crate) const PRE_COMPACTION_NUDGE_MAX_ROUNDS: u8 = 3;
 
-/// What the pre-compaction memory reminder says: the summary is about to
-/// replace this history, so anything durable the model learned goes to memory
-/// first.
-pub(crate) fn memory_pre_compaction_nudge() -> String {
-    format!(
-        "[Context is about to be compacted, which summarizes this conversation away. \
-         Before that happens, save {MEMORY_NUDGE_TAIL}"
-    )
-}
+/// What the pre-compaction memory reminder says: a hard deadline, worded as
+/// the harness speaking rather than the user — the summary is about to replace
+/// this history, so durable facts go to memory in this reply, before any other
+/// tool call, or the model says there is nothing to save.
+pub(crate) const MEMORY_PRE_COMPACTION_NUDGE: &str = "[Harness: this conversation is about to be compacted, which summarizes this \
+     history away. This reply: call `memory_write` before any other tool call to \
+     save anything durable you learned — user preferences, corrections, \
+     decisions, gotchas — and nothing the repo, git history or AGENTS.md already \
+     records. If there is nothing to save, reply with no tool call. Compaction \
+     runs on the next round once you have answered, and regardless after a few \
+     reminders.]";
 
 /// The notice emitted for the pre-compaction memory reminder, in the same
 /// shape as the mid-turn goal reminder's.
 pub(crate) const MEMORY_PRE_COMPACTION_NOTICE: &str =
     "pre-compaction memory reminder sent — saving durable facts before the history is summarized";
 
-/// Whether the pre-compaction memory nudge may be sent: the agent holds
-/// `memory_write` to call, and this compaction cycle has not been nudged yet.
-pub(crate) fn pre_compaction_memory_nudge_due(
-    has_memory_write: bool,
-    already_nudged: bool,
-) -> bool {
-    has_memory_write && !already_nudged
+/// Whether `message` is a pre-compaction memory nudge this harness pushed: a
+/// [`MessageOrigin::Nudge`] message carrying [`MEMORY_PRE_COMPACTION_NUDGE`]
+/// verbatim behind the entry-time stamp the push adds.
+pub(crate) fn is_pre_compaction_nudge(message: &ChatMessage) -> bool {
+    message.origin == MessageOrigin::Nudge
+        && message
+            .content
+            .as_deref()
+            .is_some_and(|content| strip_user_timestamp(content) == MEMORY_PRE_COMPACTION_NUDGE)
+}
+
+/// Where one compaction cycle's pre-compaction memory nudge stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CompactionNudge {
+    /// How many times the nudge has been pushed this cycle, the first included
+    /// — bounded by [`PRE_COMPACTION_NUDGE_MAX_ROUNDS`].
+    sent: u8,
+    /// Index in `messages` just past the last copy, so the gate reads only
+    /// what the model has said since it.
+    after: usize,
+}
+
+/// What the pre-compaction memory nudge asks for on a round that would
+/// otherwise compact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompactionNudgeStep {
+    /// Push the nudge — the cycle's first, or a repeat while the model has not
+    /// answered it — and hold compaction off this round.
+    Nudge,
+    /// Let the compaction run.
+    Compact,
+}
+
+/// Whether the model answered the pre-compaction nudge in what it said since:
+/// it called a memory tool (`memory_write` or `memory_edit`), or replied with
+/// no tool calls at all, which reads as "nothing to save". A reply that only
+/// called other tools is not an answer.
+pub(crate) fn pre_compaction_nudge_answered(replies: &[ChatMessage]) -> bool {
+    replies.iter().any(|message| {
+        message.role == Role::Assistant
+            && match message.tool_calls.as_deref() {
+                None | Some([]) => true,
+                Some(calls) => calls.iter().any(|call| {
+                    matches!(call.function.name.as_str(), "memory_write" | "memory_edit")
+                }),
+            }
+    })
+}
+
+/// What the pre-compaction memory nudge asks for at a compaction trigger that
+/// would actually compact. `sent` is how many times this cycle has pushed it
+/// and `answered` whether the model has answered the last copy. Only an agent
+/// holding `memory_write` is nudged — the caller checks that. An answer or the
+/// round cap lets the compaction run, so the nudge can never delay it past
+/// [`PRE_COMPACTION_NUDGE_MAX_ROUNDS`] rounds.
+pub(crate) fn pre_compaction_memory_nudge_step(sent: u8, answered: bool) -> CompactionNudgeStep {
+    if sent == 0 || (!answered && sent < PRE_COMPACTION_NUDGE_MAX_ROUNDS) {
+        CompactionNudgeStep::Nudge
+    } else {
+        CompactionNudgeStep::Compact
+    }
 }
 
 /// Everything a proactive-compaction decision starts from: the effective
@@ -354,6 +413,17 @@ impl Agent {
     /// save a fact, so an agent without the tool is never told to call it.
     pub(crate) fn has_memory_write(&self) -> bool {
         self.tools.get("memory_write").is_some()
+    }
+
+    /// Whether the model has answered this cycle's pre-compaction nudge — a
+    /// memory tool call, or a reply with no tool calls — in what it has said
+    /// since the last copy was pushed.
+    fn pre_compaction_nudge_was_answered(&self) -> bool {
+        self.compaction_memory_nudge.is_some_and(|state| {
+            self.messages
+                .get(state.after..)
+                .is_some_and(pre_compaction_nudge_answered)
+        })
     }
 
     /// Whether this agent compacts itself when its context fills, and the buffer it
@@ -457,23 +527,36 @@ impl Agent {
         if self.self_compact_suppressed(effective_prompt_tokens) {
             return false;
         }
-        // One heads-up round before the summary replaces this history, so
-        // durable facts reach memory while the model still holds the context
-        // they came from. The context can jump past the trigger in a single
-        // round, so this holds compaction off rather than waiting for a band
-        // below it; next round the latch has moved and compaction runs. The
-        // latch clears only when a compaction actually replaces the history
-        // (`Agent::compact`), giving one nudge per compaction cycle. It fires
-        // only when the compaction would actually run: a nudge `Agent::compact`
-        // would answer with `nothing_to_do` tells the model its context is
-        // about to be summarized away when nothing happens.
-        if pre_compaction_memory_nudge_due(self.has_memory_write(), self.compaction_memory_nudged)
+        // A hard-deadline reminder before the summary replaces this history,
+        // holding compaction off until the model answers it, so durable facts
+        // reach memory while the model still holds the context they came from.
+        // The context can jump past the trigger in a single round, so this
+        // holds compaction off rather than waiting for a band below it. The
+        // nudge is a hard deadline, and compaction waits for the model's answer
+        // — a memory tool call, or a reply with no tool calls — repeating the
+        // reminder while the model only calls other tools, bounded by
+        // PRE_COMPACTION_NUDGE_MAX_ROUNDS so a model that never answers cannot
+        // delay compaction forever. The state clears only when a compaction
+        // actually replaces the history (`Agent::compact`), giving one nudge
+        // cycle per compaction. It fires only when the compaction would
+        // actually run: a nudge `Agent::compact` would answer with
+        // `nothing_to_do` tells the model its context is about to be summarized
+        // away when nothing happens.
+        if self.has_memory_write()
             && self.compaction_would_run(effective_prompt_tokens.unwrap_or_default(), tool_tokens)
         {
-            self.compaction_memory_nudged = true;
-            on_event(AgentEvent::Notice(MEMORY_PRE_COMPACTION_NOTICE.to_string()));
-            self.push_user_message(memory_pre_compaction_nudge(), MessageOrigin::Nudge);
-            return true;
+            let sent = self.compaction_memory_nudge.map_or(0, |state| state.sent);
+            if pre_compaction_memory_nudge_step(sent, self.pre_compaction_nudge_was_answered())
+                == CompactionNudgeStep::Nudge
+            {
+                on_event(AgentEvent::Notice(MEMORY_PRE_COMPACTION_NOTICE.to_string()));
+                self.push_user_message(MEMORY_PRE_COMPACTION_NUDGE, MessageOrigin::Nudge);
+                self.compaction_memory_nudge = Some(CompactionNudge {
+                    sent: sent + 1,
+                    after: self.messages.len(),
+                });
+                return true;
+            }
         }
         // `compact` clears `last_prompt_tokens` on entry whatever the outcome, so
         // the effective reading the failure happened at has to be captured before

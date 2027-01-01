@@ -1952,11 +1952,13 @@ impl hrdr_tools::Tool for SlowGrowTool {
 }
 
 /// The pre-compaction reminder's exact wording, pinned here as well.
-const PRE_COMPACTION_NUDGE: &str = "[Context is about to be compacted, which \
-summarizes this conversation away. Before that happens, save anything durable \
-you learned with `memory_write` now — user preferences, corrections, \
-decisions, gotchas — and nothing the repo, git history or AGENTS.md already \
-records.]";
+const PRE_COMPACTION_NUDGE: &str = "[Harness: this conversation is about to be \
+compacted, which summarizes this history away. This reply: call `memory_write` \
+before any other tool call to save anything durable you learned — user \
+preferences, corrections, decisions, gotchas — and nothing the repo, git \
+history or AGENTS.md already records. If there is nothing to save, reply with \
+no tool call. Compaction runs on the next round once you have answered, and \
+regardless after a few reminders.]";
 
 /// A memory nudge resets the mid-turn timer: when the interval has already
 /// elapsed and the pre-compaction heads-up fires in that same round, the
@@ -2066,5 +2068,5 @@ async fn memory_pre_compaction_nudge_resets_the_interval_timer() {
         "the pre-compaction reminder was pushed: {:?}",
         memory_nudges(&agent)
     );
-    assert!(agent.compaction_memory_nudged);
+    assert!(agent.compaction_memory_nudge.is_some());
 }

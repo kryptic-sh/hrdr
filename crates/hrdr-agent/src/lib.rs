@@ -339,15 +339,16 @@ pub use compaction::{
     compaction_trigger,
     should_auto_compact,
 };
+pub(crate) use compaction::{
+    CompactionNudge,
+    estimate_tokens,
+    estimate_tokens_in_messages,
+    estimate_tokens_in_tools,
+};
 #[cfg(test)]
 pub(crate) use compaction::{
     compaction_tail_start,
     mega_turn_tail_start,
-};
-pub(crate) use compaction::{
-    estimate_tokens,
-    estimate_tokens_in_messages,
-    estimate_tokens_in_tools,
 };
 mod delegation;
 #[cfg(test)]
@@ -941,13 +942,16 @@ pub struct Agent {
     /// [`Agent::self_compact_suppressed`]. `None` means the last attempt
     /// succeeded, or none has run.
     self_compact_failed_at: Option<u32>,
-    /// Whether this compaction cycle's pre-compaction memory nudge has been
-    /// sent. Set when the nudge is pushed and cleared when a compaction
-    /// replaces the history ([`Agent::compact`]) or the conversation is
-    /// cleared/replaced ([`Agent::clear`], [`Agent::set_messages`]), so one
-    /// heads-up round is sent per cycle however many rounds the context stays
-    /// over the trigger, and never reset per turn.
-    compaction_memory_nudged: bool,
+    /// How this compaction cycle's pre-compaction memory nudge stands. `None`
+    /// until the cycle nudges; then how many times it has been pushed and where
+    /// the last copy ends in `messages`, so compaction can wait for the model's
+    /// answer (a memory tool call, or a reply with no tool calls) and repeat
+    /// the reminder while it waits. Cleared when a compaction replaces the
+    /// history ([`Agent::compact`]) or the conversation is cleared/replaced
+    /// ([`Agent::clear`], [`Agent::set_messages`]), so each cycle gets its own
+    /// nudge however many rounds the context stays over the trigger, and never
+    /// reset per turn.
+    compaction_memory_nudge: Option<CompactionNudge>,
     /// Optional request parameters this endpoint has rejected as unsupported
     /// (see [`Agent::drop_unsupported_param`]). Already cleared from `client`;
     /// kept so the negotiation is not re-probed, and so the summariser knows not

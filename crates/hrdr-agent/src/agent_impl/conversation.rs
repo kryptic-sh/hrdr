@@ -44,9 +44,9 @@ impl Agent {
         // whatever made the summarizer fail belonged to the old history (or was
         // transient), not to this agent for the rest of the session.
         self.self_compact_failed_at = None;
-        // A new conversation's first compaction cycle gets its own heads-up
-        // round; one nudged for the old history must not silence it.
-        self.compaction_memory_nudged = false;
+        // A new conversation's first compaction cycle gets its own nudge; one
+        // nudged for the old history must not silence it.
+        self.compaction_memory_nudge = None;
         // A cleared conversation is a NEW conversation: it must not keep the
         // previous one's gateway session id (OpenCode / Command Code), or the
         // gateway would group two unrelated conversations together.
@@ -80,9 +80,9 @@ impl Agent {
     pub fn set_messages(&mut self, messages: Vec<ChatMessage>) {
         self.set_acp_session(None);
         self.messages = Arc::new(messages);
-        // A replaced conversation is a different history: a latch left set for
-        // the one this replaces would silence the new one's first nudge.
-        self.compaction_memory_nudged = false;
+        // A replaced conversation is a different history: a nudge cycle left
+        // set for the one this replaces would silence the new one's first nudge.
+        self.compaction_memory_nudge = None;
         // `refresh_system` re-gathers `AGENTS.md` and so recomputes
         // `project_docs_changed`. That flag means "a *new* conversation (`/new`)
         // picked up an edited file, tell the user" — a resume is not that event

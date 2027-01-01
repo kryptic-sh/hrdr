@@ -17,8 +17,11 @@ use super::shrink::{
     estimate_stage_history,
 };
 use super::trigger::{
+    CompactionNudgeStep,
+    PRE_COMPACTION_NUDGE_MAX_ROUNDS,
     cache_expiry_due,
-    pre_compaction_memory_nudge_due,
+    pre_compaction_memory_nudge_step,
+    pre_compaction_nudge_answered,
 };
 use super::*;
 use crate::Role;
@@ -280,14 +283,106 @@ fn should_auto_compact_is_unchanged_when_no_size_is_configured() {
     ));
 }
 
-/// Only an agent holding `memory_write` that this compaction cycle has not
-/// nudged yet draws the pre-compaction reminder.
+/// An assistant reply calling `names`, for the nudge-answer tests.
+fn assistant_calling(names: &[&str]) -> ChatMessage {
+    ChatMessage {
+        role: Role::Assistant,
+        content: None,
+        reasoning_content: None,
+        anthropic_thinking_blocks: vec![],
+        responses_reasoning_items: vec![],
+        attachments: vec![],
+        origin: MessageOrigin::User,
+        tool_calls: Some(
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| hrdr_llm::ToolCall {
+                    id: format!("call_{i}"),
+                    kind: "function".to_string(),
+                    function: hrdr_llm::FunctionCall {
+                        name: (*name).to_string(),
+                        arguments: "{}".to_string(),
+                        parsed_arguments: None,
+                    },
+                })
+                .collect(),
+        ),
+        tool_call_id: None,
+        name: None,
+    }
+}
+
+/// The pre-compaction nudge holds compaction off for the first round, repeats
+/// while the model has not answered, and lets compaction run on an answer or
+/// once the round cap is reached — it can never delay compaction forever.
 #[test]
-fn pre_compaction_memory_nudge_needs_the_tool_and_an_unused_cycle() {
-    assert!(pre_compaction_memory_nudge_due(true, false));
-    assert!(!pre_compaction_memory_nudge_due(true, true));
-    assert!(!pre_compaction_memory_nudge_due(false, false));
-    assert!(!pre_compaction_memory_nudge_due(false, true));
+fn pre_compaction_memory_nudge_waits_for_an_answer_up_to_a_bounded_cap() {
+    assert_eq!(
+        pre_compaction_memory_nudge_step(0, false),
+        CompactionNudgeStep::Nudge,
+        "the first crossing nudges"
+    );
+    assert_eq!(
+        pre_compaction_memory_nudge_step(0, true),
+        CompactionNudgeStep::Nudge
+    );
+    assert_eq!(
+        pre_compaction_memory_nudge_step(1, true),
+        CompactionNudgeStep::Compact,
+        "an answer releases the compaction"
+    );
+    for sent in 1..PRE_COMPACTION_NUDGE_MAX_ROUNDS {
+        assert_eq!(
+            pre_compaction_memory_nudge_step(sent, false),
+            CompactionNudgeStep::Nudge,
+            "round {sent} repeats the reminder while nothing was answered"
+        );
+    }
+    assert_eq!(
+        pre_compaction_memory_nudge_step(PRE_COMPACTION_NUDGE_MAX_ROUNDS, false),
+        CompactionNudgeStep::Compact,
+        "the cap lets compaction run"
+    );
+    assert_eq!(
+        pre_compaction_memory_nudge_step(PRE_COMPACTION_NUDGE_MAX_ROUNDS, true),
+        CompactionNudgeStep::Compact
+    );
+}
+
+/// The pre-compaction nudge counts as answered by a memory tool call or by an
+/// assistant reply that calls no tool at all; a reply that only calls other
+/// tools is not an answer.
+#[test]
+fn pre_compaction_nudge_is_answered_by_a_memory_call_or_a_no_tool_reply() {
+    assert!(pre_compaction_nudge_answered(&[ChatMessage::assistant(
+        "Nothing to save."
+    )]));
+    assert!(pre_compaction_nudge_answered(&[assistant_calling(&[])]));
+    assert!(pre_compaction_nudge_answered(&[assistant_calling(&[
+        "memory_write"
+    ])]));
+    assert!(pre_compaction_nudge_answered(&[assistant_calling(&[
+        "memory_edit"
+    ])]));
+    assert!(pre_compaction_nudge_answered(&[assistant_calling(&[
+        "shell",
+        "memory_write"
+    ])]));
+    assert!(!pre_compaction_nudge_answered(&[assistant_calling(&[
+        "shell"
+    ])]));
+    assert!(!pre_compaction_nudge_answered(&[assistant_calling(&[
+        "memory_search"
+    ])]));
+    // A tool result or a user message alone answers nothing.
+    assert!(!pre_compaction_nudge_answered(&[ChatMessage::tool_result(
+        "call_0", "ok"
+    )]));
+    assert!(!pre_compaction_nudge_answered(&[ChatMessage::user(
+        "Status?"
+    )]));
+    assert!(!pre_compaction_nudge_answered(&[]));
 }
 
 #[test]

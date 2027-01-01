@@ -1260,12 +1260,14 @@ async fn a_repeated_setting_is_silent_but_a_changed_decision_reports() {
 }
 
 /// The pre-compaction memory reminder's exact wording, pinned here the way the
-/// goal-reminder tests pin theirs.
-const PRE_COMPACTION_NUDGE: &str = "[Context is about to be compacted, which \
-summarizes this conversation away. Before that happens, save anything durable \
-you learned with `memory_write` now — user preferences, corrections, \
-decisions, gotchas — and nothing the repo, git history or AGENTS.md already \
-records.]";
+/// goal-reminder tests pin theirs: a hard deadline worded as the harness.
+const PRE_COMPACTION_NUDGE: &str = "[Harness: this conversation is about to be \
+compacted, which summarizes this history away. This reply: call `memory_write` \
+before any other tool call to save anything durable you learned — user \
+preferences, corrections, decisions, gotchas — and nothing the repo, git \
+history or AGENTS.md already records. If there is nothing to save, reply with \
+no tool call. Compaction runs on the next round once you have answered, and \
+regardless after a few reminders.]";
 
 /// The history a filling-context test starts from: eight full turns that alone
 /// cross a 30k window's trigger, with the tail budget out of the way so a
@@ -1298,21 +1300,45 @@ fn nudge_messages(agent: &Agent) -> Vec<&ChatMessage> {
         .collect()
 }
 
-/// Before an automatic compaction the model gets one heads-up round: the
+fn nudge_texts(agent: &Agent) -> Vec<&str> {
+    nudge_messages(agent)
+        .into_iter()
+        .filter_map(|message| message.content.as_deref().map(crate::strip_user_timestamp))
+        .collect()
+}
+
+/// The model answers the nudge with a plain reply — nothing to save, no tool
+/// call — the way the turn loop records a model's reply.
+fn answer_the_nudge(agent: &mut Agent) {
+    Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant("Nothing to save."));
+}
+
+/// The model ignores the nudge and calls an ordinary tool instead: a reply
+/// carrying a tool call, which is not an answer to the nudge.
+fn ignore_the_nudge_with_a_tool_call(agent: &mut Agent) {
+    Arc::make_mut(&mut agent.messages).push(assistant_with_calls(&["call_1"]));
+}
+
+/// Before an automatic compaction the model gets the hard-deadline nudge: the
 /// ordinary request carries a `MessageOrigin::Nudge` message with the exact
-/// pre-compaction text, the summarizer runs only on the round after, and the
-/// nudge is sent exactly once for the cycle.
+/// pre-compaction text, the model answers it with a `memory_write` call, and
+/// the summarizer runs on the next round — with the nudge dropped from both
+/// the summary input and the rebuilt history.
 #[tokio::test]
 async fn a_filling_context_nudges_the_model_to_save_memories_before_compacting() {
     let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = bodies.clone();
     let server = MockServer::start_with_body_hook(
         vec![
-            // Round 1: the ordinary request carrying the nudge, answered with a
-            // harmless tool call so the turn has a round two.
+            // Round 1: the ordinary request carrying the nudge, answered with
+            // the memory write the nudge asks for so the turn has a round two
+            // and the nudge counts as answered.
             MockResp::Sse(vec![
-                tool_start_chunk("c1", "call_1", "todo_list"),
-                tool_args_chunk("c1", "{}"),
+                tool_start_chunk("c1", "call_1", "memory_write"),
+                tool_args_chunk(
+                    "c1",
+                    r#"{"name":"nudge-test","description":"a saved fact","body":"saved","type":"project","scope":"project"}"#,
+                ),
                 tool_calls_stop_chunk("c1"),
                 "[DONE]".to_string(),
             ]),
@@ -1395,8 +1421,8 @@ async fn a_filling_context_nudges_the_model_to_save_memories_before_compacting()
         "the next request carries the exact pre-compaction nudge"
     );
 
-    // Round 2 is the summarizer, and its history still holds the nudge — sent
-    // once, not re-pushed on the compaction round.
+    // Round 2 is the summarizer. The answer released the compaction, and the
+    // nudge about the history being replaced is not part of the summary input.
     let second = bodies[1]["messages"].as_array().unwrap();
     assert!(
         second
@@ -1414,18 +1440,27 @@ async fn a_filling_context_nudges_the_model_to_save_memories_before_compacting()
         .filter(|content| content.contains(PRE_COMPACTION_NUDGE))
         .count();
     assert_eq!(
-        nudge_mentions, 1,
-        "the cycle carries one nudge, not one per round: {}",
+        nudge_mentions, 0,
+        "the nudge is dropped from the summary input: {}",
         bodies[1]
     );
 
-    // Round 3 carries the summary the compaction produced.
+    // Round 3 carries the summary the compaction produced, and no copy of the
+    // nudge survives in the rebuilt history.
     let third = bodies[2]["messages"].as_array().unwrap();
     assert!(
         third.iter().any(|message| message["content"]
             .as_str()
             .is_some_and(|content| content.contains("Summary of the conversation so far."))),
         "the tail request carries the summary: {}",
+        bodies[2]
+    );
+    assert!(
+        third
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .all(|content| !content.contains(PRE_COMPACTION_NUDGE)),
+        "the nudge does not outlive the history it was about: {}",
         bodies[2]
     );
 }
@@ -1527,7 +1562,7 @@ async fn a_filling_context_with_auto_compact_off_never_nudges() {
     );
 }
 
-/// The nudge is one per compaction cycle, and the cycle ends when a compaction
+/// The nudge is one cycle per compaction, and the cycle ends when a compaction
 /// actually replaces the history: the next threshold crossing nudges again.
 #[tokio::test]
 async fn a_later_threshold_crossing_nudges_again_after_a_compaction() {
@@ -1567,7 +1602,8 @@ async fn a_later_threshold_crossing_nudges_again_after_a_compaction() {
         PRE_COMPACTION_NUDGE
     );
 
-    // Next round: the latch has moved, so compaction runs and clears it.
+    // The model answers the nudge with a plain reply: nothing to save.
+    answer_the_nudge(&mut agent);
     assert!(
         !agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
         "the compaction round does not nudge again"
@@ -1579,12 +1615,17 @@ async fn a_later_threshold_crossing_nudges_again_after_a_compaction() {
         "the history was replaced"
     );
     assert!(
-        !agent.compaction_memory_nudged,
-        "the cycle's latch is cleared with the history"
+        agent.compaction_memory_nudge.is_none(),
+        "the cycle's state is cleared with the history"
+    );
+    assert!(
+        nudge_texts(&agent).is_empty(),
+        "the answered nudge is gone with the history it was about: {:?}",
+        nudge_texts(&agent)
     );
 
-    // A later crossing is a fresh cycle and gets its own heads-up round. Fill
-    // the compacted history back over the trigger first: the summary and the
+    // A later crossing is a fresh cycle and gets its own nudge round. Fill the
+    // compacted history back over the trigger first: the summary and the
     // carried tail are mostly the fixed system prompt and tools block, so a
     // compaction of them alone buys no headroom and would return
     // `nothing_to_do` — the nudge is rightly withheld for that crossing.
@@ -1594,16 +1635,210 @@ async fn a_later_threshold_crossing_nudges_again_after_a_compaction() {
         agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
         "a fresh cycle nudges again"
     );
-    let nudges = nudge_messages(&agent);
-    assert_eq!(nudges.len(), 2, "one nudge per cycle: {nudges:?}");
     assert_eq!(
-        crate::strip_user_timestamp(nudges[1].content.as_deref().unwrap()),
-        PRE_COMPACTION_NUDGE
+        nudge_texts(&agent),
+        vec![PRE_COMPACTION_NUDGE],
+        "one nudge in the fresh cycle's history"
     );
     assert_eq!(
         requests.load(Ordering::SeqCst),
         1,
         "the fresh nudge round holds compaction off again"
+    );
+}
+
+/// The model ignoring the nudge — calling another tool instead of a memory
+/// tool — repeats the reminder and holds compaction off, and the round cap
+/// then lets compaction run: it can never be delayed forever.
+#[tokio::test]
+async fn an_unanswered_nudge_repeats_to_a_bounded_cap_then_compacts() {
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
+    let server = MockServer::start_with_hook(
+        vec![MockResp::Sse(vec![
+            text_chunk("s1", "Summary of the conversation so far."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ])],
+        move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        },
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(memory_test_cfg(server.base_url(), dir.path())).unwrap();
+    fill_history_over_the_trigger(&mut agent);
+    let tool_tokens = crate::compaction::estimate_tokens_in_tools(&agent.tools.defs());
+    let mut notices = Vec::new();
+
+    for round in 1..=crate::compaction::PRE_COMPACTION_NUDGE_MAX_ROUNDS {
+        assert!(
+            agent
+                .maybe_self_compact(tool_tokens, &mut |event| {
+                    if let AgentEvent::Notice(notice) = event {
+                        notices.push(notice);
+                    }
+                })
+                .await,
+            "round {round} holds compaction off and nudges"
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "round {round}: compaction is still held off"
+        );
+        assert_eq!(
+            nudge_texts(&agent),
+            vec![PRE_COMPACTION_NUDGE; round as usize],
+            "round {round}: every unanswered round adds one reminder"
+        );
+        ignore_the_nudge_with_a_tool_call(&mut agent);
+    }
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| *notice == crate::compaction::MEMORY_PRE_COMPACTION_NOTICE)
+            .count(),
+        crate::compaction::PRE_COMPACTION_NUDGE_MAX_ROUNDS as usize,
+        "each reminder round has its own notice: {notices:?}"
+    );
+
+    assert!(
+        !agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
+        "the cap lets compaction run"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "compaction ran");
+    assert_eq!(
+        agent.messages()[1].origin,
+        MessageOrigin::Summary(crate::CompactionReason::ContextFilling),
+        "the history was replaced"
+    );
+    assert!(agent.compaction_memory_nudge.is_none());
+    assert!(
+        nudge_texts(&agent).is_empty(),
+        "none of the reminders outlives the history: {:?}",
+        nudge_texts(&agent)
+    );
+}
+
+/// The model answering the nudge with a plain reply — no tool call — releases
+/// the compaction on the next round, with no repeat.
+#[tokio::test]
+async fn a_nudge_answered_by_a_plain_reply_compacts_on_the_next_round() {
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
+    let server = MockServer::start_with_hook(
+        vec![MockResp::Sse(vec![
+            text_chunk("s1", "Summary of the conversation so far."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ])],
+        move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        },
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(memory_test_cfg(server.base_url(), dir.path())).unwrap();
+    fill_history_over_the_trigger(&mut agent);
+    let tool_tokens = crate::compaction::estimate_tokens_in_tools(&agent.tools.defs());
+
+    assert!(
+        agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
+        "the crossing nudges"
+    );
+    answer_the_nudge(&mut agent);
+    assert!(
+        !agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
+        "the answer releases the compaction"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "compaction ran");
+    assert_eq!(nudge_texts(&agent).len(), 0, "and the nudge is gone");
+}
+
+/// The pre-compaction nudge is dropped from the compaction summary input and
+/// from the kept tail: the reminder is about the history being replaced, so it
+/// must not be summarized into the new history or carried past it verbatim.
+#[tokio::test]
+async fn compaction_drops_the_nudge_from_the_summary_input_and_the_kept_tail() {
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let server = MockServer::start_with_body_hook(
+        vec![MockResp::Sse(vec![
+            text_chunk("s1", "Summary of the conversation so far."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ])],
+        move |_, body| {
+            captured
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<serde_json::Value>(body).unwrap());
+        },
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(memory_test_cfg(server.base_url(), dir.path())).unwrap();
+    fill_history_over_the_trigger(&mut agent);
+    // A generous tail budget, so the tail begins at the newest user turn — the
+    // turn the nudge was pushed into — and would carry the nudge verbatim.
+    agent.preserve_recent_tokens = 100_000;
+    let tool_tokens = crate::compaction::estimate_tokens_in_tools(&agent.tools.defs());
+
+    assert!(
+        agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
+        "the crossing nudges"
+    );
+    answer_the_nudge(&mut agent);
+    assert!(
+        !agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
+        "the answer releases the compaction"
+    );
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1, "one summarization request: {bodies:#?}");
+    assert!(
+        !bodies[0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .any(|content| content.contains(PRE_COMPACTION_NUDGE)),
+        "the summarizer never sees the reminder: {}",
+        bodies[0]
+    );
+
+    // The tail survived — the newest turn is still there — but its reminder is
+    // not a part of it any more.
+    assert_eq!(
+        agent.messages()[1].origin,
+        MessageOrigin::Summary(crate::CompactionReason::ContextFilling)
+    );
+    assert!(
+        agent
+            .messages()
+            .iter()
+            .any(|message| message.content.as_deref() == Some("Nothing to save.")),
+        "the kept tail still holds the newest turn's messages: {:?}",
+        agent.messages()
+    );
+    assert!(
+        nudge_texts(&agent).is_empty(),
+        "the reminder does not survive the compaction it warned about: {:?}",
+        nudge_texts(&agent)
     );
 }
 
@@ -1633,12 +1868,12 @@ async fn clearing_the_conversation_clears_the_pre_compaction_nudge_latch() {
         agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
         "the first conversation nudges"
     );
-    assert!(agent.compaction_memory_nudged);
+    assert!(agent.compaction_memory_nudge.is_some());
 
     agent.clear();
     assert!(
-        !agent.compaction_memory_nudged,
-        "clearing forgets the old cycle's latch"
+        agent.compaction_memory_nudge.is_none(),
+        "clearing forgets the old cycle's nudge"
     );
     fill_history_over_the_trigger(&mut agent);
 
@@ -1684,7 +1919,7 @@ async fn replacing_the_history_clears_the_pre_compaction_nudge_latch() {
         agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
         "the outgoing history nudges"
     );
-    assert!(agent.compaction_memory_nudged);
+    assert!(agent.compaction_memory_nudge.is_some());
 
     let mut resumed = vec![ChatMessage::system("stale system prompt")];
     for i in 0..8 {
@@ -1699,8 +1934,8 @@ async fn replacing_the_history_clears_the_pre_compaction_nudge_latch() {
     }
     agent.set_messages(resumed);
     assert!(
-        !agent.compaction_memory_nudged,
-        "replacing the history forgets the old cycle's latch"
+        agent.compaction_memory_nudge.is_none(),
+        "replacing the history forgets the old cycle's nudge"
     );
 
     assert!(
@@ -1859,8 +2094,8 @@ async fn a_filling_context_whose_compaction_would_not_shrink_is_not_nudged() {
         "no pre-compaction notice is emitted: {notices:?}"
     );
     assert!(
-        !agent.compaction_memory_nudged,
-        "the latch stays free for the crossing where compaction runs"
+        agent.compaction_memory_nudge.is_none(),
+        "the cycle stays free for the crossing where compaction runs"
     );
     assert_eq!(
         requests.load(Ordering::SeqCst),

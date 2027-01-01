@@ -163,10 +163,13 @@ reminder, and it resets whenever a memory reminder is sent. It is skipped for
 any agent whose tool set has no `memory_write` — memory disabled, a read-only
 agent, or jail mode — which is never told to call a tool it lacks.
 
-A second reminder fires on its own, whatever the interval is set to: one
-heads-up round before an automatic compaction (`docs/compaction.md`), so durable
-facts reach memory before the summary replaces the history. It shares the timer
-reset above.
+A second reminder fires on its own, whatever the interval is set to, before an
+automatic compaction ([compaction.md](compaction.md)), so durable facts reach
+memory before the summary replaces the history. It is a hard deadline that holds
+the compaction off until the model answers it — a `memory_write`/`memory_edit`
+call, or a reply that calls no tool — repeating the reminder up to
+`PRE_COMPACTION_NUDGE_MAX_ROUNDS` times before the compaction runs anyway. It
+shares the timer reset above.
 
 ```toml
 memory_nudge_timeout_secs = 1800  # seconds between mid-turn memory reminders (0 disables)

@@ -784,7 +784,7 @@ impl Agent {
             // case a later `ensure_context_window` may still find something.
             context_window_probed: context_window.is_some(),
             self_compact_failed_at: None,
-            compaction_memory_nudged: false,
+            compaction_memory_nudge: None,
             unsupported_params: Vec::new(),
             tool_syntax_warned: false,
             todo_turn: 0,

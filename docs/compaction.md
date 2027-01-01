@@ -159,39 +159,59 @@ accept the error.
 
 ## Memory nudges before compaction and on an interval
 
-Two `MessageOrigin::Nudge` messages, pushed through `Agent::push_user_message`
-the way the goal reminder and TODO nudge are, ask the model to save durable
-facts with `memory_write` — user preferences, corrections, decisions and
-gotchas, never what the repo, git history or `AGENTS.md` already records:
+Two kinds of `MessageOrigin::Nudge` reminder, pushed through
+`Agent::push_user_message` the way the goal reminder and TODO nudge are, ask the
+model to save durable facts with `memory_write` — user preferences, corrections,
+decisions and gotchas, never what the repo, git history or `AGENTS.md` already
+records:
 
-- **Before compaction** — when `should_auto_compact` turns true, this compaction
-  cycle has not been nudged yet, the failed-summarizer suppression
-  (`Agent::self_compact_suppressed`, checked earlier in
-  `Agent::maybe_self_compact`) is not holding, and the compaction would actually
-  run (`Agent::compaction_would_run`: the history holds a head a summary would
-  replace, and that summary clears the retry-growth headroom `Agent::compact`
-  also requires), `Agent::maybe_self_compact` pushes one heads-up message and
-  returns, holding compaction off for that round; the next round compacts
-  normally. Context can jump past the threshold in a single round, so there is
-  no band below it: the nudge holds off a compaction that would otherwise fire
-  at once. A latch on the agent guarantees one nudge per cycle, cleared when a
-  compaction replaces the history (`Agent::compact`) or the conversation is
-  cleared or replaced (`Agent::clear`, `Agent::set_messages`), so a later
-  threshold crossing nudges again. The latch is never reset per turn.
-  `compaction_would_run` asks the two questions `Agent::compact` itself refuses
-  on (`compaction_cut` in `compaction/cut.rs` and the headroom check in
-  `Agent::compaction_buys_headroom`), so a compaction that would return
-  `nothing_to_do` is not announced. It judges the history as it stands, before
-  the dangling tool-call repair `Agent::compact` runs ahead of its own cut, so a
-  dangling assistant `tool_calls` message can still put the two a stub message
-  apart.
+- **Before compaction — a hard deadline, gated on the answer.** When
+  `should_auto_compact` turns true, the agent holds `memory_write`, the
+  failed-summarizer suppression (`Agent::self_compact_suppressed`, checked
+  earlier in `Agent::maybe_self_compact`) is not holding, and the compaction
+  would actually run (`Agent::compaction_would_run`: the history holds a head a
+  summary would replace, and that summary clears the retry-growth headroom
+  `Agent::compact` also requires), `Agent::maybe_self_compact` pushes
+  `MEMORY_PRE_COMPACTION_NUDGE` and returns, holding compaction off. The text
+  reads as the harness (`[Harness: …]`) rather than the user and is a hard
+  deadline: in this reply, call `memory_write` before any other tool call, or
+  reply with no tool call when there is nothing to save.
+  - **The gate** (`pre_compaction_memory_nudge_step`,
+    `pre_compaction_nudge_answered` in `compaction/trigger.rs`): compaction
+    waits for the model's answer — a `memory_write` or `memory_edit` tool call,
+    or an assistant reply with no tool calls at all. A reply that only called
+    other tools is not an answer: the reminder is pushed again and compaction
+    stays held.
+  - **The cap:** `PRE_COMPACTION_NUDGE_MAX_ROUNDS` bounds the wait — at most
+    that many reminders in one cycle, after which compaction runs regardless, so
+    a model that never answers cannot delay compaction forever.
+  - The agent's own state (`Agent::compaction_memory_nudge`: how many reminders
+    were pushed and where the last copy ends in the history) drives the gate,
+    and is cleared when a compaction replaces the history (`Agent::compact`) or
+    the conversation is cleared or replaced (`Agent::clear`,
+    `Agent::set_messages`). Never reset per turn. `compaction_would_run` asks
+    the two questions `Agent::compact` itself refuses on (`compaction_cut` in
+    `compaction/cut.rs` and the headroom check in
+    `Agent::compaction_buys_headroom`), so a compaction that would return
+    `nothing_to_do` is not announced. It judges the history as it stands, before
+    the dangling tool-call repair `Agent::compact` runs ahead of its own cut, so
+    a dangling assistant `tool_calls` message can still put the two a stub
+    message apart.
+  - **Dropped from the summary and the history.** The pre-compaction reminder is
+    filtered out of the compaction summary input and out of the kept-verbatim
+    tail (`Agent::compact`, via `is_pre_compaction_nudge`), so the summarizer
+    never writes a reminder about a history that is gone into the new summary
+    and the resumed session never carries the reminder itself. It was pushed in
+    the last round or two, so dropping it gives up only the cached prefix from
+    there on.
 - **On an interval** — a mid-turn wall-clock reminder in the turn loop beside
   the goal reminder, behind `memory_nudge_timeout_secs`
   (`HRDR_MEMORY_NUDGE_TIMEOUT_SECS`, default 1800 seconds, `0` disables the
   interval reminder only; see
   [configuration.md](configuration.md#memory-reminders)). The timer starts with
   the turn and resets whenever a memory nudge is sent, the pre-compaction one
-  included.
+  included. Its wording stays soft and has its own template (`memory_nudge` in
+  `turn_loop.rs`), no longer shared with the pre-compaction reminder.
 
 Both are gated on `memory_write` being registered — the same check
 `memory_section` in `crates/hrdr-agent/src/prompt.rs` makes — so any agent whose
@@ -201,9 +221,9 @@ is never told to call a tool it lacks. The compaction-input arithmetic
 is computed once per round, so the nudge check and the compaction judge the same
 reading.
 
-**Known limit:** the one-round hold-off can be defeated if the held-off round's
-own request overflows the window. Overflow recovery (`recover_context_overflow`
-in `crates/hrdr-agent/src/turn_loop/request.rs`) compacts in that same round, so
+**Known limit:** the held-off round can be defeated if that round's own request
+overflows the window. Overflow recovery (`recover_context_overflow` in
+`crates/hrdr-agent/src/turn_loop/request.rs`) compacts in that same round, so
 the history can be replaced while the model only saw the nudge in a request the
 provider rejected. Rare — the reserve plus the trigger's headroom usually leaves
 room for the nudge round — but the model then compacts without having had its

@@ -152,13 +152,20 @@ pub(crate) fn nudge_due(
 }
 
 /// What the mid-turn memory reminder says: a long turn is a chance to write
-/// down what the model learned.
+/// down what the model learned. Soft wording on purpose — the pre-compaction
+/// reminder carries the hard deadline and its own text.
 pub(crate) fn memory_nudge() -> String {
     format!(
         "[Memory reminder while this turn is still running. Save {}",
-        crate::compaction::MEMORY_NUDGE_TAIL
+        MEMORY_NUDGE_TAIL
     )
 }
+
+/// The body of the mid-turn memory reminder: durable facts only, and nothing
+/// the repo, git history or `AGENTS.md` already records.
+const MEMORY_NUDGE_TAIL: &str = "anything durable you learned with `memory_write` now — user \
+preferences, corrections, decisions, gotchas — and nothing the repo, git history or \
+AGENTS.md already records.]";
 
 /// The notice emitted for the mid-turn memory reminder, in the same shape as
 /// the mid-turn goal reminder's.

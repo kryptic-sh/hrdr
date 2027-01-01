@@ -55,13 +55,21 @@ pub use report::CompactionReport;
 pub use shrink::ShrinkStage;
 #[cfg(test)]
 pub(crate) use shrink::tail_window;
-pub(crate) use trigger::MEMORY_NUDGE_TAIL;
 pub use trigger::{
     AutoCompactThreshold,
     CompactionPolicy,
     auto_compact_threshold,
     compaction_trigger,
     should_auto_compact,
+};
+pub(crate) use trigger::{
+    CompactionNudge,
+    is_pre_compaction_nudge,
+};
+#[cfg(test)]
+pub(crate) use trigger::{
+    MEMORY_PRE_COMPACTION_NOTICE,
+    PRE_COMPACTION_NUDGE_MAX_ROUNDS,
 };
 
 use continuation::continuation_message;
@@ -240,7 +248,17 @@ impl Agent {
         // above 0 rewrites message bodies and so gives the cache up — which is
         // the cost of a rescue, and the reason proactive compaction (which
         // fires while stage 0 still fits) is where the saving lands.
-        let full: Vec<ChatMessage> = self.messages[1..].to_vec();
+        // The pre-compaction memory nudge is about the history this compaction
+        // replaces: leaving it in lets the summarizer carry a reminder into a
+        // summary whose subject is gone, and leaving it in the tail below puts
+        // the reminder itself in the resumed session. It was pushed in the last
+        // round or two, so dropping it gives up the cached prefix only from
+        // there on.
+        let full: Vec<ChatMessage> = self.messages[1..]
+            .iter()
+            .filter(|message| !is_pre_compaction_nudge(message))
+            .cloned()
+            .collect();
         // Elision is O(history) and allocates a copy of it; the stages above 0
         // all start from the same elided copy, so build it at most once instead
         // of once per attempt (stage 3 used to rebuild it, then window it).
@@ -377,7 +395,11 @@ impl Agent {
         self.refresh_system();
         self.project_docs_changed = docs_changed;
         let system = self.messages[0].clone();
-        let tail: Vec<ChatMessage> = self.messages[tail_start..].to_vec();
+        let tail: Vec<ChatMessage> = self.messages[tail_start..]
+            .iter()
+            .filter(|message| !is_pre_compaction_nudge(message))
+            .cloned()
+            .collect();
         // Read again here rather than reusing the projection's copy: the
         // frontend's `/goal pause|resume|clear` writes the shared goal
         // while the summary is being written, and the continuation must carry
@@ -410,7 +432,7 @@ impl Agent {
         self.messages = Arc::new(messages);
         // The history this cycle's pre-compaction memory nudge warned about is
         // gone, so the next time the context fills the model is nudged again.
-        self.compaction_memory_nudged = false;
+        self.compaction_memory_nudge = None;
         // A summarization call just succeeded — whatever previously made
         // `maybe_self_compact` latch itself off no longer holds, so let
         // proactive compaction try again instead of staying silently disabled
