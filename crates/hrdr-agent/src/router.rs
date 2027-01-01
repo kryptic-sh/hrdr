@@ -21,6 +21,12 @@
 //! destination and nowhere else: local IPC for a session on this machine, the
 //! network transport for a paired remote peer.
 //!
+//! Inbound uses the same front: a transport's receive path (local IPC and the
+//! network listener) hands the verified peer message to `send` for
+//! [`Destination::Agent(AgentId::Main)`](Destination::Agent) over the mailbox it
+//! delivers onto ([`MessageRouter::inbox`]). That front holds a mailbox and no
+//! registry, so nothing else is addressable through it.
+//!
 //! "This session" is a kind of destination, never a session id compared as a
 //! string, so no peer can claim it by choosing an id.
 
@@ -34,6 +40,7 @@ use anyhow::{
 };
 
 use crate::messaging::{
+    DEFAULT_CONTENT_TYPE,
     MAX_MESSAGE_BYTES,
     Messaging,
     OutboxDeliveryOutcome,
@@ -57,9 +64,12 @@ use crate::{
     AgentRegistry,
     CrossSessionPeerContext,
     Envelope,
+    Mailbox,
     Origin,
+    PeerAttachment,
     PeerIdentity,
     PeerKind,
+    PeerMessage,
     RemotePeerContext,
     Steer,
 };
@@ -96,7 +106,10 @@ pub enum Refused {
     NoPeerAccess,
     /// A sibling message addressed to its own sender.
     SelfMessage,
-    /// No agent in this session answers to the recipient's id (or key).
+    /// No agent in this session answers to the recipient's id (or key). The
+    /// inbound front a transport delivers through (`MessageRouter::inbox`) holds
+    /// a mailbox and no registry, so it answers this to anything but a peer
+    /// message to [`AgentId::Main`].
     Unregistered,
     /// A prompt larger than the recipient's whole queue budget
     /// ([`crate::seam::MAX_INBOX_BYTES`]), which no drain could make room for.
@@ -149,6 +162,14 @@ pub struct Message {
     /// instead, and each route refuses the other kind
     /// ([`Refused::MismatchedAttachments`]).
     pub frames: Vec<OutgoingAttachment>,
+    /// The wire content type of a received peer message, as the transport
+    /// named it. A message this session builds carries none, and the route
+    /// stamps [`crate::messaging::DEFAULT_CONTENT_TYPE`].
+    pub content_type: Option<String>,
+    /// The attachment paths assembled for a received peer message. An
+    /// in-session sender carries its attachments on the [`Steer`] instead, and
+    /// a cross-session send uses [`Self::frames`].
+    pub peer_attachments: Vec<PeerAttachment>,
 }
 
 impl Message {
@@ -159,6 +180,21 @@ impl Message {
             from,
             steer,
             frames: Vec::new(),
+            content_type: None,
+            peer_attachments: Vec::new(),
+        }
+    }
+
+    /// A verified peer message as a transport received it: `MainToMain`, with
+    /// the content type and the assembled attachment paths the wire named, and
+    /// its body as both the sent and the displayed text.
+    pub fn received(peer: PeerMessage) -> Self {
+        Self {
+            from: Origin::Peer(peer.sender, PeerKind::MainToMain),
+            steer: Steer::plain(peer.body),
+            frames: Vec::new(),
+            content_type: Some(peer.content_type),
+            peer_attachments: peer.attachments,
         }
     }
 
@@ -261,6 +297,11 @@ impl DeliveryTicket<'_> {
 pub struct MessageRouter<'a> {
     /// This session's agents, for an in-session destination.
     live: Option<&'a AgentRegistry>,
+    /// The one mailbox a transport's inbound delivers peer messages onto — the
+    /// queue this session's own agent reads (`MessageRouter::inbox`). A
+    /// transport runtime holds no registry, so nothing else is addressable
+    /// through this front.
+    inbox: Option<&'a Arc<Mailbox>>,
     /// The local IPC runtime a local session is sent through.
     local: Option<LocalIpc<'a>>,
     /// The paired remote peers and the transport and outbox that reach them.
@@ -272,6 +313,7 @@ impl AgentRegistry {
     pub(crate) fn router(&self) -> MessageRouter<'_> {
         MessageRouter {
             live: Some(self),
+            inbox: None,
             local: None,
             remote: None,
         }
@@ -284,8 +326,26 @@ impl<'a> MessageRouter<'a> {
     pub(crate) fn new(local: &'a Arc<Messaging>, remote: Option<&'a RemotePeerContext>) -> Self {
         Self {
             live: None,
+            inbox: None,
             local: Some(LocalIpc::Running(local)),
             remote,
+        }
+    }
+
+    /// The router a transport's inbound delivers through: a verified peer
+    /// message to the session's own agent lands on `mailbox`, the queue that
+    /// agent reads.
+    ///
+    /// The runtime that admits a peer message holds no registry, so only
+    /// [`Destination::Agent(AgentId::Main)`](Destination::Agent) with a
+    /// verified peer origin has a route here; a prompt or a sub-agent
+    /// destination is [`Refused::Unregistered`].
+    pub(crate) fn inbox(mailbox: &'a Arc<Mailbox>) -> Self {
+        Self {
+            live: None,
+            inbox: Some(mailbox),
+            local: None,
+            remote: None,
         }
     }
 
@@ -302,6 +362,11 @@ impl<'a> MessageRouter<'a> {
     /// `steer.sent` only: `steer.display` is the reader's text and `from` adds
     /// nothing, since the receiver stamps provenance from the authenticated
     /// sender.
+    ///
+    /// A router a transport's inbound delivers through (`MessageRouter::inbox`)
+    /// has no registry behind it: it delivers a received peer message to
+    /// [`AgentId::Main`] over that transport's mailbox and refuses anything else
+    /// ([`Refused::Unregistered`]).
     pub fn send(&self, to: Destination, msg: Message) -> Result<Receipt<'a>, Refused> {
         match to {
             Destination::Agent(id) => self.send_to_agent(id, msg).map(Receipt::Delivered),
@@ -355,6 +420,9 @@ impl<'a> MessageRouter<'a> {
     /// Deliver `msg` to this session's agent `to` through [`Router`], choosing
     /// the peer rule or the owner-prompt rule by the message's origin.
     fn send_to_agent(&self, to: AgentId, msg: Message) -> Result<SendStatus, Refused> {
+        if let Some(mailbox) = self.inbox {
+            return deliver_to_inbox(mailbox, to, msg);
+        }
         // A router that fronts no agents of this session has none answering
         // that id.
         let live = self.live.ok_or(Refused::Unregistered)?;
@@ -363,29 +431,74 @@ impl<'a> MessageRouter<'a> {
         }
         let router = Router { live };
         match msg.from {
-            // A verified peer message keeps its peer framing. A same-session
-            // peer message is always a plain text body: the control content
-            // types belong to the cross-session routes.
-            Origin::Peer(sender, kind) => router.deliver(
-                to,
-                Envelope {
-                    from: Origin::Peer(sender, kind),
-                    body: msg.steer,
-                    content_type: Some(crate::messaging::DEFAULT_CONTENT_TYPE.to_string()),
-                    peer_attachments: Vec::new(),
-                },
-            ),
-            from => router.deliver_prompt_to(
-                to,
-                Envelope {
-                    from,
-                    body: msg.steer,
-                    content_type: None,
-                    peer_attachments: Vec::new(),
-                },
-            ),
+            // A verified peer message keeps its peer framing: its own wire
+            // content type and attachments, or none for a same-session one,
+            // which is always a plain text body — the control content types
+            // belong to the cross-session routes.
+            Origin::Peer(..) => router.deliver(to, peer_envelope(msg)),
+            _ => router.deliver_prompt_to(to, prompt_envelope(msg)),
         }
     }
+}
+
+/// The peer envelope an in-session destination delivers: the message's own
+/// provenance, body and — for a message a transport received — the content
+/// type and attachment paths the wire named, or the default content type and
+/// none for one this session built.
+fn peer_envelope(msg: Message) -> Envelope {
+    Envelope {
+        from: msg.from,
+        body: msg.steer,
+        content_type: Some(
+            msg.content_type
+                .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_string()),
+        ),
+        peer_attachments: msg.peer_attachments,
+    }
+}
+
+/// The prompt envelope an in-session destination delivers: its provenance and
+/// body only, a prompt carrying no content type and no peer attachments.
+fn prompt_envelope(msg: Message) -> Envelope {
+    Envelope {
+        from: msg.from,
+        body: msg.steer,
+        content_type: None,
+        peer_attachments: Vec::new(),
+    }
+}
+
+/// Deliver a received peer message onto the mailbox a transport's inbound owns.
+///
+/// A transport reaches the session's own agent and no other — a sub-agent is
+/// reached only through its own session's in-process seam — and only with a
+/// verified peer message, which [`peer_envelope`] turns back into the envelope
+/// the wire described. No body rule applies, and none may: a control message
+/// carries no body, and the sender's router applied the rule to what it sent.
+fn deliver_to_inbox(mailbox: &Mailbox, to: AgentId, msg: Message) -> Result<SendStatus, Refused> {
+    if to != AgentId::Main || !matches!(msg.from, Origin::Peer(..)) {
+        return Err(Refused::Unregistered);
+    }
+    if !msg.frames.is_empty() {
+        return Err(Refused::MismatchedAttachments);
+    }
+    Ok(mailbox.send(peer_envelope(msg)))
+}
+
+/// Queue a verified peer message that a transport received for the session's
+/// own agent, through the router's inbound front over `mailbox` — the queue
+/// that agent reads.
+///
+/// [`SendStatus::Unauthorized`] is what a receive path sends a peer for a
+/// target or an origin it may not deliver to, which is the only refusal this
+/// front answers a transport's message.
+pub(crate) fn deliver_received(mailbox: &Arc<Mailbox>, message: PeerMessage) -> SendStatus {
+    MessageRouter::inbox(mailbox)
+        .send(
+            Destination::Agent(AgentId::Main),
+            Message::received(message),
+        )
+        .map_or(SendStatus::Unauthorized, Receipt::delivered)
 }
 
 /// Delivers messages between the agents of one session: the in-session policy
@@ -688,6 +801,7 @@ impl CrossSessionPeerContext {
     pub(crate) fn router(&self) -> MessageRouter<'_> {
         MessageRouter {
             live: None,
+            inbox: None,
             local: Some(LocalIpc::Starting(&self.messaging)),
             remote: self.remote.as_ref(),
         }
@@ -1611,5 +1725,126 @@ mod tests {
         let attachments = body_error(Refused::MismatchedAttachments).to_string();
         assert_ne!(attachments, over_limit_message());
         assert!(attachments.contains("attachments"), "{attachments}");
+    }
+
+    /// The verified identity of a peer session on another machine.
+    fn remote_sender(session_id: &str) -> PeerIdentity {
+        PeerIdentity {
+            session_id: session_id.into(),
+            session_name: "elsewhere".into(),
+            cwd: "/srv/elsewhere".into(),
+            agent: "main".into(),
+            machine: Some("other-box".into()),
+            fingerprint: Some("fp".into()),
+            harness: Some(hrdr_tools::local_ipc::Harness::Hrdr),
+        }
+    }
+
+    /// A verified peer message as a transport received it: `MainToMain`, with
+    /// the wire content type and assembled attachment paths it carried.
+    fn received_peer(sender: PeerIdentity, body: &str) -> PeerMessage {
+        PeerMessage {
+            sender,
+            body: body.into(),
+            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
+            attachments: vec![PeerAttachment {
+                filename: "build.log".into(),
+                media_type: "text/plain".into(),
+                byte_len: 9,
+                sha256: "9f86d081884c7d659a2feaa0c55ad015".into(),
+                path: std::path::PathBuf::from("/srv/elsewhere/.hrdr/attachments/build.log"),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_transport_inbox_delivers_a_received_peer_message_with_what_the_wire_named() {
+        let mailbox = Mailbox::new();
+        let sender = remote_sender("elsewhere");
+        let peer = received_peer(sender.clone(), "progress from the other machine");
+
+        let receipt = MessageRouter::inbox(&mailbox)
+            .send(
+                Destination::Agent(AgentId::Main),
+                Message::received(peer.clone()),
+            )
+            .expect("a received peer message reaches the session's agent");
+        assert_eq!(receipt.delivered(), SendStatus::Accepted);
+
+        let queued = mailbox.try_recv().expect("queued on the session's mailbox");
+        assert_eq!(queued.from, Origin::Peer(sender, PeerKind::MainToMain));
+        assert_eq!(queued.body.sent, "progress from the other machine");
+        assert_eq!(queued.body.display, "progress from the other machine");
+        assert_eq!(queued.content_type, Some(peer.content_type));
+        assert_eq!(queued.peer_attachments, peer.attachments);
+    }
+
+    #[test]
+    fn a_transport_inbox_leaves_the_body_rule_to_the_sender() {
+        // A control message carries no body, and the receiver reads its
+        // content type: refusing it here would refuse a peer's rename.
+        let mailbox = Mailbox::new();
+        let peer = PeerMessage {
+            content_type: crate::messaging::CONTENT_TYPE_SESSION_RENAME.into(),
+            ..received_peer(remote_sender("elsewhere"), "")
+        };
+        assert_eq!(
+            MessageRouter::inbox(&mailbox)
+                .send(Destination::Agent(AgentId::Main), Message::received(peer))
+                .map(Receipt::delivered),
+            Ok(SendStatus::Accepted)
+        );
+        let queued = mailbox.try_recv().expect("queued on the session's mailbox");
+        assert_eq!(
+            queued.content_type.as_deref(),
+            Some(crate::messaging::CONTENT_TYPE_SESSION_RENAME)
+        );
+    }
+
+    #[test]
+    fn a_transport_inbox_reaches_the_session_agent_with_a_peer_message_only() {
+        let mailbox = Mailbox::new();
+        let router = MessageRouter::inbox(&mailbox);
+        let sender = remote_sender("elsewhere");
+
+        // A prompt has no agent behind a transport's mailbox to run it.
+        assert_eq!(
+            router
+                .send(
+                    Destination::Agent(AgentId::Main),
+                    Message::new(Origin::User, Steer::plain("hello")),
+                )
+                .unwrap_err(),
+            Refused::Unregistered
+        );
+        // A transport reaches the session's own agent, never a sub-agent.
+        assert_eq!(
+            router
+                .send(
+                    Destination::Agent(AgentId::Task(7)),
+                    Message::new(
+                        Origin::Peer(sender, PeerKind::MainToMain),
+                        Steer::plain("hi")
+                    ),
+                )
+                .unwrap_err(),
+            Refused::Unregistered
+        );
+        // Prepared cross-session frames are a send's, not an inbound's.
+        let frames = vec![
+            OutgoingAttachment::from_bytes("log.txt", "text/plain", b"build log".to_vec())
+                .expect("a valid attachment"),
+        ];
+        assert_eq!(
+            router
+                .send(
+                    Destination::Agent(AgentId::Main),
+                    Message::received(received_peer(remote_sender("elsewhere"), "see the log"))
+                        .with_frames(frames),
+                )
+                .unwrap_err(),
+            Refused::MismatchedAttachments
+        );
+        assert!(mailbox.is_empty(), "nothing was delivered");
     }
 }

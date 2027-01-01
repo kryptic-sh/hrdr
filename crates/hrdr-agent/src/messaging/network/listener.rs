@@ -65,9 +65,9 @@ use crate::messaging::protocol::{
     MAX_MESSAGE_BYTES,
     SendStatus,
 };
+use crate::router::deliver_received;
 use crate::seam::{
     AgentId,
-    Envelope,
     Mailbox,
 };
 use crate::{
@@ -587,7 +587,7 @@ async fn handle_connection(
                             content_type: envelope.content_type,
                             attachments: Vec::new(),
                         };
-                        let status = target_mailbox.send(Envelope::peer(message));
+                        let status = deliver_received(&target_mailbox, message);
                         if status == SendStatus::Accepted {
                             state.dedupe.record(request_id, now);
                             shared.notify.notify_one();
@@ -741,7 +741,7 @@ async fn handle_connection(
                                 let persisted_paths: Vec<PathBuf> =
                                     message.attachments.iter().map(|a| a.path.clone()).collect();
                                 if recipient_agent == "main" {
-                                    let status = target_mailbox.send(Envelope::peer(message));
+                                    let status = deliver_received(&target_mailbox, message);
                                     if status == SendStatus::Accepted {
                                         state.dedupe.record(request_id.clone(), now);
                                         shared.notify.notify_one();

@@ -1397,7 +1397,7 @@ fn admit_envelope(
                 content_type: envelope.content_type,
                 attachments: Vec::new(),
             };
-            let status = shared.mailbox.send(Envelope::peer(message));
+            let status = crate::router::deliver_received(&shared.mailbox, message);
             if status == SendStatus::Accepted {
                 state.dedupe.record(request_id, now);
                 // The frontend's idle loop wakes on `arrival`; the
@@ -1432,7 +1432,7 @@ fn admit_chunk(
                 attachments::cleanup_persisted_attachments(&persisted_paths);
                 return SendStatus::Unauthorized;
             }
-            let status = shared.mailbox.send(Envelope::peer(message));
+            let status = crate::router::deliver_received(&shared.mailbox, message);
             if status == SendStatus::Accepted {
                 state.dedupe.record(chunk.request_id.clone(), now);
                 shared.notify.notify_one();

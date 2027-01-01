@@ -491,14 +491,17 @@ is woken.
 ### The router's front
 
 `MessageRouter` (`crates/hrdr-agent/src/router.rs`, `AgentRegistry::router`,
-`CrossSessionPeerContext::router`, `MessageRouter::new`) is the one place a
-message is checked, routed and woken for. A sender names a `Destination` —
-`Agent(AgentId)` in session, `Session { session_id, cwd }` or
+`CrossSessionPeerContext::router`, `MessageRouter::new`, `MessageRouter::inbox`)
+is the one place a message is checked, routed and woken for. A sender names a
+`Destination` — `Agent(AgentId)` in session, `Session { session_id, cwd }` or
 `Peer { peer, session_id }` for another session's main agent — and hands over
 one `Message`: its `Origin`, the `Steer` it carries (sent and display text, and
-the attachments beside them in session), and `frames`, the prepared
-`OutgoingAttachment`s of a cross-session route. `MessageRouter::send` is
-synchronous and non-blocking:
+the attachments beside them in session), `frames`, the prepared
+`OutgoingAttachment`s of a cross-session route, and — for a peer message a
+transport received (`Message::received`) — the wire `content_type` and the
+assembled `peer_attachments` it carried. A message this session builds carries
+none of those two, and the in-session peer route stamps `DEFAULT_CONTENT_TYPE`
+and no attachments. `MessageRouter::send` is synchronous and non-blocking:
 
 - an in-session destination is delivered before `send` returns, answering
   `Receipt::Delivered(SendStatus)` with the mailbox's own status;
@@ -512,6 +515,20 @@ synchronous and non-blocking:
 `session_message` all call it. A route refuses attachments of the other kind
 (`Refused::MismatchedAttachments`) rather than dropping them: in-session
 attachments ride on the `Steer`, cross-session ones as signed chunked frames.
+
+Inbound peer messages use the same call. The two transports' receive paths —
+`admit_envelope` and `admit_chunk` in `crates/hrdr-agent/src/messaging/mod.rs`,
+and the network listener's `Message` and `AttachmentChunk` arms in
+`crates/hrdr-agent/src/messaging/network/listener.rs` — hand the verified
+message to `router::deliver_received`, which is
+`send(Destination::Agent(AgentId::Main), Message::received(..))` over the
+mailbox that transport delivers onto (`MessageRouter::inbox`). That front holds
+a mailbox and no registry — the runtime that admits a peer message has none — so
+the session's own agent with a verified peer origin is the only route through
+it; anything else is `Refused::Unregistered`, which the receive path answers to
+its peer as `Unauthorized`. No body rule applies on that front, and none may: a
+control message carries no body, and the sending router applied the rule to what
+it sent.
 
 ### In-session: the router
 
@@ -711,13 +728,14 @@ outbox for remote text) is what sends:
   receiver (`admit_envelope`) refuses an over-limit body, an unparseable or
   non-main recipient (`Unauthorized`), a failed signature or session mismatch
   (`Unauthorized`) and a sender whose live registration's endpoint and process
-  do not match; it deduplicates by `request_id`, assembles attachments, queues
-  `Envelope::peer` (`MainToMain`) on the main mailbox and wakes the frontend
-  through the runtime's own arrival notify rather than `main_wake`. The receiver
-  does not check for an empty body; the sending router does. A sender is matched
-  to its registration by endpoint identity (pid plus random generation), not by
-  the registration's mutable `session_id`: a session that renames in place while
-  a message it signed under the old id is in flight stays recognised, and the id
+  do not match; it deduplicates by `request_id`, assembles attachments, delivers
+  `Envelope::peer` (`MainToMain`) to the main mailbox through the router's
+  inbound front (`router::deliver_received`) and wakes the frontend through the
+  runtime's own arrival notify rather than `main_wake`. The receiver does not
+  check for an empty body; the sending router does. A sender is matched to its
+  registration by endpoint identity (pid plus random generation), not by the
+  registration's mutable `session_id`: a session that renames in place while a
+  message it signed under the old id is in flight stays recognised, and the id
   it signed under — carried by its session certificate — is what the receiver
   reports as its `session_id`.
 - **Network peer:** the peer must be configured and paired
@@ -727,7 +745,7 @@ outbox for remote text) is what sends:
   `NetworkTransport::send_with_attachments_as`. The receiver refuses an
   over-limit body, a signature not from the pinned install key and an
   unparseable or non-main recipient (`Unauthorized`), and delivers
-  `Envelope::peer` onto the local main mailbox.
+  `Envelope::peer` onto the local main mailbox through the same inbound front.
 
 `impl Transport for Messaging` and `impl Transport for NetworkTransport` are not
 on any send path: they address a session by id alone (no `cwd`, peer name,
@@ -783,15 +801,18 @@ What has landed (slice 1):
 
 Still open from the decision:
 
-- **Inbound uses it too (slice 2).** Local-IPC inbound (`admit_envelope`,
-  `admit_chunk`) and network inbound still send onto the mailbox directly; TUI
-  input and hub prompts to the session's main agent still go through the input
-  queue (`InputQueue::submit`, or `registry.submit_and_reserve` when the host
-  holds the turn), while a sub-agent pane's input already goes through
-  `send_prompt` → `send`; and `Destination::Agent` ends in the agent's
-  `Mailbox`, not its `InputQueue`; the agent seam's host submit function still
-  calls `registry.submit_and_reserve`. Moving those onto
-  `send(Destination::Agent(..), ..)` is slice 2 of the plan.
+- **Inbound uses it too (slice 2, in part).** Local-IPC inbound
+  (`admit_envelope`, `admit_chunk`) and the network listener's inbound now
+  deliver through the router's inbound front (`MessageRouter::inbox` over the
+  mailbox the transport delivers onto, `router::deliver_received`). Still open
+  from this slice: TUI input and hub prompts to the session's main agent still
+  go through the input queue (`InputQueue::submit`, or
+  `registry.submit_and_reserve` when the host holds the turn), while a sub-agent
+  pane's input already goes through `send_prompt` → `send`; `Destination::Agent`
+  ends in the agent's `Mailbox`, not its `InputQueue`; and the agent seam's host
+  submit function still calls `registry.submit_and_reserve`. Moving those onto
+  `send(Destination::Agent(..), ..)` — reserving the turn the way the input
+  queue does — is what is left of slice 2.
 - **Attachments travel on every route (slice 3).** In-session sub-agent messages
   are text-only today (`relay_subagent_to_main` and `relay_sibling_dm` send
   `Steer::plain`), and the recipient model's media check and the sender's
