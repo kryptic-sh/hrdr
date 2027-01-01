@@ -2465,6 +2465,60 @@ fn pending_messages_carry_the_envelope_origin() {
 }
 
 #[test]
+fn pending_messages_report_their_origin_and_text_to_the_hub() {
+    use crate::hub::{
+        HubQueuedOrigin,
+        HubQueuedPrompt,
+    };
+
+    let live = AgentRegistry::new();
+    live.register(entry(1));
+    live.enqueue(1, human_message("typed"));
+    live.enqueue(1, peer_envelope("a", "from a peer"));
+    live.enqueue(
+        1,
+        crate::Envelope {
+            from: Origin::Tool(7),
+            body: crate::Steer::plain("tool report"),
+            content_type: None,
+            peer_attachments: Vec::new(),
+        },
+    );
+    live.enqueue(1, crate::Envelope::system("harness note"));
+    live.enqueue(
+        1,
+        crate::Envelope::orchestrator(crate::Steer::plain("orchestrated")),
+    );
+
+    let pending = live.pending_messages(1);
+    // Each provenance has its own wire origin: a peer message or a tool report
+    // that reported itself as the user's own would reach the page as a prompt
+    // the user never typed.
+    let origins: Vec<HubQueuedOrigin> = pending.iter().map(|m| m.hub_origin()).collect();
+    assert_eq!(
+        origins,
+        vec![
+            HubQueuedOrigin::User,
+            HubQueuedOrigin::Peer,
+            HubQueuedOrigin::Tool,
+            HubQueuedOrigin::System,
+            HubQueuedOrigin::Orchestrator,
+        ]
+    );
+    for message in &pending {
+        let prompt: HubQueuedPrompt = message.hub_queued();
+        assert_eq!(prompt.origin, message.hub_origin());
+        assert_eq!(
+            prompt.text, message.text,
+            "the display text travels as it is"
+        );
+    }
+    assert_eq!(pending[0].hub_queued().text, "typed");
+    assert_eq!(pending[2].hub_queued().text, "tool report");
+    assert!(pending[1].hub_queued().text.contains("from a peer"));
+}
+
+#[test]
 fn take_pending_for_cancel_keeps_specials_and_counts_drops() {
     let live = AgentRegistry::new();
     live.register(entry(1));
