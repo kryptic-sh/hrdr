@@ -53,6 +53,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Hub transcript:** the session's usage is shown once in a status strip under
+  the composer instead of repeating as a transcript line every model round, and
+  an activity section starts collapsed behind its summary like the TUI
+  (`crates/hrdr-agent/web/hub`, `docs/images/hub.png`).
 - **Windows paths:** `display_path` drops the verbatim `\\?\` prefix when it has
   a plain spelling, and ACP tool locations honour `unix_style_paths`
   (`crates/hrdr-tools`, `crates/hrdr-agent`).
