@@ -514,6 +514,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A peer message sent while the sender's session is being renamed is now
+  accepted instead of silently dropped.** The receiver matched the sender's
+  registration on endpoint and `session_id`, so a message signed under the id
+  before the first turn's rename was refused with no reply and the receiver
+  never woke (the intermittent `two_live_tuis_message_each_other` Windows CI
+  failure); the sender is now matched by endpoint identity and its
+  kernel-authenticated peer process, with the signed session id still checked
+  against the certificate (`crates/hrdr-agent`).
 - **`max_cost` now refuses an unpriced metered ACP agent and stops a metered ACP
   turn mid-turn at the cap.** A built-in preset that reports no cost
   (`gemini-acp`, `codex-acp`, `agy`), or a session whose earlier metered turn
