@@ -3,11 +3,6 @@
 Raised 2026-12-27, from a walk through the running program. Each is small and on
 its own.
 
-- **No provider yet:** the welcome text does not name `/login` or `/model`, and
-  the first message retries for minutes without naming the address
-  (`app/startup.rs`, the retry notices). One retry line that updates in place.
-- **Trust page:** it says "any command you approve", but commands run without
-  approval. Direct keys for the answers. Read `docs/security.md` first.
 - **Markdown:** headings keep their `##`, a code block touches the text above
   it.
 - **Sub-agent panes:** rows without type, time or step; nothing in the input box
