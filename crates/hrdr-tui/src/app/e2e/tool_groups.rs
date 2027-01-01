@@ -2051,6 +2051,129 @@ async fn esc_folds_a_listed_section_and_jk_walk_it_only_in_vim_normal_mode() {
     assert!(h.app.activity_cursor.is_none());
 }
 
+/// `Esc` with the list cursor on a row belongs to vim while Insert holds the
+/// key: the list stays listed and drops its cursor instead of folding. Back in
+/// Normal mode the same `Esc` folds the list.
+#[tokio::test]
+async fn esc_with_the_list_cursor_leaves_vim_insert_and_drops_the_cursor() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "read".into(),
+        args: r#"{"path":"x.rs"}"#.into(),
+        result: "RESULT-B".into(),
+        ok: true,
+        done: true,
+    }));
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+
+    h.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
+    h.press(KeyCode::Char('i'));
+    assert!(h.app.editor.is_insert(), "typing in vim Insert");
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 0,
+    });
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.list_cursor_rect().is_some(),
+        "the cursor row is on screen before Esc"
+    );
+
+    // Esc leaves Insert and drops the cursor; the list stays up.
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.editor.mode_label(), "NORMAL", "Esc leaves vim Insert");
+    assert!(
+        h.app.activity_cursor.is_none(),
+        "the list drops its cursor when vim takes the Esc"
+    );
+    assert!(
+        h.app.active_tool_group_is_open(entry),
+        "the list stays listed"
+    );
+
+    // No cursor left to walk: Down does not move an invisible one onto the list.
+    h.press(KeyCode::Down);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.activity_cursor.is_none(),
+        "Down does not walk the list after the cursor was dropped"
+    );
+
+    // With the cursor back on the list in Normal mode, Esc folds it.
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 0,
+    });
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    h.press(KeyCode::Esc);
+    assert!(
+        h.app.tool_groups.is_empty(),
+        "Esc in Normal mode folds the list"
+    );
+    assert!(h.app.activity_cursor.is_none(), "and drops the cursor");
+}
+
+/// A mid-turn double `Esc` interrupts even with the list cursor armed: the
+/// first press arms the cancel and drops the cursor, the second takes the
+/// interrupt — the list does not swallow either.
+#[tokio::test]
+async fn a_mid_turn_double_esc_with_a_list_cursor_still_interrupts() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 0,
+    });
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    assert!(h.app.interruptible(), "a turn is in flight");
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+
+    h.press(KeyCode::Esc);
+    assert!(
+        h.app.cancel_armed,
+        "the first Esc arms the cancel instead of folding the list"
+    );
+    assert!(h.app.activity_cursor.is_none(), "and drops the list cursor");
+    assert!(
+        h.app.active_tool_group_is_open(entry),
+        "the list stays listed"
+    );
+
+    h.press(KeyCode::Esc);
+    assert!(!h.app.cancel_armed, "the second Esc takes the cancel");
+    assert!(!h.app.running(), "and the turn is interrupted");
+}
+
 /// Expanding or collapsing a tool group while following the newest output must
 /// not scroll away from the bottom: the view is already pinned there, and
 /// there's nothing to keep in place. (The summary is the only group toggle —

@@ -243,9 +243,10 @@ impl App {
     /// the key belonged to the list: `Up`/`Down` (or `j`/`k` with the editor
     /// idle in Normal mode) walk the rows, `Enter`/`Space` toggles the row under
     /// the cursor (the summary row folds the list, a member row opens or closes
-    /// its body), and `Esc` folds the list. `None` when there is no cursor, or
-    /// the key is not the list's — the cursor is dropped then, so the next key
-    /// goes to the editor as usual.
+    /// its body), and `Esc` folds the list when neither the editor nor the
+    /// interrupt arm would take it. `None` when there is no cursor, or the key
+    /// is not the list's — the cursor is dropped then, so the next key goes to
+    /// the editor as usual.
     pub(crate) fn activity_list_key(&mut self, key: KeyEvent) -> Option<Action> {
         let cursor = self.activity_cursor?;
         let (head_idx, head, row) = (cursor.head_idx, cursor.head, cursor.row);
@@ -314,7 +315,12 @@ impl App {
                 }
                 Some(Action::None)
             }
-            KeyCode::Esc => {
+            // `Esc` folds the list only when nothing else would take the key:
+            // the editor would not consume it (vim Insert/Visual, a pending
+            // chord or a search prompt), and the interrupt double-press arm
+            // would not either. Any other `Esc` drops the cursor and falls
+            // through to the editor and the interrupt arm.
+            KeyCode::Esc if self.editor.is_idle() && !self.interruptible() => {
                 let pin = self.summary_row(head_idx);
                 self.toggle_section(head_idx, pin);
                 Some(Action::None)
