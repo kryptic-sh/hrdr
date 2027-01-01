@@ -29,7 +29,7 @@ TUI front-end/UI polish mixed in.
 - [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
-- [Grok (xAI) provider and `grok-acp` preset](grok-xai-provider-and-grok-acp.md)
+- [grok-acp preset and the ACP `authenticate` handshake](grok-acp-preset.md)
 - [`ask` blocks the turn; questions should be non-blocking and queued](non-blocking-ask-queue.md)
 - [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
 - [One session seam](../plan/agent-seam.md)

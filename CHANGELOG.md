@@ -146,6 +146,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   listener flags now, with `--listen` / `--http-listen` kept as aliases, and
   `--no-tailscale-auth`, `--no-allow-insecure-http` and
   `--no-allow-any-tailscale-user` turn a file switch back off (`apps/hrdr`).
+- **Grok (xAI) provider:** a built-in `xai` provider with the `grok` alias sends
+  its requests to `https://api.x.ai/v1/responses` through the OpenAI Responses
+  backend (`XAI_API_KEY`, `/login` row `xAI (Grok)`, no default model; `/usage`
+  is ledger-only). `Backend::Codex` is renamed `Backend::Responses`, and the
+  endpoint detection, preset, model refs and a mock-server turn are pinned by
+  tests; the `grok-acp` preset and its `authenticate` handshake stay open
+  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`).
 
 ### Changed
 

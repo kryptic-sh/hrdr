@@ -9,7 +9,7 @@ gaps against the shipped presets.
 
 **What it takes:** scope a plan once the release gate clears; evaluate every
 current and planned ACP provider. Grok's preset is its own item
-([grok-xai-provider-and-grok-acp](grok-xai-provider-and-grok-acp.md)).
+([grok-acp-preset](grok-acp-preset.md)).
 
 **Evidence:** ACP client/presets exist (`crates/hrdr-agent/src/acp/`), but this
 post-release item has no plan or slices yet.

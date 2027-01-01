@@ -11,4 +11,4 @@ larger changes get a plan.
 it finds.
 
 **Evidence:** no provider-seam review or plan exists yet; waits on
-[grok-xai-provider-and-grok-acp](grok-xai-provider-and-grok-acp.md).
+[grok-acp-preset](grok-acp-preset.md).
