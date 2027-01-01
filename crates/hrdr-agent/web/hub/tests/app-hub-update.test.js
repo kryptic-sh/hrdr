@@ -111,6 +111,36 @@ describe("hub update banner", () => {
     expect(banner()).toBeNull();
   });
 
+  it("prints the banner with long commits cut to their short form", async () => {
+    storeAuthToken("stored-token");
+    const pollTimer = capturePollTimer();
+    const baseline = "0.40.0+" + "a".repeat(40);
+    const latest = "0.40.0+" + "b".repeat(40);
+    let version = baseline;
+    installFetch((path) => {
+      if (path === "/api/auth") return hubVersioned(authResponse("bearer"), version);
+      if (path === "/api/sessions") {
+        return hubVersioned(jsonResponse([makeSession()]), version);
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        return hubVersioned(hangingStreamResponse(), version);
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() => expect(screen.getByText("session a")).toBeInTheDocument());
+    await waitFor(() => expect(pollTimer.pollFn).not.toBeNull());
+    expect(banner()).toBeNull();
+
+    version = latest;
+    await pollTimer.pollFn();
+    await waitFor(() => expect(banner()).not.toBeNull());
+    expect(banner()).toHaveTextContent(
+      "A new hrdr hub is available (0.40.0+aaaaaaa \u2192 0.40.0+bbbbbbb). Reload to load the new app.",
+    );
+  });
+
   it("raises the banner from the stream response alone when it reports a newer build", async () => {
     storeAuthToken("stored-token");
     installFetch((path) => {

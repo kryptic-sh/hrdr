@@ -63,17 +63,35 @@ export function observeHubVersion(state, raw) {
   };
 }
 
+// Characters of the build commit the banner prints. The header carries the
+// whole commit so the build comparison stays exact; the banner shows only this
+// many characters so the sentence fits a phone screen.
+export const HUB_BANNER_COMMIT_CHARS = 7;
+
+// A build identity as the banner prints it: `<version>+<commit>` with the
+// commit cut to its first characters, and a value with no commit suffix left
+// exactly as it is.
+export function shortBuildVersion(value) {
+  const plus = value.indexOf("+");
+  if (plus < 0) {
+    return value;
+  }
+  return value.slice(0, plus + 1 + HUB_BANNER_COMMIT_CHARS);
+}
+
 // Banner sentence naming the baseline the hub first reported to this tab and
-// the newer build it now reports, or "" when no update is available.
+// the newer build it now reports, or "" when no update is available. Both
+// builds print short: the version stays whole, only the commit is cut, so two
+// builds of one version still read as two different identities.
 export function hubUpdateMessage(state) {
   if (!state.updateAvailable) {
     return "";
   }
   return (
     "A new hrdr hub is available (" +
-    (state.baseline || "unknown") +
+    shortBuildVersion(state.baseline || "unknown") +
     " \u2192 " +
-    (state.latest || "unknown") +
+    shortBuildVersion(state.latest || "unknown") +
     "). Reload to load the new app."
   );
 }

@@ -7,6 +7,7 @@ import {
   observeHubVersion,
   readHubVersion,
   reloadForHubUpdate,
+  shortBuildVersion,
 } from "../src/lib/hub-version.js";
 
 function headersWith(value) {
@@ -120,6 +121,30 @@ describe("hub build version tracking", () => {
     });
     expect(hubUpdateMessage(moved)).toBe(
       "A new hrdr hub is available (0.39.0+aaaaaaa \u2192 0.41.0+ddddddd). Reload to load the new app.",
+    );
+  });
+
+  it("shortens a build commit to the banner's short form and keeps a bare version", () => {
+    expect(shortBuildVersion("0.40.0+" + "a".repeat(40))).toBe("0.40.0+aaaaaaa");
+    expect(shortBuildVersion("0.40.0+abc1234")).toBe("0.40.0+abc1234");
+    expect(shortBuildVersion("0.40.0+unknown")).toBe("0.40.0+unknown");
+    expect(shortBuildVersion("0.40.0+abc")).toBe("0.40.0+abc");
+    // A build identity with no commit suffix is the version alone.
+    expect(shortBuildVersion("0.40.0")).toBe("0.40.0");
+  });
+
+  it("prints both builds in the banner cut to their short commits, comparison still exact", () => {
+    const baseline = "0.40.0+" + "a".repeat(40);
+    const latest = "0.40.0+" + "b".repeat(40);
+    const state = observeHubVersion(
+      observeHubVersion(initialHubVersionState(), baseline),
+      latest,
+    );
+    // The tracked identities stay whole so the comparison stays exact.
+    expect(state).toEqual({ baseline, latest, updateAvailable: true });
+    // One version, two builds: the banner still names both short identities.
+    expect(hubUpdateMessage(state)).toBe(
+      "A new hrdr hub is available (0.40.0+aaaaaaa \u2192 0.40.0+bbbbbbb). Reload to load the new app.",
     );
   });
 

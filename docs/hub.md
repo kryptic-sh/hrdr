@@ -201,14 +201,19 @@ harness.
   as its baseline and compares every later `/api/auth`, `/api/sessions`, command
   and stream response against it; a different one raises a banner above the
   topbar (`#hub-update-banner`) naming the baseline and the newest build, with a
-  Reload button (`#hub-update-reload`). The banner stays raised and keeps naming
-  the last build that differed from the baseline, because the tab keeps running
-  the shell it loaded until it reloads; responses without the header (an older
-  hub, or a proxy stripping it) raise nothing. Reload asks the service worker to
-  update, bounded together with a new worker's activation by
-  `HUB_RELOAD_SW_TIMEOUT_MS`, and then reloads the page, so the shell comes from
-  the hub (the worker fetches it network-first) and the content-hashed assets
-  are the new build's; a worker update that fails or stalls still reloads.
+  Reload button (`#hub-update-reload`). The banner prints those two identities
+  short — the version whole, the commit cut to `HUB_BANNER_COMMIT_CHARS`
+  characters (`0.39.0+4f2a1c9 → 0.40.0+9b7e3d1`) — so the sentence fits a phone
+  screen; the header, the comparison and the tracked state keep the exact
+  strings, and a rebuild of one version still names both short forms. The banner
+  stays raised and keeps naming the last build that differed from the baseline,
+  because the tab keeps running the shell it loaded until it reloads; responses
+  without the header (an older hub, or a proxy stripping it) raise nothing.
+  Reload asks the service worker to update, bounded together with a new worker's
+  activation by `HUB_RELOAD_SW_TIMEOUT_MS`, and then reloads the page, so the
+  shell comes from the hub (the worker fetches it network-first) and the
+  content-hashed assets are the new build's; a worker update that fails or
+  stalls still reloads.
 
 ## Stream replay
 
