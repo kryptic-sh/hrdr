@@ -104,6 +104,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A diff taller than the transcript viewport is now middle-truncated around a
+  muted `⋮ N lines hidden — click to open the full diff` marker row (a fitting
+  diff renders in full and publishes no click target); clicking the block opens
+  the full diff in a full-page modal (`PopupKind::Diff`) scrolled with Up/Down,
+  PgUp/PgDn and the wheel and dismissed with Esc or its `[X]`, keyed by
+  transcript index plus entry id so a stale index opens nothing
+  (`crates/hrdr-tui`).
 - A listed activity section now wears its own surface (`Theme::activity_bg`,
   palette key `bg_activity` in every bundled theme, with a derived fallback at
   least `ACTIVITY_BG_SURFACE_GAP` away from the page and the other block
