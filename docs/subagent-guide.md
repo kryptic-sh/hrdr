@@ -16,11 +16,23 @@ result (its tool activity streams live). A concise summary comes back inline; a
 large report is instead **saved to a file** and the parent gets a preview + a
 pointer to `read` it — so it doesn't flood the main context. Issuing several
 `agent` calls in one turn runs the sub-agents **in parallel** — e.g. explore
-several areas of the codebase at once. While they run, the TUI shows a **live
-sub-agent panel** at the foot of the transcript: one row per running sub-agent.
-Each row is a link — **click a sub-agent to jump to its `agent` call** in the
-transcript, where its output streams. Finished sub-agents drop from the panel
-and their result lands in the transcript.
+several areas of the codebase at once. While there is more than one agent, the
+TUI shows an **agent switcher** at the foot of the transcript: one row per
+agent, the main agent first and then each sub-agent. **Clicking a row switches
+the view to that agent's pane** — its transcript, and input that goes to it — so
+a finished sub-agent's row stays for as long as its run is kept, with a ✓ and
+one you can type into — unless the run could not be rebuilt from its recorded
+scope, which stays view-only and refuses the input.
+
+A row reads `<marker> <type> · <name>`: the marker, the agent's **type**, and
+its name. The name is the task description the agent was delegated, or `main`
+for the session's own agent, and the type beside it is the profile the agent
+runs as — `explorer`, `reviewer`, or one of your `[[subagent]]` profiles — or
+`subagent` for an `agent` call that named none; the main agent shows the profile
+it launched with (`--agent <profile>`), or `main` when it has none, which is its
+name too and so is not repeated. A resumed session shows the profile this launch
+runs as — the built-in `main` again when you resume without `--agent`. The type
+comes before the name, so a narrow panel cuts the name rather than the type.
 
 Every sub-agent runs **detached**: the `agent` call returns immediately with a
 task id, so a sub-agent never blocks the main conversation — the model keeps

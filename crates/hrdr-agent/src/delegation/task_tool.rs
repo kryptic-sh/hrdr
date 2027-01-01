@@ -686,6 +686,7 @@ impl hrdr_tools::Tool for SubagentTool {
             prompt,
             attachments,
             label,
+            profile_name.map(str::to_string),
             ctx.call_id.clone(),
             slot,
             Arc::clone(&self.slots),

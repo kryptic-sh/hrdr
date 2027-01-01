@@ -442,7 +442,16 @@ impl App {
 
     /// Carry the launch command line's explicit overrides into every later
     /// config reload; a flag the user typed outranks the file's value.
+    ///
+    /// The `--agent` profile arrives here too — the overrides are installed after
+    /// the app is built, so the main row's type is set from them here, and a
+    /// fresh session records the profile it runs as. A resume keeps the record
+    /// its file already carries (see `adopt_state_inner`).
     pub(crate) fn set_launch_overrides(&mut self, overrides: hrdr_app::LaunchOverrides) {
+        self.panes.main_mut().profile = overrides.profile.clone();
+        if let Some(profile) = &overrides.profile {
+            self.state_mut().profile = Some(profile.clone());
+        }
         self.launch_overrides = overrides;
     }
 

@@ -95,6 +95,7 @@ pub(crate) fn entry(key: u64) -> AgentEntry {
         bg_id: None,
         tool_id: None,
         label: "l".to_string(),
+        profile: None,
         model: "m".to_string(),
         provider: None,
         base_url: String::new(),
@@ -3104,6 +3105,7 @@ fn run_pointer(stem: &str, spawn_bg_id: u64) -> crate::PersistedSubagentRun {
     crate::PersistedSubagentRun {
         spawn_bg_id,
         label: stem.to_string(),
+        profile: None,
         transcript_dir: rel("runs"),
         transcript_stem: stem.to_string(),
         model: "local://model".parse().unwrap(),

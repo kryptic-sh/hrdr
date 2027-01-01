@@ -650,6 +650,7 @@ async fn subagent_background_commands_appear_session_wide_in_status_panel_list_a
         bg_id: Some(3),
         tool_id: None,
         label: "reviewer".to_string(),
+        profile: None,
         model: "m".to_string(),
         provider: None,
         base_url: String::new(),

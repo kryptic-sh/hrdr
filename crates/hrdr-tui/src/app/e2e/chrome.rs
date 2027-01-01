@@ -392,6 +392,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),

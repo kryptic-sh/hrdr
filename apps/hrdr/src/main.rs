@@ -543,6 +543,10 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
         };
         agent_pins_model = profile.model.is_some();
         launch_builtin_jail = profile.keeps_builtin_jail();
+        // The resolved name travels with the launch so the frontend can say what
+        // the main agent is running as: `AgentConfig` carries the profile's
+        // effects (prompt, tools, sandbox), never its name.
+        launch_overrides.profile = Some(profile.name.clone());
         config = match hrdr_agent::config_for_agent_profile(&config, &profile) {
             Ok(config) => config,
             Err(error) => return setup_failure(error, is_run, run_json),

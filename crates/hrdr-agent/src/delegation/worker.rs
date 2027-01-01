@@ -121,6 +121,7 @@ pub(super) async fn spawn_background(
     prompt: String,
     attachments: Vec<hrdr_llm::media::Attachment>,
     label: String,
+    profile: Option<String>,
     tool_id: Option<String>,
     slot: SubagentSlot,
     slots: Arc<SubagentSlots>,
@@ -251,6 +252,7 @@ pub(super) async fn spawn_background(
         bg_id: Some(id),
         tool_id: tool_id_for_live,
         label: label_for_live,
+        profile: profile.clone(),
         model: model_for_live.clone(),
         provider: provider_for_live,
         base_url: base_url_for_live,
@@ -320,6 +322,7 @@ pub(super) async fn spawn_background(
         live.record_subagent_run(crate::PersistedSubagentRun {
             spawn_bg_id: id,
             label: label.clone(),
+            profile: profile.clone(),
             transcript_dir: dir.relative().clone(),
             transcript_stem: transcript_stem.to_string(),
             model: snapshot.model.clone(),

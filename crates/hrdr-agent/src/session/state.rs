@@ -175,6 +175,10 @@ pub struct PersistedSubagentRun {
     /// the fresh id its restore mints, never by this one.
     pub spawn_bg_id: u64,
     pub label: String,
+    /// The agent profile the run was spawned as, when its `task` call named
+    /// one. Absent in files written before the field, and reads as `None` (the
+    /// plain sub-agent).
+    pub profile: Option<String>,
     /// The session's sub-agent dir the transcript lives in, relative to the
     /// owning session's directory — half of the run's durable identity, beside
     /// the stem.
@@ -244,6 +248,7 @@ impl Default for PersistedSubagentRun {
         Self {
             spawn_bg_id: 0,
             label: String::new(),
+            profile: None,
             transcript_dir: SessionRelativePath::default(),
             transcript_stem: String::new(),
             model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
@@ -406,6 +411,8 @@ impl<'de> Deserialize<'de> for PersistedSubagentRun {
         struct Raw {
             spawn_bg_id: u64,
             label: String,
+            #[serde(default)]
+            profile: Option<String>,
             transcript_dir: String,
             transcript_stem: String,
             model: ModelRef,
@@ -428,6 +435,7 @@ impl<'de> Deserialize<'de> for PersistedSubagentRun {
         Ok(PersistedSubagentRun {
             spawn_bg_id: raw.spawn_bg_id,
             label: raw.label,
+            profile: raw.profile,
             transcript_dir,
             transcript_stem: raw.transcript_stem,
             model: raw.model,
@@ -463,6 +471,8 @@ impl Serialize for PersistedSubagentRun {
         struct OnDisk<'a> {
             spawn_bg_id: u64,
             label: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            profile: &'a Option<String>,
             transcript_dir: StoredLocation<'a>,
             transcript_stem: &'a str,
             model: &'a ModelRef,
@@ -482,6 +492,7 @@ impl Serialize for PersistedSubagentRun {
         OnDisk {
             spawn_bg_id: self.spawn_bg_id,
             label: &self.label,
+            profile: &self.profile,
             transcript_dir: StoredLocation {
                 relative: &self.transcript_dir,
                 legacy: self.legacy_paths.transcript_dir.as_deref(),

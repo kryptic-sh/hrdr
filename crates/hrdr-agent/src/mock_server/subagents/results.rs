@@ -608,6 +608,11 @@ async fn delegated_prisoner_and_custom_profiles_follow_flags_via_the_agent_tool(
             Some(name == "prisoner"),
             "{name}: builtin_prisoner provenance only for built-in prisoner"
         );
+        assert_eq!(
+            rec.profile.as_deref(),
+            Some(name),
+            "{name}: the recorded run names the profile it was spawned as"
+        );
     }
 
     // Jail `cwd` requirement follows the actual built mode: built-in `prisoner`
@@ -662,6 +667,78 @@ async fn delegated_prisoner_and_custom_profiles_follow_flags_via_the_agent_tool(
     .await
     .expect("warden under --yolo is not jailed so cwd is optional");
     let _ = await_background(&tool, &ctx).await;
+}
+
+/// A sub-agent's type is the profile its `agent` call named: the run's registry
+/// entry — what the agent switcher reads it from — carries that profile, and a
+/// call that named none records none rather than guessing one from the task's
+/// own text.
+#[tokio::test]
+async fn a_delegated_runs_entry_carries_the_profile_the_agent_call_named() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("p1", "found it"),
+            stop_chunk("p1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("p2", "changed it"),
+            stop_chunk("p2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut parent_cfg = test_cfg(server.base_url(), cwd.path());
+    // Read-only, so both runs share the cwd without taking a writer's slot.
+    parent_cfg.read_only = true;
+    let base = crate::subagent_base_config(&parent_cfg);
+    let runtime = super::new_delegation_runtime(&base, &super::ResolvedModel::from_config(&base));
+    let live = AgentRegistry::new();
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        crate::builtin_subagent_profiles(),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        live.clone(),
+    );
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    for args in [
+        serde_json::json!({
+            "agent": "explorer",
+            "prompt": "find it",
+            "description": "audit the auth module",
+        }),
+        serde_json::json!({
+            "prompt": "fix it",
+            "description": "fix the build",
+        }),
+    ] {
+        tool.execute(args, &ctx).await.unwrap();
+        let _ = await_background(&tool, &ctx).await;
+    }
+
+    let entries: Vec<(String, Option<String>)> = live.with(|entries| {
+        entries
+            .iter()
+            .map(|e| (e.label.clone(), e.profile.clone()))
+            .collect()
+    });
+    assert_eq!(
+        entries,
+        vec![
+            (
+                "audit the auth module".to_string(),
+                Some("explorer".to_string())
+            ),
+            ("fix the build".to_string(), None),
+        ]
+    );
 }
 
 /// A sub-agent that ends its run on its own keeps its background commands:

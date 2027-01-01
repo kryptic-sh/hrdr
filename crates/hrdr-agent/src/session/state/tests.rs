@@ -32,6 +32,61 @@ fn a_recorded_subagent_run_survives_a_save_and_load() {
     });
 }
 
+/// A run's profile is part of what was recorded — the switcher labels a
+/// restored sub-agent's row with it — and it is written only when there is one:
+/// a plain sub-agent's run carries no `profile` key, and a file written before
+/// the field existed still reads, with the plain sub-agent's `None`.
+#[test]
+fn a_recorded_subagents_profile_survives_a_save_and_load() {
+    with_test_env(|_tmp| {
+        let mut st = state("runs", "/home/me/proj");
+        st.subagent_runs = vec![PersistedSubagentRun {
+            spawn_bg_id: 2,
+            label: "audit the auth module".into(),
+            profile: Some("explorer".into()),
+            ..Default::default()
+        }];
+        Session::new(st.clone()).save("runs", true).unwrap();
+        let loaded = Session::load_path(&session_dir("/home/me/proj").join("runs.json"), true)
+            .expect("the session file loads");
+        assert_eq!(
+            loaded.state.subagent_runs[0].profile.as_deref(),
+            Some("explorer")
+        );
+
+        // The same session without the field — a file written before it was
+        // recorded — reads as a run with no profile.
+        let mut value = serde_json::to_value(Session::new(st)).unwrap();
+        value["subagent_runs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("profile")
+            .expect("the field is in the file");
+        let older = serde_json::from_value::<Session>(value).expect("an older file still loads");
+        assert_eq!(older.state.subagent_runs[0].profile, None);
+
+        // A run spawned with no profile writes no `profile` key at all, so a
+        // plain sub-agent's record is byte-for-byte what it was before.
+        let plain = SessionState {
+            subagent_runs: vec![PersistedSubagentRun {
+                spawn_bg_id: 3,
+                label: "fix the build".into(),
+                ..Default::default()
+            }],
+            ..state("runs", "/home/me/proj")
+        };
+        let value = serde_json::to_value(Session::new(plain)).unwrap();
+        assert!(
+            !value["subagent_runs"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("profile"),
+            "a run with no profile carries no profile key: {}",
+            value["subagent_runs"][0]
+        );
+    });
+}
+
 /// A run's transcript is resolved from its **dir + stem**, so a `.json` and the
 /// `.json.zst` retention may have compressed it to both resolve, and a purged
 /// one resolves to nothing rather than to a path that is not there.
@@ -466,6 +521,7 @@ mod roundtrip_audit {
             subagent_runs: vec![PersistedSubagentRun {
                 spawn_bg_id: 4,
                 label: "review the diff".into(),
+                profile: None,
                 transcript_dir: SessionRelativePath::parse("subagents/abc").unwrap(),
                 transcript_stem: "007-review-the-diff".into(),
                 model: "go://m".parse().unwrap(),

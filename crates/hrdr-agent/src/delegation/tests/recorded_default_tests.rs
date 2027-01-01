@@ -90,6 +90,7 @@ pub(super) fn register_bg_subagent(
         bg_id: Some(bg_id),
         tool_id: None,
         label: label.to_string(),
+        profile: None,
         model: "test-model".to_string(),
         provider: None,
         base_url: String::new(),
@@ -454,6 +455,7 @@ pub(super) fn write_settled_subagent_fixture(
     let record = crate::PersistedSubagentRun {
         spawn_bg_id,
         label: "explorer".into(),
+        profile: None,
         transcript_dir: crate::SessionRelativePath::relative_to(session_dir, dir).unwrap(),
         transcript_stem: stem.to_string(),
         model,
@@ -1815,6 +1817,7 @@ fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u6
         bg_id: Some(bg_id),
         tool_id: None,
         label: label.to_string(),
+        profile: None,
         model: "m".to_string(),
         provider: None,
         base_url: String::new(),

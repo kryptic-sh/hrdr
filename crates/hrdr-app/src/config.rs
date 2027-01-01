@@ -228,6 +228,11 @@ pub struct LaunchOverrides {
     /// Whether `--agent` selected the built-in `prisoner` (with its `jail`
     /// still declared), which keeps `jail` under every sandbox flag.
     pub builtin_jail: bool,
+    /// The `--agent` profile the main agent launched as, by its resolved name:
+    /// what the agent list labels the main row with, on a fresh launch and on a
+    /// resume alike — a resume labels the row with it without rewriting the
+    /// resumed session's recorded profile. `None` for the built-in main agent.
+    pub profile: Option<String>,
     /// Whether `--trust`/`--trust-always` was typed at launch. Used with
     /// `sandbox_flag` to decide hub/remote resumes of a jailed session.
     pub trust_flag: bool,

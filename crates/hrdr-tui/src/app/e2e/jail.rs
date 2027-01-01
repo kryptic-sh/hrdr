@@ -95,6 +95,7 @@ fn focus_pane_with_sandbox(h: &mut Harness, sandbox: hrdr_tools::SandboxMode) {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "prisoner".to_string(),
+        profile: None,
         model: "test-model".to_string(),
         provider: None,
         base_url: String::new(),

@@ -304,6 +304,7 @@ fn register_probe(live: &AgentRegistry, bg_id: u64, running: bool) -> u64 {
         bg_id: Some(bg_id),
         tool_id: None,
         label: "probe".to_string(),
+        profile: None,
         model: "some-model".to_string(),
         provider: None,
         base_url: String::new(),

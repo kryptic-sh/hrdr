@@ -265,6 +265,7 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
         Vec::new(),
         "sub-task".to_string(),
         None,
+        None,
         slot,
         Arc::clone(&slots),
         Some(1),

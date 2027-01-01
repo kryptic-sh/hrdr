@@ -1339,6 +1339,7 @@ fn register_subagent_entry(
         bg_id: Some(bg_id),
         tool_id: None,
         label: label.to_string(),
+        profile: None,
         model: "test-model".into(),
         provider: None,
         base_url: String::new(),

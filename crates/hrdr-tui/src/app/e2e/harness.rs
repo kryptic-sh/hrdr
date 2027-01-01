@@ -640,6 +640,7 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         bg_id: None,
         tool_id: Some(tool_id),
         label: "sub".to_string(),
+        profile: None,
         model: "model".to_string(),
         provider: None,
         base_url: String::new(),

@@ -49,6 +49,12 @@ pub struct AgentEntry {
     /// The `task` tool call that spawned it, when there was one.
     pub tool_id: Option<String>,
     pub label: String,
+    /// The agent profile this agent runs as, when one was chosen: the `agent`
+    /// profile a `task` call named. `None` for the session's own agent (its
+    /// row's type is the launch's, on [`crate::Pane::profile`]), the plain
+    /// sub-agent, and a run restored from a session saved before profiles were
+    /// recorded.
+    pub profile: Option<String>,
     pub model: String,
     /// Provider this sub-agent runs on, when it names one. Shown on the parent's
     /// `task` block, which reports *what was delegated to* rather than replaying

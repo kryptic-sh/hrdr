@@ -14,6 +14,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -95,6 +96,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -203,6 +205,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: Some("claude".to_string()),
         base_url: String::new(),
@@ -351,6 +354,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "qwen3".to_string(),
         provider: Some("local".to_string()),
         base_url: "http://127.0.0.1:8080/v1".to_string(),
@@ -486,6 +490,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -557,6 +562,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         bg_id: Some(1),
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -900,6 +906,7 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 3,
         label: "explorer".to_string(),
+        profile: None,
         transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: stem.to_string(),
         model: "local://model".parse().expect("a valid identity"),
@@ -1230,6 +1237,7 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
         .record_subagent_run(hrdr_agent::PersistedSubagentRun {
             spawn_bg_id: 7,
             label: "explorer".to_string(),
+            profile: None,
             transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(session_id),
             transcript_stem: stem.to_string(),
             model: hrdr_agent::ModelRef::new(hrdr_agent::ProviderName::new("local"), "haiku")
@@ -1361,6 +1369,7 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
         .record_subagent_run(hrdr_agent::PersistedSubagentRun {
             spawn_bg_id: 9,
             label: "audit".to_string(),
+            profile: None,
             transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(session_id),
             transcript_stem: stem.to_string(),
             model: hrdr_agent::ModelRef::new(hrdr_agent::ProviderName::new("local"), "haiku")
@@ -1496,6 +1505,7 @@ async fn restored_subagent_with_mismatched_scope_stays_view_only_and_reports_rea
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 5,
         label: "badtool".to_string(),
+        profile: None,
         transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: "000-badtool".to_string(),
         model: b_model,
@@ -1593,6 +1603,7 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 42,
         label: "explorer".to_string(),
+        profile: None,
         transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id),
         transcript_stem: "000-explore".to_string(),
         model,
@@ -1653,4 +1664,130 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
             && jsonl.contains("pane steer reply after restart"),
         "transcript must preserve prior entries and append the steered turn: {jsonl}"
     );
+}
+
+/// The main row's type in the agent switcher.
+fn main_row_kind(app: &App) -> String {
+    hrdr_app::pane_rows(&app.panes)[0].kind.clone()
+}
+
+/// The main row's type comes from the launch: the `--agent` profile name the CLI
+/// resolves reaches the main pane's row profile through the launch overrides,
+/// and the row renders it. A resume shows the profile this launch runs as —
+/// without `--agent` that is the built-in main — while the resumed session's own
+/// recorded profile stays untouched in its file.
+#[tokio::test]
+async fn the_main_rows_type_comes_from_the_launch_profile() {
+    let _data_home = isolated_data_home();
+
+    // A launch with no `--agent` is the built-in main agent.
+    let fresh = Harness::new(vec![]).await;
+    assert_eq!(main_row_kind(&fresh.app), "main");
+
+    // A launch with `--agent reviewer`: the same overrides `main.rs` installs.
+    let mut launched = Harness::new(vec![MockReply::Text("ok".to_string())]).await;
+    launched
+        .app
+        .set_launch_overrides(hrdr_app::LaunchOverrides {
+            profile: Some("reviewer".to_string()),
+            ..Default::default()
+        });
+    launched.app.sync_panes();
+    assert_eq!(
+        main_row_kind(&launched.app),
+        "reviewer",
+        "the launch profile is the main row's type"
+    );
+    // With a second agent the switcher is up, and that is the row it paints.
+    launched
+        .app
+        .registry
+        .register(subagent_entry(1, "call-1".to_string(), false));
+    launched.app.sync_panes();
+    let screen = launched.render();
+    assert!(
+        screen.contains("· reviewer · main"),
+        "the main row reads its type beside its name:\n{screen}"
+    );
+
+    // Saved, the session carries the profile — and it reaches the file.
+    launched.submit("hello").await;
+    launched.save_drain().await;
+    let id = launched.app.state().id.clone().expect("session saved");
+    let cwd = launched.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    assert_eq!(
+        hrdr_app::Session::load_path(&path, true)
+            .unwrap()
+            .state
+            .profile
+            .as_deref(),
+        Some("reviewer"),
+        "the session file records the profile the session ran as"
+    );
+    launched.app.active_lock = None;
+
+    // A resume with no `--agent` runs the built-in main agent, so that is what
+    // the row says — even over a stale label the pane might still carry — and a
+    // re-save keeps the profile the session recorded. The resuming app runs in
+    // the session's own directory, so its saves are the file this test reads.
+    let session_cwd = std::path::PathBuf::from(&cwd);
+    let mut kept =
+        Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |config| {
+            config.cwd = session_cwd.clone()
+        })
+        .await;
+    kept.app.panes.main_mut().profile = Some("stale".to_string());
+    kept.app.resume_locked_path(id.clone(), &path);
+    kept.app.sync_panes();
+    assert_eq!(
+        main_row_kind(&kept.app),
+        "main",
+        "a resume with no `--agent` runs, and shows, the built-in main agent"
+    );
+    kept.app.autosave();
+    kept.save_drain().await;
+    assert_eq!(
+        hrdr_app::Session::load_path(&path, true)
+            .unwrap()
+            .state
+            .profile
+            .as_deref(),
+        Some("reviewer"),
+        "the resumed session's re-save keeps the profile it recorded"
+    );
+    kept.app.active_lock = None;
+
+    // A resume launched with its own `--agent` shows that one: it is what this
+    // run's config was built from.
+    let mut overridden =
+        Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |config| {
+            config.cwd = session_cwd.clone()
+        })
+        .await;
+    overridden
+        .app
+        .set_launch_overrides(hrdr_app::LaunchOverrides {
+            profile: Some("explorer".to_string()),
+            ..Default::default()
+        });
+    overridden.app.resume_locked_path(id, &path);
+    overridden.app.sync_panes();
+    assert_eq!(
+        main_row_kind(&overridden.app),
+        "explorer",
+        "a resume launched with `--agent explorer` shows explorer"
+    );
+    overridden.app.autosave();
+    overridden.save_drain().await;
+    assert_eq!(
+        hrdr_app::Session::load_path(&path, true)
+            .unwrap()
+            .state
+            .profile
+            .as_deref(),
+        Some("reviewer"),
+        "the launch's profile labels the row; the saved record is not rewritten"
+    );
+    overridden.app.active_lock = None;
 }

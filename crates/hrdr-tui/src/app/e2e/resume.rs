@@ -1133,6 +1133,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 11,
         label: "explorer".to_string(),
+        profile: None,
         transcript_dir: hrdr_agent::SessionRelativePath::subagent_dir(&id_a),
         transcript_stem: "000-explore".to_string(),
         model,

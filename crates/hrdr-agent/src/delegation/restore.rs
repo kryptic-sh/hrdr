@@ -393,6 +393,7 @@ impl Agent {
             bg_id: Some(id),
             tool_id: None,
             label: record.label.clone(),
+            profile: record.profile.clone(),
             model: record.model.model().to_string(),
             provider: Some(record.model.provider().to_string()),
             base_url: record.base_url.clone(),

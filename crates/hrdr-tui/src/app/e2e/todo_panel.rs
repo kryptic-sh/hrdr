@@ -841,6 +841,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -930,6 +931,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "explorer".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -1193,6 +1195,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "done-sub".to_string(),
+        profile: None,
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -1229,7 +1232,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
     // it must stay above the transcript area's last row at every height.
     for height in 11..=30u16 {
         let screen = b.render_h(height);
-        let sub_y = line_index_of(&screen, "✓ done-sub").unwrap_or_else(|| {
+        let sub_y = line_index_of(&screen, "✓ subagent · done-sub").unwrap_or_else(|| {
             panic!("finished sub-agent row missing at height {height}:\n{screen}")
         });
         let down_y = scrollbar_end_row(&screen)

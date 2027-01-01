@@ -1010,6 +1010,7 @@ fn register_sub(h: &Harness, label: &str, provider: &str) -> u64 {
         bg_id: None,
         tool_id: None,
         label: label.to_string(),
+        profile: None,
         model: "sub-model".to_string(),
         provider: Some(provider.to_string()),
         base_url: String::new(),

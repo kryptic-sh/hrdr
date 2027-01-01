@@ -70,6 +70,17 @@ pub enum PaneStatus {
 pub struct Pane {
     pub id: PaneId,
     pub status: PaneStatus,
+    /// The agent profile this row is labelled with — what the agent list shows
+    /// as the row's type. **A display field, not the session record**: for the
+    /// main agent it is the `--agent` profile the launch runs as (`None` for the
+    /// built-in main agent), which is also what a resume shows even when the
+    /// resumed session recorded another profile, and for a sub-agent it is the
+    /// profile its `task` call named.
+    ///
+    /// Kept off [`SessionState::profile`], which is the session's durable record
+    /// of what it ran as: a resume that runs the plain main agent must not
+    /// relabel that record, nor have the row read it.
+    pub profile: Option<String>,
     /// **This agent's own state**: its name, the model/provider/endpoint it runs
     /// on, its chat history, its transcript, its token and cost counters.
     ///
@@ -307,6 +318,7 @@ impl Default for PaneSet {
             panes: vec![Pane {
                 id: PaneId::MAIN,
                 status: PaneStatus::Idle,
+                profile: None,
                 state: SessionState::default(),
                 turn: crate::TurnStats::default(),
                 compacting: false,
@@ -483,6 +495,7 @@ impl PaneSet {
                     self.panes.push(Pane {
                         id: PaneId(key),
                         status,
+                        profile: None,
                         state: SessionState::default(),
                         turn: crate::TurnStats::default(),
                         compacting: false,
@@ -535,9 +548,11 @@ impl PaneSet {
             pane.state.base_url = s.base_url;
             pane.state.usage = s.usage;
             // The main pane's name is the *session's*, which the session file owns —
-            // it is not the agent's label.
+            // it is not the agent's label — and its profile is the launch's, so
+            // neither is taken off the registry entry. A sub-agent's own are its.
             if !is_main {
                 pane.state.name = s.label;
+                pane.profile = s.profile;
             }
             pane.tool_id = s.tool_id;
             pane.delegation = s.delegation;
@@ -583,6 +598,10 @@ impl PaneSet {
 struct LiveSnapshot {
     key: u64,
     label: String,
+    /// The agent profile this agent runs as, when it named one: what the
+    /// switcher labels a sub-agent's row with. The session's own agent is ignored
+    /// here — its pane keeps the profile the launch chose.
+    profile: Option<String>,
     model: String,
     provider: Option<String>,
     base_url: String,
@@ -634,6 +653,7 @@ impl From<&AgentEntry> for LiveSnapshot {
         Self {
             key: e.key,
             label: e.label.clone(),
+            profile: e.profile.clone(),
             model: e.model.clone(),
             provider: e.provider.clone(),
             base_url: e.base_url.clone(),
@@ -708,9 +728,11 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
         && pane.state.model.model() == entry.model
         && pane.state.base_url == entry.base_url
         // The main pane's name is the *session's* — `sync` never sets it from the
-        // agent's label (which is just "main") — so the name check applies to
-        // sub-agents only, whose pane name *is* the label.
-        && (entry.owns_session() || pane.state.name == entry.label)
+        // agent's label (which is just "main") — and its profile is the launch's,
+        // so those checks apply to sub-agents only, whose pane name and profile
+        // *are* the entry's.
+        && (entry.owns_session()
+            || (pane.state.name == entry.label && pane.profile == entry.profile))
         && pane.tool_id == entry.tool_id
         && pane.delegation == delegation_of(entry)
         && pending_holds
@@ -859,6 +881,40 @@ mod tests {
             Some("sub-agent goal"),
             "sub-agent pane must not render the main agent's goal"
         );
+    }
+
+    /// A sub-agent's pane carries its own state's profile — the profile its
+    /// `task` call named — while the main pane keeps the one the launch chose
+    /// rather than whatever its registry entry happens to say.
+    #[test]
+    fn a_pane_carries_its_agents_profile() {
+        let live = live_with(&[crate::MAIN_KEY, 1]);
+        live.update(1, |e| e.profile = Some("explorer".to_string()));
+
+        let mut panes = PaneSet::new();
+        panes.main_mut().profile = Some("reviewer".to_string());
+        panes.main_mut().state_mut().profile = Some("saved".to_string());
+        panes.sync(&live);
+
+        assert_eq!(panes.subs()[0].profile.as_deref(), Some("explorer"));
+        assert_eq!(
+            panes.main().profile.as_deref(),
+            Some("reviewer"),
+            "the main pane's row profile is the launch's, not the registry entry's"
+        );
+        assert_eq!(
+            panes.main().state().profile.as_deref(),
+            Some("saved"),
+            "the session's recorded profile is not the row's type, and sync leaves it"
+        );
+
+        // The profile is part of the diff: an entry that changed it rebuilds the
+        // pane, and the pane picks the new one up.
+        live.update(1, |e| e.profile = Some("coder".to_string()));
+        SNAPSHOT_BUILDS.with(|n| n.set(0));
+        panes.sync(&live);
+        assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 1);
+        assert_eq!(panes.subs()[0].profile.as_deref(), Some("coder"));
     }
 
     /// A fresh session has only the main agent, and a one-row list of the thing
@@ -1289,6 +1345,7 @@ mod tests {
             bg_id: None,
             tool_id: None,
             label: "main".to_string(),
+            profile: None,
             model: "m".to_string(),
             provider: None,
             base_url: String::new(),
@@ -1351,6 +1408,7 @@ mod tests {
                 bg_id: None,
                 tool_id: None,
                 label: format!("task {key}"),
+                profile: None,
                 model: "m".to_string(),
                 provider: None,
                 base_url: String::new(),

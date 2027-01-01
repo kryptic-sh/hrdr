@@ -372,6 +372,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         bg_id: None,
         tool_id: Some("call-1".to_string()),
         label: "reviewer".to_string(),
+        profile: None,
         model: "model".to_string(),
         provider: None,
         base_url: String::new(),

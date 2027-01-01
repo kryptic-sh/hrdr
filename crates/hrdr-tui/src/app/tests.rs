@@ -99,6 +99,7 @@ fn app_viewing_a_sub_agent() -> (App, u64, tempfile::TempDir) {
         bg_id: None,
         tool_id: None,
         label: "sub".to_string(),
+        profile: None,
         model: sub.model_name(),
         provider: Some(sub.provider_name().to_string()),
         base_url: sub.endpoint_base_url(),

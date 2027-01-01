@@ -1024,6 +1024,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         bg_id: Some(bg_id),
         tool_id: None,
         label: "bg-subagent".to_string(),
+        profile: None,
         model: "m".to_string(),
         provider: None,
         base_url: String::new(),

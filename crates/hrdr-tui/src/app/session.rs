@@ -1411,6 +1411,10 @@ impl super::App {
         *self.state_mut() = state;
         self.state_mut().read_only = resumed_read_only;
         self.state_mut().jailed |= jailed_now;
+        // A resumed session brings the profile it was saved under as its *record*,
+        // which stays on the state untouched — but the row's type is what this run
+        // is: the `--agent` this process launched with, or the built-in main agent.
+        self.panes.main_mut().profile = self.launch_overrides.profile.clone();
         self.panes.main_mut().replace_transcript(transcript);
         self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);
         // The run list belongs to the session being adopted, not to this process:

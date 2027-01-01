@@ -47,17 +47,40 @@ mod todo_panel_tests {
     }
 
     /// A switcher row is a click target too: a wide sub-agent label must be cut
-    /// by columns, not chars, or it wraps and shifts every row below it.
+    /// by columns, not chars, or it wraps and shifts every row below it — and
+    /// the columns go to the type first, so the name is what takes the cut.
     #[test]
     fn an_agent_row_title_is_cut_to_columns() {
         use unicode_width::UnicodeWidthStr;
-        let title = super::agent_row_title("⠹", "日本語のとても長いサブエージェント名", 12);
-        assert!(
-            UnicodeWidthStr::width(title.as_str()) <= 12,
-            "{title:?} is {} columns",
-            UnicodeWidthStr::width(title.as_str())
+        let parts =
+            super::agent_row_title("⠹", "explorer", "日本語のとても長いサブエージェント名", 20);
+        let title = parts.concat();
+        assert_eq!(
+            UnicodeWidthStr::width(title.as_str()),
+            20,
+            "{title:?} fills the row's columns"
         );
-        assert!(title.ends_with('…'), "{title:?}");
+        assert_eq!(parts[0], "⠹ ");
+        assert_eq!(parts[1], "explorer · ", "the type is never the part cut");
+        assert_eq!(parts[2], "日本語…", "the name takes the ellipsis");
+    }
+
+    /// A panel too narrow for the type keeps what fits of the type alone: the
+    /// name is what gets no room, never the other way round.
+    #[test]
+    fn a_panel_narrower_than_the_type_cuts_the_type_and_drops_the_name() {
+        let parts = super::agent_row_title("⠹", "explorer", "audit the auth module", 8);
+        assert_eq!(parts, ["⠹ ", "explo…", ""]);
+    }
+
+    /// The built-in main agent's type is its name: the row reads `main`, not
+    /// `main · main`.
+    #[test]
+    fn a_type_that_is_the_name_is_shown_once() {
+        assert_eq!(
+            super::agent_row_title("⠹", "main", "main", 20),
+            ["⠹ ", "", "main"]
+        );
     }
 
     /// The cut is by display width, and a VS16 sequence counts as the two
@@ -163,9 +186,137 @@ gutter = "$comment"
     fn pane_row(active: bool, status: PaneStatus) -> PaneRow {
         PaneRow {
             id: PaneId::MAIN,
+            kind: "subagent".to_string(),
             title: "sub".to_string(),
             status,
             active,
+        }
+    }
+
+    /// The row's text, span by span, so a test names the exact columns a row
+    /// shows and which span carries which style.
+    fn row_spans(
+        theme: &Theme,
+        depth: ColorDepth,
+        item: &PaneRow,
+        inner: usize,
+    ) -> Vec<(String, Style)> {
+        agent_row_line(item, "⠹", inner, theme, depth)
+            .spans
+            .iter()
+            .map(|span| (span.content.to_string(), span.style))
+            .collect()
+    }
+
+    /// Every switcher row names the agent's type beside its name: the profile it
+    /// runs as, `main` for the built-in main agent, and `subagent` for a `task`
+    /// call that named no profile.
+    #[test]
+    fn an_agent_row_shows_each_agents_type_beside_its_name() {
+        let theme = Theme::default();
+        let depth = ColorDepth::TrueColor;
+        let row = |kind: &str, title: &str| PaneRow {
+            id: PaneId(1),
+            kind: kind.to_string(),
+            title: title.to_string(),
+            status: PaneStatus::Running,
+            active: false,
+        };
+        let text = |kind: &str, title: &str| {
+            row_spans(&theme, depth, &row(kind, title), 40)
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(
+            text("main", "main"),
+            "⠹ main",
+            "the built-in main agent's type is its own name, shown once"
+        );
+        assert_eq!(text("reviewer", "main"), "⠹ reviewer · main");
+        assert_eq!(
+            text("explorer", "audit the auth module"),
+            "⠹ explorer · audit the auth module"
+        );
+        assert_eq!(
+            text("subagent", "fix the build"),
+            "⠹ subagent · fix the build"
+        );
+    }
+
+    /// The type is secondary text: painted in the theme's muted colour, while
+    /// the marker and the name keep the row's status colour and weight.
+    #[test]
+    fn the_agents_type_is_painted_in_the_secondary_colour() {
+        let theme = Theme::default();
+        let item = PaneRow {
+            id: PaneId(1),
+            kind: "explorer".to_string(),
+            title: "audit the auth module".to_string(),
+            status: PaneStatus::Done,
+            active: false,
+        };
+        let spans = row_spans(&theme, ColorDepth::TrueColor, &item, 40);
+        let texts: Vec<&str> = spans.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec!["✓ ", "explorer · ", "audit the auth module"],
+            "the marker, the type and the name, in that column order"
+        );
+        let kind = spans[1].1;
+        assert_eq!(
+            kind.fg,
+            Some(theme.muted),
+            "the type is secondary text: {kind:?}"
+        );
+        assert!(
+            !kind.add_modifier.contains(Modifier::BOLD),
+            "the type does not compete with the bold name: {kind:?}"
+        );
+        assert_eq!(
+            spans[0].1.fg,
+            Some(theme.success),
+            "the marker keeps status"
+        );
+        let name = spans[2].1;
+        assert_eq!(
+            name.fg,
+            Some(theme.success),
+            "the name keeps its status colour: {name:?}"
+        );
+        assert!(name.add_modifier.contains(Modifier::BOLD));
+    }
+
+    /// The type stays readable on the selected row too: the row's surface is
+    /// lifted to the hover colour, and the type still clears the readable
+    /// contrast on it in both bundled themes.
+    #[test]
+    fn the_agents_type_stays_readable_on_the_selected_rows_hover_surface() {
+        let depth = ColorDepth::TrueColor;
+        let (light, _guard) = light_theme(depth);
+        for (name, theme) in [("dark", Theme::default()), ("light", light)] {
+            let item = PaneRow {
+                id: PaneId(1),
+                kind: "explorer".to_string(),
+                title: "audit the auth module".to_string(),
+                status: PaneStatus::Running,
+                active: true,
+            };
+            let spans = row_spans(&theme, depth, &item, 40);
+            let (Some(Color::Rgb(fr, fg, fb)), Some(Color::Rgb(br, bg_r, bb))) =
+                (spans[1].1.fg, spans[1].1.bg)
+            else {
+                panic!("{name}: the type is painted in RGB on an RGB surface: {spans:?}");
+            };
+            assert_eq!(
+                spans[1].1.bg, spans[0].1.bg,
+                "{name}: the type rides the row's own surface"
+            );
+            let ratio = crate::contrast::contrast_ratio((fr, fg, fb), (br, bg_r, bb));
+            assert!(
+                ratio >= crate::contrast::MIN_TEXT_CONTRAST,
+                "{name}: the type reads at {ratio:.2}:1 on the selected row"
+            );
         }
     }
 
@@ -375,6 +526,7 @@ gutter = "$comment"
     fn agents_sort_main_then_running_then_done() {
         let row = |id: PaneId, status: PaneStatus| PaneRow {
             id,
+            kind: String::new(),
             title: String::new(),
             status,
             active: false,

@@ -147,6 +147,7 @@ async fn sub_agents_compaction_with_its_end_unhandled(
             record: hrdr_agent::PersistedSubagentRun {
                 spawn_bg_id: 11,
                 label: "explorer".to_string(),
+                profile: None,
                 transcript_dir: hrdr_agent::SessionRelativePath::parse("left").unwrap(),
                 transcript_stem: "000-explore".to_string(),
                 model: h.app.state().model.clone(),

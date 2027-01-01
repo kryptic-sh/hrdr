@@ -203,13 +203,13 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     Some((lines, hits))
 }
 
-/// One agent switcher row: its marker and title, cut to the panel's inner
-/// columns so a click on row N keeps meaning agent N. The pane on screen wears
-/// the pointer's hover surface across the whole row — pads and bar included —
-/// so the selection reads as a full-width background like a hovered click
-/// target. At [`ColorDepth::None`] every colour is reset on the way out, so
-/// that row falls back to reverse video, the one marker a monochrome frame can
-/// show.
+/// One agent switcher row: its marker, the agent's type beside its name, cut to
+/// the panel's inner columns so a click on row N keeps meaning agent N. The pane
+/// on screen wears the pointer's hover surface across the whole row — pads and
+/// bar included — so the selection reads as a full-width background like a
+/// hovered click target. At [`ColorDepth::None`] every colour is reset on the
+/// way out, so that row falls back to reverse video, the one marker a
+/// monochrome frame can show.
 fn agent_row_line(
     item: &hrdr_app::PaneRow,
     frame: &str,
@@ -226,23 +226,37 @@ fn agent_row_line(
     } else {
         (fg, theme.user_bg)
     };
+    // The type is secondary text, and it rides the same hover surface the row
+    // does: `hover_colors` raises a foreground only where that surface would
+    // drop it below the readable contrast.
+    let type_fg = match item.active {
+        true => hover_colors(theme.muted, theme.user_bg, theme.background, depth).0,
+        false => theme.muted,
+    };
     let selected = if item.active && depth == ColorDepth::None {
         Modifier::REVERSED
     } else {
         Modifier::empty()
     };
     let marker = hrdr_app::pane_row_marker(item.status, frame);
-    let title = agent_row_title(&marker, &item.title, inner);
-    Line::from(Span::styled(
-        title,
-        Style::default()
-            .fg(fg)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD | selected),
-    ))
-    // The line's own background is what carries the highlight through the
-    // block's padding and left bar (see `render_block`).
-    .style(Style::default().bg(bg))
+    let [marker, kind, name] = agent_row_title(&marker, &item.kind, &item.title, inner);
+    // The name is primary — the status colour, bold — and the type beside it is
+    // secondary text, so what the agent *is* reads without displacing what it is
+    // called.
+    let primary = Style::default()
+        .fg(fg)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD | selected);
+    let secondary = Style::default().fg(type_fg).bg(bg).add_modifier(selected);
+    let spans: Vec<Span<'static>> = [(marker, primary), (kind, secondary), (name, primary)]
+        .into_iter()
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, style)| Span::styled(text, style))
+        .collect();
+    Line::from(spans)
+        // The line's own background is what carries the highlight through the
+        // block's padding and left bar (see `render_block`).
+        .style(Style::default().bg(bg))
 }
 
 /// The agent switcher's rows — one per agent, and the id each row switches to
@@ -282,10 +296,35 @@ fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hr
     Some((lines, ids))
 }
 
-/// One switcher row's label, cut to the panel's inner **columns** — the row is
-/// a click target, so it must never wrap.
-fn agent_row_title(marker: &str, title: &str, inner: usize) -> String {
-    truncate_columns(&format!("{marker} {}", title.trim()), inner)
+/// One switcher row's pieces — the marker, the agent's type with its `·`
+/// separator, and the name — cut together to the panel's inner **columns**: the
+/// row is a click target, so it must never wrap.
+///
+/// The type comes before the name, so the columns a narrow panel has go to the
+/// type first and the cut lands on the name. A type that *is* the name (the
+/// built-in main agent, `main`) is not repeated.
+fn agent_row_title(marker: &str, kind: &str, title: &str, inner: usize) -> [String; 3] {
+    let name = title.trim();
+    let label = match kind == name {
+        true => format!("{marker} "),
+        false => format!("{marker} {kind} · "),
+    };
+    let cut = truncate_columns(&format!("{label}{name}"), inner);
+    // Only the tail is ever cut, so each piece keeps the part of its own text
+    // that fits — the `…` lands in whichever piece the cut fell in.
+    let marker_end = char_boundary(&cut, marker.chars().count() + 1);
+    let label_end = char_boundary(&cut, label.chars().count());
+    [
+        cut[..marker_end].to_string(),
+        cut[marker_end..label_end].to_string(),
+        cut[label_end..].to_string(),
+    ]
+}
+
+/// The byte index just past `chars` characters of `s`, or its end when it is
+/// shorter.
+fn char_boundary(s: &str, chars: usize) -> usize {
+    s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
 }
 
 /// The background-command panel's rows — one per running detached `shell`
