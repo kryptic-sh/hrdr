@@ -101,9 +101,21 @@ impl App {
                     return;
                 };
                 let id = entry.id();
+                // A peer message folds to its one summary line and opens to
+                // the full message on a click, in place: the same
+                // `open_entries` set the member bodies use, keyed by the
+                // entry's stable id so expansion survives redraws and appends.
+                if matches!(
+                    entry.kind,
+                    EntryKind::PeerReceived { .. } | EntryKind::PeerRelayed { .. }
+                ) {
+                    self.toggle_open_entry(id, idx, row);
+                    return;
+                }
                 let reasoning = matches!(entry.kind, EntryKind::Reasoning { .. });
-                // Only an activity member has a body to toggle; a stale or
-                // shifted hit on any other entry does nothing.
+                // Only an activity member or a peer message has a body to
+                // toggle; a stale or shifted hit on any other entry does
+                // nothing.
                 let Some(head) = hrdr_transcript::activity_section_head(transcript, idx) else {
                     return;
                 };
@@ -230,7 +242,8 @@ impl App {
         });
     }
 
-    /// Toggle the folded detail of the entry at transcript index `idx`, holding
+    /// Toggle the folded detail of the entry at transcript index `idx` — a
+    /// folded thought, or a peer message folded to its summary line — holding
     /// its block on screen row `row` so the viewport stays put while its height
     /// changes.
     fn toggle_open_entry(&mut self, id: EntryId, idx: usize, row: u16) {

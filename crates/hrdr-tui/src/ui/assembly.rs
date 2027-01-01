@@ -1080,16 +1080,27 @@ fn assemble_transcript(
                 (kind, BlockRole::Other, BodySource::Cached(body))
             }
             // A message exchanged with a peer reads as a message, not as a
-            // notice: its own surface and left bar, a header naming the
-            // direction and endpoints, and the peer's body with the
+            // notice: its own surface and left bar, and a single summary line
+            // naming the direction and the message's first content line.
+            // Clicking it opens the full message in place (`open_entries`,
+            // keyed by the entry's stable id, so the state survives redraws and
+            // appends above it and drops when the entry is pruned): a header
+            // naming the direction and endpoints, and the peer's body with the
             // model-facing verified provenance header and wrapper framing
             // stripped. The stored entry keeps both for the model and saved
             // sessions.
             DisplayEntry::PeerReceived { sender, text } => {
                 let bg = BlockKind::PeerReceived.bg(theme);
+                let open = app.open_entries.contains(&entry.id());
+                let ck: BodyKey = (base_hash, width, app.verbose, app.thinking, open);
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    super::peer::received_lines(sender, &text, theme, &md_theme, bg, inner)
+                    if open {
+                        super::peer::received_lines(sender, &text, theme, &md_theme, bg, inner)
+                    } else {
+                        super::peer::received_summary(sender, &text, theme, inner)
+                    }
                 });
+                hit_target = Some(ChunkTarget::Entry(i));
                 (
                     BlockKind::PeerReceived,
                     BlockRole::Other,
@@ -1098,9 +1109,16 @@ fn assemble_transcript(
             }
             DisplayEntry::PeerRelayed { from, to, text } => {
                 let bg = BlockKind::PeerSent.bg(theme);
+                let open = app.open_entries.contains(&entry.id());
+                let ck: BodyKey = (base_hash, width, app.verbose, app.thinking, open);
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    super::peer::relayed_lines(from, to, &text, theme, &md_theme, bg, inner)
+                    if open {
+                        super::peer::relayed_lines(from, to, &text, theme, &md_theme, bg, inner)
+                    } else {
+                        super::peer::relayed_summary(to, &text, theme, inner)
+                    }
                 });
+                hit_target = Some(ChunkTarget::Entry(i));
                 (
                     BlockKind::PeerSent,
                     BlockRole::Other,

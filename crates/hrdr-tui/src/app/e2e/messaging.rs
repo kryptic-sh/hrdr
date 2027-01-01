@@ -1582,7 +1582,8 @@ async fn a_disabled_cross_session_runtime_still_lists_subagents_and_reports_not_
 
 /// One received and one sent peer message entry, the received text framed the
 /// way delivery stores it: the model-facing provenance header plus the verified
-/// wrapper around the peer's body.
+/// wrapper around the peer's body. Both bodies run onto a second line, so a
+/// test can tell the folded summary from the opened message.
 fn peer_message_entries() -> (Entry, Entry) {
     let sender = hrdr_agent::PeerIdentity {
         session_id: "peer-session".into(),
@@ -1595,7 +1596,7 @@ fn peer_message_entries() -> (Entry, Entry) {
     };
     let received = hrdr_agent::PeerMessage {
         sender: sender.clone(),
-        body: "the peer's line".into(),
+        body: "the peer's line\nSECOND-RECEIVED-LINE".into(),
         content_type: hrdr_agent::messaging::DEFAULT_CONTENT_TYPE.into(),
         attachments: Vec::new(),
     }
@@ -1608,17 +1609,49 @@ fn peer_message_entries() -> (Entry, Entry) {
         Entry::now(EntryKind::PeerRelayed {
             from: "task#8".into(),
             to: "main".into(),
-            text: "the reply to the peer".into(),
+            text: "the reply to the peer\nSECOND-SENT-LINE".into(),
         }),
     )
 }
 
-/// A received and a sent peer message each render as their own block: a
-/// one-line header naming the direction and endpoints, a clean body with the
-/// model-facing provenance header gone, the theme's peer surface behind it and
-/// its own left bar in the peer border colour.
+/// A cell inside the screen rect the last frame published for the peer entry at
+/// `idx` — the block's first text row.
+fn peer_cell(app: &App, idx: usize) -> (u16, u16) {
+    app.tool_hits
+        .iter()
+        .find(|(_, target)| *target == ui::ChunkTarget::Entry(idx))
+        .map(|(rect, _)| (rect.x + 2, rect.y + 1))
+        .unwrap_or_else(|| panic!("peer entry {idx} publishes a click target"))
+}
+
+/// One rendered frame's rows as plain text.
+fn screen_rows(buf: &Buffer) -> Vec<String> {
+    (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .filter_map(|x| {
+                    buf.cell(Position::new(x, y))
+                        .map(|c| c.symbol().to_string())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The screen row of `rows` holding `needle`.
+fn row_of(rows: &[String], needle: &str, screen: &str) -> u16 {
+    rows.iter()
+        .position(|row| row.contains(needle))
+        .map(|i| i as u16)
+        .unwrap_or_else(|| panic!("{needle:?} must render:\n{screen}"))
+}
+
+/// A received and a sent peer message each fold to one summary line naming the
+/// direction and the message's first content line, on the theme's peer surface
+/// with its own left bar. A click opens that message's header and clean body in
+/// place, and a second click folds it back.
 #[tokio::test]
-async fn peer_messages_render_as_distinct_sent_and_received_blocks() {
+async fn peer_messages_fold_to_summary_lines_and_open_on_click() {
     let mut h = Harness::new(vec![]).await;
     h.app.clear_transcript();
     let (received, sent) = peer_message_entries();
@@ -1628,34 +1661,110 @@ async fn peer_messages_render_as_distinct_sent_and_received_blocks() {
     let theme = h.app.theme.clone();
     let buf = h.frame();
     let screen = buffer_to_string(&buf);
-    let rows: Vec<String> = (0..buf.area.height)
-        .map(|y| {
-            (0..buf.area.width)
-                .filter_map(|x| {
-                    buf.cell(Position::new(x, y))
-                        .map(|c| c.symbol().to_string())
-                })
-                .collect()
-        })
-        .collect();
-    let row_of = |needle: &str| -> u16 {
-        rows.iter()
-            .position(|row| row.contains(needle))
-            .map(|i| i as u16)
-            .unwrap_or_else(|| panic!("{needle:?} must render:\n{screen}"))
+    let rows = screen_rows(&buf);
+    let cell = |buf: &Buffer, x: u16, y: u16| buf.cell(Position::new(x, y)).expect("cell").clone();
+    let check = |buf: &Buffer, y: u16, border: Color, bg: Color, what: &str, screen: &str| {
+        let bar = cell(buf, 0, y);
+        assert_eq!(bar.symbol(), ui::BORDER_BAR, "{what}: left bar:\n{screen}");
+        assert_eq!(bar.fg, border, "{what}: bar colour:\n{screen}");
+        assert_eq!(bar.bg, bg, "{what}: bar background:\n{screen}");
+        assert_eq!(
+            cell(buf, 2, y).bg,
+            bg,
+            "{what}: block background:\n{screen}"
+        );
     };
-    let cell = |x: u16, y: u16| buf.cell(Position::new(x, y)).expect("cell").clone();
 
+    // Folded: one summary line per message, no header and no body beyond the
+    // first line the summary quotes.
+    assert!(
+        screen.contains("received message from reviewer@workstation: the peer's line"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("sent message to main: the reply to the peer"),
+        "{screen}"
+    );
+    for hidden in [
+        "← peer message from",
+        "→ peer message from",
+        "SECOND-RECEIVED-LINE",
+        "SECOND-SENT-LINE",
+    ] {
+        assert!(
+            !screen.contains(hidden),
+            "{hidden} while collapsed:\n{screen}"
+        );
+    }
+    check(
+        &buf,
+        row_of(&rows, "received message from", &screen),
+        theme.peer_received_border,
+        theme.peer_received_bg,
+        "received summary",
+        &screen,
+    );
+    check(
+        &buf,
+        row_of(&rows, "sent message to main", &screen),
+        theme.peer_sent_border,
+        theme.peer_sent_bg,
+        "sent summary",
+        &screen,
+    );
+
+    // Open the received message: its own header and full body appear, on the
+    // same direction's surface and bar.
+    let (x, y) = peer_cell(&h.app, 0);
+    click_at(&mut h.app, x, y);
+    let buf = h.frame();
+    let screen = buffer_to_string(&buf);
+    let rows = screen_rows(&buf);
     assert!(
         screen.contains("← peer message from reviewer@workstation"),
         "{screen}"
     );
+    assert!(screen.contains("SECOND-RECEIVED-LINE"), "{screen}");
+    assert!(
+        !screen.contains("SECOND-SENT-LINE"),
+        "the other message stays folded:\n{screen}"
+    );
+    check(
+        &buf,
+        row_of(&rows, "← peer message from", &screen),
+        theme.peer_received_border,
+        theme.peer_received_bg,
+        "received header",
+        &screen,
+    );
+    check(
+        &buf,
+        row_of(&rows, "SECOND-RECEIVED-LINE", &screen),
+        theme.peer_received_border,
+        theme.peer_received_bg,
+        "received body",
+        &screen,
+    );
+
+    // Open the sent message too.
+    let (x, y) = peer_cell(&h.app, 1);
+    click_at(&mut h.app, x, y);
+    let buf = h.frame();
+    let screen = buffer_to_string(&buf);
+    let rows = screen_rows(&buf);
     assert!(
         screen.contains("→ peer message from task#8 to main"),
         "{screen}"
     );
-    assert!(screen.contains("the peer's line"), "{screen}");
-    assert!(screen.contains("the reply to the peer"), "{screen}");
+    assert!(screen.contains("SECOND-SENT-LINE"), "{screen}");
+    check(
+        &buf,
+        row_of(&rows, "SECOND-SENT-LINE", &screen),
+        theme.peer_sent_border,
+        theme.peer_sent_bg,
+        "sent body",
+        &screen,
+    );
     for framing in [
         "[Verified",
         "[peer DM",
@@ -1667,38 +1776,6 @@ async fn peer_messages_render_as_distinct_sent_and_received_blocks() {
     ] {
         assert!(!screen.contains(framing), "{framing} surfaced:\n{screen}");
     }
-
-    let check = |y: u16, border: Color, bg: Color, what: &str| {
-        let bar = cell(0, y);
-        assert_eq!(bar.symbol(), ui::BORDER_BAR, "{what}: left bar:\n{screen}");
-        assert_eq!(bar.fg, border, "{what}: bar colour:\n{screen}");
-        assert_eq!(bar.bg, bg, "{what}: bar background:\n{screen}");
-        assert_eq!(cell(2, y).bg, bg, "{what}: block background:\n{screen}");
-    };
-    check(
-        row_of("the peer's line"),
-        theme.peer_received_border,
-        theme.peer_received_bg,
-        "received body",
-    );
-    check(
-        row_of("← peer message from"),
-        theme.peer_received_border,
-        theme.peer_received_bg,
-        "received header",
-    );
-    check(
-        row_of("the reply to the peer"),
-        theme.peer_sent_border,
-        theme.peer_sent_bg,
-        "sent body",
-    );
-    check(
-        row_of("→ peer message from"),
-        theme.peer_sent_border,
-        theme.peer_sent_bg,
-        "sent header",
-    );
     assert_ne!(
         theme.peer_received_bg, theme.peer_sent_bg,
         "sent and received blocks sit on distinct surfaces"
@@ -1707,11 +1784,97 @@ async fn peer_messages_render_as_distinct_sent_and_received_blocks() {
         theme.peer_received_border, theme.peer_sent_border,
         "sent and received blocks wear distinct bars"
     );
+
+    // Clicking the opened message folds it back to its summary line.
+    let (x, y) = peer_cell(&h.app, 0);
+    click_at(&mut h.app, x, y);
+    let screen = h.render();
+    assert!(
+        screen.contains("received message from reviewer@workstation: the peer's line"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("SECOND-RECEIVED-LINE") && !screen.contains("← peer message from"),
+        "the received message folds back:\n{screen}"
+    );
+    assert!(
+        screen.contains("SECOND-SENT-LINE"),
+        "the sent message stays open:\n{screen}"
+    );
 }
 
-/// The peer blocks survive the ASCII and 16-colour fallback: the direction
-/// arrows become their one-cell ASCII substitutes, the headers and clean bodies
-/// stay, and every painted cell is a base-16 colour.
+/// A peer message opened by a click stays open across redraws and across new
+/// entries landing below it — the expansion is keyed by the entry's stable id,
+/// not by a row or a frame.
+#[tokio::test]
+async fn an_opened_peer_message_stays_open_across_redraws_and_new_entries() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.clear_transcript();
+    let (received, _) = peer_message_entries();
+    h.app.push_entry(received);
+    let screen = h.render();
+    assert!(!screen.contains("SECOND-RECEIVED-LINE"), "{screen}");
+
+    let (x, y) = peer_cell(&h.app, 0);
+    click_at(&mut h.app, x, y);
+    for _ in 0..2 {
+        let screen = h.render();
+        assert!(
+            screen.contains("SECOND-RECEIVED-LINE")
+                && screen.contains("← peer message from reviewer@workstation"),
+            "the message stays open on redraw:\n{screen}"
+        );
+    }
+
+    h.app
+        .push_entry(Entry::now(EntryKind::System("a new notice".into())));
+    let screen = h.render();
+    assert!(screen.contains("a new notice"), "{screen}");
+    assert!(
+        screen.contains("SECOND-RECEIVED-LINE"),
+        "the message stays open as new entries land:\n{screen}"
+    );
+}
+
+/// A long message's summary line is cut to the block's width with an ellipsis
+/// rather than wrapping onto a second row.
+#[tokio::test]
+async fn a_long_peer_summary_line_is_cut_to_the_width() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.clear_transcript();
+    let sender = hrdr_agent::PeerIdentity {
+        session_id: "peer-session".into(),
+        session_name: "reviewer".into(),
+        cwd: "/repo".into(),
+        agent: "reviewer".into(),
+        machine: None,
+        fingerprint: None,
+        harness: None,
+    };
+    h.app.push_entry(Entry::now(EntryKind::PeerReceived {
+        sender,
+        text: "the quick brown fox jumps over the lazy dog and keeps on running".into(),
+    }));
+    let screen = h.render_w(40);
+    assert!(
+        screen.contains("received message from reviewer: "),
+        "{screen}"
+    );
+    assert!(
+        screen.contains('…') && !screen.contains("quick"),
+        "the summary is cut with an ellipsis:\n{screen}"
+    );
+    assert_eq!(
+        screen.matches("received message from").count(),
+        1,
+        "the summary stays one row wide:\n{screen}"
+    );
+}
+
+/// The peer summaries survive the ASCII and 16-colour fallback: the direction
+/// arrows of the opened headers become their one-cell ASCII substitutes, the
+/// summary lines, headers and clean bodies stay, and every painted cell is a
+/// base-16 colour.
 #[tokio::test]
 async fn peer_message_blocks_survive_the_ascii_ansi16_fallback() {
     let mut h = Harness::build_with_ui(
@@ -1731,6 +1894,24 @@ async fn peer_message_blocks_survive_the_ascii_ansi16_fallback() {
     h.app.push_entry(received);
     h.app.push_entry(sent);
 
+    let screen = h.render();
+    assert!(
+        screen.contains("received message from reviewer@workstation: the peer's line"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("sent message to main: the reply to the peer"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains('←') && !screen.contains('→'),
+        "no arrow glyph while folded:\n{screen}"
+    );
+
+    let (x, y) = peer_cell(&h.app, 0);
+    click_at(&mut h.app, x, y);
+    let (x, y) = peer_cell(&h.app, 1);
+    click_at(&mut h.app, x, y);
     let buf = h.frame();
     let screen = buffer_to_string(&buf);
     assert!(
@@ -1741,8 +1922,8 @@ async fn peer_message_blocks_survive_the_ascii_ansi16_fallback() {
         screen.contains("> peer message from task#8 to main"),
         "{screen}"
     );
-    assert!(screen.contains("the peer's line"), "{screen}");
-    assert!(screen.contains("the reply to the peer"), "{screen}");
+    assert!(screen.contains("SECOND-RECEIVED-LINE"), "{screen}");
+    assert!(screen.contains("SECOND-SENT-LINE"), "{screen}");
     assert!(
         !screen.contains('←') && !screen.contains('→'),
         "the arrows map to ASCII:\n{screen}"
@@ -1765,9 +1946,9 @@ async fn peer_message_blocks_survive_the_ascii_ansi16_fallback() {
     }
 }
 
-/// A received peer message with attachments renders its clean body and the
-/// `[Attachments]` list with no provenance header, wrapper framing or source
-/// label.
+/// A received peer message with attachments folds to its summary line; opened,
+/// it renders its clean body and the `[Attachments]` list with no provenance
+/// header, wrapper framing or source label.
 #[tokio::test]
 async fn a_received_peer_message_with_attachments_renders_cleanly() {
     let mut h = Harness::new(vec![]).await;
@@ -1799,8 +1980,19 @@ async fn a_received_peer_message_with_attachments_renders_cleanly() {
         text: framed,
     }));
 
-    let buf = h.frame();
-    let screen = buffer_to_string(&buf);
+    let screen = h.render();
+    assert!(
+        screen.contains("received message from reviewer@workstation: see the screenshot"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("[Attachments]"),
+        "the attachment list waits behind the summary:\n{screen}"
+    );
+
+    let (x, y) = peer_cell(&h.app, 0);
+    click_at(&mut h.app, x, y);
+    let screen = h.render();
     assert!(
         screen.contains("← peer message from reviewer@workstation"),
         "{screen}"
@@ -1819,8 +2011,9 @@ async fn a_received_peer_message_with_attachments_renders_cleanly() {
     }
 }
 
-/// A resumed session restores stored peer entries and renders them as the
-/// same received and sent peer blocks.
+/// A resumed session restores stored peer entries folded to their summary
+/// lines, and opening one brings back the same received and sent peer blocks
+/// with their own surfaces and bars.
 #[tokio::test]
 async fn a_resumed_session_restores_and_renders_peer_blocks() {
     let mut h = Harness::new(vec![]).await;
@@ -1836,12 +2029,27 @@ async fn a_resumed_session_restores_and_renders_peer_blocks() {
     };
     h.app
         .apply_session("peer-chat".into(), hrdr_app::Session::new(state));
-    // The resume toast would otherwise cover the first peer block's header.
+    // The resume toast would otherwise cover the first peer block.
     h.app.toasts = hjkl_holler::HollerBus::new();
     assert_eq!(h.app.transcript()[0], received);
     assert_eq!(h.app.transcript()[1], sent);
 
     let theme = h.app.theme.clone();
+    let screen = h.render();
+    assert!(
+        screen.contains("received message from reviewer@workstation: the peer's line"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("sent message to main: the reply to the peer"),
+        "{screen}"
+    );
+    assert!(!screen.contains("SECOND-RECEIVED-LINE"), "{screen}");
+
+    let (x, y) = peer_cell(&h.app, 0);
+    click_at(&mut h.app, x, y);
+    let (x, y) = peer_cell(&h.app, 1);
+    click_at(&mut h.app, x, y);
     let buf = h.frame();
     let screen = buffer_to_string(&buf);
     assert!(
@@ -1852,33 +2060,18 @@ async fn a_resumed_session_restores_and_renders_peer_blocks() {
         screen.contains("→ peer message from task#8 to main"),
         "{screen}"
     );
-    assert!(screen.contains("the peer's line"), "{screen}");
-    assert!(screen.contains("the reply to the peer"), "{screen}");
+    assert!(screen.contains("SECOND-RECEIVED-LINE"), "{screen}");
+    assert!(screen.contains("SECOND-SENT-LINE"), "{screen}");
     for framing in ["[Verified", "source: peer agent", "<verified-agent-message"] {
         assert!(!screen.contains(framing), "{framing} surfaced:\n{screen}");
     }
-    let rows: Vec<String> = (0..buf.area.height)
-        .map(|y| {
-            (0..buf.area.width)
-                .filter_map(|x| {
-                    buf.cell(Position::new(x, y))
-                        .map(|c| c.symbol().to_string())
-                })
-                .collect()
-        })
-        .collect();
-    let row_of = |needle: &str| -> u16 {
-        rows.iter()
-            .position(|row| row.contains(needle))
-            .map(|i| i as u16)
-            .unwrap_or_else(|| panic!("{needle:?} must render:\n{screen}"))
-    };
+    let rows = screen_rows(&buf);
     let cell = |x: u16, y: u16| buf.cell(Position::new(x, y)).expect("cell").clone();
-    let received_y = row_of("the peer's line");
+    let received_y = row_of(&rows, "SECOND-RECEIVED-LINE", &screen);
     assert_eq!(cell(0, received_y).symbol(), ui::BORDER_BAR);
     assert_eq!(cell(0, received_y).fg, theme.peer_received_border);
     assert_eq!(cell(2, received_y).bg, theme.peer_received_bg);
-    let sent_y = row_of("the reply to the peer");
+    let sent_y = row_of(&rows, "SECOND-SENT-LINE", &screen);
     assert_eq!(cell(0, sent_y).symbol(), ui::BORDER_BAR);
     assert_eq!(cell(0, sent_y).fg, theme.peer_sent_border);
     assert_eq!(cell(2, sent_y).bg, theme.peer_sent_bg);

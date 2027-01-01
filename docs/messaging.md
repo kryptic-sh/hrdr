@@ -158,7 +158,8 @@ needs `agent_peer_access`. Sibling-to-sibling DMs are the exception:
   main transcript at acceptance, without steering or interrupting the main
   agent's turn. `PeerDelivered` appears on whichever agent receives the peer
   message (main for sub-agent→main, the sibling for sibling→sibling). Both
-  render as their own peer message blocks in the TUI.
+  render as one-line peer message summaries in the TUI that open to the full
+  message on click ([docs/tui.md](tui.md)).
 
 ### Configuration and Environment Variables
 

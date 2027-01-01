@@ -84,6 +84,32 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   summary; the TUI's `DynamicBody::Activity` arm (`ui/assembly.rs`) only maps
   the mark to a glyph and colour, and the row stands with its neutral mark while
   nothing has settled because it is still the section's click target.
+- **A peer message folds to one summary line and opens on a click** (owner,
+  2027-01-01). An agent-to-agent message — a received peer message
+  (`PeerReceived`) or a sent or relayed one (`PeerRelayed`) — renders as a
+  single row, `received message from {agent}: {first line of the message}` or
+  `sent message to {agent}: {first line of the message}`, in the block's
+  existing direction colours (`BlockKind::PeerReceived`/`PeerSent`;
+  `theme.peer_received_border`/`peer_received_bg` vs
+  `theme.peer_sent_border`/`peer_sent_bg`), so received and sent stay distinct
+  folded and opened. The first line is the message's first line that carries
+  content, sanitized through `first_content_line`
+  (`crates/hrdr-transcript/src/label.rs`): control and invisible characters
+  stripped, blank lines skipped, and cut to the block's inner width with an
+  ellipsis. A message with no content line at all shows the prefix alone, so no
+  summary ends in a bare colon. A relayed message names its target agent in the
+  summary and keeps its sender on the opened header. Clicking the row opens the
+  full message in place — the direction header (`← peer message from {sender}`,
+  `→ peer message from {from} to {to}`) over the clean markdown body, built in
+  `crates/hrdr-tui/src/ui/peer.rs` — and clicking it again folds it back. The
+  expansion lives in `open_entries`, keyed by the entry's stable id (the same
+  set the activity member bodies use), so it survives redraws and new entries
+  landing above or below and drops when the entry is pruned; a peer message is
+  collapsed by default and the state is transient, never persisted. The block is
+  a `ChunkTarget::Entry` click and hover target, and the expansion is part of
+  its body cache key. Nothing reaches the hub PWA: `forward_agent_event_to_hub`
+  (`crates/hrdr-tui/src/app/hub.rs`) drops peer events, so the hub wire carries
+  no peer message to render.
 - **A diff taller than the transcript viewport is middle-truncated, and a click
   opens the full diff** (owner, 2026-12-30). A finished, successful
   `edit`/`replace` block renders in full while it fits the cap, which is the
