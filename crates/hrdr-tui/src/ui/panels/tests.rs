@@ -1676,4 +1676,36 @@ mod background_rows_tests {
             "the previews line up"
         );
     }
+
+    /// The label is the model's own command text and the owner a sub-agent's
+    /// name: a raw escape in either reaches the row as the control replacement,
+    /// never as a live escape the terminal would obey.
+    #[test]
+    fn an_escape_in_the_label_or_the_owner_is_neutralized() {
+        let theme = Theme::default();
+        let row = row(
+            41,
+            Some("task#1 (ev\x1b[31mil)"),
+            "shell: printf \"\x1b[2J\"",
+            None,
+        );
+        let line = render(&row, &theme);
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            !text.contains('\x1b'),
+            "no live escape survives in the row: {text:?}"
+        );
+        assert!(
+            text.contains("task#1 (ev·[31mil)"),
+            "the owner's escape is neutralized: {text}"
+        );
+        assert!(
+            text.contains("shell: printf \"·[2J\""),
+            "the label's escape is neutralized: {text}"
+        );
+    }
 }

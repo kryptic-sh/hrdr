@@ -469,7 +469,7 @@ fn background_row_line(
     let id = format!("#{}", row.id);
     let mut lead = format!("{frame} {id:>id_columns$} ");
     if let Some(owner) = &row.owner {
-        lead.push_str(&format!("[{owner}] "));
+        lead.push_str(&format!("[{}] ", expand_tabs(owner)));
     }
     let lead_width = UnicodeWidthStr::width(lead.as_str());
     // A leading column that alone fills the row is the whole row.
@@ -477,7 +477,9 @@ fn background_row_line(
         return Line::from(Span::styled(truncate_columns(&lead, inner), muted));
     }
     let avail = inner - lead_width;
-    let label = hrdr_tools::compact_background_label(&row.label);
+    // The label is the model's own command text: sanitized before styling, so a
+    // raw ESC in a command cannot reach the terminal as a live escape.
+    let label = expand_tabs(&hrdr_tools::compact_background_label(&row.label));
     let preview = row
         .last_line
         .as_deref()
