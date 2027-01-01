@@ -122,13 +122,14 @@ harness.
   an empty state — with the phone's 44px header and control targets and 12px
   text floor. What is cut behind a show-more control is what can grow without
   bound from one call: a tool's output, a file's body, a patch (`edit`,
-  `replace`, `git diff`), a directory tree and a generic tool's argument list;
-  the row lists a card draws whole are `git status` rows, `grep` groups, todo
-  rows, `ls` entries and search hits, whose containers scroll instead. Content
-  stays escaped text: a link is drawn only through `safeUrl`, which accepts an
-  absolute `http(s)` URL and refuses everything else, a headline goes through
-  the same label sanitizer `toolHeadline` uses, and an arg row is clipped to one
-  line rather than dumping raw JSON.
+  `replace`, `git diff`), a directory tree and a generic tool's argument list.
+  The row lists a card draws whole are `git status` rows, `git log` commits,
+  `grep` groups, todo rows, `ls` entries and search hits; a card's own blocks do
+  not bound them, and the transcript scrolls the card. Content stays escaped
+  text: a link is drawn only through `safeUrl`, which accepts an absolute
+  `http(s)` URL and refuses everything else, a headline goes through the same
+  label sanitizer `toolHeadline` uses, and an arg row is clipped to one line
+  rather than dumping raw JSON.
 - **What stays bespoke.** Markdown parsing, sanitization and cache, scroll
   windowing and retention, scroll anchoring, the turn dividers, usage pills, ask
   cards, the `transcript-notice` item, the queued-prompt marker, the sent-prompt
