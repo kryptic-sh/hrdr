@@ -47,7 +47,7 @@ export function readView(item) {
   };
 }
 
-/** `L120–168` for the numbered rows read, or `""` when there are none. */
+/** `L120–L168` for the numbered rows read, or `""` when there are none. */
 function rangeChip(rows) {
   if (!rows || rows.length === 0) {
     return "";

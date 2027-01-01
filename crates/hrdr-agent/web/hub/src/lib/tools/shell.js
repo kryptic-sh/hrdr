@@ -1,25 +1,30 @@
 // The hub's `shell` card: the command, its live output and how it ended.
 //
-// The shell tool's result carries a trailing `[exit status: N]` marker when the
-// command failed (`run.rs` in crates/hrdr-tools/src/tools/shell), which is the
-// only place the exit code survives the tool's own `ok` answer.
+// The shell tool writes its ending on a line of its own — `[exit status: N]`,
+// or `[killed by signal: …]` when a signal stopped it (run.rs in
+// crates/hrdr-tools/src/tools/shell) — and appends its own notes after that, so
+// the marker is looked for on its own line anywhere in the result rather than
+// only in the last few lines.
 
 import { argString, parseArgs, splitLines } from "./args.js";
 import { shellDescription } from "../presentation.js";
 
-const EXIT_RE = /\[exit status: (\d+)\]/;
-const EXIT_LINE_MAX = 12;
+const EXIT_RE = /^\[exit status: (\d+)\]$/;
+const SIGNAL_RE = /^\[killed by signal: (.+)\]$/;
 
-/** The exit code a shell result states, or `null` when it states none. */
-function shellExitCode(result) {
-  const lines = splitLines(result).slice(-EXIT_LINE_MAX);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const match = EXIT_RE.exec(lines[i]);
-    if (match) {
-      return Number(match[1]);
+/** How a shell call ended: `{ code, signal }`, each null when unstated. */
+function shellEnding(result) {
+  for (const line of splitLines(result)) {
+    const exit = EXIT_RE.exec(line);
+    if (exit) {
+      return { code: Number(exit[1]), signal: "" };
+    }
+    const signal = SIGNAL_RE.exec(line);
+    if (signal) {
+      return { code: null, signal: signal[1] };
     }
   }
-  return null;
+  return { code: null, signal: "" };
 }
 
 /** The `shell` detail: the command, its description and its output. */
@@ -28,16 +33,19 @@ export function shellView(item) {
   const parsed = parseArgs(raw);
   // A call whose args are the command line itself (an ACP client's shape, or a
   // bare string) reads that string as the command.
-  const command = parsed ? argString(parsed, "command") : String(raw ?? "").trim();
+  const command = parsed
+    ? argString(parsed, "command")
+    : String(raw ?? "").trim();
   const description = shellDescription(item?.args);
   const output = typeof item?.result === "string" ? item.result : "";
-  const exitCode = shellExitCode(output);
+  const ending = shellEnding(output);
   return {
     command,
     description,
     output,
     lines: splitLines(output),
-    exitCode,
+    exitCode: ending.code,
+    signal: ending.signal,
     running: item?.status === "running",
   };
 }

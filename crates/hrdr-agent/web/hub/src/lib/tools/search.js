@@ -1,16 +1,24 @@
 // The hub's `grep`, `find`, `ls` and `tree` cards.
 //
 // Each result is the tool's own rendered text: `grep` matches as
-// `path:line:text` (context rows `path-line-text`, `--` between groups),
-// `find` one relative path per line, `ls` one entry per line with a trailing
-// separator on a directory, `tree` an indented `├──`/`└──` listing under its
-// root. The renderers turn that back into rows the card can draw.
+// `path:line:text` (context rows `path-line-text`, `--` between groups, and
+// `(no matches)` when nothing matched), `find` one relative path per line,
+// `ls` one entry per line with a trailing separator on a directory, `tree` an
+// indented `├──`/`└──` listing under its root. The renderers turn that back
+// into rows the card can draw.
 
 import { argString, parseArgs, pathLabel, splitLines } from "./args.js";
 
-const GREP_MATCH_RE = /^(.*):(\d+):(.*)$/;
-const GREP_CONTEXT_RE = /^(.*)-(\d+)-(.*)$/;
+// Lazy, so the leftmost `:<line>:` wins: a match whose text itself holds
+// `01:02:03` stays one row, and the path keeps its own colons.
+const GREP_MATCH_RE = /^(.*?):(\d+):(.*)$/;
+const GREP_CONTEXT_RE = /^(.*?)-(\d+)-(.*)$/;
 const NOTE_PREFIX = "… [";
+// What a search tool reports when nothing matched (`NO_MATCHES` in
+// crates/hrdr-tools/src/tools/mod.rs) — an empty result, not a found path.
+const NO_MATCHES = "(no matches)";
+// `grep -C` puts this between disjoint context groups.
+const CONTEXT_SEPARATOR = "--";
 
 /** The search-card detail: pattern, scope chips and matches grouped by file. */
 export function grepView(item) {
@@ -20,47 +28,58 @@ export function grepView(item) {
   const groups = [];
   const notes = [];
   let total = 0;
-  let open = null;
   for (const line of splitLines(result)) {
     if (line.startsWith(NOTE_PREFIX)) {
       notes.push(line);
-      open = null;
+      continue;
+    }
+    if (line.trim() === NO_MATCHES || line.trim() === CONTEXT_SEPARATOR) {
       continue;
     }
     const match = GREP_MATCH_RE.exec(line);
     const context = match ? null : GREP_CONTEXT_RE.exec(line);
     if (match) {
-      open = groupFor(groups, match[1]);
-      open.rows.push({ line: Number(match[2]), text: match[3], kind: "match" });
-      open.count += 1;
+      const group = groupFor(groups, match[1]);
+      group.rows.push({ line: Number(match[2]), text: match[3], kind: "match" });
+      group.count += 1;
       total += 1;
       continue;
     }
     if (context) {
-      open = groupFor(groups, context[1]);
-      open.rows.push({ line: Number(context[2]), text: context[3], kind: "context" });
+      const group = groupFor(groups, context[1]);
+      group.rows.push({
+        line: Number(context[2]),
+        text: context[3],
+        kind: "context",
+      });
       continue;
     }
     notes.push(line);
   }
+  const paths = name === "find" ? findPaths(result) : [];
   return {
     kind: name,
     pattern: argString(parsed, "pattern") || argString(parsed, "title"),
     scope: pathLabel(parsed, name, ""),
     glob: argString(parsed, "glob"),
     groups: name === "find" ? [] : groups,
-    paths: name === "find" ? findPaths(result) : [],
+    paths,
     total,
-    count: name === "find" ? findPaths(result).length : total,
+    count: name === "find" ? paths.length : total,
     notes,
   };
 }
 
 // `find`'s hits, one relative path per line.
 function findPaths(result) {
-  return splitLines(result).filter(
-    (line) => line.trim() && !line.startsWith(NOTE_PREFIX),
-  );
+  return splitLines(result).filter((line) => {
+    const text = line.trim();
+    return (
+      text !== "" &&
+      text !== NO_MATCHES &&
+      !line.startsWith(NOTE_PREFIX)
+    );
+  });
 }
 
 function groupFor(groups, path) {

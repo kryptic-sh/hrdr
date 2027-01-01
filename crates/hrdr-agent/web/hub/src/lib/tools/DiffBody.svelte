@@ -18,7 +18,7 @@
 {#if detail.pattern}
   <div class="tool-section">
     <div class="tool-label">Pattern</div>
-    <pre class="tool-pattern"><span class="diff-line diff-remove">{detail.pattern}</span>{#if detail.replacement}<span class="diff-line diff-add">{detail.replacement}</span>{/if}</pre>
+    <pre class="tool-pattern tool-diff"><span class="diff-line diff-remove">{detail.pattern}</span>{#if detail.replacement}<span class="diff-line diff-add">{detail.replacement}</span>{/if}</pre>
     {#if detail.glob}
       <div class="tool-pills">
         <span class="tool-chip">glob {detail.glob}</span>

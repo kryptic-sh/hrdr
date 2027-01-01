@@ -1,12 +1,14 @@
 // One tool call's hub view model: which card draws it, what its header says and
 // which family detail the card body renders.
 //
-// The shared transcript core hands the page a tool entry as `{ name, args,
-// result, done, ok }`; nothing in the core splits a call by tool, so the
-// dispatch here is the one place the PWA decides that. Every family parser is a
-// pure function beside this module, so each card's body renders only what it is
-// handed.
+// Its input is the page's render item for a core tool entry — `{ name, args,
+// result, status }` as `toolRenderFields` (src/lib/transcript-core-view.js)
+// builds it from the core's `EntryKind::Tool`. Nothing in the core splits a call
+// by tool, so the dispatch here is the one place the PWA decides that. Every
+// family parser is a pure function beside this module, so each card's body
+// renders only what it is handed.
 
+import { sanitizeDisplayLabel } from "../presentation.js";
 import { toolErrorTail, toolHeadline } from "../tool-display.js";
 import { editDiff } from "./diff.js";
 import { parseArgs } from "./args.js";
@@ -15,18 +17,23 @@ import { gitView } from "./git.js";
 import { readView, writeView } from "./files.js";
 import { shellView } from "./shell.js";
 import { todoDiff } from "./todo-diff.js";
-import {
-  agentView,
-  fetchView,
-  genericArgs,
-  goalView,
-  memoryView,
-  webSearchView,
-} from "./misc.js";
+import { agentView } from "./agent.js";
+import { genericArgs } from "./generic.js";
+import { goalView } from "./goal.js";
+import { memoryView } from "./memory.js";
+import { fetchView, webSearchView } from "./web.js";
 
-const SHELL_NAMES = ["shell", "bash", "sh", "powershell", "pwsh"];
+// The names the tools register under: `shell` (crates/hrdr-tools/src/tools/shell.rs),
+// `fetch`/`search` (crates/hrdr-tools/src/web.rs), the todo/goal/memory families.
+const SHELL_NAMES = ["shell"];
 const TODO_NAMES = ["todo_list", "todo_create", "todo_update"];
-const GOAL_NAMES = ["goal_set", "goal_show", "goal_pause", "goal_resume", "goal_clear"];
+const GOAL_NAMES = [
+  "goal_set",
+  "goal_show",
+  "goal_pause",
+  "goal_resume",
+  "goal_clear",
+];
 const MEMORY_NAMES = [
   "memory_view",
   "memory_write",
@@ -85,10 +92,10 @@ export function toolFamily(name) {
   if (tool === "agent") {
     return "agent";
   }
-  if (tool === "fetch" || tool === "web_fetch") {
+  if (tool === "fetch") {
     return "fetch";
   }
-  if (tool === "search" || tool === "web_search") {
+  if (tool === "search") {
     return "search";
   }
   if (MEMORY_NAMES.includes(tool)) {
@@ -102,8 +109,10 @@ export function toolFamily(name) {
 
 /**
  * The view model for one tool item: `{ family, icon, name, headline, chips,
- * detail, errorTail, copy }`. `chips` are the compact meta the header shows
- * (`{ kind, text }`), and `copy` is the text a copy button hands out.
+ * detail, errorTail, copy, failure }`. `chips` are the compact meta the header
+ * shows (`{ kind, text }`), `copy` is the text a copy button hands out, and
+ * `failure` is the call's own error text when it failed — what a body draws
+ * instead of an empty state parsed out of an error message.
  */
 export function toolView(item) {
   const name = String(item?.name || "tool");
@@ -119,6 +128,7 @@ export function toolView(item) {
     detail,
     errorTail: toolErrorTail(item),
     copy: copyText(family, detail, headline),
+    failure: item?.status === "err" ? String(item.result ?? "") : "",
   };
 }
 
@@ -194,20 +204,25 @@ function familyDetail(family, item) {
   }
 }
 
+// The header's one-line target. Every family's own headline goes through the
+// shared label sanitizer, the same one `toolHeadline` applies: one line, no
+// control or invisible characters, bounded length.
 function familyHeadline(family, name, item, detail) {
   switch (family) {
     case "goal":
-      return detail.content || detail.note || "";
+      return sanitizeDisplayLabel(detail.content || detail.note || "");
     case "agent":
-      return detail.description || detail.profile || "";
+      return sanitizeDisplayLabel(detail.description || detail.profile || "");
     case "fetch":
-      return detail.url;
+      return sanitizeDisplayLabel(detail.url);
     case "search":
-      return detail.query;
+      return sanitizeDisplayLabel(detail.query);
     case "memory":
-      return detail.name || detail.query || detail.scope || "";
+      return sanitizeDisplayLabel(
+        detail.name || detail.query || detail.scope || "",
+      );
     case "ask":
-      return detail.question;
+      return sanitizeDisplayLabel(detail.question);
     default:
       break;
   }
@@ -219,7 +234,12 @@ function familyChips(family, detail) {
     case "shell": {
       const chips = [];
       if (Number.isInteger(detail.exitCode)) {
-        chips.push({ kind: detail.exitCode === 0 ? "meta" : "remove", text: "exit " + detail.exitCode });
+        chips.push({
+          kind: detail.exitCode === 0 ? "meta" : "remove",
+          text: "exit " + detail.exitCode,
+        });
+      } else if (detail.signal) {
+        chips.push({ kind: "remove", text: "signal " + detail.signal });
       }
       if (detail.lines.length > 0) {
         chips.push({ kind: "meta", text: detail.lines.length + " lines" });
@@ -330,8 +350,9 @@ function familyChips(family, detail) {
   }
 }
 
-// What a card's copy button hands out: the shell's output, a file's text, a
-// diff's patch, a search's hits, a generic tool's output.
+// What a card's copy button hands out: a shell call's command, a file's text or
+// contents, a diff's patch, a search's hits, the todo list, a generic tool's
+// output.
 function copyText(family, detail, headline) {
   switch (family) {
     case "shell":
@@ -344,13 +365,21 @@ function copyText(family, detail, headline) {
       return detail.content;
     case "edit":
     case "replace":
-      return detail.diff ? detail.diff.lines.map((line) => line.text).join("\n") : detail.result;
+      return detail.diff
+        ? detail.diff.lines.map((line) => line.text).join("\n")
+        : detail.result;
+    case "todo":
+      return detail.rows
+        .map((row) => "#" + row.id + " [" + row.status + "] " + row.content)
+        .join("\n");
     case "grep":
     case "find":
       return detail.groups.length > 0
         ? detail.groups
             .flatMap((group) =>
-              group.rows.map((row) => group.path + ":" + String(row.line) + ":" + row.text),
+              group.rows.map(
+                (row) => group.path + ":" + String(row.line) + ":" + row.text,
+              ),
             )
             .join("\n")
         : detail.paths.join("\n");

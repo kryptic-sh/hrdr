@@ -19,11 +19,18 @@ export function gitView(item) {
   const subcommand = args[0] || "";
   const result = typeof item?.result === "string" ? item.result : "";
   const lines = splitLines(result);
-  const isDiff = args.some((arg) => arg === "diff" || arg === "show" || arg === "patch");
+  const isDiff = args.some(
+    (arg) => arg === "diff" || arg === "show" || arg === "patch",
+  );
   return {
     subcommand,
     command: ["git", ...args].join(" "),
-    status: subcommand === "status" ? statusGroups(lines) : null,
+    status:
+      subcommand === "status" &&
+      asksForShortStatus(args) &&
+      item?.status !== "err"
+        ? statusGroups(lines)
+        : null,
     commits: subcommand === "log" ? logRows(lines) : [],
     diff: isDiff ? diffFromText(result) : null,
     output: result,
@@ -31,10 +38,24 @@ export function gitView(item) {
   };
 }
 
+// Whether the call asked for the two-column short status. Plain `git status`
+// prints prose and `--branch` adds a `## main...origin/main` header, neither of
+// which is a change row.
+function asksForShortStatus(args) {
+  return args.some(
+    (arg) =>
+      arg === "--short" ||
+      arg === "-s" ||
+      arg === "--porcelain" ||
+      arg.startsWith("--porcelain="),
+  );
+}
+
 /**
  * `git status --short` output as staged, unstaged and untracked rows: the first
  * column is the index and the second the working tree, so `M ` is a staged
- * change and ` M` an unstaged one.
+ * change and ` M` an unstaged one. A `##` branch header and any other line that
+ * is not a change row land in `other`.
  */
 export function statusGroups(lines) {
   const staged = [];
@@ -42,6 +63,10 @@ export function statusGroups(lines) {
   const untracked = [];
   const other = [];
   for (const line of lines) {
+    if (line.startsWith("##")) {
+      other.push(line);
+      continue;
+    }
     const match = STATUS_RE.exec(line);
     if (!match) {
       if (line.trim()) {

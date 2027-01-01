@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  classifyDiffLine,
-  toolDiffLines,
-  toolErrorTail,
-  toolHeadline,
-} from '../src/lib/tool-display.js';
+import { toolErrorTail, toolHeadline } from '../src/lib/tool-display.js';
 
 describe('toolHeadline', () => {
   it('summarizes built-in tools with their human-readable target', () => {
@@ -177,77 +172,5 @@ describe('tool output presentation helpers', () => {
     ).toBe('head\nmid\ntail');
     expect(toolErrorTail({ status: 'ok', result: 'nope' })).toBe('');
     expect(toolErrorTail({ status: 'running', result: 'nope' })).toBe('');
-  });
-
-  it('classifies unified diff lines for colouring', () => {
-    expect(classifyDiffLine('+++ b/x.rs')).toBe('file-add');
-    expect(classifyDiffLine('--- a/x.rs')).toBe('file-remove');
-    expect(classifyDiffLine('@@ -1,2 +1,3 @@')).toBe('hunk');
-    expect(classifyDiffLine('@decorator')).toBe('context');
-    expect(classifyDiffLine('+added')).toBe('add');
-    expect(classifyDiffLine('-removed')).toBe('remove');
-    expect(classifyDiffLine(' context')).toBe('context');
-  });
-
-  it('renders edit/replace diffs from result lines or old/new args', () => {
-    const fromResult = toolDiffLines({
-      name: 'edit',
-      status: 'ok',
-      args: '{"path":"x.rs"}',
-      result: '--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n context\n',
-    });
-    expect(fromResult.map((line) => line.kind)).toEqual([
-      'file-remove',
-      'file-add',
-      'hunk',
-      'remove',
-      'add',
-      'context',
-    ]);
-    expect(fromResult[4].text).toBe('+new');
-
-    const fromArgs = toolDiffLines({
-      name: 'edit',
-      status: 'running',
-      args: JSON.stringify({
-        path: 'x.rs',
-        old_string: 'old\nline',
-        new_string: 'new\nline',
-      }),
-      result: null,
-    });
-    expect(fromArgs).toEqual([
-      { kind: 'remove', text: '-old' },
-      { kind: 'remove', text: '-line' },
-      { kind: 'add', text: '+new' },
-      { kind: 'add', text: '+line' },
-    ]);
-
-    const replaceDiff = toolDiffLines({
-      name: 'replace',
-      status: 'ok',
-      result: '--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n',
-    });
-    expect(replaceDiff.some((line) => line.text === '+b')).toBe(true);
-
-    expect(
-      toolDiffLines({
-        name: 'edit',
-        status: 'err',
-        args: '{"old_string":"old","new_string":"new"}',
-        result: 'failed',
-      })
-    ).toBeNull();
-    expect(
-      toolDiffLines({
-        name: 'edit',
-        status: 'err',
-        args: '{"old_string":"old","new_string":"new"}',
-        result: '@@ -1 +1 @@\n-old\n+new\n',
-      })
-    ).toBeNull();
-    expect(
-      toolDiffLines({ name: 'read', status: 'ok', result: 'plain' })
-    ).toBeNull();
   });
 });

@@ -83,8 +83,11 @@ function createdIds(prefix) {
     .filter((id) => Number.isInteger(id));
 }
 
-// The list a forgiving call sent under one of the tool's accepted keys
-// (`extract_list` in the todo tool reads the aliases too).
+// The list a forgiving call sent under one of the tool's accepted keys. The
+// tool's own parser (`extract_list` in crates/hrdr-tools/src/tools/todo.rs)
+// also reads a single object, a JSON-encoded array string, a schema echo under
+// `{key: {"items": [...]}}` and a bare top-level array; a call in one of those
+// shapes draws as the echoed list alone, with nothing marked new or changed.
 function argList(parsed, keys) {
   if (!parsed) {
     return [];

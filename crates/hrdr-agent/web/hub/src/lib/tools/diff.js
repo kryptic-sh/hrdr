@@ -1,8 +1,9 @@
 // Unified-diff parsing for the hub's diff cards (`edit`/`replace`, `git diff`).
 //
-// The TUI classifies and colours each line the same way
-// (`diff_line_spans` in crates/hrdr-tui/src/ui/tool_render.rs), including the
-// edit tool's `[lsp]` diagnostics block, which is not diff text at all.
+// Each line is classified by its own prefix, the same rule the shared
+// `classify_diff_line` uses (crates/hrdr-app/src/format.rs): any leading `@` is
+// a hunk. The hub names the remaining rows `context` where that helper says
+// `Meta`.
 
 import { parseArgs, splitLines } from "./args.js";
 
@@ -17,7 +18,7 @@ export function classifyDiffLine(line) {
   if (line.startsWith("---")) {
     return "file-remove";
   }
-  if (line.startsWith("@@")) {
+  if (line.startsWith("@")) {
     return "hunk";
   }
   if (line.startsWith("+")) {
@@ -67,21 +68,27 @@ function diffSummary(lines) {
   return { lines: out, additions, removals };
 }
 
+// A diagnostics note: `[lsp] 1 error in a.rs:` from `edit`, or the same note
+// prefixed with the file it came from — `[src/a.rs] [lsp] 1 error …` — which is
+// how `replace` wraps every note of a changed file (`replace.rs`).
+const LSP_HEADER_RE = /^(?:\[[^\]]+\] )?\[lsp\]/;
+
 /**
- * A diff split into its hunks and its `[lsp]` diagnostics block: the edit and
- * replace tools append the diagnostics after the patch, as a `[lsp]` header
- * followed by indented `path:line:col message` rows, and the block ends where
- * the diff resumes — a non-indented line that is not the header.
+ * A diff split into its hunks and its `[lsp]` diagnostics block: both the
+ * `edit` and the `replace` tool report the block in the result's notes, ahead
+ * of the patch, as an `[lsp]` header followed by indented `path:line:col
+ * message` rows. The block ends where the diff resumes — a non-indented line
+ * that is not a header.
  */
 export function splitLspDiagnostics(lines) {
   const diff = [];
   const diagnostics = [];
   let inLsp = false;
   for (const line of lines) {
-    if (!line.startsWith(" ") && !line.startsWith("[lsp]")) {
+    if (!line.startsWith(" ") && !LSP_HEADER_RE.test(line)) {
       inLsp = false;
     }
-    if (line.startsWith("[lsp]") || inLsp) {
+    if (LSP_HEADER_RE.test(line) || inLsp) {
       inLsp = true;
       diagnostics.push(line);
       continue;
@@ -158,18 +165,18 @@ export function argsDiffLines(parsed) {
     return null;
   }
   const lines = [];
+  let additions = 0;
+  let removals = 0;
   for (const line of oldText === null ? [] : splitLines(oldText)) {
     lines.push({ kind: "remove", text: "-" + line });
+    removals += 1;
   }
   for (const line of newText === null ? [] : splitLines(newText)) {
     lines.push({ kind: "add", text: "+" + line });
+    additions += 1;
   }
   if (lines.length === 0) {
     return null;
   }
-  return {
-    ...diffSummary(lines.map((line) => line.text)),
-    diagnostics: [],
-    summary: "",
-  };
+  return { lines, additions, removals, diagnostics: [], summary: "" };
 }

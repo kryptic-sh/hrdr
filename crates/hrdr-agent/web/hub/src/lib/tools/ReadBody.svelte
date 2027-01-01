@@ -1,10 +1,12 @@
 <script>
   // The `read` card body: numbered file content, highlighted when the shared
-  // highlighter claims the file's language, with the range the call read.
+  // highlighter claims the file's language, with the range the call read. A
+  // failed call shows its error text instead.
+  import FailureText from "./FailureText.svelte";
   import { highlightedLines } from "./code.js";
   import ToolOutput from "./ToolOutput.svelte";
 
-  let { detail } = $props();
+  let { detail, status = "ok", failure = "" } = $props();
 
   const READ_LIMIT = 120;
 
@@ -20,7 +22,9 @@
 
 <div class="tool-section">
   <div class="tool-label">Content</div>
-  {#if detail.rows}
+  {#if status === "err"}
+    <FailureText text={failure} fallback="read failed" />
+  {:else if detail.rows}
     <div class="tool-code tool-code-numbered">
       {#each visible as row, index (row.no)}
         <div class="code-line">

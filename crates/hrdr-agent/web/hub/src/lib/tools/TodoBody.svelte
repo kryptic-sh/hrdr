@@ -1,8 +1,11 @@
 <script>
   // The todo-list diff: every item of the list in id order, new items green
   // with a NEW badge, cancelled ones struck through with a − marker, changed
-  // ones carrying what changed, and unchanged ones plain.
-  let { detail } = $props();
+  // ones carrying what changed, and unchanged ones plain. A failed call shows
+  // its error text instead of a list parsed out of the refusal.
+  import FailureText from "./FailureText.svelte";
+
+  let { detail, status = "ok", failure = "" } = $props();
 
   const STATUS_ICONS = {
     pending: "○",
@@ -16,7 +19,9 @@
 
 <div class="tool-section">
   <div class="tool-label">List</div>
-  {#if detail.empty}
+  {#if status === "err"}
+    <FailureText text={failure} fallback="todo call failed" />
+  {:else if detail.empty}
     <div class="tool-empty">{detail.title || "(no todos)"}</div>
   {:else}
     {#if detail.title}

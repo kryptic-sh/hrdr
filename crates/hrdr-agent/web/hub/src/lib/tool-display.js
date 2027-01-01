@@ -1,13 +1,10 @@
-// Pure tool-card presentation helpers for the hub PWA transcript.
+// The headline and the error tail every tool card's header shares.
 //
-// The per-tool view models live beside this module in `lib/tools/`; what stays
-// here is the headline, the error tail and the diff lines every card shares.
+// The per-tool view models live beside this module in `lib/tools/`, and the
+// diff parsing those cards share in `lib/tools/diff.js`.
 
 import { sanitizeDisplayLabel, shellDescription } from "./presentation.js";
 import { argString, parseArgs, pathArg, pathLabel } from "./tools/args.js";
-import { classifyDiffLine, editDiff } from "./tools/diff.js";
-
-export { classifyDiffLine };
 
 const ERROR_TAIL_MAX_LINES = 3;
 
@@ -127,16 +124,5 @@ export function toolErrorTail(item) {
     .replace(/\n+$/, '')
     .split('\n');
   return lines.slice(-ERROR_TAIL_MAX_LINES).join('\n');
-}
-
-// A coloured diff for `edit`/`replace`: the unified diff in the result, or the
-// old/new strings from the args while the call is still running or when the
-// result is absent. A failed call's error text is never rendered as a diff.
-export function toolDiffLines(item) {
-  const name = item?.name || '';
-  if (name !== 'edit' && name !== 'replace') {
-    return null;
-  }
-  return editDiff(item)?.lines ?? null;
 }
 

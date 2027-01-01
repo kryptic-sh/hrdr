@@ -880,8 +880,17 @@ test("a tool card stays touch-sized and readable on a phone", async ({
   );
   const floors = await page.evaluate(() => ({
     chip: parseFloat(getComputedStyle(document.querySelector(".tool-chip")).fontSize),
-    note: parseFloat(getComputedStyle(document.querySelector(".tool-evidence, .todo-evidence")).fontSize),
+    note: parseFloat(getComputedStyle(document.querySelector(".todo-evidence")).fontSize),
+    title: parseFloat(getComputedStyle(document.querySelector(".todo-title")).fontSize),
   }));
   expect(floors.chip).toBeGreaterThanOrEqual(12);
   expect(floors.note).toBeGreaterThanOrEqual(12);
+  expect(floors.title).toBeGreaterThanOrEqual(12);
+
+  // The desktop layout keeps the smaller secondary sizes the floor raises.
+  await page.setViewportSize(DESKTOP_VIEWPORT);
+  const desktop = await page.evaluate(
+    () => getComputedStyle(document.querySelector(".todo-title")).fontSize,
+  );
+  expect(desktop).toBe("11px");
 });

@@ -6,8 +6,15 @@
   let { family, detail, status } = $props();
 
   const RESULT_LIMIT = 20;
+  const PROMPT_PREVIEW_CHARS = 200;
 
   let showPrompt = $state(false);
+  // Clipped by code point, so a preview never splits a surrogate pair.
+  let promptChars = $derived(Array.from(detail.prompt ?? ""));
+  let promptPreview = $derived(
+    promptChars.slice(0, PROMPT_PREVIEW_CHARS).join(""),
+  );
+  let promptClipped = $derived(promptChars.length > PROMPT_PREVIEW_CHARS);
 </script>
 
 {#if family === "goal"}
@@ -29,8 +36,8 @@
   <div class="tool-section">
     <div class="tool-label">Prompt</div>
     {#if detail.prompt}
-      <div class="agent-prompt">{showPrompt ? detail.prompt : detail.prompt.slice(0, 200)}</div>
-      {#if detail.prompt.length > 200}
+      <div class="agent-prompt">{showPrompt ? detail.prompt : promptPreview}</div>
+      {#if promptClipped}
         <button
           type="button"
           class="tool-more"
