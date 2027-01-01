@@ -151,6 +151,11 @@ pub use input_queue::{
     InputRefused,
     QueuedCommand,
 };
+mod draft;
+pub use draft::{
+    DraftItem,
+    split_draft,
+};
 mod idle_nudge;
 pub use idle_nudge::{
     IDLE_NUDGE_NOTICE,

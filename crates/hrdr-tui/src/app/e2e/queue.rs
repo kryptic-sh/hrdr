@@ -1393,3 +1393,89 @@ async fn a_compact_waits_until_the_end_of_the_turn_is_handled() {
     })
     .await;
 }
+
+/// The background commands the session has registered, oldest first.
+fn background_commands(h: &Harness) -> Vec<String> {
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| t.kind == hrdr_tools::BackgroundKind::Command)
+        .map(|t| t.label.clone())
+        .collect()
+}
+
+/// A `!command` typed while a turn runs is not run detached at once: it takes
+/// its place on the input queue behind the turn, and runs when the queue
+/// reaches it as the turn ends.
+#[tokio::test]
+async fn a_bang_command_typed_during_a_turn_waits_on_the_input_queue() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.type_str("!echo queued-escape");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(h.app.queued_commands(), 1, "the escape waits on the queue");
+    assert!(
+        background_commands(&h).is_empty(),
+        "it did not run detached while the turn was in flight"
+    );
+
+    h.finish_turn();
+    assert_eq!(
+        background_commands(&h),
+        ["shell: echo queued-escape"],
+        "the queue reached the escape and started it"
+    );
+    assert_eq!(h.app.queued_commands(), 0, "it left the queue");
+    assert!(!h.app.running(), "starting it spawns no model turn");
+}
+
+/// A draft submits as the items it is written from, in order: the message
+/// lines are one item and each `!` line its own, so an escape written before a
+/// message takes its own turn in the queue rather than waiting inside the
+/// message.
+#[tokio::test]
+async fn a_draft_splits_into_its_items_and_submits_them_in_order() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("reply".to_string())]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app
+        .editor
+        .set_content("!echo split-draft\nhello\nand more");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(
+        h.app.pending(),
+        ["hello\nand more"],
+        "the message lines are one item, without the escape in it"
+    );
+    assert_eq!(
+        h.app.queued_commands(),
+        1,
+        "the escape is its own item on the queue"
+    );
+    assert!(
+        background_commands(&h).is_empty(),
+        "and waits behind the running turn instead of running at once"
+    );
+
+    // The turn ends: the escape runs alone first, and the message behind it
+    // gets its own turn.
+    h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
+    h.app.run_due_input();
+    assert_eq!(
+        background_commands(&h),
+        ["shell: echo split-draft"],
+        "the escape came due before the message"
+    );
+    assert!(h.app.running(), "the message after it opened its turn");
+}

@@ -204,7 +204,10 @@ impl App {
                     None => false,
                 },
                 hrdr_agent::Due::Command(hrdr_agent::QueuedCommand::Shell { command, .. }) => {
-                    self.run_queued_shell(&command)
+                    self.run_queued_shell(&command);
+                    // A detached command holds the agent for nothing, so let the
+                    // loop run on: what the queue released behind it is due now.
+                    false
                 }
             };
             if started {

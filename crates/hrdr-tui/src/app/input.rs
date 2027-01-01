@@ -48,8 +48,11 @@ impl App {
     /// when a refused-default picker is open, but only if it would otherwise become
     /// a model turn. A command is never held — it has no model to wait for.
     ///
-    /// `from_hub` leaves the local composer, history and pending attachments
-    /// untouched and returns an error for input that was not accepted.
+    /// A draft submits as the items it is written from
+    /// ([`hrdr_agent::split_draft`]): each line starting with `/`, `!` or `:!` is
+    /// one item, each run of other lines one message, in order. `from_hub`
+    /// leaves the local composer, history and pending attachments untouched and
+    /// returns an error for input that was not accepted.
     fn route_submitted_input(
         &mut self,
         input: String,
@@ -76,60 +79,119 @@ impl App {
             }
             return Ok(Action::None);
         }
-        // `!command` — the user-initiated shell escape: run it detached as a
-        // background command (no sandbox, no guardrails, no transcript tool
-        // block), and let its output reach the model as a normal background
-        // delivery. `:!command` is the same escape under the ex-style
-        // prefix — vim muscle memory means the shell, never a command named
-        // `!`.
-        if let Some(cmd) = trimmed
-            .strip_prefix('!')
-            .or_else(|| trimmed.strip_prefix(":!"))
-        {
-            if from_hub && self.session_jailed() {
-                return Err(
-                    "`!command` and `:!command` are not available from the remote hub in a \
-                     jailed session: the user shell runs outside the jail"
-                        .to_string(),
-                );
+        let mut action = Action::None;
+        for item in hrdr_agent::split_draft(&input) {
+            let next = self.route_input_item(item, hold_while_picker, from_hub)?;
+            if matches!(action, Action::None) {
+                action = next;
             }
-            let cmd = cmd.trim().to_string();
+        }
+        Ok(action)
+    }
+
+    /// Route one item of a submitted draft: a message for the model, a slash
+    /// command, or a shell escape.
+    fn route_input_item(
+        &mut self,
+        item: hrdr_agent::DraftItem,
+        hold_while_picker: bool,
+        from_hub: bool,
+    ) -> Result<Action, String> {
+        match item {
+            hrdr_agent::DraftItem::Shell(line) => self.route_shell_escape(&line, from_hub),
+            hrdr_agent::DraftItem::Slash(line) => {
+                self.route_slash_command(&line, hold_while_picker, from_hub)
+            }
+            hrdr_agent::DraftItem::Message(text) => {
+                self.route_message(&text, hold_while_picker, from_hub)
+            }
+        }
+    }
+
+    /// A `!command` / `:!command` item: the user-initiated shell escape. It runs
+    /// detached as a background command (no sandbox, no guardrails, no
+    /// transcript tool block), and its output reaches the model as a normal
+    /// background delivery. `:!` is the same escape under the ex-style prefix —
+    /// vim muscle memory means the shell, never a command named `!`.
+    ///
+    /// While the session's agent is busy it is queued in order behind what was
+    /// submitted before it instead of running detached at once, and runs when
+    /// the queue reaches it ([`Self::run_queued_shell`]).
+    fn route_shell_escape(&mut self, line: &str, from_hub: bool) -> Result<Action, String> {
+        if from_hub && self.session_jailed() {
+            return Err(
+                "`!command` and `:!command` are not available from the remote hub in a \
+                 jailed session: the user shell runs outside the jail"
+                    .to_string(),
+            );
+        }
+        let cmd = line
+            .strip_prefix(":!")
+            .or_else(|| line.strip_prefix('!'))
+            .unwrap_or(line)
+            .trim()
+            .to_string();
+        if !from_hub {
+            self.editor.set_content("");
+            self.scroll_offset = 0;
+        }
+        if cmd.is_empty() {
+            let msg = "usage: !<shell command>  (e.g. !git status)".to_string();
             if !from_hub {
-                self.editor.set_content("");
-                self.scroll_offset = 0;
+                self.system(msg.clone());
             }
-            if cmd.is_empty() {
-                let msg = "usage: !<shell command>  (e.g. !git status)".to_string();
+            return Err(msg);
+        }
+        if self.input_queue_busy() {
+            return Ok(self.queue_shell_escape(cmd));
+        }
+        match self.user_shell_command(cmd) {
+            Ok(()) => Ok(Action::None),
+            Err(msg) => {
                 if !from_hub {
                     self.system(msg.clone());
                 }
-                return Err(msg);
+                Err(msg)
             }
-            return match self.user_shell_command(cmd) {
-                Ok(()) => Ok(Action::None),
-                Err(msg) => {
-                    if !from_hub {
-                        self.system(msg.clone());
-                    }
-                    Err(msg)
-                }
-            };
         }
-        // Slash commands are handled locally, not sent to the model.
-        let slash_handled = if trimmed.starts_with('/') {
-            if from_hub {
-                self.handle_hub_slash(trimmed)?
-            } else {
-                // Empty the box before the command runs, not after: a command
-                // fills it (`/paste`), and a clear that followed the command
-                // wiped whatever it put there. Not a command after all → the
-                // paths below clear the box, hold `input`, or send it and put
-                // it back when the queue refuses it.
-                self.editor.set_content("");
-                self.handle_slash(trimmed)
-            }
+    }
+
+    /// Queue a `!command` behind the session's busy agent
+    /// ([`hrdr_agent::QueuedCommand::Shell`]), in order with the messages and
+    /// commands around it, and say so.
+    fn queue_shell_escape(&mut self, command: String) -> Action {
+        let notice = match self
+            .registry
+            .input_queue(hrdr_agent::MAIN_KEY)
+            .queue_command(hrdr_agent::QueuedCommand::Shell {
+                agent: hrdr_agent::AgentRef::Main,
+                command,
+            }) {
+            Ok(()) => "shell command queued — runs after the current turn ends".to_string(),
+            Err(_) => "there is no agent to send to — that !command was not queued".to_string(),
+        };
+        self.system(notice);
+        Action::None
+    }
+
+    /// A `/name …` item: a slash command, handled locally and never sent to the
+    /// model.
+    fn route_slash_command(
+        &mut self,
+        line: &str,
+        hold_while_picker: bool,
+        from_hub: bool,
+    ) -> Result<Action, String> {
+        let slash_handled = if from_hub {
+            self.handle_hub_slash(line)?
         } else {
-            false
+            // Empty the box before the command runs, not after: a command
+            // fills it (`/paste`), and a clear that followed the command
+            // wiped whatever it put there. Not a command after all → the
+            // paths below clear the box, hold it, or send it and put it
+            // back when the queue refuses it.
+            self.editor.set_content("");
+            self.handle_slash(line)
         };
         if slash_handled {
             if !from_hub {
@@ -147,7 +209,7 @@ impl App {
         // otherwise become a full model turn instead of an error. A real
         // path-like message (`/etc/hosts looks wrong`) falls outside this
         // shape (it has another `/` or a `.`) and is sent as usual.
-        if let Some(first) = input.split_whitespace().next()
+        if let Some(first) = line.split_whitespace().next()
             && first.len() > 1
             && first.starts_with('/')
             && first[1..]
@@ -166,12 +228,24 @@ impl App {
             }
             return Err(msg);
         }
+        // A line that only looked like a command is message text after all.
+        self.route_message(line, hold_while_picker, from_hub)
+    }
+
+    /// A message item: the model's turn, on whichever agent the input box is
+    /// looking at.
+    fn route_message(
+        &mut self,
+        text: &str,
+        hold_while_picker: bool,
+        from_hub: bool,
+    ) -> Result<Action, String> {
         // A launch line that would become a model turn waits for the pick: the
         // picker that is open exists to replace the identity the account just
-        // refused. Everything above already ran, so `/commands`, `!cmd` and
+        // refused. Everything else already ran, so `/commands`, `!cmd` and
         // `:!cmd` keep doing their work immediately — as do quit words.
         if hold_while_picker && self.model_selector.is_some() {
-            self.held_startup_input = Some(input);
+            self.held_startup_input = Some(text.to_string());
             return Ok(Action::None);
         }
         self.cancel_pending_auto_resume();
@@ -184,12 +258,19 @@ impl App {
         // flight, or run as a fresh turn only while the run is still inside its
         // retention window.
         if !from_hub && !self.panes.active().is_main() {
-            self.send_to_subagent(self.panes.active().key(), input);
+            self.send_to_subagent(self.panes.active().key(), text.to_string());
             self.run_deferred_startup_work();
             return Ok(Action::None);
         }
-        self.send_main_ex(&input, !from_hub)?;
+        self.send_main_ex(text, !from_hub)?;
         Ok(Action::None)
+    }
+
+    /// Whether an item submitted now has to wait its turn behind the session's
+    /// agent: a turn or a compaction is in flight (or this frontend still holds
+    /// one's handle), or a command is already queued ahead of it.
+    pub(super) fn input_queue_busy(&self) -> bool {
+        self.running() || self.turn_handle.is_some() || self.queued_commands() > 0
     }
 
     /// Act on the line hrdr was launched with, holding it when the session's first

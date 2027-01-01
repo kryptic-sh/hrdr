@@ -699,7 +699,9 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         pinned: true,
         transcript: None,
         transcript_dir: None,
-        transcript_stem: None,
+        // A live delegated run always carries the stem its child transcript was
+        // minted with (`delegation::worker`), which is its durable `AgentRef`.
+        transcript_stem: Some(hrdr_agent::SubagentId::new(format!("{key:03}-sub"))),
         restored: None,
         retention: Default::default(),
         peer_access: false,
