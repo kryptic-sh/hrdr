@@ -11,6 +11,7 @@ goes into the work queue or its area section at the right priority position.
 
 ## Next
 
+- [File-watcher notices flood on git checkout and bulk working-dir changes](file-watch-git-checkout-flood.md)
 - [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
@@ -152,7 +153,6 @@ goes into the work queue or its area section at the right priority position.
 - [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
 - [Colour codes in command output show as escape characters](escape-codes-in-command-output.md)
-- [File-watcher notices flood on git checkout and bulk working-dir changes](file-watch-git-checkout-flood.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
 - [hudr status row: compatibility shapes, a row that grows, and a panicking runner](hudr-status-row.md)
 - [The single `turn_handle` slot: a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
