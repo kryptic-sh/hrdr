@@ -53,6 +53,7 @@ mod cache_tests {
         materialize_transcript,
         reset_assembly_entry_visits,
         reset_block_clones,
+        summary_block_slot,
         summary_body_slot,
         transcript_chunks,
     };
@@ -289,18 +290,91 @@ mod cache_tests {
                 .contains_key(&(cache_id, summary_body_slot(head)))),
             "the summary's body is cached under its own slot"
         );
-        let first = block_cache_ptr(cache_id, head);
+        let first = block_cache_ptr(cache_id, summary_block_slot(head));
         assert!(
             first.is_some(),
-            "the summary's block is laid out once, into the block cache"
+            "the summary's block is laid out once, into its own block-cache slot"
         );
 
         let _ = test_transcript_chunks!(&mut app, 80);
         assert_eq!(
-            block_cache_ptr(cache_id, head),
+            block_cache_ptr(cache_id, summary_block_slot(head)),
             first,
             "an idle frame hands back the same summary rows"
         );
+    }
+
+    /// A section's summary line and the block of its head member are both keyed
+    /// by the section head's transcript index, and they are two different
+    /// blocks: without a slot of its own the summary's rows would share the head
+    /// member's and the two would evict each other every frame. Three states put
+    /// both on that index: a listed section with the head member's body open, a
+    /// `/verbose` section, and a thought `/thinking` holds open beside a tool
+    /// member.
+    #[test]
+    fn a_section_summary_and_its_head_member_keep_their_own_cache_slots() {
+        for state in ["listed", "verbose", "thinking"] {
+            clear_transcript_cache();
+            let (_tmp, mut app) = test_app();
+            app.transcript_mut().clear();
+            app.transcript_mut().push(Entry::user("go"));
+            if state == "thinking" {
+                app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+                    text: "first thought".to_string(),
+                    took_ms: Some(1_500),
+                }));
+            }
+            app.transcript_mut().push(Entry::now(EntryKind::Tool {
+                id: "call_1".to_string(),
+                name: "shell".to_string(),
+                args: serde_json::json!({ "command": "ls" }).to_string(),
+                result: "RESULT-SHELL".to_string(),
+                ok: true,
+                done: true,
+            }));
+            let head = 1;
+            let head_id = app.transcript()[head].id();
+            match state {
+                "listed" => {
+                    // List the section and open the head member's body under
+                    // its row.
+                    app.open_entries.insert(head_id);
+                    app.active_tool_groups_mut().insert(head_id);
+                }
+                "verbose" => app.verbose = true,
+                _ => app.thinking = true,
+            }
+            app.invalidate_transcript_view();
+            let cache_id = app.render_cache_id;
+
+            let _ = test_transcript_chunks!(&mut app, 100);
+            let summary = block_cache_ptr(cache_id, summary_block_slot(head));
+            let member = block_cache_ptr(cache_id, head);
+            assert!(
+                summary.is_some(),
+                "the summary's rows are cached under their own slot ({state})"
+            );
+            assert!(
+                member.is_some(),
+                "the head member's rows are cached under the entry's slot ({state})"
+            );
+            assert_ne!(
+                summary, member,
+                "the two blocks never share one slot ({state})"
+            );
+
+            let _ = test_transcript_chunks!(&mut app, 100);
+            assert_eq!(
+                block_cache_ptr(cache_id, summary_block_slot(head)),
+                summary,
+                "an idle frame reuses the summary's rows ({state})"
+            );
+            assert_eq!(
+                block_cache_ptr(cache_id, head),
+                member,
+                "an idle frame reuses the head member's rows ({state})"
+            );
+        }
     }
 
     #[test]

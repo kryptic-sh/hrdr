@@ -46,14 +46,17 @@ pub(super) type BodyKey = (u64, u16, bool, bool, bool);
 /// following entry, and which vertical pad rows it keeps around the body.
 pub(super) type BlockKey = (BodyKey, ChromeKey);
 
-/// Render-cache slots reserved for a listed activity section's decoration: the
-/// high bits no transcript index reaches name a member row and the blank
-/// separator after it. Both share their member's transcript index with that
-/// member's own block, and without a slot of their own the two would evict each
-/// other's cached rows every frame.
+/// Render-cache slots reserved for blocks that would otherwise share a
+/// transcript index with another block: the high bits no transcript index
+/// reaches name a listed section's member row, the blank separator after it,
+/// and both the rows and the body of an activity section's summary line. Each
+/// shares its member's (or section head's) transcript index with that entry's
+/// own block, and without a slot of its own the two would evict each other's
+/// cached rows every frame.
 const LIST_ROW_SLOT_BIT: usize = 1 << (usize::BITS - 2);
 const LIST_SEPARATOR_SLOT_BIT: usize = 1 << (usize::BITS - 1);
 const SUMMARY_BODY_SLOT_BIT: usize = 1 << (usize::BITS - 3);
+const SUMMARY_BLOCK_SLOT_BIT: usize = 1 << (usize::BITS - 4);
 
 /// The cache slot of a listed activity member's row (see [`LIST_ROW_SLOT_BIT`]).
 pub(super) fn list_row_slot(idx: usize) -> usize {
@@ -61,20 +64,31 @@ pub(super) fn list_row_slot(idx: usize) -> usize {
 }
 
 /// The render-cache slot of an activity section summary's body. The summary is
-/// keyed by its section's head entry, whose own body takes that entry's slot:
-/// without a slot of its own the two would evict each other's cached rows on
-/// every frame a head member's body is open.
+/// keyed by its section's head entry, whose own body takes that entry's plain
+/// slot: without a slot of its own the two would evict each other's cached
+/// body rows every frame a head member's body is open. Its block rows take
+/// [`summary_block_slot`].
 pub(super) fn summary_body_slot(idx: usize) -> usize {
     idx | SUMMARY_BODY_SLOT_BIT
 }
 
+/// The render-cache slot of an activity section summary's block rows: the
+/// summary's counterpart to [`summary_body_slot`], since the head member's own
+/// block keeps that entry's plain slot.
+pub(super) fn summary_block_slot(idx: usize) -> usize {
+    idx | SUMMARY_BLOCK_SLOT_BIT
+}
+
 /// The cache slot a block's rendered rows live in: its transcript index, except
-/// a listed section's member row and separator, which take the namespaces
-/// above.
+/// a listed section's member row and separator and a section's summary line,
+/// which take the namespaces above.
 fn block_slot(block: &PendingBlock) -> usize {
-    match block.role {
-        BlockRole::ListRow => list_row_slot(block.idx),
-        BlockRole::ListSeparator => block.idx | LIST_SEPARATOR_SLOT_BIT,
+    match (block.role, block.kind) {
+        (BlockRole::ListRow, _) => list_row_slot(block.idx),
+        (BlockRole::ListSeparator, _) => block.idx | LIST_SEPARATOR_SLOT_BIT,
+        // The one assistant summary is an activity section's line; a folded
+        // thought is a summary too, but it is a reasoning block of its own.
+        (BlockRole::Summary, BlockKind::Assistant) => summary_block_slot(block.idx),
         _ => block.idx,
     }
 }

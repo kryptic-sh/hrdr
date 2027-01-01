@@ -120,16 +120,16 @@ streaming markdown entry below describes.
 - **The one real cost is the active pane's own materialise walk**
   (`transcript_chunks` → `materialize_transcript` → `flush` per assembled block:
   a block-cache hit and an `Rc` clone per cached block; a `BodySource::Dynamic`
-  block takes the `lazy_height`/`render()` path instead, `ui/assembly.rs`; its
-  per-block cost is now about half the figure below — see Frame layout walk
-  below). It is 77–93 % of the frame at 5000–20000 entries idle and 67–87 %
-  under load, and linear in entries — about 0.07–0.09µs per entry idle and
-  0.11–0.18µs per entry under load. `prune_scrollback` runs only on a push
-  (`App::push_entry`, `send.rs`), so a session in use sits at the `scrollback`
-  cap (default 500 entries): 34µs of a 143µs frame idle, 88µs of 476µs under
-  load. A resumed longer session is not pruned until its next push, so the
-  4800-entry session above keeps its size and pays about what the 5000 row does
-  — 0.54ms a frame idle, 0.81ms under load.
+  block takes the `lazy_height`/`render()` path instead, `ui/assembly.rs`). In
+  this measurement it was 77–93 % of the frame at 5000–20000 entries idle and
+  67–87 % under load, and linear in entries — about 0.07–0.09µs per entry idle
+  and 0.11–0.18µs per entry under load. Its per-block cost is about half that
+  now, and the walk's current numbers are in Frame layout walk below.
+  `prune_scrollback` runs only on a push (`App::push_entry`, `send.rs`), so a
+  session in use sits at the `scrollback` cap (default 500 entries): 34µs of a
+  143µs frame idle, 88µs of 476µs under load. A resumed longer session is not
+  pruned until its next push, so the 4800-entry session above keeps its size and
+  pays about what the 5000 row does — 0.54ms a frame idle, 0.81ms under load.
 - **A cold rebuild is a one-off, not a per-frame cost.** Clearing the render
   caches (`invalidate_transcript_view` / `clear_transcript_cache` — resume,
   `/clear`, prune, config reload, theme follow, theme preview or apply (every
@@ -238,21 +238,31 @@ pass 2.1µs.
   settled work only (`ActivitySummary`), so nothing on the line moves between
   frames — and the summary, the member sequence and the width are all in the
   body key already, so a member settling or a resize re-renders it. The
-  summary's body is now built through `cached_body` like every other entry's, in
-  a cache slot of its own (`summary_body_slot`: the section head's index is also
-  its head member's slot, which would evict the summary every frame a head
-  member's body is open), and `DynamicBody::Activity` is gone. Walk at 5000
-  entries 230.2µs → 138.2µs, frame 360.1µs → 271.9µs.
+  summary's body and its block rows are now cached like every other block's
+  (`cached_body` and the block cache, `ui/tool_group.rs`), each in a cache slot
+  of its own: the section head's index is also the head member's — its body slot
+  and its block slot — so `summary_body_slot` and `summary_block_slot`
+  (`ui/assembly.rs`) keep the summary's body and rows apart from a head member's
+  own block, which is emitted at that index in a listed section with the head
+  member's body open, under `/verbose`, and for a thought `/thinking` holds open
+  beside a tool member. `DynamicBody::Activity` is gone. Walk at 5000 entries
+  230.2µs → 138.2µs, frame 360.1µs → 271.9µs.
 
-Red proofs (both seen failing before the fix):
+Red proofs (each seen failing before its fix):
 `an_unchanged_frame_clones_no_assembled_block` counts `PendingBlock` clones in a
 `#[cfg(test)]` thread-local (the form `ASSEMBLY_ENTRY_VISITS` and
 `tool_lines_renders` use) and read 20 for the 20 blocks of an unchanged 20-entry
 frame with the copy back, 0 after;
 `an_unchanged_frame_reuses_the_section_summary_rows` asserts the summary's body
 sits in the body cache under `summary_body_slot` and its `block_cache_ptr` is
-`Some` and unchanged across an idle frame, and read "the summary's block is laid
-out once, into the block cache" against a summary routed off the block cache.
+`Some` under `summary_block_slot` and unchanged across an idle frame, and read
+"the summary's block is laid out once, into the block cache" against a summary
+routed off the block cache;
+`a_section_summary_and_its_head_member_keep_their_own_cache_slots` puts a listed
+section's head member body open, `/verbose` and `/thinking` on the head index
+and asserts both blocks' pointers are `Some`, distinct and unchanged across an
+idle frame, and read "the summary's rows are cached under their own slot" with
+the summary's rows left on the plain slot.
 
 **Verdict: three per-frame wastes fixed, which halved the walk's per-block cost;
 the remainder is the floor of an uncached layout.** What is left per block is
