@@ -116,6 +116,7 @@
     .session-list {
       flex: 1;
       overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 10px 8px;
     }
 
@@ -419,6 +420,7 @@
     .transcript {
       flex: 1;
       overflow-y: auto;
+      overscroll-behavior: contain;
       overflow-anchor: none;
       scrollbar-gutter: stable;
       padding: 0 16px;

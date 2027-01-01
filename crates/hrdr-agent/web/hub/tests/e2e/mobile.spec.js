@@ -307,3 +307,25 @@ test("the Sessions button toggles the drawer and the drawer header closes it", a
   await expect(closeButton).toBeHidden();
   await expect(sidebar).toBeVisible();
 });
+
+test("the transcript and session list contain their own over-scroll", async ({
+  page,
+  context,
+}) => {
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page);
+  await page.goto("/");
+  await expect(page.getByText("phone ready")).toBeVisible();
+
+  for (const viewport of PHONE_VIEWPORTS) {
+    await page.setViewportSize(viewport);
+    const overscroll = await page.evaluate(() => ({
+      transcript: getComputedStyle(document.querySelector(".transcript")).overscrollBehavior,
+      sessionList: getComputedStyle(document.querySelector(".session-list")).overscrollBehavior,
+    }));
+    expect(overscroll, `over-scroll at ${viewport.width}px`).toEqual({
+      transcript: "contain",
+      sessionList: "contain",
+    });
+  }
+});

@@ -60,14 +60,15 @@ harness.
   button stays clickable over the open drawer; the drawer's top is measured from
   the topbar's real bottom into `--drawer-top` (on mount, on a viewport or
   topbar resize, and when the update banner toggles) so a banner pushing the
-  topbar down never covers the drawer header. `playwright.config.js` adds a
-  `mobile-chromium` project on `devices["Pixel 7"]` whose `testMatch` limits it
-  to `tests/e2e/mobile.spec.js` — the desktop specs drive the sidebar, which the
-  ≤768px drawer hides, so they cannot pass on a phone viewport, and a phone spec
-  in another file needs that regex widened. The spec asserts computed styles and
-  rendered layout boxes at 390×844 and 360×800, and the hidden drawer controls
-  at 1024×800, in headless Chromium: it pins the CSS values and geometry, not
-  iOS behaviour itself.
+  topbar down never covers the drawer header. `.transcript` and `.session-list`
+  set `overscroll-behavior: contain` so their over-scroll does not chain to the
+  document. `playwright.config.js` adds a `mobile-chromium` project on
+  `devices["Pixel 7"]` whose `testMatch` limits it to `tests/e2e/mobile.spec.js`
+  — the desktop specs drive the sidebar, which the ≤768px drawer hides, so they
+  cannot pass on a phone viewport, and a phone spec in another file needs that
+  regex widened. The spec asserts computed styles and rendered layout boxes at
+  390×844 and 360×800, and the hidden drawer controls at 1024×800, in headless
+  Chromium: it pins the CSS values and geometry, not iOS behaviour itself.
 - **Markdown and streaming.** `src/lib/markdown.js` runs `marked` (GFM tables,
   strikethrough, fenced code) plus `DOMPurify` with a strict tag/attribute
   allowlist (only `language-*` classes survive on `code`/`pre` and only
