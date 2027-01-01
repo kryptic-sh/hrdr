@@ -38,8 +38,12 @@ mod shrink;
 mod trigger;
 
 pub(crate) use cut::{
-    compaction_tail_start,
+    compaction_cut,
     is_user_turn,
+};
+#[cfg(test)]
+pub(crate) use cut::{
+    compaction_tail_start,
     mega_turn_tail_start,
 };
 pub(crate) use estimate::{
@@ -143,6 +147,9 @@ impl Agent {
         // that makes the agent immediately compact the history it just compacted.
         let prior_prompt_tokens = self.last_prompt_tokens.take();
         let before = self.messages.len();
+        // The same refusal `compaction_cut` makes, short-circuited here so a
+        // history with nothing to summarize never marks the agent compacting or
+        // runs the tool-call repair.
         if before <= 2 {
             return Ok(CompactionReport::nothing_to_do(reason, before));
         }
@@ -165,52 +172,19 @@ impl Agent {
         // Keep the most recent messages verbatim — compaction usually fires
         // mid-task, and the summary alone loses exactly the detail the model
         // is working with. Only the head (everything older) is summarized.
-        let mut tail_start = compaction_tail_start(
+        // `compaction_cut` owns the whole tail-selection decision (the turn
+        // walk, the mega-turn split and the nothing-to-summarize refusal), so
+        // the pre-compaction memory nudge asks the same question before
+        // promising a compaction that would no-op here.
+        let target = self.client.token_target();
+        let Some(tail_start) = compaction_cut(
             &self.messages,
             self.compaction_tail_turns,
             self.preserve_recent_tokens,
-            self.client.token_target(),
-        );
-        let target = self.client.token_target();
-        let tail_tokens = estimate_tokens_in_messages(&self.messages[tail_start..], target);
-        if tail_start < self.messages.len() && tail_tokens > self.preserve_recent_tokens {
-            // The newest turn is allowed through `compaction_tail_start` even when
-            // it alone exceeds the verbatim-tail budget. Split inside that turn
-            // rather than carrying an unbounded tail forward after compaction.
-            tail_start = mega_turn_tail_start(
-                &self.messages,
-                tail_start,
-                self.preserve_recent_tokens,
-                target,
-            );
-        }
-        if tail_start <= 1 {
-            // No earlier turn boundary exists before the tail: the newest (and
-            // only) turn *is* the whole history beyond the system prompt. That
-            // still may be worth shrinking — a single turn balloons through many
-            // tool round-trips without ever adding a second `role:"user"`
-            // message (every delegated sub-agent's history is exactly this
-            // shape), and can itself bust the context window. Simply no-op'ing
-            // here used to let context-overflow recovery retry an identical,
-            // still-too-big request until the retry budget was exhausted. Split
-            // *inside* the turn instead: walk it the same way
-            // `compaction_tail_start` walks whole turns, but at message
-            // granularity (the turn itself is the only unit available), landing
-            // only on a non-`Role::Tool` boundary so no tool_use/tool_result
-            // pair is torn apart.
-            tail_start = mega_turn_tail_start(
-                &self.messages,
-                1,
-                self.preserve_recent_tokens,
-                self.client.token_target(),
-            );
-            if tail_start <= 1 {
-                // Splitting bought nothing — the lone turn already fits the
-                // tail budget, or there's truly nothing beyond the system
-                // prompt to summarize.
-                return Ok(CompactionReport::nothing_to_do(reason, before));
-            }
-        }
+            target,
+        ) else {
+            return Ok(CompactionReport::nothing_to_do(reason, before));
+        };
 
         // The request is an ORDINARY turn: the session's own system prompt, its
         // own `tools[]`, its own history, with the instruction appended as one
@@ -251,22 +225,11 @@ impl Agent {
         // manual and overflow-triggered compactions still attempt the request so
         // the explicit user action or provider error gets a definitive result.
         if reason == CompactionReason::ContextFilling {
-            let target = self.client.token_target();
             let tool_tokens = estimate_tokens_in_tools(&defs);
             let current_prompt_tokens = prior_prompt_tokens.unwrap_or_default().max(
                 estimate_tokens_in_messages(&self.messages, target).saturating_add(tool_tokens),
             );
-            let projected_prompt_tokens = self
-                .projected_prompt_tokens(reason, tail_start)
-                .saturating_add(tool_tokens);
-            let projected_gain = current_prompt_tokens.saturating_sub(projected_prompt_tokens);
-            // The sentinel means there is no window and no absolute configured
-            // size to derive a growth unit from — the old no-window behaviour,
-            // where this gate could not judge the benefit at all. A proactive
-            // `ContextFilling` pass in that state is unreachable through
-            // `maybe_self_compact`; a direct caller still gets its attempt.
-            let growth = self.self_compact_retry_growth();
-            if growth != u32::MAX && projected_gain < growth {
+            if !self.compaction_buys_headroom(tail_start, current_prompt_tokens, tool_tokens) {
                 return Ok(CompactionReport::nothing_to_do(reason, before));
             }
         }

@@ -164,16 +164,27 @@ the way the goal reminder and TODO nudge are, ask the model to save durable
 facts with `memory_write` — user preferences, corrections, decisions and
 gotchas, never what the repo, git history or `AGENTS.md` already records:
 
-- **Before compaction** — when `should_auto_compact` turns true and this
-  compaction cycle has not been nudged yet, `Agent::maybe_self_compact` pushes
-  one heads-up message and returns, holding compaction off for that round; the
-  next round compacts normally. Context can jump past the threshold in a single
-  round, so there is no band below it: the nudge holds off a compaction that
-  would otherwise fire at once. A latch on the agent guarantees one nudge per
-  cycle, cleared when a compaction replaces the history (`Agent::compact`) or
-  the conversation is cleared or replaced (`Agent::clear`,
-  `Agent::set_messages`), so a later threshold crossing nudges again. The latch
-  is never reset per turn.
+- **Before compaction** — when `should_auto_compact` turns true, this compaction
+  cycle has not been nudged yet, the failed-summarizer suppression
+  (`Agent::self_compact_suppressed`, checked earlier in
+  `Agent::maybe_self_compact`) is not holding, and the compaction would actually
+  run (`Agent::compaction_would_run`: the history holds a head a summary would
+  replace, and that summary clears the retry-growth headroom `Agent::compact`
+  also requires), `Agent::maybe_self_compact` pushes one heads-up message and
+  returns, holding compaction off for that round; the next round compacts
+  normally. Context can jump past the threshold in a single round, so there is
+  no band below it: the nudge holds off a compaction that would otherwise fire
+  at once. A latch on the agent guarantees one nudge per cycle, cleared when a
+  compaction replaces the history (`Agent::compact`) or the conversation is
+  cleared or replaced (`Agent::clear`, `Agent::set_messages`), so a later
+  threshold crossing nudges again. The latch is never reset per turn.
+  `compaction_would_run` asks the two questions `Agent::compact` itself refuses
+  on (`compaction_cut` in `compaction/cut.rs` and the headroom check in
+  `Agent::compaction_buys_headroom`), so a compaction that would return
+  `nothing_to_do` is not announced. It judges the history as it stands, before
+  the dangling tool-call repair `Agent::compact` runs ahead of its own cut, so a
+  dangling assistant `tool_calls` message can still put the two a stub message
+  apart.
 - **On an interval** — a mid-turn wall-clock reminder in the turn loop beside
   the goal reminder, behind `memory_nudge_timeout_secs`
   (`HRDR_MEMORY_NUDGE_TIMEOUT_SECS`, default 1800 seconds, `0` disables the

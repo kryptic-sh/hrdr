@@ -70,6 +70,47 @@ pub(crate) fn compaction_tail_start(
     tail_start.max(1)
 }
 
+/// Where compaction would split this history: the index the kept-verbatim tail
+/// begins at, or `None` when a compaction would have nothing to summarize.
+///
+/// [`Agent::compact`](crate::Agent::compact) returns its `nothing_to_do` report
+/// on a `None` here, and the pre-compaction memory nudge asks the same question
+/// before promising the model a summary that will never be written — one
+/// decision, so the two cannot drift apart.
+pub(crate) fn compaction_cut(
+    msgs: &[ChatMessage],
+    tail_turns: usize,
+    preserve_tokens: u32,
+    target: TokenTarget,
+) -> Option<usize> {
+    if msgs.len() <= 2 {
+        return None;
+    }
+    let mut tail_start = compaction_tail_start(msgs, tail_turns, preserve_tokens, target);
+    let tail_tokens = estimate_tokens_in_messages(&msgs[tail_start..], target);
+    if tail_start < msgs.len() && tail_tokens > preserve_tokens {
+        // The newest turn is allowed through `compaction_tail_start` even when
+        // it alone exceeds the verbatim-tail budget. Split inside that turn
+        // rather than carrying an unbounded tail forward after compaction.
+        tail_start = mega_turn_tail_start(msgs, tail_start, preserve_tokens, target);
+    }
+    if tail_start <= 1 {
+        // No earlier turn boundary exists before the tail: the newest (and
+        // only) turn *is* the whole history beyond the system prompt. Split
+        // *inside* the turn instead — at message granularity, landing only on a
+        // non-`Role::Tool` boundary so no tool_use/tool_result pair is torn
+        // apart.
+        tail_start = mega_turn_tail_start(msgs, 1, preserve_tokens, target);
+        if tail_start <= 1 {
+            // Splitting bought nothing — the lone turn already fits the tail
+            // budget, or there is truly nothing beyond the system prompt to
+            // summarize.
+            return None;
+        }
+    }
+    Some(tail_start)
+}
+
 /// Advance `start` forward past any leading `role:"tool"` messages, so a window
 /// beginning at the returned index never starts on a tool result orphaned from
 /// its assistant `tool_calls` message (strict servers reject that). Returns

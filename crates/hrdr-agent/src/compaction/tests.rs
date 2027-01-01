@@ -1310,6 +1310,54 @@ fn mega_turn_tail_start_shrinks_a_single_oversized_turn() {
     );
 }
 
+/// `compaction_cut` is the one decision both `Agent::compact` and the
+/// pre-compaction memory nudge read: it must refuse exactly when `compact`
+/// would no-op over the tail selection — too few messages, or one turn that
+/// already fits the verbatim budget — and return the cut otherwise.
+#[test]
+fn compaction_cut_refuses_only_what_compact_would_no_op_on() {
+    let target = TokenTarget::Anthropic;
+    let pair = vec![ChatMessage::system("sys"), ChatMessage::user("hi")];
+    assert_eq!(
+        compaction_cut(&pair, 2, 1_000, target),
+        None,
+        "just the system prompt and one message has nothing to summarize"
+    );
+
+    let turns = vec![
+        ChatMessage::system("sys"),
+        ChatMessage::user("first"),
+        ChatMessage::assistant("reply"),
+        ChatMessage::user("second"),
+        ChatMessage::assistant("reply"),
+    ];
+    assert_eq!(
+        compaction_cut(&turns, 1, 1_000_000, target),
+        Some(3),
+        "the older turn is the head, the newest stays verbatim"
+    );
+
+    let big = "x".repeat(20_000);
+    let one_turn = vec![
+        ChatMessage::system("sys"),
+        ChatMessage::user("do the big task"),
+        assistant_with_calls(&["a"]),
+        ChatMessage::tool_result("a", big.clone()),
+        ChatMessage::assistant(big.clone()),
+    ];
+    let cut = compaction_cut(&one_turn, DEFAULT_TAIL_TURNS, 8_000, target)
+        .expect("an oversized single turn splits inside itself");
+    assert!(
+        cut > 1 && cut < one_turn.len(),
+        "cut inside the turn: {cut}"
+    );
+    assert_eq!(
+        compaction_cut(&one_turn, DEFAULT_TAIL_TURNS, 1_000_000, target),
+        None,
+        "a turn that already fits the tail budget is a no-op"
+    );
+}
+
 #[test]
 fn mega_turn_tail_start_walks_past_a_trailing_tool_result() {
     // The very last message is a lone tool result awaiting the next

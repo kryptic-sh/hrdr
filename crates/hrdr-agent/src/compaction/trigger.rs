@@ -12,6 +12,7 @@ use hrdr_llm::{
 };
 
 use super::CompactionReport;
+use super::cut::compaction_cut;
 use super::estimate::{
     estimate_tokens_in_messages,
     estimate_tokens_in_tools,
@@ -450,21 +451,29 @@ impl Agent {
         if !should_auto_compact(effective_prompt_tokens, &policy) {
             return false;
         }
+        // A summarizer that failed for a reason a retry won't fix is not called
+        // again until usage grows, so there is no compaction coming this round
+        // for a nudge to warn about either.
+        if self.self_compact_suppressed(effective_prompt_tokens) {
+            return false;
+        }
         // One heads-up round before the summary replaces this history, so
         // durable facts reach memory while the model still holds the context
         // they came from. The context can jump past the trigger in a single
         // round, so this holds compaction off rather than waiting for a band
         // below it; next round the latch has moved and compaction runs. The
         // latch clears only when a compaction actually replaces the history
-        // (`Agent::compact`), giving one nudge per compaction cycle.
-        if pre_compaction_memory_nudge_due(self.has_memory_write(), self.compaction_memory_nudged) {
+        // (`Agent::compact`), giving one nudge per compaction cycle. It fires
+        // only when the compaction would actually run: a nudge `Agent::compact`
+        // would answer with `nothing_to_do` tells the model its context is
+        // about to be summarized away when nothing happens.
+        if pre_compaction_memory_nudge_due(self.has_memory_write(), self.compaction_memory_nudged)
+            && self.compaction_would_run(effective_prompt_tokens.unwrap_or_default(), tool_tokens)
+        {
             self.compaction_memory_nudged = true;
             on_event(AgentEvent::Notice(MEMORY_PRE_COMPACTION_NOTICE.to_string()));
             self.push_user_message(memory_pre_compaction_nudge(), MessageOrigin::Nudge);
             return true;
-        }
-        if self.self_compact_suppressed(effective_prompt_tokens) {
-            return false;
         }
         // `compact` clears `last_prompt_tokens` on entry whatever the outcome, so
         // the effective reading the failure happened at has to be captured before
@@ -506,6 +515,59 @@ impl Agent {
             }
         }
         false
+    }
+
+    /// Whether a proactive `ContextFilling` compaction at these readings would
+    /// actually run: the history holds a head a summary would replace, and that
+    /// summary buys enough headroom for the pass to be worth its model call.
+    ///
+    /// These are the two questions [`Agent::compact`] refuses on, so the
+    /// pre-compaction memory nudge asks them through here instead of keeping a
+    /// copy that could drift from the no-op conditions `compact` enforces.
+    ///
+    /// The cut is judged on the history as it stands, before the dangling
+    /// tool-call repair [`Agent::compact`] runs ahead of its own cut: a dangling
+    /// assistant `tool_calls` message at the end can therefore put the two a
+    /// stub message apart.
+    fn compaction_would_run(&self, current_prompt_tokens: u32, tool_tokens: u32) -> bool {
+        let Some(tail_start) = compaction_cut(
+            &self.messages,
+            self.compaction_tail_turns,
+            self.preserve_recent_tokens,
+            self.client.token_target(),
+        ) else {
+            return false;
+        };
+        self.compaction_buys_headroom(tail_start, current_prompt_tokens, tool_tokens)
+    }
+
+    /// Whether a `ContextFilling` compaction whose cut is `tail_start` would buy
+    /// at least [`Self::self_compact_retry_growth`] of headroom at these
+    /// readings. Proactive compaction is optional optimization, so it does not
+    /// spend a model call when the best conservative outcome cannot buy even the
+    /// same retry-growth headroom required before retrying a failed proactive
+    /// pass. The unknown summary is charged at the session's full output
+    /// allowance; manual and overflow-triggered compactions still attempt the
+    /// request so the explicit user action or provider error gets a definitive
+    /// result.
+    ///
+    /// The sentinel growth means there is no window and no absolute configured
+    /// size to derive a growth unit from — the old no-window behaviour, where
+    /// this gate could not judge the benefit at all. A proactive
+    /// `ContextFilling` pass in that state is unreachable through
+    /// `maybe_self_compact`; a direct caller still gets its attempt.
+    pub(super) fn compaction_buys_headroom(
+        &self,
+        tail_start: usize,
+        current_prompt_tokens: u32,
+        tool_tokens: u32,
+    ) -> bool {
+        let projected_prompt_tokens = self
+            .projected_prompt_tokens(CompactionReason::ContextFilling, tail_start)
+            .saturating_add(tool_tokens);
+        let projected_gain = current_prompt_tokens.saturating_sub(projected_prompt_tokens);
+        let growth = self.self_compact_retry_growth();
+        growth == u32::MAX || projected_gain >= growth
     }
 
     /// Whether the session's warm prompt cache is about to lapse while its

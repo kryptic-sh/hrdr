@@ -1583,7 +1583,12 @@ async fn a_later_threshold_crossing_nudges_again_after_a_compaction() {
         "the cycle's latch is cleared with the history"
     );
 
-    // A later crossing is a fresh cycle and gets its own heads-up round.
+    // A later crossing is a fresh cycle and gets its own heads-up round. Fill
+    // the compacted history back over the trigger first: the summary and the
+    // carried tail are mostly the fixed system prompt and tools block, so a
+    // compaction of them alone buys no headroom and would return
+    // `nothing_to_do` — the nudge is rightly withheld for that crossing.
+    fill_history_over_the_trigger(&mut agent);
     agent.last_prompt_tokens = Some(30_000);
     assert!(
         agent.maybe_self_compact(tool_tokens, &mut |_| {}).await,
@@ -1712,5 +1717,154 @@ async fn replacing_the_history_clears_the_pre_compaction_nudge_latch() {
         requests.load(Ordering::SeqCst),
         0,
         "the fresh nudge round holds compaction off"
+    );
+}
+
+/// The pre-compaction nudge is a heads-up that the history is about to be
+/// summarized away — so it is withheld when `Agent::compact` would do nothing.
+/// A fresh history (the system prompt and one user message) holds no head to
+/// summarize; a 1k window puts it over the trigger on every round, and the
+/// model must not be told a summary is coming.
+#[tokio::test]
+async fn a_filling_context_with_nothing_to_compact_is_not_nudged() {
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
+    let server = MockServer::start_with_hook(Vec::new(), move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(memory_test_cfg(server.base_url(), dir.path())).unwrap();
+    assert!(
+        agent.has_memory_write(),
+        "control: this agent holds memory_write"
+    );
+    agent.context_window = Some(1_000);
+    agent.context_window_probed = true;
+    agent.last_prompt_tokens = Some(2_000);
+    Arc::make_mut(&mut agent.messages).push(ChatMessage::user("hi"));
+    assert_eq!(
+        agent.messages.len(),
+        2,
+        "the system prompt and one user message"
+    );
+
+    let tool_tokens = crate::compaction::estimate_tokens_in_tools(&agent.tools.defs());
+    let mut notices = Vec::new();
+    let nudged = agent
+        .maybe_self_compact(tool_tokens, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+
+    assert!(
+        !nudged,
+        "a compaction with nothing to summarize is not nudged"
+    );
+    assert!(
+        nudge_messages(&agent).is_empty(),
+        "no nudge message is pushed: {:?}",
+        nudge_messages(&agent)
+    );
+    assert!(
+        !notices
+            .iter()
+            .any(|notice| notice.contains("memory reminder")),
+        "no pre-compaction notice is emitted: {notices:?}"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "and no model call is made"
+    );
+}
+
+/// A history holding a head to summarize can still be one `Agent::compact`
+/// refuses: the summary it would write is charged at the session's output
+/// allowance, and when that dwarfs the window the projected gain is below the
+/// retry-growth headroom, so the pass returns `nothing_to_do`. The nudge that
+/// would promise that summary is withheld too — and the latch stays free for
+/// the crossing where a compaction really runs.
+#[tokio::test]
+async fn a_filling_context_whose_compaction_would_not_shrink_is_not_nudged() {
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
+    let server = MockServer::start_with_hook(Vec::new(), move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(memory_test_cfg(server.base_url(), dir.path())).unwrap();
+    assert!(
+        agent.has_memory_write(),
+        "control: this agent holds memory_write"
+    );
+    agent.context_window = Some(1_000);
+    agent.context_window_probed = true;
+    agent.compaction_tail_turns = 1;
+    agent.preserve_recent_tokens = 0;
+    for i in 0..3 {
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::user(format!("turn {i}")));
+        Arc::make_mut(&mut agent.messages).push(ChatMessage::assistant(format!("reply {i}")));
+    }
+    agent.last_prompt_tokens = Some(2_000);
+    assert!(
+        crate::compaction::compaction_cut(
+            &agent.messages,
+            agent.compaction_tail_turns,
+            agent.preserve_recent_tokens,
+            agent.client.token_target(),
+        )
+        .is_some(),
+        "control: this history holds a head compaction would summarize"
+    );
+
+    let tool_tokens = crate::compaction::estimate_tokens_in_tools(&agent.tools.defs());
+    let mut notices = Vec::new();
+    let nudged = agent
+        .maybe_self_compact(tool_tokens, &mut |event| {
+            if let AgentEvent::Notice(notice) = event {
+                notices.push(notice);
+            }
+        })
+        .await;
+
+    assert!(
+        !nudged,
+        "a compaction whose projected gain is below the retry-growth headroom is not nudged"
+    );
+    assert!(
+        nudge_messages(&agent).is_empty(),
+        "no nudge message is pushed: {:?}",
+        nudge_messages(&agent)
+    );
+    assert!(
+        !notices
+            .iter()
+            .any(|notice| notice.contains("memory reminder")),
+        "no pre-compaction notice is emitted: {notices:?}"
+    );
+    assert!(
+        !agent.compaction_memory_nudged,
+        "the latch stays free for the crossing where compaction runs"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "and no model call is made"
     );
 }
