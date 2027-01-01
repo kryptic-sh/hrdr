@@ -752,12 +752,21 @@ async fn a_long_background_row_compacts_its_label_and_preview_and_stays_one_clic
         screen.contains("#267 watch: watch_issue.py"),
         "the label compacts to the script's own name: {screen}"
     );
+    // The uncompacted row starts `watch: python3 /tmp/…` (or `watch: python3
+    // C:\…`), and the label column only cuts the tail, so the interpreter
+    // survives the cut on either platform; the compacted row shows the
+    // script's name instead.
     assert!(
-        !screen.contains("python3 /"),
+        !screen.contains("python3 "),
         "no absolute command line in the panel row: {screen}"
     );
+    // The home prefix becomes `~` and the rest keeps the platform's separator.
+    let preview = format!(
+        "{{\"id\": \"8268341239\", \"path\": \"{}\"}}",
+        std::path::Path::new("~").join("x.py").display()
+    );
     assert!(
-        screen.contains("{\"id\": \"8268341239\", \"path\": \"~/x.py\"}"),
+        screen.contains(&preview),
         "the preview is one space-joined line with the home path as ~: {screen}"
     );
     assert!(

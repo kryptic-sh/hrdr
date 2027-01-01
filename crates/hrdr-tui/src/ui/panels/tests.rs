@@ -1562,9 +1562,17 @@ mod background_rows_tests {
     #[test]
     fn the_preview_collapses_whitespace_and_the_home_path_reads_as_a_tilde() {
         let home = hrdr_tools::program_start_dir().expect("the test sandbox sets a home");
+        // The product replaces the home prefix and leaves the remainder as
+        // written, so the separator after `~` is the platform's own.
+        let tilde = |relative: &str| {
+            std::path::Path::new("~")
+                .join(relative)
+                .display()
+                .to_string()
+        };
         assert_eq!(
             background_preview(&format!("a\t\tb   c \"{}\"", home.join("x.py").display())),
-            "a b c \"~/x.py\""
+            format!("a b c \"{}\"", tilde("x.py"))
         );
         assert_eq!(
             background_preview("warn\x1b[31mred"),
@@ -1597,7 +1605,7 @@ mod background_rows_tests {
             "the label names the script, not the path: {text}"
         );
         assert!(
-            text.contains("{\"path\": \"~/x.py\"}"),
+            text.contains(&format!("{{\"path\": \"{}\"}}", tilde("x.py"))),
             "the preview shortens the home directory to ~: {text}"
         );
         assert!(

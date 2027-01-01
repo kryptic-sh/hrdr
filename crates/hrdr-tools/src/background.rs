@@ -923,4 +923,21 @@ mod tests {
             "/home/me/x"
         );
     }
+
+    /// A Windows home path shortens the same way and keeps the backslash after
+    /// `~`: only the home prefix is replaced, the remainder is left as written.
+    #[test]
+    fn a_windows_home_path_keeps_its_backslash_after_the_tilde() {
+        let home = Some(Path::new(r"C:\Users\me"));
+        assert_eq!(shorten_home_with(r"C:\Users\me\x.py", home), r"~\x.py");
+        assert_eq!(shorten_home_with(r"C:\Users\me", home), "~");
+        assert_eq!(
+            shorten_home_with(r"C:\Users\me2\x.py", home),
+            r"C:\Users\me2\x.py"
+        );
+        assert_eq!(
+            shorten_home_with(r#"{"path": "C:\Users\me\x.py"}"#, home),
+            r#"{"path": "~\x.py"}"#
+        );
+    }
 }
