@@ -71,6 +71,8 @@ TUI front-end/UI polish mixed in.
 
 ## Hub
 
+- [Hub repeats the usage line in the transcript instead of showing it once](hub-usage-line-repeats.md)
+- [Hub draws an activity-section summary expanded by default](hub-activity-summary-expanded.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
 - [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
