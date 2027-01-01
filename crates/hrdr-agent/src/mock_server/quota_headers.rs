@@ -253,15 +253,15 @@ async fn a_go_usage_limit_refusal_reaches_the_usage_counters() {
     // unless forced.
     agent.client.set_opencode_go_for_test(true);
     let mut counters = crate::AgentUsage::default();
-    let mut notices = Vec::new();
+    let mut retries = Vec::new();
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let err = agent
         .run_input("hi", |event| {
-            if let AgentEvent::Notice(n) = event.event() {
-                notices.push(n.clone());
+            if let AgentEvent::Retry(retry) = event.event() {
+                retries.push(retry.clone());
             }
             counters.record_event(event.event());
         })
@@ -274,8 +274,8 @@ async fn a_go_usage_limit_refusal_reaches_the_usage_counters() {
         "{err:#}"
     );
     assert!(
-        !notices.iter().any(|n| n.contains("retrying")),
-        "a spent limit is not retried: {notices:#?}"
+        retries.is_empty(),
+        "a spent limit is not retried: {retries:#?}"
     );
     let quota = counters
         .quota

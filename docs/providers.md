@@ -57,15 +57,17 @@ vendor-doc facts.
   ends the turn with its failure as before.
 - **Mid-stream retries after visible text stay.** A timeout (or drop) after
   partial text or reasoning was emitted still retries within the shared round
-  budget, and the retry's own event closes the cut-off reply block
-  (`hrdr_transcript::close_open_text`), so the restreamed reply is a block of
-  its own (pinned by `a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
-  and `a_mid_stream_idle_timeout_is_retried`). The boundary is persisted as a
-  `Record::Retry` line that folds to nothing but closes the block on read, so a
-  resumed transcript and the hub PWA's fold split the two blocks as the live
-  transcript did (pinned by
-  `a_retry_in_the_log_keeps_the_partial_and_the_restreamed_reply_apart`). A
-  "never retry after visible output" rule was deliberately not folded in here.
+  budget, and the retry's own event runs `hrdr_transcript::apply_retry_boundary`
+  — closing an open reply block and settling an open thought — so the restreamed
+  reply or reasoning is a block of its own (pinned by
+  `a_mid_stream_retry_keeps_the_partial_and_the_reply_apart` and
+  `a_mid_stream_idle_timeout_is_retried`). The boundary is persisted as a
+  `Record::Retry` line that folds to nothing but runs the same boundary on read,
+  so a resumed transcript and the hub PWA's fold split the two blocks as the
+  live transcript did (pinned by
+  `a_retry_in_the_log_keeps_the_partial_and_the_restreamed_reply_apart` and
+  `a_retry_in_the_log_settles_the_thought_it_interrupted`). A "never retry after
+  visible output" rule was deliberately not folded in here.
 
 ## Wrap-up round wire shape (`--max-steps`)
 

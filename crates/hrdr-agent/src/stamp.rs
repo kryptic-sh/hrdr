@@ -3,8 +3,8 @@
 //!
 //! Every canonical event carries the stamp its agent's [`StampSource`] gave it
 //! when produced, from the turn callback through out-of-band producers and record
-//! writers. Bookkeeping events (usage, quota, history, TODO updates and turn
-//! done) carry no stamp and never advance the sequence.
+//! writers. Bookkeeping events (usage, quota, history, TODO updates, retry
+//! waits and turn done) carry no stamp and never advance the sequence.
 
 use std::sync::atomic::{
     AtomicU64,

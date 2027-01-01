@@ -263,7 +263,7 @@ impl Agent {
 
     /// Open a chat stream, retrying transient network/server errors with
     /// exponential backoff and auto-compacting once on a context-length
-    /// overflow. Emits `Notice` events for each recovery attempt.
+    /// overflow. Emits an `AgentEvent::Retry` for each retried attempt.
     ///
     /// `budget` belongs to the caller's round, not to this function — see
     /// [`Self::connect_and_drain`] for why it must not create its own.

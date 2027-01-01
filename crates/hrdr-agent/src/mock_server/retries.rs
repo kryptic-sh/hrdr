@@ -252,7 +252,7 @@ async fn connect_and_drain_share_one_retry_budget() {
 /// A server-sent `Retry-After` outranks the policy's own schedule — the
 /// client parses it off the response headers, and `retry` sleeps the
 /// server's delay over `jittered_backoff`. The mock's backoff is zeroed
-/// (`test_cfg` → `instant_retries`), so the retry notice reporting the
+/// (`test_cfg` → `instant_retries`), so the retry wait reporting the
 /// server's 1s proves the header won, not the policy.
 #[tokio::test]
 async fn the_retry_loop_honours_a_server_retry_after() {
@@ -367,7 +367,7 @@ async fn a_context_overflow_compacts_once_without_spending_the_retry_budget() {
 
 /// A stream that closes without the `[DONE]` sentinel emits a transient
 /// ChatError, which the agent retries.  This test checks that the retry
-/// loop fires (Notice) and ultimately succeeds.
+/// loop fires (`AgentEvent::Retry`) and ultimately succeeds.
 #[tokio::test]
 async fn agent_run_incomplete_stream_then_retry() {
     // First response: SSE stream closes mid-flight (no [DONE]).
