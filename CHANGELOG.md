@@ -85,6 +85,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The running turn's working row now says what is actually running:
+  `waiting for <model>…`, `thinking…` while a thought block is still open,
+  `writing…`, and for a tool the call's own words — a `shell` call's quoted
+  `description`, any other tool's tool-line summary behind its progressive verb
+  (`editing src/lib.rs`) — naming the newest call and counting them when several
+  run (`running 2 tools: "run the session tests"`). The row shortens per phase
+  and is cut at its tail last, and `hrdr_transcript::tool_action` is now the
+  shared verb table the collapsed activity summary and the row both read
+  (`crates/hrdr-transcript`, `crates/hrdr-tui`).
 - The input cursor at the end of a full wrapped row now sits on the next row's
   first column instead of on the row's last cell, and the input box grows by the
   cursor's row when the text ends exactly at the right edge

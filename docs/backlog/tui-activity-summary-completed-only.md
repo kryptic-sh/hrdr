@@ -4,8 +4,7 @@
 
 Owner (2027-01-01): the collapsed activity summary line **does not need a
 spinner** and **should only show what is already done** — the dedicated
-running-turn line shows what the model is doing right now
-(`tui-running-line-descriptive.md`).
+running-turn line shows what the model is doing right now (see `docs/tui.md`).
 
 Today `DynamicBody::Activity` (`crates/hrdr-tui/src/ui/assembly.rs`, ~420-452)
 picks the line's mark: the animated spinner (`frame`, warn colour) while
