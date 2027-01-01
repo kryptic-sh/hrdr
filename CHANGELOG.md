@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.40.0] - 2027-01-01
+
 ### Breaking
 
 - **API:** `BackgroundTask.repeating_command` and
@@ -19,6 +21,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **API:** `hrdr_agent::list_provider_models` and its re-export are removed; the
   private `list_models` fetcher remains and the workspace had no caller
   (`crates/hrdr-agent`).
+- **API:** `PersistedSubagentRun.transcript_dir` and `cwd` change from `PathBuf`
+  to the new `SessionRelativePath` (re-exported by `hrdr-agent` and `hrdr-app`
+  and serialized as `/`-separated components), and its absolute `snapshot` field
+  is removed (`crates/hrdr-agent`, `crates/hrdr-app`).
 
 ### Added
 
@@ -240,13 +246,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Session files written before session-relative run paths load again:**
-  `PersistedSubagentRun.transcript_dir` / `cwd` stored as absolute paths are
+- **Sub-agent run paths are stored relative to their session, and older session
+  files load again:** `PersistedSubagentRun.transcript_dir` and `cwd` are
+  `SessionRelativePath` values — relative to the owning session's directory and
+  its stored `SessionState.cwd`, with the absolute `snapshot` field gone and the
+  settled snapshot read as `<transcript_stem>.json` — so a session tree resolves
+  the same under another store root. Absolute paths recorded before that are
   migrated on read in `Session::parse_path` — a dir under the session keeps its
   suffix, one outside it falls back to the session's own sub-agent directory,
   and a `cwd` outside the session's working directory leaves the run
   un-restorable instead of widening it; an unmigrated record writes its absolute
-  locations back on save, and an empty `transcript_dir` resolves no transcript
+  locations back on save, and an empty `transcript_dir` resolves no transcript.
+  Resolution refuses an absolute path, a `..`, a drive-prefixed component at any
+  position, a component ending in a space or dot, a `\` or NUL inside a
+  component, and any transcript stem outside the writer-minted `NNN-<slug>` form
   (`crates/hrdr-agent`).
 - **Session and run-snapshot files carrying removed `MessageOrigin` names load
   again:** `Steering` reads as `User` and `BackgroundResult` as `Tool`
@@ -290,6 +303,67 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sub-agent report reminder now tell the model to release finished sub-agents
   promptly and not accumulate them across slices (`crates/hrdr-agent`,
   `crates/hrdr-tui`).
+- **The status line badges every sandbox mode but the default write.** The hudr
+  bar turned hudr's sandbox segment on only for a jailed session, so a `--yolo`
+  (unconfined) session looked like a confined one; under hudr's default segment
+  layout the segment is now on for every mode except the default write, carrying
+  `sandbox_label`'s word (`Yolo`, `Read Only`, `Jail`), with Yolo drawn in
+  hudr's named yellow unless `palette.sandbox_fg` is set (in `[hudr]` or hudr's
+  own config). A config whose layout moved the segments placed them itself and
+  gets none added. The hudr `Facts` payload carries the active pane's sandbox
+  mode in place of a jailed flag (`crates/hrdr-tui`).
+- **The turn-end TODO nudge stays quiet while background work runs.** The
+  backstop was gated only on `!has_running_subagent()`, so a background `shell`
+  command, a watch or a sub-agent nudged the model at every turn end to
+  reconcile items it could only wait on; it now takes the same
+  `!has_running_background_work()` gate as the goal backstop, while the
+  idle-wait nudge still fires under background work. A `waits_on` link to a
+  repeating watch is a wait rather than a refusal, and each run's report names
+  the items waiting on its watch. `watch_dependents_note` takes a `WaitState`
+  (`Ended` / `StillListening`) so a run's report keeps the link and says the
+  watch still listens, while the cancel and end paths tell the model to clear
+  it; the shell prompt template's `repeat: true` exception is gone
+  (`crates/hrdr-agent`, `crates/hrdr-tools`).
+- **User prompts reach the hub and survive a reload.** The TUI forwarded only
+  text, reasoning, tool and notice events, so a prompt never reached a session's
+  hub stream: the page showed only its own optimistic item and a reload dropped
+  every user message. `AgentEvent::Steered` — emitted once for every user turn,
+  typed in the TUI, sent from the hub or queued mid-turn, and never for peer,
+  tool or harness messages — is forwarded as `HubEvent::UserMessage`; the PWA
+  renders `user_message` as a plain user item, claims a sent prompt's item from
+  the send or the echo whichever comes first, and drops the claim once its turn
+  has ended, so a prompt shows once live and returns from the replay after a
+  reload (`crates/hrdr-tui`, `crates/hrdr-agent`, `crates/hrdr-agent/web/hub`).
+- **Wrapper framing no longer shows in the TUI or in `/find`.** `DisplayEntry`
+  and `Entry::display()` in `hrdr-transcript` (re-exported through `hrdr-agent`
+  and `hrdr-app`) project every `EntryKind`'s text through `strip_for_display`
+  (received peer messages through `strip_verified_peer_for_display`, which also
+  drops the provenance header and `source:` line) while borrowing unchanged
+  strings and keeping the persisted `.json`/`.jsonl` and model history raw;
+  `find_hits`, `transcript_to_text` and the TUI's cached bodies, reasoning body
+  and tool-group code go through it, so wrapper framing never reaches the
+  screen, never produces false `/find` hits, and wrapper-only empty
+  assistant/reasoning entries do not render blank blocks or split tool groups
+  (`crates/hrdr-transcript`, `crates/hrdr-agent`, `crates/hrdr-app`,
+  `crates/hrdr-tui`).
+- **Interactive ask payloads redact configured secrets.** The session host's ask
+  broker redacts `PendingAsk` questions, options, guardrail command and reason
+  with the configured secrets before the ask is stored and before its event is
+  emitted (`crates/hrdr-agent`).
+- **Skill shadow notices no longer repeat on refresh on macOS and Windows.**
+  `Agent::new` discovered skills under the raw `config.cwd` when `resolved_cwd`
+  was absent while `refresh_system` re-discovered under the canonical one, and
+  the spellings differ there (`/var` vs `/private/var`, the `\\?\` prefix), so
+  the refusal notices did not match and were re-announced. Skill discovery, the
+  sandbox policy and the skill read grant now use the tool context's resolved
+  root (`crates/hrdr-agent`).
+- **Windows debug builds stay inside the default 1 MiB main-thread stack.**
+  `--help` aborted there once `hrdr acp` was added: `#[tokio::main]` parsed the
+  flags inside `Runtime::block_on` and an unboxed `run_main` held every
+  subcommand future inline. CLI flags and the synchronous early exits
+  (`--build-info`, `--completions`, `--man`, nested MCP refusal, trust flag
+  validation) now run before the Tokio runtime is built, and `run_main` plus
+  every awaited subcommand future is boxed (`apps/hrdr/src/main.rs`).
 
 ## [0.39.0] - 2026-12-30
 
@@ -12146,7 +12220,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.39.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.40.0...HEAD
+[0.40.0]: https://github.com/kryptic-sh/hrdr/compare/v0.39.0...v0.40.0
 [0.39.0]: https://github.com/kryptic-sh/hrdr/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/kryptic-sh/hrdr/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/kryptic-sh/hrdr/compare/v0.36.0...v0.37.0
