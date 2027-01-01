@@ -11,6 +11,7 @@ goes into the work queue or its area section at the right priority position.
 
 ## Next
 
+- [Agent list shows each agent's name without its type](agent-list-type-labels.md)
 - [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
@@ -150,7 +151,6 @@ goes into the work queue or its area section at the right priority position.
 
 ## TUI and editor
 
-- [Agent list shows each agent's name without its type](agent-list-type-labels.md)
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
 - [The end of a compaction can show up in the next session](compaction-end-after-new.md)
