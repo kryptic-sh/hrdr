@@ -1,0 +1,55 @@
+# hrdr theme mimicking the OpenAI Codex CLI TUI ("codex").
+#
+# The accent is Codex's own shared UI accent: `UI_ACCENT` is ChatGPT Blue 200
+# (#63a8f8), with ChatGPT Blue 100 (#a4cdfb) as its lighter companion, both as
+# published in openai/codex (`codex-rs/tui/src/style.rs`). Codex otherwise
+# draws a restrained monochrome page with the terminal's own colours and
+# publishes no surface hex palette, so the surfaces and text tones below are
+# an APPROXIMATION of that look. hrdr's chat roles are mapped onto them by
+# `hrdr_app::ChatPalette`.
+
+[palette]
+# Surfaces, darkest first.
+bg_night     = "#0b0b0c"
+bg           = "#0d0d0d"
+bg_highlight = "#24252a"
+bg_visual    = "#2c2e35"
+
+# Text.
+fg      = "#e8e8e8"
+comment = "#6f7076"
+
+# Accents. Blue is Codex's UI accent; Blue 100 is its lighter companion.
+blue    = "#63a8f8" # ChatGPT Blue 200 (UI_ACCENT)
+cyan    = "#a4cdfb" # ChatGPT Blue 100
+magenta = "#9d8df1"
+teal    = "#79c7c0"
+orange  = "#d8a06a"
+yellow  = "#e2c07c"
+green   = "#7fc79b"
+red     = "#e26d72"
+
+# Transcript block backgrounds.
+# (`[palette]` values must be literal hex — only `[ui]` resolves `$refs`.)
+bg_user          = "#17181a" # also the tool-call block's background
+bg_command       = "#1c1d20"
+bg_stats         = "#121213"
+bg_peer_sent     = "#1b2430" # blended toward blue
+bg_peer_received = "#232134" # blended toward violet
+
+# The bar drawn down the left of the user's own surfaces (prompt + input), and
+# of peer message blocks (sent toward blue, received toward violet).
+border_prompt        = "#8a8a90" # monochrome grey
+border_peer_sent     = "#63a8f8" # blue (UI_ACCENT)
+border_peer_received = "#9d8df1" # violet
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+cursor     = "$blue"
+cursorline = "$bg_highlight"
+gutter     = "$comment"
+diagnostic_error = "$red"
+
+[ui.selection]
+bg = "$bg_visual"

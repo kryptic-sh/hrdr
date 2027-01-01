@@ -1,0 +1,55 @@
+# hrdr theme mimicking Antigravity / Gemini CLI ("agy").
+#
+# APPROXIMATION: neither CLI publishes a hex page palette to transcribe (Gemini
+# CLI's built-in themes are mostly terminal colour names), so these values are a
+# faithful approximation built around Gemini's published brand colours — the
+# blue #4285f4, lifted here to its lighter shade for readable text, and the
+# violet #9b72cb — on a dark, slightly violet page. Not upstream hex values.
+# hrdr's chat roles are mapped onto them by `hrdr_app::ChatPalette`.
+
+[palette]
+# Surfaces, darkest first.
+bg_void      = "#0c0c12"
+bg           = "#101018"
+bg_highlight = "#1f2033"
+bg_visual    = "#272843"
+
+# Text.
+fg      = "#e3e4f2"
+comment = "#6b6d88"
+
+# Accents. Blue and violet are Gemini's brand pair; the prompt accent role
+# (`cyan`) wears the blue.
+cyan    = "#8ab4f8"
+blue    = "#8ab4f8"
+magenta = "#c792ea"
+teal    = "#74c7d4"
+orange  = "#e0a06a"
+yellow  = "#e8c47e"
+green   = "#7fd1a8"
+red     = "#f0787f"
+
+# Transcript block backgrounds.
+# (`[palette]` values must be literal hex — only `[ui]` resolves `$refs`.)
+bg_user          = "#1a1b2a" # also the tool-call block's background
+bg_command       = "#1f2133"
+bg_stats         = "#15161f"
+bg_peer_sent     = "#202a45" # blended toward blue
+bg_peer_received = "#2c2445" # blended toward violet
+
+# The bar drawn down the left of the user's own surfaces (prompt + input), and
+# of peer message blocks (sent toward blue, received toward violet).
+border_prompt        = "#b39ddb" # violet
+border_peer_sent     = "#8ab4f8" # blue
+border_peer_received = "#c792ea" # violet
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+cursor     = "$blue"
+cursorline = "$bg_highlight"
+gutter     = "$comment"
+diagnostic_error = "$red"
+
+[ui.selection]
+bg = "$bg_visual"

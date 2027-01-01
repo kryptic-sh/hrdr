@@ -399,6 +399,11 @@ async fn theme_selector_previews_and_esc_restores() {
         "dracula",
         "gruvbox-dark",
         "nord",
+        "claude",
+        "codex",
+        "opencode",
+        "agy",
+        "grok",
     ] {
         assert!(screen.contains(name), "{name} listed: {screen}");
     }

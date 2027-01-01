@@ -1,0 +1,53 @@
+# hrdr theme mimicking opencode ("opencode").
+#
+# APPROXIMATION: opencode's built-in theme is defined in its own theme data and
+# was not reachable to transcribe at the time this shipped, so these values are
+# a faithful approximation of its look — a dark neutral shell with a muted
+# teal/cyan accent — not upstream hex values. hrdr's chat roles are mapped onto
+# them by `hrdr_app::ChatPalette`.
+
+[palette]
+# Surfaces, darkest first.
+bg_shell     = "#131519"
+bg           = "#16181c"
+bg_highlight = "#24282f"
+bg_visual    = "#2b3039"
+
+# Text.
+fg      = "#d6d9df"
+comment = "#666d78"
+
+# Accents. The prompt accent role (`cyan`) is the muted teal.
+cyan    = "#5fb8b0"
+teal    = "#4f9d98"
+blue    = "#6f9fc9"
+magenta = "#a78bd0"
+orange  = "#d29a6a"
+yellow  = "#d9bd7c"
+green   = "#79c39a"
+red     = "#e0706f"
+
+# Transcript block backgrounds.
+# (`[palette]` values must be literal hex — only `[ui]` resolves `$refs`.)
+bg_user          = "#1b1e23" # also the tool-call block's background
+bg_command       = "#20242a"
+bg_stats         = "#191c20"
+bg_peer_sent     = "#1e2b2d" # blended toward teal
+bg_peer_received = "#262235" # blended toward violet
+
+# The bar drawn down the left of the user's own surfaces (prompt + input), and
+# of peer message blocks (sent toward blue, received toward violet).
+border_prompt        = "#5fb8b0" # teal
+border_peer_sent     = "#6f9fc9" # blue
+border_peer_received = "#a78bd0" # violet
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+cursor     = "$cyan"
+cursorline = "$bg_highlight"
+gutter     = "$comment"
+diagnostic_error = "$red"
+
+[ui.selection]
+bg = "$bg_visual"

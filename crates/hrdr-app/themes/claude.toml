@@ -1,0 +1,53 @@
+# hrdr theme mimicking Claude Code ("claude").
+#
+# APPROXIMATION: Claude Code draws itself with the terminal's ANSI colours and
+# publishes no hex palette to transcribe, so these values are a faithful
+# approximation of its look — a warm near-black page with the terracotta/orange
+# accent — not upstream hex values. hrdr's chat roles are mapped onto them by
+# `hrdr_app::ChatPalette`.
+
+[palette]
+# Surfaces, darkest first.
+bg_warm      = "#15140f"
+bg           = "#1a1915"
+bg_highlight = "#26241e"
+bg_visual    = "#2e2b22"
+
+# Text.
+fg      = "#ece9e2"
+comment = "#7d776a"
+
+# Accents. The prompt accent role (`cyan`) is the terracotta/orange.
+cyan    = "#e08f66"
+blue    = "#7c9cd4"
+magenta = "#b78ce0"
+teal    = "#6fb3a8"
+orange  = "#d97757"
+yellow  = "#e6c07b"
+green   = "#8cc48f"
+red     = "#e06c75"
+
+# Transcript block backgrounds.
+# (`[palette]` values must be literal hex — only `[ui]` resolves `$refs`.)
+bg_user          = "#23211c" # also the tool-call block's background
+bg_command       = "#26231d"
+bg_stats         = "#201e19"
+bg_peer_sent     = "#30291f" # blended toward orange
+bg_peer_received = "#2b2536" # blended toward violet
+
+# The bar drawn down the left of the user's own surfaces (prompt + input), and
+# of peer message blocks (sent toward blue, received toward violet).
+border_prompt        = "#d97757" # orange
+border_peer_sent     = "#7c9cd4" # blue
+border_peer_received = "#b78ce0" # magenta
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+cursor     = "$orange"
+cursorline = "$bg_highlight"
+gutter     = "$comment"
+diagnostic_error = "$red"
+
+[ui.selection]
+bg = "$bg_visual"

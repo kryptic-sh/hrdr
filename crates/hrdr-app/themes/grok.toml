@@ -1,0 +1,52 @@
+# hrdr theme mimicking xAI's Grok ("grok").
+#
+# APPROXIMATION: Grok publishes no terminal theme palette to transcribe, so
+# these values are a faithful approximation of its look — a near-black paper,
+# high-contrast text, and a neutral silver accent — not upstream hex values.
+# hrdr's chat roles are mapped onto them by `hrdr_app::ChatPalette`.
+
+[palette]
+# Surfaces, darkest first.
+bg_paper     = "#030303"
+bg           = "#070707"
+bg_highlight = "#1c1c1e"
+bg_visual    = "#26262a"
+
+# Text.
+fg      = "#f4f4f4"
+comment = "#6e6e6e"
+
+# Accents. The accent pair is neutral: a silver and a cool grey.
+cyan    = "#e2e2e2"
+blue    = "#c3c8d0"
+magenta = "#9aa0aa"
+teal    = "#8fb8b8"
+orange  = "#e0a96d"
+yellow  = "#ecd08a"
+green   = "#86d39a"
+red     = "#f26d6d"
+
+# Transcript block backgrounds.
+# (`[palette]` values must be literal hex — only `[ui]` resolves `$refs`.)
+bg_user          = "#121212" # also the tool-call block's background
+bg_command       = "#1c1c1e"
+bg_stats         = "#0e0e0e"
+bg_peer_sent     = "#1b2026" # blended toward silver
+bg_peer_received = "#232126" # blended toward cool grey
+
+# The bar drawn down the left of the user's own surfaces (prompt + input), and
+# of peer message blocks (sent toward silver, received toward cool grey).
+border_prompt        = "#e8e8e8"
+border_peer_sent     = "#c3c8d0" # silver
+border_peer_received = "#9aa0aa" # cool grey
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+cursor     = "$cyan"
+cursorline = "$bg_highlight"
+gutter     = "$comment"
+diagnostic_error = "$red"
+
+[ui.selection]
+bg = "$bg_visual"

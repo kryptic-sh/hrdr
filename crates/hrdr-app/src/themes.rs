@@ -1,9 +1,11 @@
 //! Bundled themes + the `/theme` picker's choice list, shared by hrdr's
-//! frontends. Five popular palettes ship baked into the binary (Tokyo Night —
-//! the default — plus Catppuccin Mocha, Dracula, Gruvbox Dark, and Nord), and
-//! user themes are picked up from `~/.config/hrdr/themes/*.toml`. A theme
-//! "spec" — what `/theme <spec>` accepts and what the config `theme` key
-//! stores — is either a built-in name or a file path.
+//! frontends. Ten palettes ship baked into the binary: five popular ones
+//! (Tokyo Night — the default — plus Catppuccin Mocha, Dracula, Gruvbox Dark,
+//! and Nord), and five modelled on the big AI harnesses (Claude Code, Codex
+//! CLI, opencode, Antigravity/Gemini CLI, and Grok). User themes are picked up
+//! from `~/.config/hrdr/themes/*.toml`. A theme "spec" — what `/theme <spec>`
+//! accepts and what the config `theme` key stores — is either a built-in name
+//! or a file path.
 
 use std::path::PathBuf;
 
@@ -18,6 +20,11 @@ pub const BUILTIN_THEMES: &[(&str, &str)] = &[
     ("dracula", include_str!("../themes/dracula.toml")),
     ("gruvbox-dark", include_str!("../themes/gruvbox-dark.toml")),
     ("nord", include_str!("../themes/nord.toml")),
+    ("claude", include_str!("../themes/claude.toml")),
+    ("codex", include_str!("../themes/codex.toml")),
+    ("opencode", include_str!("../themes/opencode.toml")),
+    ("agy", include_str!("../themes/agy.toml")),
+    ("grok", include_str!("../themes/grok.toml")),
 ];
 
 /// The TOML source of a baked-in theme by name (trimmed, case-insensitive).
@@ -48,7 +55,7 @@ pub struct ThemeChoice {
     pub source: String,
 }
 
-/// Every theme the user can pick: the baked-in five (default first), then any
+/// Every theme the user can pick: the baked-in themes (default first), then any
 /// `*.toml` under [`user_themes_dir`], sorted by name. A user theme whose stem
 /// collides with a built-in name still appears — its path spec keeps the two
 /// distinct.
@@ -159,6 +166,28 @@ mod tests {
                 "{name}: received peer border shares the prompt border"
             );
             assert_ne!(p.accent, p.accent2, "{name}: accent2 fell back to accent");
+        }
+    }
+
+    /// The five harness palettes are registered under the names `/theme`,
+    /// `follow_model_theme` and `[model_themes]` spell, and each is a real
+    /// picker row that parses.
+    #[test]
+    fn the_harness_palettes_are_registered_in_the_picker_list() {
+        const HARNESS: &[&str] = &["claude", "codex", "opencode", "agy", "grok"];
+        let names: Vec<&str> = BUILTIN_THEMES.iter().map(|(n, _)| *n).collect();
+        for name in HARNESS {
+            assert!(
+                names.contains(name),
+                "{name} is missing from the picker list"
+            );
+            let toml = builtin_theme_toml(name).unwrap_or_else(|| panic!("{name} unregistered"));
+            let t = hjkl_theme::Theme::from_toml_str(toml)
+                .unwrap_or_else(|e| panic!("{name} must parse: {e}"));
+            assert!(
+                t.palette.contains_key("bg"),
+                "{name} names a page background"
+            );
         }
     }
 
