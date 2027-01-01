@@ -638,6 +638,7 @@ async fn a_runtime_config_reload_preserves_cli_ui_overrides() {
         statusbar_renderer: Some("native".to_string()),
         statusline_command: Some("my-cli-bar".to_string()),
         statusline_interval_secs: Some(7),
+        statusline_padded: Some(false),
         todo_ttl: Some(2),
         todo_panel_max_items: Some(3),
         ..Default::default()
@@ -664,6 +665,7 @@ async fn a_runtime_config_reload_preserves_cli_ui_overrides() {
         statusbar_renderer: Some("hudr".to_string()),
         statusline_command: Some("file-bar".to_string()),
         statusline_interval_secs: 30,
+        statusline_padded: true,
         todo_ttl: 99,
         todo_panel_max_items: 12,
         ..Default::default()
@@ -683,6 +685,10 @@ async fn a_runtime_config_reload_preserves_cli_ui_overrides() {
     assert_eq!(
         app.status_line.interval(),
         std::time::Duration::from_secs(7)
+    );
+    assert!(
+        !app.statusline_padded,
+        "--no-statusline-padded outranks config.toml on reload"
     );
     assert_eq!(app.glyphs, hrdr_app::Glyphs::Ascii);
     assert_eq!(app.color_depth, hrdr_app::ColorDepth::Ansi16);

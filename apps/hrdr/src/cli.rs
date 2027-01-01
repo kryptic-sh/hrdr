@@ -238,6 +238,23 @@ pub(super) struct Cli {
     #[arg(long = "statusline-interval-secs", global = true, value_name = "SECS")]
     statusline_interval_secs: Option<u64>,
 
+    /// Pad the status line with a blank row above and below it. Default: the
+    /// line sits flush against the input box and the bottom of the screen.
+    #[arg(
+        long = "statusline-padded",
+        global = true,
+        conflicts_with = "no_statusline_padded"
+    )]
+    statusline_padded: bool,
+
+    /// Don't pad the status line: the default (flush against the input box).
+    #[arg(
+        long = "no-statusline-padded",
+        global = true,
+        conflicts_with = "statusline_padded"
+    )]
+    no_statusline_padded: bool,
+
     /// Turns a completed TODO item stays visible before it's pruned (default 5).
     #[arg(long, global = true)]
     todo_ttl: Option<u64>,
@@ -377,6 +394,10 @@ fn ui_launch_overrides(cli: &Cli) -> hrdr_app::UiLaunchOverrides {
         // is how you get the built-in bar back without editing the file.
         statusline_command: cli.statusline_command.clone(),
         statusline_interval_secs: cli.statusline_interval_secs,
+        statusline_padded: cli
+            .statusline_padded
+            .then_some(true)
+            .or(cli.no_statusline_padded.then_some(false)),
         todo_ttl: cli.todo_ttl,
         todo_panel_max_items: cli.todo_panel_max_items,
     }
@@ -1391,6 +1412,44 @@ mod retention_cli_tests {
         let cli = Cli::try_parse_from(["hrdr"]).unwrap();
         assert_eq!(cli.statusline_command, None);
         assert_eq!(cli.statusline_interval_secs, None);
+    }
+
+    /// `--statusline-padded` and its negative are real flags: the positive pads
+    /// the row, `--no-statusline-padded` keeps it snug, neither leaves a
+    /// configured value alone, and the pair cannot both be given.
+    #[test]
+    fn statusline_padded_flags_parse_and_round_trip_into_ui_config() {
+        let cli = Cli::try_parse_from(["hrdr", "--statusline-padded"]).unwrap();
+        let mut ui = UiConfig::default();
+        assert!(!ui.statusline_padded, "snug is the default");
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
+        assert!(ui.statusline_padded);
+        assert_eq!(overrides.statusline_padded, Some(true));
+
+        // A configured padded row is turned back off by the negative flag.
+        let mut ui = UiConfig {
+            statusline_padded: true,
+            ..Default::default()
+        };
+        let cli = Cli::try_parse_from(["hrdr", "--no-statusline-padded"]).unwrap();
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
+        assert!(!ui.statusline_padded);
+        assert_eq!(overrides.statusline_padded, Some(false));
+
+        // Omitted flags leave the configured value alone.
+        let mut ui = UiConfig {
+            statusline_padded: true,
+            ..Default::default()
+        };
+        let cli = Cli::try_parse_from(["hrdr"]).unwrap();
+        let (overrides, _) = super::apply_ui_flags(&mut ui, &cli);
+        assert!(ui.statusline_padded);
+        assert_eq!(overrides.statusline_padded, None);
+
+        // Both spellings at once is refused rather than one silently winning.
+        assert!(
+            Cli::try_parse_from(["hrdr", "--statusline-padded", "--no-statusline-padded"]).is_err()
+        );
     }
 
     /// `--statusbar-renderer` is a real flag: `native` selects the built-in

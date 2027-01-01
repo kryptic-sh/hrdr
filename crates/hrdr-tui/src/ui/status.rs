@@ -139,6 +139,40 @@ fn status_role_style(role: hrdr_app::StatusRole, t: &Theme) -> Style {
 /// Separator width: " │ ".
 const STATUS_SEP_W: usize = 3;
 
+/// Blank rows the padded status line wears on each side of its content: the
+/// snug style drops both. The area the frame reserves and the block that is
+/// drawn are both built from this count, so the two cannot disagree.
+const STATUSLINE_PAD_ROWS: u16 = 1;
+
+/// Rows the status line's own blank padding takes on each side of its content:
+/// one in the padded style, none in the snug (default) one. The area the frame
+/// reserves takes twice this; the drawn block wears the same rows.
+pub(super) fn statusline_pad_rows(app: &App) -> u16 {
+    if app.statusline_padded {
+        STATUSLINE_PAD_ROWS
+    } else {
+        0
+    }
+}
+
+/// The status row's lines in the shared block chrome, wearing `pad_rows` blank
+/// rows above and below the content ([`statusline_pad_rows`], the same count
+/// the frame's area reserves for it). The horizontal padding is the block's
+/// usual one either way, so the snug row sits flush against the input box and
+/// the bottom of the screen without losing it.
+fn status_block(body: Vec<Line<'static>>, width: usize, pad_rows: u16) -> Vec<Line<'static>> {
+    let mut content = render_block_flush(body, width, Color::Reset, None);
+    if content.is_empty() {
+        return content;
+    }
+    let pad = usize::from(pad_rows) * 2;
+    let mut out = Vec::with_capacity(content.len() + pad);
+    out.extend((0..pad_rows).map(|_| pad_line(Vec::new(), width, Color::Reset, None)));
+    out.append(&mut content);
+    out.extend((0..pad_rows).map(|_| pad_line(Vec::new(), width, Color::Reset, None)));
+    out
+}
+
 /// Rows the status bar needs in wrap mode at `width`: each logical line's
 /// rendered height, measured with the same wrapper [`render_block`] uses. A
 /// line wider than the bar can wrap into more rows than its width alone
@@ -187,6 +221,7 @@ pub(super) fn draw_statusbar(
     // silently does nothing. Only a command that has not run yet leaves the
     // native bar up.
     let t = &app.theme;
+    let pad_rows = statusline_pad_rows(app);
     let width = area.width as usize;
     let inner = inner_width(width) as usize;
     if let Some(line) = app.status_line.line() {
@@ -194,12 +229,7 @@ pub(super) fn draw_statusbar(
         // The same block chrome the native bar wears, so the row sits exactly
         // where it did and select-to-copy reads the painted cells.
         f.render_widget(
-            Paragraph::new(render_block(
-                vec![Line::from(spans)],
-                width,
-                Color::Reset,
-                None,
-            )),
+            Paragraph::new(status_block(vec![Line::from(spans)], width, pad_rows)),
             area,
         );
         return;
@@ -207,12 +237,7 @@ pub(super) fn draw_statusbar(
     if let Some(reason) = app.status_line.error() {
         let spans = custom_status_spans(&[], Some(reason), inner, t.muted);
         f.render_widget(
-            Paragraph::new(render_block(
-                vec![Line::from(spans)],
-                width,
-                Color::Reset,
-                None,
-            )),
+            Paragraph::new(status_block(vec![Line::from(spans)], width, pad_rows)),
             area,
         );
         return;
@@ -238,11 +263,10 @@ pub(super) fn draw_statusbar(
             // The row is one row: hudr's renderer hands back the first line of
             // any layout it spreads over several.
             f.render_widget(
-                Paragraph::new(render_block(
+                Paragraph::new(status_block(
                     vec![Line::from(spans.to_vec())],
                     width,
-                    Color::Reset,
-                    None,
+                    pad_rows,
                 )),
                 area,
             );
@@ -268,27 +292,26 @@ pub(super) fn draw_statusbar(
     if let Some(section) = background
         && let Some(spot) = placed.iter().find(|spot| spot.section == section)
     {
-        // The block's body is its two padding rows short of `area`. Wrap mode
+        // The block's body is its vertical padding short of `area`. Wrap mode
         // clamps the bar's height, so a section that landed past the visible rows
         // is not on screen — publishing a rect there would point at whatever is
         // drawn on that row instead.
-        let body_rows = area.height.saturating_sub(2) as usize;
+        let top_pad = statusline_pad_rows(app);
+        let body_rows = area.height.saturating_sub(top_pad * 2) as usize;
         let w = spot.width.min(inner.saturating_sub(spot.col));
         if w > 0 && spot.row < body_rows {
             app.background_button = Some(HitRect {
                 x: area.x + BLOCK_PAD_X as u16 + spot.col as u16,
-                y: area.y + 1 + spot.row as u16,
+                y: area.y + top_pad + spot.row as u16,
                 w: w as u16,
                 h: 1,
             });
         }
     }
-    // The same chrome a transcript block wears: two columns either side, a blank
-    // row above and below. No background of its own, and no bar.
-    f.render_widget(
-        Paragraph::new(render_block(lines, width, Color::Reset, None)),
-        area,
-    );
+    // The same chrome a transcript block wears: two columns either side, and a
+    // blank row above and below in the padded style only. No background of its
+    // own, and no bar.
+    f.render_widget(Paragraph::new(status_block(lines, width, pad_rows)), area);
 }
 
 /// One-row status bar with a left-flowing group and a right-aligned group: the

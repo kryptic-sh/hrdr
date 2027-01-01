@@ -406,6 +406,169 @@ async fn a_hidden_bar_runs_no_command_and_re_showing_it_asks_again() {
     assert_eq!(runs(), 2, "re-showing the bar re-runs the command");
 }
 
+/// The status row is snug by default: it paints on the screen's last row, with
+/// no blank row below it and none between it and the input box, while keeping
+/// the block's usual left/right padding. `statusline_padded = true` takes the
+/// blank row above and below it back — two rows the transcript viewport gives
+/// up, so the padded bar draws one row higher, the input box above it moves up
+/// two rows, and the transcript's own lines stay on the rows they were on.
+#[tokio::test]
+async fn the_status_row_is_flush_against_the_input_box_unless_padded() {
+    let _data_home = isolated_data_home();
+
+    async fn harness(padded: bool) -> Harness {
+        let mut h = Harness::build_with_ui(
+            vec![MockReply::Text("hello world".to_string())],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            |ui| {
+                ui.statusbar_renderer = Some("native".to_string());
+                ui.statusline_padded = padded;
+            },
+        )
+        .await;
+        h.submit("ping one").await;
+        h
+    }
+
+    let mut snug = harness(false).await;
+    let mut padded = harness(true).await;
+    let snug_frame = snug.frame();
+    let padded_frame = padded.frame();
+    let snug_screen = buffer_to_string(&snug_frame);
+    let padded_screen = buffer_to_string(&padded_frame);
+    let rows_of = |screen: &str| -> Vec<String> { screen.lines().map(str::to_string).collect() };
+    let snug_rows = rows_of(&snug_screen);
+    let padded_rows = rows_of(&padded_screen);
+    let height = snug_rows.len();
+    assert_eq!(padded_rows.len(), height, "same terminal in both frames");
+
+    // The native bar's own row: the last row carrying the model section.
+    let status_row_of = |rows: &[String]| -> usize {
+        rows.iter()
+            .rposition(|row| row.contains("test-model"))
+            .expect("the native bar is drawn")
+    };
+    let snug_row = status_row_of(&snug_rows);
+    let padded_row = status_row_of(&padded_rows);
+    assert_eq!(
+        snug_row,
+        height - 1,
+        "snug: the status row is the screen's last row, with no gap below it:\n{snug_screen}"
+    );
+    assert_eq!(
+        padded_row,
+        height - 2,
+        "padded: one row up, the block's blank padding row below it:\n{padded_screen}"
+    );
+    assert!(
+        padded_rows[height - 1].trim().is_empty(),
+        "the padded block's bottom padding row is blank: {:?}",
+        padded_rows[height - 1]
+    );
+    assert!(
+        padded_rows[height - 3].trim().is_empty(),
+        "and so is its top padding row: {:?}",
+        padded_rows[height - 3]
+    );
+
+    // Both styles lead with the block's usual left padding, and paint the same
+    // content row.
+    let pad = " ".repeat(ui::BLOCK_PAD_X);
+    for (style, row) in [
+        ("snug", &snug_rows[snug_row]),
+        ("padded", &padded_rows[padded_row]),
+    ] {
+        assert!(
+            row.starts_with(&pad),
+            "{style}: the block's left padding: {row:?}"
+        );
+    }
+    // The two harnesses run in different temporary directories, so their bars
+    // name different ones: scrub the cwd's own name to compare the rest.
+    let cwd_name = |dir: &str| -> String {
+        std::path::Path::new(dir)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        snug_rows[snug_row].replace(&cwd_name(&snug.app.dir), "<cwd>"),
+        padded_rows[padded_row].replace(&cwd_name(&padded.app.dir), "<cwd>"),
+        "the padded style adds blank rows, not padding of its own"
+    );
+    // The area the frame reserved matches what the style paints: the one row
+    // snug, the content plus a blank row either side padded.
+    assert_eq!(
+        snug.app.status_rect.h, 1,
+        "snug reserves the one row it paints"
+    );
+    assert_eq!(
+        padded.app.status_rect.h, 3,
+        "padded reserves its two blank rows too"
+    );
+
+    // The row directly above the snug bar is the input box's own bottom row —
+    // it carries the prompt's left bar — so the bar sits flush against the box.
+    assert!(
+        snug_rows[snug_row - 1].starts_with(ui::BORDER_BAR),
+        "snug: the input box's bottom row is immediately above the bar: {:?}",
+        snug_rows[snug_row - 1]
+    );
+
+    // Blank rows directly above the status row: none snug (the input box's own
+    // row is there), the status block's top padding row padded.
+    let blanks_above = |rows: &[String], row: usize| -> usize {
+        rows[..row]
+            .iter()
+            .rev()
+            .take_while(|r| r.trim().is_empty())
+            .count()
+    };
+    assert_eq!(
+        blanks_above(&snug_rows, snug_row),
+        0,
+        "snug: no blank row between the input box and the bar:\n{snug_screen}"
+    );
+    assert_eq!(
+        blanks_above(&padded_rows, padded_row),
+        1,
+        "padded: its top padding row between the input box and the bar:\n{padded_screen}"
+    );
+
+    // The transcript's own rows are untouched — the same lines on the same rows
+    // in both frames (a conversation shorter than the viewport draws from its
+    // top) — while the input box and the bar below it move up by the two rows
+    // the padded style reserves, which the transcript area takes.
+    let input_bottom = |rows: &[String]| -> usize {
+        rows.iter()
+            .rposition(|row| row.starts_with(ui::BORDER_BAR))
+            .expect("the input box is drawn")
+    };
+    for needle in ["ping one", "hello world"] {
+        let snug_line = line_index_of(&snug_screen, needle)
+            .unwrap_or_else(|| panic!("{needle:?} is on screen snug:\n{snug_screen}"));
+        let padded_line = line_index_of(&padded_screen, needle)
+            .unwrap_or_else(|| panic!("{needle:?} is on screen padded:\n{padded_screen}"));
+        assert_eq!(
+            snug_line, padded_line,
+            "{needle:?} sits on the same row in both styles"
+        );
+    }
+    assert_eq!(
+        input_bottom(&padded_rows),
+        input_bottom(&snug_rows) - 2,
+        "padded: the input box above the taller status block moves up two rows"
+    );
+    assert_eq!(
+        snug.app.transcript_height,
+        padded.app.transcript_height + 2,
+        "snug gives the transcript exactly the two rows the padded style takes"
+    );
+}
+
 /// With no command configured and the native renderer selected, the built-in bar
 /// is what draws, exactly as before hudr became the default: no payload is
 /// built, nothing is spawned, and the model and session sections are where they
@@ -631,6 +794,7 @@ todo_panel_max_items = 15
 statusbar_renderer = "hudr"
 statusline_command = "file-statusline"
 statusline_interval_secs = 25
+statusline_padded = true
 "#,
     )
     .unwrap();
@@ -660,6 +824,10 @@ statusline_interval_secs = 25
         h.app.status_line.interval(),
         std::time::Duration::from_secs(9),
         "--statusline-interval-secs outranks config.toml on reload"
+    );
+    assert!(
+        h.app.statusline_padded,
+        "a config.toml the launch flags do not contradict still lands on reload"
     );
     assert!(
         h.app.thinking,

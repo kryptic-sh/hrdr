@@ -860,19 +860,18 @@ async fn the_prompt_and_input_wear_a_left_bar() {
 }
 
 /// The status bar renders through the block renderer: two columns of padding
-/// either side, and a blank row above and below it.
+/// either side in both styles, and the blank row above and below its content
+/// only in the padded style — the snug default sits on the screen's last row,
+/// flush against the input box.
 #[tokio::test]
-async fn the_status_bar_is_a_padded_block() {
+async fn the_status_bar_is_a_padded_block_only_when_asked() {
     let mut h = Harness::native().await;
     // One row, so the gauge label this test keys off can't be split across a
     // wrap. Where the bar wraps depends on the section widths, which vary with
     // the platform's temp paths — the padding under test does not.
     h.app.statusbar_mode = hrdr_app::StatusBarMode::Truncate;
     let mut term = Terminal::new(TestBackend::new(54, 26)).unwrap();
-    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let buf = term.backend().buffer();
-    let screen = buffer_to_string(buf);
-    let row = |y: u16| -> String {
+    let row = |buf: &Buffer, y: u16| -> String {
         (0..54)
             .filter_map(|x| {
                 buf.cell(Position::new(x, y))
@@ -880,12 +879,22 @@ async fn the_status_bar_is_a_padded_block() {
             })
             .collect()
     };
-    let status_y = (0..26)
-        .find(|&y| row(y).contains("of 1.0k"))
-        .expect("the status bar renders");
 
+    // Snug, the default: the content is the screen's last row, so nothing sits
+    // below it, and the row above it is the input box's own bottom row.
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let screen = buffer_to_string(&buf);
+    let status_y = (0..26)
+        .find(|&y| row(&buf, y).contains("of 1.0k"))
+        .expect("the status bar renders");
+    assert_eq!(status_y, 25, "the snug bar is the last row:\n{screen}");
     assert!(
-        row(status_y).starts_with("  "),
+        row(&buf, status_y - 1).starts_with(crate::ui::BORDER_BAR),
+        "the input box sits directly above it:\n{screen}"
+    );
+    assert!(
+        row(&buf, status_y).starts_with("  "),
         "two columns of padding:\n{screen}"
     );
     // The content is laid out at the inner width, so the last two columns are
@@ -897,15 +906,41 @@ async fn the_status_bar_is_a_padded_block() {
             "column {x} is padding:\n{screen}"
         );
     }
-    assert_eq!(row(status_y - 1).trim(), "", "blank row above:\n{screen}");
+
+    // Padded: a blank row above and below the content row, the content one row
+    // up from the screen's bottom.
+    h.app.statusline_padded = true;
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let screen = buffer_to_string(&buf);
+    let status_y = (0..26)
+        .find(|&y| row(&buf, y).contains("of 1.0k"))
+        .expect("the status bar renders");
+    assert_eq!(status_y, 24, "the padded bar sits one row up:\n{screen}");
+    assert_eq!(
+        row(&buf, status_y - 1).trim(),
+        "",
+        "blank row above:\n{screen}"
+    );
     // Its own trailing pad row is the last row on the screen — the status bar is
     // the bottom-most chrome now that the footer is gone.
-    assert_eq!(row(status_y + 1).trim(), "", "blank row below:\n{screen}");
+    assert_eq!(
+        row(&buf, status_y + 1).trim(),
+        "",
+        "blank row below:\n{screen}"
+    );
     assert_eq!(
         status_y + 1,
         25,
-        "the status bar sits at the bottom:\n{screen}"
+        "the padded bar sits at the bottom:\n{screen}"
     );
+    for x in [52u16, 53] {
+        assert_eq!(
+            buf.cell(Position::new(x, status_y)).unwrap().symbol(),
+            " ",
+            "column {x} is padding in the padded style too:\n{screen}"
+        );
+    }
 }
 
 /// There is no footer: the row that used to carry the editor's mode, the draft

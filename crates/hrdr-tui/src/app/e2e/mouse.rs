@@ -558,9 +558,19 @@ async fn dragging_the_status_bar_selects_and_copies() {
     let rect = h.app.status_rect;
     assert!(rect.h > 0, "the status bar was drawn");
 
-    // The block pads one row top; find the first text cell on its content row
-    // (skipping the padding blanks and the left border) and select a short run.
-    let text_row = rect.y + 1;
+    // The block's text sits inside its padding — the padded style's top blank
+    // row is one of them, the snug default has none: find the first cell on the
+    // bar's first row that carries text (skipping the blanket blanks).
+    let text_row = (rect.y..rect.y + rect.h)
+        .find(|&row| {
+            (rect.x..rect.x + rect.w).any(|col| {
+                term.backend()
+                    .buffer()
+                    .cell(ratatui::layout::Position::new(col, row))
+                    .is_some_and(|c| !c.symbol().trim().is_empty() && c.symbol() != "│")
+            })
+        })
+        .expect("the status bar has text to select");
     let start = (rect.x..rect.x + rect.w)
         .find(|&col| {
             term.backend()

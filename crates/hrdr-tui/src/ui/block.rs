@@ -105,9 +105,25 @@ pub(crate) fn render_block(
     if body.is_empty() {
         return Vec::new();
     }
-    let inner = inner_width(width) as usize;
     let mut out = Vec::with_capacity(body.len() + 2);
     out.push(pad_line(Vec::new(), width, bg, border));
+    out.extend(render_block_flush(body, width, bg, border));
+    out.push(pad_line(Vec::new(), width, bg, border));
+    out
+}
+
+/// The same block chrome without the blank row above and below: the horizontal
+/// padding only ([`pad_line`] on every wrapped row), for a surface that sits
+/// flush against the rows around it — the snug status line. Empty bodies render
+/// nothing.
+pub(crate) fn render_block_flush(
+    body: Vec<Line<'static>>,
+    width: usize,
+    bg: Color,
+    border: Option<Color>,
+) -> Vec<Line<'static>> {
+    let inner = inner_width(width) as usize;
+    let mut out = Vec::with_capacity(body.len());
     for mut line in body {
         // A line's own style sits under its spans, as ratatui's `Line` does, and
         // its background also dresses the whole row — the padding columns and
@@ -129,7 +145,6 @@ pub(crate) fn render_block(
             out.push(pad_line(rows, width, row_bg, border));
         }
     }
-    out.push(pad_line(Vec::new(), width, bg, border));
     out
 }
 

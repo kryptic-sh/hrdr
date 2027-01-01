@@ -387,6 +387,31 @@ async fn the_status_count_rect_names_its_cells_and_drops_on_a_narrow_bar() {
         "the rect covers exactly the count's own cells"
     );
 
+    // The padded style draws the bar's content one row up inside its block, and
+    // the rect follows that offset: the cells it names are still the count's.
+    h.app.statusline_padded = true;
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let padded = h
+        .app
+        .background_button
+        .expect("the padded count publishes a rect");
+    assert_eq!(
+        padded.y,
+        rect.y - 1,
+        "the padded content row sits one row above the snug one"
+    );
+    let buf = term.backend().buffer();
+    let text: String = (padded.x..padded.x + padded.w)
+        .filter_map(|x| {
+            buf.cell(Position::new(x, padded.y))
+                .map(|cell| cell.symbol().to_string())
+        })
+        .collect();
+    assert_eq!(
+        text, " bg 1 ",
+        "the padded rect covers exactly the count's own cells"
+    );
+
     // The command is still running, but this bar cannot show the section:
     // truncation drops it, so there is nothing to click.
     let mut narrow = Terminal::new(TestBackend::new(30, 30)).unwrap();

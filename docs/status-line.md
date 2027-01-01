@@ -25,6 +25,7 @@ within about two seconds.
 ```toml
 statusbar_renderer = "hudr"   # the default; $HRDR_STATUSBAR_RENDERER, --statusbar-renderer
 statusbar = "truncate"        # none | truncate | wrap; $HRDR_STATUSBAR, --statusbar
+statusline_padded = false     # true pads the row; $HRDR_STATUSLINE_PADDED, --statusline-padded
 ```
 
 The built-in section layout is the opt-out: `statusbar_renderer = "native"`
@@ -34,6 +35,17 @@ hudr `wrap` layout is not used by hrdr yet — only its first line would be
 painted) and publishes no click targets; select-to-copy still reads it, and the
 running-command count it shows is not clickable. `statusbar = "none"` hides the
 row either way.
+
+### Padding
+
+The row is snug by default: it sits flush against the input box above and the
+bottom of the screen, with the same left and right padding as a transcript block
+and no blank row either side of it. `statusline_padded = true` restores the
+padded style — one blank row above the row and one below it, two rows the
+transcript viewport gives up. `--no-statusline-padded` selects the snug style
+for one run. The style applies to every renderer: the hudr bar, the built-in
+sections (truncate and wrap), and a custom `statusline_command` line; a wrapped
+multi-row bar keeps all its rows in both styles.
 
 ### hudr overrides
 

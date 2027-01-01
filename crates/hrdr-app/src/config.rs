@@ -81,6 +81,12 @@ pub struct UiConfig {
     /// usage or count changes, a rename, a resize). CLI
     /// `--statusline-interval-secs`.
     pub statusline_interval_secs: u64,
+    /// Whether the status row wears the block's blank row above and below it.
+    /// Default `false`: the row sits flush against the input box and the bottom
+    /// of the screen, keeping only the transcript's left/right padding.
+    /// `true` is the padded style with a blank row either side. CLI
+    /// `--statusline-padded`.
+    pub statusline_padded: bool,
     /// Ring the terminal bell when a turn finishes (after a short minimum
     /// duration, so quick turns stay quiet). Default `true`.
     pub bell: bool,
@@ -114,6 +120,7 @@ impl Default for UiConfig {
             hudr: None,
             statusline_command: None,
             statusline_interval_secs: 1,
+            statusline_padded: false,
             bell: true,
             thinking: false,
             auto_resume: true,
@@ -147,6 +154,7 @@ pub struct UiLaunchOverrides {
     /// configured command on reload too.
     pub statusline_command: Option<String>,
     pub statusline_interval_secs: Option<u64>,
+    pub statusline_padded: Option<bool>,
     pub todo_ttl: Option<u64>,
     pub todo_panel_max_items: Option<u16>,
 }
@@ -190,6 +198,9 @@ impl UiLaunchOverrides {
         }
         if let Some(n) = self.statusline_interval_secs {
             ui.statusline_interval_secs = n;
+        }
+        if let Some(padded) = self.statusline_padded {
+            ui.statusline_padded = padded;
         }
         if let Some(n) = self.todo_ttl {
             ui.todo_ttl = n;
@@ -251,6 +262,7 @@ struct UiFileConfig {
     hudr: Option<toml::Value>,
     statusline_command: Option<String>,
     statusline_interval_secs: Option<u64>,
+    statusline_padded: Option<bool>,
     bell: Option<bool>,
     thinking: Option<bool>,
     auto_resume: Option<bool>,
@@ -429,6 +441,9 @@ impl UiConfig {
         if let Some(v) = fc.statusline_interval_secs {
             self.statusline_interval_secs = v;
         }
+        if let Some(v) = fc.statusline_padded {
+            self.statusline_padded = v;
+        }
         if let Some(v) = fc.bell {
             self.bell = v;
         }
@@ -476,6 +491,11 @@ const UI_ENV_SETTERS: &[(&str, UiEnvSetter)] = &[
     ("HRDR_STATUSLINE_INTERVAL_SECS", |c, v| {
         if let Ok(n) = v.parse() {
             c.statusline_interval_secs = n;
+        }
+    }),
+    ("HRDR_STATUSLINE_PADDED", |c, v| {
+        if let Some(b) = parse_env_bool(&v) {
+            c.statusline_padded = b;
         }
     }),
     ("HRDR_BELL", |c, v| {
@@ -622,6 +642,10 @@ mod tests {
         assert_eq!(d.todo_panel_max_items, DEFAULT_TODO_PANEL_MAX_ITEMS);
         assert_eq!(d.statusline_command, None);
         assert_eq!(d.statusline_interval_secs, 1);
+        assert!(
+            !d.statusline_padded,
+            "the status line is snug unless asked otherwise"
+        );
     }
 
     /// `color = 16` unquoted is an integer in TOML, and a plain `Option<String>`
@@ -785,6 +809,49 @@ mod tests {
         assert_eq!(cfg.statusline_command, None);
     }
 
+    /// `statusline_padded` is a real config item: the file and the env var both
+    /// set it, and the row stays snug (`false`) unless one of them asks for the
+    /// padded style.
+    #[test]
+    fn statusline_padded_comes_from_file_and_env() {
+        const VAR: &str = "HRDR_STATUSLINE_PADDED";
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _restore = RestoreEnv {
+            name: VAR,
+            previous: std::env::var_os(VAR),
+        };
+
+        // The file: `true` pads the row, an absent key leaves it snug.
+        let fc: UiFileConfig = toml::from_str("statusline_padded = true").unwrap();
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(fc);
+        assert!(cfg.statusline_padded);
+        let mut cfg = UiConfig::default();
+        cfg.apply_file(UiFileConfig::default());
+        assert!(!cfg.statusline_padded, "an absent key stays snug");
+
+        // SAFETY: this test holds ENV_LOCK, and `_restore` puts the variable
+        // back even if an assertion below panics.
+        unsafe { std::env::remove_var(VAR) };
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert!(
+            !cfg.statusline_padded,
+            "an unset variable keeps the default"
+        );
+
+        // SAFETY: as above.
+        unsafe { std::env::set_var(VAR, "true") };
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert!(cfg.statusline_padded);
+
+        // SAFETY: as above.
+        unsafe { std::env::set_var(VAR, "false") };
+        let (cfg, _) = UiConfig::load_diagnosed();
+        assert!(!cfg.statusline_padded, "an explicit false is snug again");
+    }
+
     /// `HRDR_GLYPH_MODE` / `HRDR_COLOR` set the two knobs, and unset stays
     /// unset (`None`), so detection runs instead of being pinned by the loader.
     /// The config-file half of the keys is `ui_file_config_applies_over_defaults`.
@@ -934,6 +1001,7 @@ mod tests {
             hudr = { color = "never" }
             statusline_command = "hudr"
             statusline_interval_secs = 2
+            statusline_padded = true
             bell = true
             thinking = true
             auto_resume = true
@@ -959,6 +1027,7 @@ mod tests {
         );
         assert_eq!(cfg.statusline_command.as_deref(), Some("hudr"));
         assert_eq!(cfg.statusline_interval_secs, 2);
+        assert!(cfg.statusline_padded);
         assert_eq!(cfg.todo_panel_max_items, 8);
         assert!(cfg.thinking);
 
@@ -1183,6 +1252,7 @@ mod tests {
             statusbar_renderer: Some("native".to_string()),
             statusline_command: Some("custom-bar".to_string()),
             statusline_interval_secs: Some(0),
+            statusline_padded: Some(true),
             todo_ttl: Some(2),
             todo_panel_max_items: Some(0),
         };
@@ -1200,6 +1270,7 @@ mod tests {
         assert_eq!(ui.statusbar_renderer.as_deref(), Some("native"));
         assert_eq!(ui.statusline_command.as_deref(), Some("custom-bar"));
         assert_eq!(ui.statusline_interval_secs, 0);
+        assert!(ui.statusline_padded);
         assert_eq!(ui.todo_ttl, 2);
         assert_eq!(
             ui.todo_panel_max_items, 1,

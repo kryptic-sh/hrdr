@@ -255,6 +255,10 @@ pub(crate) struct App {
     /// Which renderer draws the row when no `statusline_command` is set:
     /// hudr's embedded bar (the default) or the built-in sections.
     pub(crate) statusbar_renderer: StatusBarRenderer,
+    /// Whether the status row wears the block's blank row above and below it.
+    /// `false` (the default) sits it flush against the input box and the bottom
+    /// of the screen.
+    pub(crate) statusline_padded: bool,
     /// hrdr's `[hudr]` table, layered over hudr's own config file by hudr,
     /// shared in an `Arc` so cloning it for every frame's render facts costs
     /// nothing.

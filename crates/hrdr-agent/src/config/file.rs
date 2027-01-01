@@ -142,6 +142,8 @@ pub(crate) struct FileConfig {
     pub(crate) _ui_statusline_command: Option<toml::Value>,
     #[serde(default, rename = "statusline_interval_secs")]
     pub(crate) _ui_statusline_interval_secs: Option<toml::Value>,
+    #[serde(default, rename = "statusline_padded")]
+    pub(crate) _ui_statusline_padded: Option<toml::Value>,
     #[serde(default, rename = "bell")]
     pub(crate) _ui_bell: Option<toml::Value>,
     #[serde(default, rename = "thinking")]

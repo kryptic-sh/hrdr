@@ -139,6 +139,7 @@ impl App {
         self.todo_panel_max_items = (ui.todo_panel_max_items as usize).max(1);
         self.statusbar_mode = StatusBarMode::from_config(ui.statusbar.as_deref());
         self.statusbar_renderer = StatusBarRenderer::from_config(ui.statusbar_renderer.as_deref());
+        self.statusline_padded = ui.statusline_padded;
         // The glyph and colour decisions are resolved again on every reload, so
         // a `glyph_mode`/`color` edit takes effect without a restart.
         let glyphs = ui.glyphs();

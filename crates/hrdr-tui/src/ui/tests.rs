@@ -244,6 +244,55 @@ mod block_tests {
         assert_eq!(cells[9].1.bg, Some(Color::Blue), "right pad");
     }
 
+    /// The flush variant keeps the side padding and drops the blank rows: the
+    /// snug status line's own chrome.
+    #[test]
+    fn render_block_flush_keeps_only_the_side_padding() {
+        let body = vec![Line::from(Span::raw("hi"))];
+        let lines = render_block_flush(body, 10, Color::Blue, None);
+
+        assert_eq!(
+            lines.len(),
+            1,
+            "the body row alone, no blank row above or below"
+        );
+        let row = text(&lines[0]);
+        assert!(
+            row.starts_with(&" ".repeat(BLOCK_PAD_X)),
+            "BLOCK_PAD_X columns of left padding: {row:?}"
+        );
+        assert_eq!(row.trim(), "hi");
+        assert_eq!(w(&lines[0]), 10, "still filled to the block width");
+        for span in &lines[0].spans {
+            assert_eq!(
+                span.style.bg,
+                Some(Color::Blue),
+                "every span carries the bg"
+            );
+        }
+
+        // A long line wraps inside the block here too, keeping the padding.
+        let lines = render_block_flush(
+            vec![Line::from(Span::raw("aaa bbb ccc ddd"))],
+            12,
+            Color::Blue,
+            None,
+        ); // content width 8
+        assert_eq!(lines.len(), 2, "the wrapped body rows only: {lines:?}");
+        assert_eq!(
+            text(&lines[0]).trim_end(),
+            format!("{}aaa bbb", " ".repeat(BLOCK_PAD_X)),
+            "breaks at whitespace, padding intact"
+        );
+        for line in &lines {
+            assert_eq!(w(line), 12, "every row still fills the block width");
+            assert!(text(line).starts_with(&" ".repeat(BLOCK_PAD_X)));
+        }
+
+        // An empty body renders nothing, exactly as `render_block` does.
+        assert!(render_block_flush(Vec::new(), 10, Color::Blue, None).is_empty());
+    }
+
     /// A body line longer than the content width wraps *inside* the block: every
     /// continuation row keeps the left padding and the background.
     ///

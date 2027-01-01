@@ -88,6 +88,7 @@ use status::{
     draw_statusbar,
     header_lines,
     status_wrap_rows,
+    statusline_pad_rows,
 };
 
 #[cfg(test)]
@@ -100,6 +101,7 @@ pub(crate) use block::{
     inner_width,
     pad_line,
     render_block,
+    render_block_flush,
     wrap_spans,
 };
 pub(crate) use modals::{
@@ -162,9 +164,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     };
     let input_idx = section(&mut constraints, input_height).expect("the input pane always renders");
     // Status bar: hidden (0 rows), one row (truncate or any custom line), or
-    // wrapped (≤4 rows). It renders as a block, so it carries the same padding
-    // as the transcript's — two columns either side, and a blank row above and
-    // below. That top row is what separates it from the tinted input pane above.
+    // wrapped (≤4 rows). It renders as a block, so it carries the same
+    // horizontal padding as the transcript's — two columns either side — and,
+    // in the padded style only (`statusline_padded`), a blank row above and
+    // below. That top row is what separates it from the tinted input pane
+    // above; the snug default sits flush against it and the screen's bottom.
     //
     // A custom status-line command, once it has something to say, and the
     // embedded hudr bar both own the row on their own terms and are one row
@@ -188,7 +192,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             status_wrap_rows(&combined, sb_inner as usize, &app.theme).clamp(1, 4)
         }
     };
-    let sb_height = if sb_rows > 0 { sb_rows + 2 } else { 0 };
+    let sb_height = if sb_rows > 0 {
+        sb_rows + statusline_pad_rows(app) * 2
+    } else {
+        0
+    };
     let statusbar_idx = (sb_height > 0).then(|| {
         constraints.push(Constraint::Length(sb_height));
         constraints.len() - 1
