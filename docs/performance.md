@@ -23,29 +23,29 @@ the backlog. The third, the hub PWA's own transcript path on the client once it
 folds and renders through the shared core, was measured the same day and is in
 Hub PWA transcript cost below: it named one quadratic sweep in the page's item
 layer, which is fixed, and one remaining cost in the streamed markdown reparse,
-which is on the backlog. The fourth, the hub serving several connected node
-sessions and several PWA pages at once, was measured the same day and is in Hub
-under several sessions below: per-event cost stayed flat from 1 to 32 sessions,
-pages cost linearly in what they subscribe to and nothing was quadratic, so no
-fix was sliced and no backlog item was filed; the next candidate is the
-node-side per-event upload path, named at the end of that section. The fifth,
-that node-side upload path, was measured the same day and is in Node upload path
-below: it named one double serialization, which is fixed, and one zeroed Noise
-buffer per frame, which the next slot fixed and measured there. The sixth, the
-per-frame full-transcript layout walk, was measured on 2027-01-02 and is in
-Frame layout walk below: it named three per-frame wastes — a copy of every
-assembled block, a fingerprint hashed for every block to key the block cache,
-and the activity summary rebuilt every frame instead of cached — all three
-fixed, which halved the walk's per-block cost. The seventh, the submit-time
-`@mention` attach reads on the UI thread, was measured on 2027-01-02 and is in
-Attach reads on the UI thread below: text, directory and `:command` expansion is
-9µs–0.9ms, and the only stall over 1ms — a 20 MB media attachment at 12–17ms —
-is `Attachment::new`'s SHA-256 and pdf payload walk rather than the read, so the
-async move and the read-path copies were declined. The two remaining open items
-were measured the same day and declined too: the Windows memory cache, whose
-loss on a coarse-mtime root is 0.27ms a turn (297.55µs cold against 30.32µs
-cached over 40 files), and the grep backlog item's whole-file read, at most
-~1.1ms of a 5.2–5.6ms 20 MB scan.
+which the slot took next and fixed, measured below. The fourth, the hub serving
+several connected node sessions and several PWA pages at once, was measured the
+same day and is in Hub under several sessions below: per-event cost stayed flat
+from 1 to 32 sessions, pages cost linearly in what they subscribe to and nothing
+was quadratic, so no fix was sliced and no backlog item was filed; the next
+candidate is the node-side per-event upload path, named at the end of that
+section. The fifth, that node-side upload path, was measured the same day and is
+in Node upload path below: it named one double serialization, which is fixed,
+and one zeroed Noise buffer per frame, which the next slot fixed and measured
+there. The sixth, the per-frame full-transcript layout walk, was measured on
+2027-01-02 and is in Frame layout walk below: it named three per-frame wastes —
+a copy of every assembled block, a fingerprint hashed for every block to key the
+block cache, and the activity summary rebuilt every frame instead of cached —
+all three fixed, which halved the walk's per-block cost. The seventh, the
+submit-time `@mention` attach reads on the UI thread, was measured on 2027-01-02
+and is in Attach reads on the UI thread below: text, directory and `:command`
+expansion is 9µs–0.9ms, and the only stall over 1ms — a 20 MB media attachment
+at 12–17ms — is `Attachment::new`'s SHA-256 and pdf payload walk rather than the
+read, so the async move and the read-path copies were declined. The two
+remaining open items were measured the same day and declined too: the Windows
+memory cache, whose loss on a coarse-mtime root is 0.27ms a turn (297.55µs cold
+against 30.32µs cached over 40 files), and the grep backlog item's whole-file
+read, at most ~1.1ms of a 5.2–5.6ms 20 MB scan.
 
 ## Frame cost
 
@@ -539,8 +539,8 @@ measurable beside it.
   20,000, beside the wasm module's own state. Nothing is retained past the
   transcript and the core's patch indices name the mirror's indices, so trimming
   it is not available.
-- **The one real cost left is the tool's own reply rendering: a streamed
-  markdown reparse re-highlights the whole code block from scratch.** The
+- **The one real cost left was the tool's own reply rendering: a streamed
+  markdown reparse re-highlighted the whole code block from scratch.** The
   streaming entry reparses on its timer and `highlight_code` (the wasm export)
   builds a fresh `HighlightCache` per call with no stateful handle (see
   [transcript-core](transcript-core.md)). In jsdom with the shared highlighter
@@ -553,8 +553,57 @@ measurable beside it.
   prose and 60.8ms for a delta with no markdown work. A 200-line block streamed
   in 16-character chunks paid 119 reparses for 4,317.37ms of parse time (median
   36.97ms, max 73.18ms) in jsdom — the main thread is pinned while such a block
-  arrives. That is
+  arrives. That was
   [hub-pwa-streamed-code-block-reparse](backlog/hub-pwa-streamed-code-block-reparse.md).
+
+  **Fixed 2027-01-02: an unfinished fence renders plain until it closes.**
+  `renderMarkdown(text, { streaming: true })` — the call `MarkdownText.svelte`'s
+  streaming parse now makes (`src/lib/markdown.js`) — renders a `code` token
+  whose closing fence has not arrived as escaped plain text, so the growing
+  block no longer runs the highlighter and its spans on every tick. The token is
+  an unclosed fence when it is not indented code and the text after its opening
+  fence line is not closed by a matching closer — same fence character, at least
+  as long (`isUnclosedFence`). Colour lands when the closing fence arrives, or
+  on a non-streaming render (a final reply whose last fence never closed still
+  colours), and a closed block ahead of the open one keeps its colour. Measured
+  with a throwaway Node probe (deleted) in the hub package: jsdom document as
+  globals, the checked-in wasm highlighter installed through
+  `setCodeHighlighter` behind a call counter, a 200-line fenced `rust` block
+  (3,547 bytes of body, 3,558 fenced, 40 repeats of a five-line function)
+  streamed in 16-character chunks with a timed
+  `renderMarkdown(accumulated, { streaming: true })` per chunk; the same text
+  without the option, the closed block followed by a sentence of prose repeated
+  12 times, and 200 lines of `- item` prose streamed the same way; the closed
+  block rendered once and `highlightBlock` on its body alone, medians of 5; each
+  run under `gatr perf`. Before, streaming the block paid 223 reparses for
+  2,935.40ms of parse time (median 12.92ms, max 37.69ms), the highlighter called
+  on all 223. After, the same 223 reparses cost 216.03ms (median 0.52ms),
+  1,697.62ms for the closed block plus prose, and the prose control 2,024.88ms
+  against 2,358.42ms before (the control moves about 14% between runs, which is
+  the probe's own noise). A second after run agreed: 221.60ms, median 0.53ms.
+
+  | streamed 200-line block, 16-char chunks | before        | after        |
+  | --------------------------------------- | ------------- | ------------ |
+  | fenced block, total of 223 reparses     | 2,935.40ms    | 216.03ms     |
+  | fenced block, median / max reparse      | 12.92 / 37.69 | 0.52 / 82.75 |
+  | highlighter calls over the stream       | 223           | 1            |
+  | closed block + prose, total of 284      | 4,438.34ms    | 1,697.62ms   |
+  | closed block + prose, highlighter calls | 284           | 62           |
+  | prose stream (control), median          | 2.44ms        | 2.32ms       |
+  | closed block rendered once (warm)       | 27.88ms       | 24.82ms      |
+  | `highlightBlock` on its body alone      | 8.11ms        | 8.56ms       |
+
+  The one after-fix maximum is the closing chunk: a diagnostic run of the same
+  stream showed every sample at 4.72ms or under except the last (at byte 3,568,
+  the chunk that completes the closing fence) at 82.44ms — the 200-line block
+  highlighted once, cold in a fresh Node process; the same render warm is the
+  24.82ms in the table. What is left: once a large block has closed, streaming
+  prose after it in the same entry still reparses and re-highlights that closed
+  block on every tick — the 62 calls are the closing chunk plus the 61 chunks
+  after it, each a reparse the size of the closed block's own 24.82ms (8.56ms of
+  it `highlight_code`). A per-block cache of the highlighted spans would take
+  only the highlighter's share; the larger part is marked and DOMPurify walking
+  those spans, which would need a block's sanitized markup kept across reparses.
 
 **Verdict: the page-side transcript path was the problem, and the fix above
 clears it — nothing in the transcript path is a problem at any measured size.**
@@ -564,10 +613,12 @@ streamed delta cost 10ms; at 5,000 entries 50,000 events cost 56.9s in Node at
 paints a full 200,001-event replay in 12.56s and streams at a median of 11.80 /
 31.56 / 89.32µs per live delta, with the retention cap bounding the DOM and the
 mirrors' memory at about 0.4 kB per transcript entry at 20,000. The remaining
-cost in the PWA's rendering is the full markdown-and-highlight reparse of a
-streamed reply with a large code block, which is a decision on the backlog. Not
-measured here: the browser's paint and layout cost of scrolling or resizing, a
-real tab's memory (the heap figures are Node's after a forced GC), touch and
+cost in the PWA's rendering was the full markdown-and-highlight reparse of a
+streamed reply with a large code block; an unfinished fence now renders plain
+until it closes, which took a streamed 200-line block from 2,935.40ms over 223
+ticks (median 12.92ms) to 216.03ms (median 0.52ms) with one highlight at close.
+Not measured here: the browser's paint and layout cost of scrolling or resizing,
+a real tab's memory (the heap figures are Node's after a forced GC), touch and
 wheel input latency, hardware slower than this machine, and any loaded run (the
 machine was idle under `gatr perf`). The 20,000-entry replay through the item
 layer before the fix and a 5,000-entry Chromium replay before it were not run —

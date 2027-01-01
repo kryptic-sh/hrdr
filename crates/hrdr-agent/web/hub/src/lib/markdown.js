@@ -93,6 +93,37 @@ const HIGHLIGHT_CLASS_RE = /^hl-[0-9a-f]{6}$/;
 const HIGHLIGHT_COLOR_RE = /^#[0-9a-f]{6}$/;
 // The fence's info string, first word only; anything else is not a language.
 const CODE_LANG_RE = /^[A-Za-z0-9_+-]+$/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
+/**
+ * Whether a `code` token is a fenced block whose closing fence has not arrived
+ * yet. An unclosed fence runs to the end of the reply, so while the reply
+ * streams it is the one block that changes on every reparse — highlighting it
+ * each time would re-colour the block from its first line on every tick.
+ */
+function isUnclosedFence(token) {
+  if (token.codeBlockStyle === "indented") {
+    return false;
+  }
+  const lines = String(token.raw ?? "").split("\n");
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop();
+  }
+  const open = FENCE_OPEN_RE.exec(lines[0] ?? "");
+  if (open === null) {
+    return false;
+  }
+  if (lines.length === 1) {
+    return true;
+  }
+  const close = FENCE_CLOSE_RE.exec(lines[lines.length - 1]);
+  return !(
+    close !== null &&
+    close[1][0] === open[1][0] &&
+    close[1].length >= open[1].length
+  );
+}
 
 DOMPurify.addHook("uponSanitizeAttribute", (node, hookEvent) => {
   if (hookEvent.attrName !== "class") {
@@ -129,13 +160,18 @@ markdownParser.use({
   gfm: true,
   breaks: false,
   renderer: {
-    code({ text, lang }) {
+    code(token) {
+      const { text, lang } = token;
       const language = (lang || "").trim().split(/\s+/)[0] || "";
       const body = text ? text.replace(/\n$/, "") + "\n" : "";
-      return renderCodeBlock(language, body);
+      return renderCodeBlock(language, body, !(streamingParse && isUnclosedFence(token)));
     },
   },
 });
+
+// True while `markdownParser.parse` runs for a streaming render: the code
+// renderer is one module-level callback and every parse here is synchronous.
+let streamingParse = false;
 
 const cache = new Map();
 const stats = {
@@ -180,29 +216,40 @@ function highlightSpans(rows, body) {
 
 /**
  * One code block's markup: its body highlighted by the fence's language through
- * the shared highlighter, or escaped plain text when no grammar or no
- * highlighter is available. Both paths keep the block's text byte for byte, so
- * a streaming block does not reflow as it grows.
+ * the shared highlighter, or escaped plain text when no grammar, no highlighter
+ * is available or `highlight` is false. Both paths keep the block's text byte
+ * for byte, so a streaming block does not reflow as it grows.
  */
-function renderCodeBlock(language, body) {
+function renderCodeBlock(language, body, highlight) {
   const langClass = CODE_LANG_RE.test(language)
     ? ` class="language-${language}"`
     : "";
-  const block = highlightBlock(language, body);
+  const block = highlight ? highlightBlock(language, body) : null;
   const content =
     block === null || block.plain ? null : highlightSpans(block.rows, body);
   return `<pre><code${langClass}>${content === null ? escapeHtml(body) : content}</code></pre>\n`;
 }
 
-function parseAndSanitize(source) {
+function parseAndSanitize(source, streaming = false) {
   stats.parses += 1;
-  const raw = markdownParser.parse(source, { async: false });
+  streamingParse = streaming;
+  let raw;
+  try {
+    raw = markdownParser.parse(source, { async: false });
+  } finally {
+    streamingParse = false;
+  }
   const dirty = typeof raw === "string" ? raw : "";
   return DOMPurify.sanitize(dirty, MARKDOWN_SANITIZE_CONFIG);
 }
 
-export function renderMarkdown(text) {
-  return parseAndSanitize(asSource(text));
+/**
+ * Render `text` as sanitized GFM. With `streaming`, a fenced code block whose
+ * closing fence has not arrived yet is rendered plain, and the highlighter runs
+ * on it once the reply closes it (or once a non-streaming render sees it).
+ */
+export function renderMarkdown(text, { streaming = false } = {}) {
+  return parseAndSanitize(asSource(text), Boolean(streaming));
 }
 
 export function renderMarkdownCached(entryKey, text) {

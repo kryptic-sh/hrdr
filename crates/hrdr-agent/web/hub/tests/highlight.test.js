@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { render, waitFor } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import MarkdownText from "../src/lib/MarkdownText.svelte";
 import { highlight_code, initSync } from "../wasm/transcript_core.js";
@@ -12,6 +13,8 @@ import {
   setCodeHighlighter,
 } from "../src/lib/highlight.js";
 import {
+  STREAM_MARKDOWN_INTERVAL_MS,
+  markdownStats,
   renderMarkdown,
   renderMarkdownCached,
   resetMarkdownState,
@@ -168,6 +171,107 @@ describe("hub code-block highlighting", () => {
         "pre > code",
       );
       expect(code.textContent).toBe(partial);
+    }
+  });
+
+  it("highlights a streaming block only once its closing fence arrives", () => {
+    let calls = 0;
+    setCodeHighlighter((lang, code, theme) => {
+      calls += 1;
+      return highlight_code(lang, code, theme);
+    });
+
+    const open = "```rust\nfn main() {\n    let x = 1;\n";
+    const plain = asDom(renderMarkdown(open, { streaming: true })).querySelector(
+      "pre > code",
+    );
+    expect(plain).toHaveClass("language-rust");
+    expect(plain.querySelector("span")).toBeNull();
+    expect(plain.textContent).toBe("fn main() {\n    let x = 1;\n");
+    expect(calls).toBe(0);
+
+    const lit = asDom(
+      renderMarkdown(open + "}\n```", { streaming: true }),
+    ).querySelector("pre > code");
+    expect(lit.querySelectorAll("span").length).toBeGreaterThan(1);
+    expect(lit.textContent).toBe(RUST);
+    expect(calls).toBe(1);
+
+    // A reply whose last fence never closed still colours once it is final.
+    const final = asDom(renderMarkdown(open)).querySelector("pre > code");
+    expect(final.querySelectorAll("span").length).toBeGreaterThan(1);
+    expect(calls).toBe(2);
+
+    // A closed block ahead of the open one keeps its colour while streaming.
+    calls = 0;
+    const mixed = asDom(
+      renderMarkdown(fenced("rust", RUST) + "\n\nprose\n\n```js\nconst a = 1;\n", {
+        streaming: true,
+      }),
+    ).querySelectorAll("pre > code");
+    expect(mixed[0].querySelectorAll("span").length).toBeGreaterThan(1);
+    expect(mixed[1].querySelector("span")).toBeNull();
+    expect(calls).toBe(1);
+
+    // An indented code block has no closing fence and is never withheld.
+    calls = 0;
+    renderMarkdown("    let x = 1;\n", { streaming: true });
+    expect(calls).toBe(1);
+  });
+
+  it("does not highlight a streaming block's growth in MarkdownText", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      setCodeHighlighter((lang, code, theme) => {
+        calls += 1;
+        return highlight_code(lang, code, theme);
+      });
+      const open = "```rust\nfn main() {\n";
+      const view = render(MarkdownText, {
+        props: { text: open, streaming: true, entryKey: "stream-open-block" },
+      });
+      await tick();
+      await view.rerender({
+        text: open + "    let x = 1;\n",
+        streaming: true,
+        entryKey: "stream-open-block",
+      });
+      await tick();
+      expect(markdownStats().parses).toBe(0);
+      await vi.advanceTimersByTimeAsync(STREAM_MARKDOWN_INTERVAL_MS);
+      await tick();
+      expect(markdownStats().parses).toBe(1);
+      expect(view.container.querySelector("pre > code span")).toBeNull();
+      expect(view.container.querySelector("pre > code").textContent).toBe(
+        "fn main() {\n    let x = 1;\n",
+      );
+      expect(calls).toBe(0);
+
+      const closed = fenced("rust", RUST);
+      await view.rerender({
+        text: closed,
+        streaming: true,
+        entryKey: "stream-open-block",
+      });
+      await tick();
+      await vi.advanceTimersByTimeAsync(STREAM_MARKDOWN_INTERVAL_MS);
+      await tick();
+      expect(markdownStats().parses).toBe(2);
+      expect(view.container.querySelectorAll("pre > code span").length).toBeGreaterThan(1);
+      expect(view.container.querySelector("pre > code").textContent).toBe(RUST);
+      expect(calls).toBe(1);
+
+      await view.rerender({
+        text: closed,
+        streaming: false,
+        entryKey: "stream-open-block",
+      });
+      await tick();
+      expect(view.container.querySelectorAll("pre > code span").length).toBeGreaterThan(1);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
     }
   });
 

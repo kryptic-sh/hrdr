@@ -44,7 +44,7 @@
       return;
     }
     const current = String(text ?? "");
-    html = renderMarkdown(current);
+    html = renderMarkdown(current, { streaming: true });
     renderedText = current;
     renderedKey = entryKey;
     renderedStreaming = true;
