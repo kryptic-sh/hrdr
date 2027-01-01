@@ -314,6 +314,7 @@ fn skipped_oversized_events_do_not_mutate_run_state_or_truncated_counter() {
             HubEvent::StatusUpdate {
                 run_state: HubRunState::Running,
                 detail: Some("d".repeat(2000)),
+                queued: Vec::new(),
             },
         ),
         &hub_id,
@@ -331,6 +332,102 @@ fn skipped_oversized_events_do_not_mutate_run_state_or_truncated_counter() {
     assert_eq!(metrics.events_accepted, 0);
     assert_eq!(metrics.events_truncated, 0);
     assert_eq!(metrics.replay_evicted, 0);
+}
+
+/// The queue a session reports rides its status: the hub stores it in the
+/// session's live stream and serves that stored event to a page which connects
+/// after the change (a reload, a second device, a reconnected stream), and the
+/// next status — the drain at the round boundary — states the queue it now has.
+#[test]
+fn a_queued_status_is_stored_and_replayed_to_a_subscriber_that_connects_later() {
+    fn replayed(state: &HubServerState, hub_id: &str) -> Vec<(HubEvent, String)> {
+        let sessions = state.sessions.lock().unwrap();
+        let record = sessions.get(hub_id).expect("record exists");
+        plan_stream_catch_up(&record.stream_epoch, &record.replay, None)
+            .events
+            .iter()
+            .map(|stored| (stored.envelope.event.clone(), stored.json.clone()))
+            .collect()
+    }
+
+    let state = test_hub_state();
+    let (hub_id, _rx) = register_test_session(&state, "sess-seq");
+    let queued = vec![
+        HubQueuedPrompt {
+            text: "typed mid-turn".to_string(),
+            origin: HubQueuedOrigin::User,
+        },
+        HubQueuedPrompt {
+            text: "from a peer".to_string(),
+            origin: HubQueuedOrigin::Peer,
+        },
+    ];
+    state.record_event(
+        upload(
+            "epoch-queue",
+            1,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Running,
+                detail: None,
+                queued: queued.clone(),
+            },
+        ),
+        &hub_id,
+        1,
+    );
+    let events = replayed(&state, &hub_id);
+    assert_eq!(
+        events
+            .iter()
+            .map(|(event, _)| event.clone())
+            .collect::<Vec<_>>(),
+        vec![HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued: queued.clone(),
+        }],
+        "the queue reaches a page that connects after it was reported"
+    );
+    let json = &events[0].1;
+    assert!(
+        json.contains("typed mid-turn"),
+        "the served event names the queued prompt: {json}"
+    );
+    assert!(
+        json.contains("\"origin\":\"peer\""),
+        "provenance travels with it: {json}"
+    );
+
+    // The turn drains what was queued: the node states the queue again, empty,
+    // and that is what the session's live stream now carries.
+    state.record_event(
+        upload(
+            "epoch-queue",
+            2,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Running,
+                detail: None,
+                queued: Vec::new(),
+            },
+        ),
+        &hub_id,
+        1,
+    );
+    let events = replayed(&state, &hub_id);
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[1].0,
+        HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued: Vec::new(),
+        }
+    );
+    assert!(
+        !events[1].1.contains("queued"),
+        "a drained queue is omitted from the served status: {}",
+        events[1].1
+    );
 }
 
 #[test]

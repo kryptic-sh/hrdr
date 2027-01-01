@@ -166,6 +166,7 @@ async fn sse_last_event_id_evicted_range_sends_exact_gap_then_retained() {
             HubEvent::StatusUpdate {
                 run_state: marker_state,
                 detail: None,
+                queued: Vec::new(),
             }
         } else {
             // Notices, not deltas: a run of deltas would fold instead of

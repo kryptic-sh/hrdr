@@ -905,6 +905,91 @@ async fn hub_prompt_while_running_is_delivered_at_the_next_round_boundary() {
     assert!(h.render().contains("queued reply"));
 }
 
+/// A prompt queued behind a running turn reaches the hub with the status, and
+/// leaves it when the turn drains it at the next round boundary: the page draws
+/// the queue from the node's own pane pending list.
+#[tokio::test]
+async fn a_queued_prompt_reaches_the_hub_and_leaves_when_the_turn_drains_it() {
+    use hrdr_agent::hub::HubCommand;
+    use hrdr_agent::hub::HubEvent;
+    use hrdr_agent::hub::HubQueuedOrigin;
+    use hrdr_agent::hub::HubQueuedPrompt;
+    use hrdr_agent::hub::HubRunState;
+    use std::time::Duration;
+
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "slow_marker".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("queued reply".to_string()),
+    ])
+    .await;
+    let marker = h._tmp.path().join("hub-queued-status-marker");
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .register_tool(Arc::new(SlowMarkerTool {
+                marker,
+                delay: Duration::from_millis(500),
+            }))
+    );
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    h.type_str("start slow");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("slow_marker").await;
+    assert!(h.app.running());
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "queued from hub".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "busy prompt queued: {err:?}");
+    // A frame is what brings the pane's pending list up to date, and the status
+    // the hub is told follows it.
+    h.render();
+
+    let upload = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::StatusUpdate { queued, .. } if !queued.is_empty()),
+    )
+    .await;
+    assert_eq!(
+        upload.event,
+        HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued: vec![HubQueuedPrompt {
+                text: "queued from hub".to_string(),
+                origin: HubQueuedOrigin::User,
+            }],
+        },
+        "the queued prompt reaches the hub with its provenance"
+    );
+
+    // The running turn drains it at the next round boundary and answers: the
+    // next status states the empty queue, while the turn is still running, which
+    // is what clears the prompt from the page as its turn starts.
+    h.pump().await;
+    let drained = wait_hub_event(
+        &mut hub,
+        |event| matches!(event, HubEvent::StatusUpdate { queued, .. } if queued.is_empty()),
+    )
+    .await;
+    assert_eq!(
+        drained.event,
+        HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued: Vec::new(),
+        }
+    );
+}
+
 #[tokio::test]
 async fn hub_prompt_starts_an_idle_turn_and_queues_while_busy_without_touching_composer() {
     use hrdr_agent::hub::HubCommand;

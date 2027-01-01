@@ -68,6 +68,19 @@ pub const HUB_EVENT_OPTION_MAX_BYTES: usize = 1024;
 /// Maximum number of `AskPrompt` options retained.
 pub const HUB_EVENT_OPTIONS_MAX: usize = 8;
 
+/// Maximum number of queued prompts a session reports in one `StatusUpdate`.
+///
+/// A queue longer than this is cut to its head: the page draws what the node
+/// reports, and the prompts past the cap still run on the node.
+pub const HUB_EVENT_QUEUED_PROMPTS_MAX: usize = 8;
+
+/// Maximum UTF-8 byte length of one queued prompt's text.
+///
+/// Bounded apart from [`HUB_EVENT_TEXT_MAX_BYTES`] so a full queue of them,
+/// control-character escaping included, still fits
+/// [`HUB_EVENT_MAX_BYTES`] beside the status's `detail`.
+pub const HUB_EVENT_QUEUED_PROMPT_MAX_BYTES: usize = 2 * 1024;
+
 /// Maximum UTF-8 byte length of short hub event identifiers and names
 /// (tool id/name, ask request id).
 pub const HUB_EVENT_SHORT_FIELD_MAX_BYTES: usize = 128;
@@ -207,6 +220,40 @@ pub struct HubChildRegistration {
     pub run_state: HubRunState,
 }
 
+/// Provenance of a queued prompt, as the hub wire names it.
+///
+/// The origin, not a label: each renderer words its own badge from it (the TUI's
+/// `Queued` block and the page's marker), and the page needs it to keep a peer or
+/// tool report from wearing the user's own prompt styling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubQueuedOrigin {
+    /// The user's own prompt.
+    User,
+    /// A main agent's instruction to its sub-agent.
+    Orchestrator,
+    /// A verified peer message.
+    Peer,
+    /// A background task's report.
+    Tool,
+    /// A harness note (`/goal <text>`'s and the like).
+    System,
+}
+
+/// One prompt waiting behind the session's running turn.
+///
+/// Shown before its turn starts and gone once the turn drains it: the queue is
+/// session state, not transcript history, so it rides the session's status and
+/// never becomes a transcript record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubQueuedPrompt {
+    /// Display text of the queued prompt (peer provenance included).
+    pub text: String,
+    /// Where the prompt came from.
+    pub origin: HubQueuedOrigin,
+}
+
 /// Normalized live event streamed from a `hrdr` session to the hub.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -242,6 +289,14 @@ pub enum HubEvent {
         run_state: HubRunState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// What is queued behind the running turn, in the order it will run.
+        ///
+        /// A snapshot, not a delta: every status states the whole queue, so an
+        /// empty list (omitted from the JSON) drains what an earlier status put
+        /// on the page, and a node that never sends it leaves the page as it
+        /// was before the field existed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        queued: Vec<HubQueuedPrompt>,
     },
     AskPrompt {
         request_id: String,
@@ -519,11 +574,33 @@ pub fn bound_hub_event(event: HubEvent) -> (HubEvent, bool) {
         HubEvent::Notice { message } => HubEvent::Notice {
             message: bound_text(message, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated),
         },
-        HubEvent::StatusUpdate { run_state, detail } => HubEvent::StatusUpdate {
+        HubEvent::StatusUpdate {
             run_state,
-            detail: detail
-                .map(|detail| bound_text(detail, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated)),
-        },
+            detail,
+            mut queued,
+        } => {
+            if queued.len() > HUB_EVENT_QUEUED_PROMPTS_MAX {
+                queued.truncate(HUB_EVENT_QUEUED_PROMPTS_MAX);
+                truncated = true;
+            }
+            let queued = queued
+                .into_iter()
+                .map(|prompt| HubQueuedPrompt {
+                    text: bound_text(
+                        prompt.text,
+                        HUB_EVENT_QUEUED_PROMPT_MAX_BYTES,
+                        &mut truncated,
+                    ),
+                    origin: prompt.origin,
+                })
+                .collect();
+            HubEvent::StatusUpdate {
+                run_state,
+                detail: detail
+                    .map(|detail| bound_text(detail, HUB_EVENT_TEXT_MAX_BYTES, &mut truncated)),
+                queued,
+            }
+        }
         HubEvent::AskPrompt {
             request_id,
             question,
@@ -1161,6 +1238,119 @@ mod tests {
     }
 
     #[test]
+    fn queued_prompt_origins_serialize_as_the_page_expects() {
+        // The page words its badge from these names (`queuedBadgeLabel` in
+        // `web/hub/src/lib/queued-prompts.js`), checked against the same words
+        // in `web/hub/tests/queued-prompts.test.js`.
+        for (origin, name) in [
+            (HubQueuedOrigin::User, "user"),
+            (HubQueuedOrigin::Orchestrator, "orchestrator"),
+            (HubQueuedOrigin::Peer, "peer"),
+            (HubQueuedOrigin::Tool, "tool"),
+            (HubQueuedOrigin::System, "system"),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&origin).expect("serialize origin"),
+                format!("\"{name}\"")
+            );
+            assert_eq!(
+                serde_json::from_str::<HubQueuedOrigin>(&format!("\"{name}\"")).expect("parse"),
+                origin
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_carries_its_whole_queue_and_omits_an_empty_one() {
+        let queued = vec![
+            HubQueuedPrompt {
+                text: "typed mid-turn".to_string(),
+                origin: HubQueuedOrigin::User,
+            },
+            HubQueuedPrompt {
+                text: "from a peer".to_string(),
+                origin: HubQueuedOrigin::Peer,
+            },
+        ];
+        let status = HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued: queued.clone(),
+        };
+        let json = serde_json::to_string(&status).expect("serialize status");
+        assert!(
+            json.contains("\"queued\":["),
+            "a non-empty queue reaches the hub: {json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<HubEvent>(&json).expect("parse status"),
+            status
+        );
+
+        // An empty queue is omitted from the JSON, so a hub and node that never
+        // heard of the field read the same status as before it existed, and a
+        // status without the field drains the page's queue.
+        let drained = HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued: Vec::new(),
+        };
+        let json = serde_json::to_string(&drained).expect("serialize status");
+        assert!(
+            !json.contains("queued"),
+            "an empty queue is omitted: {json}"
+        );
+        let HubEvent::StatusUpdate { queued, .. } =
+            serde_json::from_str::<HubEvent>(r#"{"kind":"status_update","run_state":"idle"}"#)
+                .expect("a status without the field parses")
+        else {
+            panic!("expected a status update");
+        };
+        assert!(queued.is_empty());
+    }
+
+    #[test]
+    fn bound_hub_event_caps_queued_prompts() {
+        let queued: Vec<HubQueuedPrompt> = (0..HUB_EVENT_QUEUED_PROMPTS_MAX + 4)
+            .map(|i| HubQueuedPrompt {
+                text: format!(
+                    "prompt-{i}-{}",
+                    "x".repeat(HUB_EVENT_QUEUED_PROMPT_MAX_BYTES * 2)
+                ),
+                origin: HubQueuedOrigin::User,
+            })
+            .collect();
+        let (bounded, truncated) = bound_hub_event(HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued,
+        });
+        assert!(truncated, "the queue was cut");
+        let HubEvent::StatusUpdate { queued, .. } = bounded else {
+            panic!("expected a status update");
+        };
+        assert_eq!(queued.len(), HUB_EVENT_QUEUED_PROMPTS_MAX);
+        for prompt in &queued {
+            assert_eq!(prompt.text.len(), HUB_EVENT_QUEUED_PROMPT_MAX_BYTES);
+            assert!(prompt.text.ends_with("…[truncated]"));
+        }
+        let (again, truncated_again) = bound_hub_event(HubEvent::StatusUpdate {
+            run_state: HubRunState::Running,
+            detail: None,
+            queued: queued.clone(),
+        });
+        assert!(!truncated_again, "a bounded queue bounds to itself");
+        assert_eq!(
+            again,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Running,
+                detail: None,
+                queued,
+            }
+        );
+    }
+
+    #[test]
     fn signed_hub_command_verifies_valid_signature_and_rejects_wrong_fingerprint_or_tampering() {
         let hub_key = InstallKey::generate();
         let other_key = InstallKey::generate();
@@ -1453,6 +1643,7 @@ mod tests {
         // Control characters escape to six-byte `\u00XX` sequences, the worst case.
         let worst_text = "\u{0001}".repeat(HUB_EVENT_TEXT_MAX_BYTES * 2);
         let worst_option = "\u{0002}".repeat(HUB_EVENT_OPTION_MAX_BYTES * 2);
+        let worst_queued = "\u{000f}".repeat(HUB_EVENT_QUEUED_PROMPT_MAX_BYTES * 2);
         let events = [
             HubEvent::ToolStart {
                 id: "\u{0003}".repeat(HUB_EVENT_SHORT_FIELD_MAX_BYTES * 2),
@@ -1472,6 +1663,18 @@ mod tests {
             },
             HubEvent::Notice {
                 message: worst_text,
+            },
+            // The widest status: a `detail` and a full queue, both escaped.
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Running,
+                detail: Some("\u{000e}".repeat(HUB_EVENT_TEXT_MAX_BYTES * 2)),
+                queued: vec![
+                    HubQueuedPrompt {
+                        text: worst_queued.clone(),
+                        origin: HubQueuedOrigin::User,
+                    };
+                    HUB_EVENT_QUEUED_PROMPTS_MAX * 2
+                ],
             },
         ];
         for event in events {

@@ -1165,7 +1165,12 @@ async fn next_status(hub: &mut TestHub) -> (hrdr_agent::hub::HubRunState, Option
     use hrdr_agent::hub::HubEvent;
 
     let upload = wait_hub_event(hub, |event| matches!(event, HubEvent::StatusUpdate { .. })).await;
-    let HubEvent::StatusUpdate { run_state, detail } = upload.event else {
+    let HubEvent::StatusUpdate {
+        run_state,
+        detail,
+        queued: _,
+    } = upload.event
+    else {
         unreachable!("waited for a status");
     };
     (run_state, detail)

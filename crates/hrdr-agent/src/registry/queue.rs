@@ -4,6 +4,10 @@
 use super::AgentRegistry;
 #[cfg(doc)]
 use crate::Mailbox;
+use crate::hub::{
+    HubQueuedOrigin,
+    HubQueuedPrompt,
+};
 use crate::messaging::SendStatus;
 use crate::router::Refused;
 use crate::seam::{
@@ -37,6 +41,25 @@ impl PendingMessage {
     /// cancellation.
     pub fn is_special(&self) -> bool {
         matches!(self.origin.queue_disposition(), QueueDisposition::Special)
+    }
+
+    /// This prompt's provenance as the hub wire names it.
+    pub fn hub_origin(&self) -> HubQueuedOrigin {
+        match &self.origin {
+            Origin::User => HubQueuedOrigin::User,
+            Origin::Orchestrator => HubQueuedOrigin::Orchestrator,
+            Origin::Peer(..) => HubQueuedOrigin::Peer,
+            Origin::Tool(_) => HubQueuedOrigin::Tool,
+            Origin::System => HubQueuedOrigin::System,
+        }
+    }
+
+    /// This queued prompt as a hub session's status reports it.
+    pub fn hub_queued(&self) -> HubQueuedPrompt {
+        HubQueuedPrompt {
+            text: self.text.clone(),
+            origin: self.hub_origin(),
+        }
     }
 }
 

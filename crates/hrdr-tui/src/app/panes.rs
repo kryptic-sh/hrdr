@@ -136,6 +136,7 @@ impl App {
                     })
             })
         };
+        self.sync_hub_queued();
     }
 
     /// Replay every agent's new events into its pane, and show the sub-agents'

@@ -447,6 +447,7 @@ fn child_uploads_share_parent_producer_cursor_and_missing_targets_consume_sequen
             HubEvent::StatusUpdate {
                 run_state: HubRunState::Running,
                 detail: None,
+                queued: Vec::new(),
             },
         ),
         &parent_id,
@@ -483,6 +484,7 @@ fn child_uploads_share_parent_producer_cursor_and_missing_targets_consume_sequen
             HubEvent::StatusUpdate {
                 run_state: HubRunState::Idle,
                 detail: None,
+                queued: Vec::new(),
             },
         ),
         &parent_id,
@@ -1637,6 +1639,7 @@ async fn hub_child_stream_replays_gaps_and_resets_within_child_caps() {
             HubEvent::StatusUpdate {
                 run_state: HubRunState::WaitingAsk,
                 detail: None,
+                queued: Vec::new(),
             }
         } else {
             // Notices, not deltas: a run of deltas would fold instead of evict.

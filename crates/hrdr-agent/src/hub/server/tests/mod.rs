@@ -107,6 +107,8 @@ use crate::hub::protocol::{
     HubEventUpload,
     HubFrame,
     HubNoiseStream,
+    HubQueuedOrigin,
+    HubQueuedPrompt,
     HubRunState,
     HubSessionRegistration,
     HubStreamControl,

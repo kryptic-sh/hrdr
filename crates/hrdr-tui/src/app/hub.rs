@@ -8,6 +8,7 @@ use hrdr_agent::hub::{
     HubClientConfig,
     HubCommand,
     HubEvent,
+    HubQueuedPrompt,
     HubRunState,
     HubSessionRegistration,
     VerifiedHubCommand,
@@ -33,12 +34,13 @@ impl Drop for HubForwarderGuard {
     }
 }
 
-/// What the hub knows about this session: its registration, and the note about a
-/// failed turn that waits.
+/// What the hub knows about this session: its registration, the note about a
+/// failed turn that waits, and the prompts queued behind the running turn.
 #[derive(PartialEq)]
 pub(super) struct HubSnapshot {
     registration: HubSessionRegistration,
     failed_turn_note: Option<String>,
+    queued: Vec<HubQueuedPrompt>,
 }
 
 fn local_machine_name() -> String {
@@ -105,7 +107,8 @@ impl App {
     /// The client sends the updated `Register` frame before any event queued
     /// after this call, so a session-id change is announced before the
     /// `StatusUpdate` naming the new run_state; identical snapshots are skipped.
-    /// The `StatusUpdate` also says when a failed turn waits.
+    /// The `StatusUpdate` also says when a failed turn waits and what is queued
+    /// behind the running turn.
     pub(super) fn sync_hub_registration(&mut self) {
         if self.hub_client.is_none() {
             self.hub_synced = None;
@@ -114,6 +117,13 @@ impl App {
         let snapshot = HubSnapshot {
             registration: self.build_hub_registration(),
             failed_turn_note: self.failed_turn_note(),
+            queued: self
+                .panes
+                .main()
+                .pending
+                .iter()
+                .map(hrdr_agent::PendingMessage::hub_queued)
+                .collect(),
         };
         if self.hub_synced.as_ref() == Some(&snapshot) {
             return;
@@ -129,8 +139,32 @@ impl App {
         hub.send_event(HubEvent::StatusUpdate {
             run_state: reg.run_state,
             detail: snapshot.failed_turn_note.clone(),
+            queued: snapshot.queued.clone(),
         });
         self.hub_synced = Some(snapshot);
+    }
+
+    /// Publish the queued prompts to the hub when the queue changed.
+    ///
+    /// The main pane's pending list is the one queue — the same list the TUI
+    /// draws its `Queued` blocks from — so a prompt sent mid-turn and the drain
+    /// at the next round boundary reach the hub with no second copy of the queue
+    /// here. Called for every pane sync, which is where that list is refreshed;
+    /// a queue that did not move (the common case) sends nothing.
+    pub(super) fn sync_hub_queued(&mut self) {
+        if self.hub_client.is_none() {
+            return;
+        }
+        let pending = &self.panes.main().pending;
+        let synced = self.hub_synced.as_ref().is_some_and(|snapshot| {
+            snapshot.queued.len() == pending.len()
+                && snapshot.queued.iter().zip(pending).all(|(sent, message)| {
+                    sent.text == message.text && sent.origin == message.hub_origin()
+                })
+        });
+        if !synced {
+            self.sync_hub_registration();
+        }
     }
 
     /// Take the note about a failed turn back, if the hub has one.
