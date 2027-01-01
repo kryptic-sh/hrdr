@@ -16,6 +16,7 @@ shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
 - [Nudge the model to save memories before it compacts and on an interval](pre-compaction-memory-nudge.md)
+- [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
@@ -28,7 +29,6 @@ TUI front-end/UI polish mixed in.
 - [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
 - [Group thinking and tool calls into transcript sections in the hub PWA](thinking-tool-grouping.md)
 - [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
-- [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 - [The hub does not mark queued messages](hub-queued-message-markers.md)
 - [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
 - [Truncate large diffs to transcript height with click-to-open full diff window](tui-truncated-diff-popup.md)
