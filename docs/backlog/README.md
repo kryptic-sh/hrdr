@@ -11,6 +11,7 @@ goes into the work queue or its area section at the right priority position.
 
 ## Next
 
+- [Rate limits hit by bursts of parallel sub-agent requests](rate-limit-pacing-across-provider-requests.md)
 - [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
 - [The turn-end TODO nudge fires while background commands are still running](todo-nudge-ignores-background-work.md)
 - [A `--yolo` session shows nothing about its sandbox on the hudr-style bar](statusline-yolo-badge-missing.md)
@@ -102,7 +103,6 @@ goes into the work queue or its area section at the right priority position.
 
 ## Providers and usage
 
-- [Rate limits hit by bursts of parallel sub-agent requests](rate-limit-pacing-across-provider-requests.md)
 - [Provider error hints: a 401, a MediaError and a spend limit that do not say what to do](provider-error-hints.md)
 - [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
 - [Command Code cache-auto](command-code-cache-auto.md)

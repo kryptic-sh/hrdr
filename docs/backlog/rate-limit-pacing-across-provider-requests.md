@@ -16,6 +16,8 @@ provider; each request retries on its own:
   capability and writer-per-tree, are optional (unlimited unless configured),
   and know nothing about the provider.
 
+Approved by the owner (2027-01-01): go with the design below.
+
 ## How to solve it
 
 **Per provider — never one global limit.** Each provider (by name, and its
