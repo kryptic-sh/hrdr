@@ -18,7 +18,3 @@ call that needs them. What is still open about the queue:
 - **A status on each queue entry.** An ask is open until the host emits
   `SessionEventBody::AskClosed`; the entry carries no answered or dismissed
   state, so nothing can show, recount or report a question that was settled.
-- **Persistence and resume.** Open questions live in the host's memory only: a
-  resumed session neither restores them nor tells the model its questions were
-  dismissed. It would take persisting `PendingAsk` with the session and
-  restoring it at resume, or reporting the open ones dismissed.
