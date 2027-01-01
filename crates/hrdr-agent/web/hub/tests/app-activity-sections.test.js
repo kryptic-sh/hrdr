@@ -213,6 +213,34 @@ describe("hub PWA activity sections from the shared core", () => {
     stream.close();
   });
 
+  it("keeps an earlier finished card when a provider repeats a tool-call id", async () => {
+    capturePollTimer();
+    const stream = controllableSse();
+    installStream(() => stream.response);
+    render(App);
+    await waitForStream();
+
+    // Providers that number tool calls per request (`call_0`, `call_1`) reuse
+    // an id across turns. The core's `open_tool` matches only an open call, so
+    // the finished card is never overwritten.
+    stream.push(
+      sseFrame(1, "tool_start", { id: "call_0", name: "read", args: '{"path":"first.rs"}' }) +
+        sseFrame(2, "tool_end", { id: "call_0", name: "read", result: "first body", ok: true }) +
+        sseFrame(3, "turn_end") +
+        sseFrame(4, "tool_start", { id: "call_0", name: "read", args: '{"path":"second.rs"}' }) +
+        sseFrame(5, "tool_end", { id: "call_0", name: "read", result: "second body", ok: true }),
+    );
+    await waitFor(() =>
+      expect(document.querySelectorAll(".tool-card")).toHaveLength(2),
+    );
+    const cards = Array.from(document.querySelectorAll(".tool-card"));
+    expect(cards[0]).toHaveTextContent("first.rs");
+    expect(cards[0]).toHaveTextContent("first body");
+    expect(cards[1]).toHaveTextContent("second.rs");
+    expect(cards[1]).toHaveTextContent("second body");
+    stream.close();
+  });
+
   it("draws a reply after a thought whose first chunk was whitespace", async () => {
     capturePollTimer();
     const stream = controllableSse();
