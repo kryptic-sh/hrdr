@@ -9,7 +9,7 @@ import { sanitizeDisplayLabel } from "../presentation.js";
 
 // Keep in sync with TOOL_PATH_ARG_KEYS in
 // crates/hrdr-agent/src/transcript.rs.
-export const PATH_ARG_KEYS = [
+const PATH_ARG_KEYS = [
   "file_path",
   "filepath",
   "file",
@@ -100,11 +100,6 @@ export function clipText(text, max) {
     .trim();
   const chars = Array.from(flat);
   return chars.length <= max ? flat : chars.slice(0, max - 1).join("") + "…";
-}
-
-/** The shared one-line label sanitizer, for renderers that read raw text. */
-export function sanitizeLabel(text) {
-  return sanitizeDisplayLabel(text);
 }
 
 /**

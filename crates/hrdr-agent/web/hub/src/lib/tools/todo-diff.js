@@ -99,12 +99,12 @@ function argList(parsed, keys) {
 }
 
 /** The `todo_create` items the call added. */
-export function createdItems(parsed) {
+function createdItems(parsed) {
   return argList(parsed, ["items", "todos", "tasks"]);
 }
 
 /** The `todo_update` changes the call sent, keyed by id. */
-export function updatedItems(parsed) {
+function updatedItems(parsed) {
   return argList(parsed, ["updates", "items", "todos"]);
 }
 

@@ -30,7 +30,7 @@ export function classifyDiffLine(line) {
 }
 
 /** Whether `lines` hold a unified diff rather than plain output. */
-export function hasUnifiedDiff(lines) {
+function hasUnifiedDiff(lines) {
   return (
     lines.some((line) => line.startsWith("@@")) ||
     (lines.some((line) => line.startsWith("--- ")) &&
@@ -51,7 +51,7 @@ export function diffFromText(text) {
 }
 
 /** `lines` classified for rendering, with the added/removed line counts. */
-export function diffSummary(lines) {
+function diffSummary(lines) {
   const out = [];
   let additions = 0;
   let removals = 0;
@@ -97,7 +97,7 @@ export function splitLspDiagnostics(lines) {
  * while the call is still running or when the result carries no diff. A
  * failed call's error text is never rendered as a diff.
  */
-export function diffDetail(item) {
+function diffDetail(item) {
   if (item?.status === "err") {
     return null;
   }

@@ -48,7 +48,7 @@ export function readView(item) {
 }
 
 /** `L120–168` for the numbered rows read, or `""` when there are none. */
-export function rangeChip(rows) {
+function rangeChip(rows) {
   if (!rows || rows.length === 0) {
     return "";
   }

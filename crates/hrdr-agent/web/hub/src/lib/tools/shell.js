@@ -11,7 +11,7 @@ const EXIT_RE = /\[exit status: (\d+)\]/;
 const EXIT_LINE_MAX = 12;
 
 /** The exit code a shell result states, or `null` when it states none. */
-export function shellExitCode(result) {
+function shellExitCode(result) {
   const lines = splitLines(result).slice(-EXIT_LINE_MAX);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const match = EXIT_RE.exec(lines[i]);
