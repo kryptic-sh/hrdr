@@ -270,6 +270,17 @@ impl App {
             self.activity_cursor = None;
             return None;
         }
+        // A row scrolled out of the viewport publishes no hit rect: the cursor
+        // must not keep taking keys for a list the reader cannot see.
+        let target = if row == 0 {
+            ChunkTarget::SectionSummary(head_idx)
+        } else {
+            ChunkTarget::ActivityMember(section.members[row - 1])
+        };
+        if self.hit_rect_for(target).is_none() {
+            self.activity_cursor = None;
+            return None;
+        }
         // `j`/`k` only when the editor is not taking them as text: a plain
         // example inserts every character it is given.
         let vim_normal = self.editor.is_idle() && !self.editor.is_insert();
@@ -333,7 +344,8 @@ impl App {
     }
 
     /// The screen rect of the row the list keyboard cursor is on, from the last
-    /// frame's published hits. `None` while the list it walks is folded.
+    /// frame's published hits. `None` while the list it walks is folded or its
+    /// row is scrolled out of view.
     pub(crate) fn list_cursor_rect(&self) -> Option<HitRect> {
         let cursor = self.activity_cursor?;
         if !self.active_tool_group_is_open(cursor.head) {
@@ -349,6 +361,11 @@ impl App {
             let section = hrdr_transcript::activity_section_at(transcript, cursor.head_idx)?;
             ChunkTarget::ActivityMember(*section.members.get(cursor.row - 1)?)
         };
+        self.hit_rect_for(target)
+    }
+
+    /// The screen rect the last frame published for `target`, if it was drawn.
+    fn hit_rect_for(&self, target: ChunkTarget) -> Option<HitRect> {
         self.tool_hits
             .iter()
             .find(|(_, hit)| *hit == target)

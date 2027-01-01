@@ -2007,6 +2007,9 @@ async fn esc_folds_a_listed_section_and_jk_walk_it_only_in_vim_normal_mode() {
     }));
     let entry = h.app.active_tool_entry("a");
     h.app.active_tool_groups_mut().insert(entry);
+    // The list's rows need screen rects for the cursor to walk them.
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
 
     // Plain editor: `j` is text, so it drops the list cursor and lands in the
     // box instead of walking the rows.
@@ -2172,6 +2175,80 @@ async fn a_mid_turn_double_esc_with_a_list_cursor_still_interrupts() {
     h.press(KeyCode::Esc);
     assert!(!h.app.cancel_armed, "the second Esc takes the cancel");
     assert!(!h.app.running(), "and the turn is interrupted");
+}
+
+/// A row scrolled off the viewport loses its claim on the keyboard: the wheel
+/// leaves the cursor armed but publishes no hit rect for its row, so the next
+/// key — `Down` included — drops the cursor instead of walking a hidden list.
+#[tokio::test]
+async fn a_list_cursor_scrolled_out_of_view_stops_taking_keys() {
+    use crossterm::event::{
+        MouseEvent,
+        MouseEventKind,
+    };
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "read".into(),
+        args: r#"{"path":"x.rs"}"#.into(),
+        result: "RESULT-B".into(),
+        ok: true,
+        done: true,
+    }));
+    for i in 0..40 {
+        h.app.push_entry(Entry::assistant(format!("filler {i}")));
+    }
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+
+    let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    // Park the view at the top so the listed section is on screen.
+    h.app.scroll_offset = h.app.max_scroll;
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 0,
+    });
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.list_cursor_rect().is_some(),
+        "the cursor row is on screen before scrolling"
+    );
+
+    // Wheel the section off the top of the viewport.
+    h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 1,
+        row: h.app.transcript_rect.y,
+        modifiers: KeyModifiers::empty(),
+    });
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.list_cursor_rect().is_none(),
+        "the cursor row scrolled out of view"
+    );
+
+    h.press(KeyCode::Down);
+    assert!(
+        h.app.activity_cursor.is_none(),
+        "Down drops the cursor rather than walking the hidden list"
+    );
+    assert!(
+        h.app.active_tool_group_is_open(entry),
+        "the list itself stays listed"
+    );
 }
 
 /// Expanding or collapsing a tool group while following the newest output must
