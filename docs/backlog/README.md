@@ -96,6 +96,8 @@ TUI front-end/UI polish mixed in.
 - [Compaction: summarize only what would be lost, and nudge afterwards](compaction-summary-and-nudge.md)
 - [Memory: flag what may be out of date](memory-drift-detection.md)
 - [The pre-compaction memory nudge is missed when a user message lands in the same round](pre-compaction-memory-nudge-missed.md)
+- [Memory tool: a silent type loss, no duplicate warning, and a scope miss that points nowhere](memory-tool-usability-fixes.md)
+- [`memory_edit` has no append, so every incremental fact rewrites the whole body](memory-edit-append.md)
 - [Standing `feedback` memories are injected as a one-line index only](memory-feedback-bodies-not-injected.md)
 - [Prompt introspection is missing](prompt-introspection-missing.md)
 - [Four prompt rules that would have caught review findings](prompt-rules-from-reviews.md)
