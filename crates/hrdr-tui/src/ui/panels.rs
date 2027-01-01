@@ -663,14 +663,16 @@ fn background_preview(line: &str) -> String {
     hrdr_tools::shorten_home(&collapsed)
 }
 
-/// The inference loader: spinner + live stats (context size, in/out ratio,
+/// The turn status row: spinner + live stats (context size, in/out ratio,
 /// token throughput), closing the transcript while a turn runs. `None` when the
 /// agent on screen isn't working.
 ///
 /// While a turn runs on the pane in view, one row shows it **without
 /// `/verbose`** — what it is doing (`⣾ waiting for <model>…`, `⣾ editing
 /// src/lib.rs`, `⣾ running 2 tools: "run the session tests"`), the wall time
-/// since the turn began and (on the main pane) the Esc-Esc hint. The row is
+/// since the turn began and (on the main pane) the Esc-Esc hint. It is the one
+/// animated line: the activity summary line carries only settled counts plus,
+/// while a member is in flight, the live tail in its accent colour. The row is
 /// one line at every width — the hint drops first, then the description
 /// shortens ([`working_phrases`]), then the row is cut at its tail (which cuts
 /// the time, and past the spinner on a very narrow terminal) — so the layout
@@ -794,7 +796,7 @@ fn working_wall(pane: &hrdr_agent::Pane) -> std::time::Duration {
     pane.turn.started.map(|t| t.elapsed()).unwrap_or_default()
 }
 
-/// The one-row working line: `⣾ waiting for <model>… · 6s · Esc Esc to stop`,
+/// The one-row turn status: `⣾ waiting for <model>… · 6s · Esc Esc to stop`,
 /// `⣾ editing src/lib.rs · …` or `⣾ running 2 tools: "run the session
 /// tests" · …` — what the turn is doing right now, at every width.
 ///
@@ -860,35 +862,46 @@ fn working_line(app: &App, pane: &hrdr_agent::Pane, width: u16) -> String {
 /// — and the indent counts against `width`. Empty segments (an absent
 /// ttft/started) are dropped.
 pub(super) fn pack_loader_segments(segments: &[String], width: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    pack_segment_rows(segments, width)
+        .into_iter()
+        .map(|row| row.join(" · "))
+        .collect()
+}
+
+/// The rows [`pack_loader_segments`] joins, as the segments each row holds: the
+/// first row's first segment verbatim, a wrapped row's first segment carrying
+/// the one-cell indent. A renderer that paints the ` · ` separators itself —
+/// the activity summary fades them — packs through this and keeps the segments
+/// whole.
+pub(super) fn pack_segment_rows(segments: &[String], width: usize) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
     let mut line = String::new();
-    // The first line carries the spinner's own leading space; each line after
-    // it gets a fresh indent when it starts.
-    let mut first = true;
     for seg in segments.iter().filter(|s| !s.is_empty()) {
         if line.is_empty() {
-            line = if first {
+            // The first line carries the spinner's own leading space; each line
+            // after it gets a fresh indent when it starts.
+            line = if rows.is_empty() {
                 seg.clone()
             } else {
                 format!(" {seg}")
             };
-            first = false;
+            rows.push(vec![line.clone()]);
         } else {
             let joined = format!("{line} · {seg}");
             // Display cells, not chars: a wide (CJK) segment takes two cells
             // per char and would overrun a row measured in chars.
             if joined.width() <= width {
                 line = joined;
+                if let Some(row) = rows.last_mut() {
+                    row.push(seg.clone());
+                }
             } else {
-                out.push(std::mem::take(&mut line));
                 line = format!(" {seg}");
+                rows.push(vec![line.clone()]);
             }
         }
     }
-    if !line.is_empty() {
-        out.push(line);
-    }
-    out
+    rows
 }
 
 /// What sits directly above a trailing block of the frame — the working status
@@ -913,8 +926,8 @@ pub(super) enum Above {
     WorkingRow,
 }
 
-/// The working status row: the loader line while a turn runs on the pane in
-/// view, on the terminal's own background with no block chrome — as it was
+/// The working status row: the turn status row while a turn runs on the pane
+/// in view, on the terminal's own background with no block chrome — as it was
 /// when it sat above the input. It heads the live blocks, **above the queued
 /// prompts**: a queued message always sits below what the turn is doing.
 ///

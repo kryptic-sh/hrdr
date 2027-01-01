@@ -1128,6 +1128,34 @@ mod working_line_tests {
         );
     }
 
+    /// A turn waiting on the model or writing text has no member in flight: the
+    /// summary line stays closed while the turn status row names the phase.
+    #[test]
+    fn the_turn_status_row_names_the_phase_while_the_summary_stays_closed() {
+        let (_tmp, mut app) = app_in_turn();
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: String::new(),
+            ok: true,
+            done: true,
+        }));
+        let transcript = app.transcript().to_vec();
+        let section = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        assert_eq!(
+            crate::ui::working_line::section_live_phrase(&transcript, &section, true),
+            None,
+            "a settled section with the turn waiting has no live tail"
+        );
+        assert_eq!(section.text(), "Ran 1 command");
+        assert_eq!(
+            after_frame(&row(&app, 120)),
+            "waiting for test-model… · 6s · Esc Esc to stop",
+            "the turn status row carries the phase while the summary stays closed"
+        );
+    }
+
     /// A retry the agent is sitting through is what the row says: it counts the
     /// wait down from what the agent announced, shows what is left rather than
     /// the delay it began with, and goes back to the turn's own phase once the

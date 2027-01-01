@@ -1573,8 +1573,8 @@ mod cache_tests {
 
         let (chunks, msg_at, _) = test_transcript_chunks!(&mut app, 100);
         let screen = format!("{:?}", chunk_snapshot(chunks));
-        assert!(screen.contains("ran 2 commands"), "one group: {screen}");
-        assert!(!screen.contains("ran 1 command"), "split group: {screen}");
+        assert!(screen.contains("Ran 2 commands"), "one group: {screen}");
+        assert!(!screen.contains("Ran 1 command"), "split group: {screen}");
         assert!(
             !screen.contains("session_lists"),
             "wrapper surfaced: {screen}"
@@ -1623,7 +1623,7 @@ mod cache_tests {
                 .collect();
             assert_eq!(
                 rows.iter()
-                    .filter(|row| row.contains("ran 1 command"))
+                    .filter(|row| row.contains("Ran 1 command"))
                     .count(),
                 1,
                 "one summary after streamed delta {delta:?}: {rows:?}"
@@ -1680,7 +1680,7 @@ mod cache_tests {
             let rows: Vec<&String> = snapshot.iter().flat_map(|(rows, ..)| rows).collect();
             assert_eq!(
                 rows.iter()
-                    .filter(|row| row.as_str().contains("ran 1 command · read 1 file"))
+                    .filter(|row| row.as_str().contains("Ran 1 command · Read 1 file"))
                     .count(),
                 1,
                 "one combined summary line for delta {delta:?}: {rows:?}"
@@ -1760,7 +1760,7 @@ mod cache_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            collapsed.contains("Thought for 4s · ran 1 command · read 1 file"),
+            collapsed.contains("Thought for 4s · Ran 1 command · Read 1 file"),
             "aggregate summary: {collapsed}"
         );
         for hidden in [
@@ -1825,9 +1825,9 @@ mod cache_tests {
         );
     }
 
-    /// A streaming thought reports nothing on the summary line — no spinner,
-    /// no `Thinking for` — and the line flips to the settled `✓ Thought for …`
-    /// once the thought closes.
+    /// A streaming thought shows the live tail on the summary line — no
+    /// spinner, no `Thinking for` — and the line flips to the settled
+    /// `✓ Thought for …` once the thought closes.
     #[test]
     fn streaming_thought_transitions_to_closed_summary() {
         clear_transcript_cache();
@@ -1845,15 +1845,15 @@ mod cache_tests {
         let running = rows.join("\n");
         assert!(
             !running.contains("Thinking for") && !running.contains("Thought for"),
-            "nothing has settled, so the summary reports nothing: {running}"
+            "nothing has settled, so the summary counts nothing: {running}"
         );
         assert!(
             !SPINNER.iter().any(|mark| running.contains(*mark)),
             "the summary line never wears the spinner: {running}"
         );
         assert!(
-            rows.iter().any(|row| row.trim() == "·"),
-            "the summary row stands with its neutral mark: {running}"
+            rows.iter().any(|row| row.trim() == "· ▸ Thinking…"),
+            "the summary row shows its neutral mark and live tail: {running}"
         );
 
         if let EntryKind::Reasoning { took_ms, .. } = &mut app.transcript_mut()[0].kind {
@@ -1867,13 +1867,18 @@ mod cache_tests {
             .join("\n");
         assert!(settled.contains("✓ Thought for 2s"), "{settled}");
         assert!(!settled.contains("Thinking for"), "{settled}");
+        assert!(
+            !settled.contains("▸ Thinking…"),
+            "the live tail is gone once the thought settles: {settled}"
+        );
     }
 
-    /// A section's summary line reports only what has settled: a call still
-    /// running puts no spinner and no progressive count on it — just the
-    /// neutral mark — while the listed member row keeps the live spinner; once
-    /// the calls settle the line reads their past-tense counts under `✓`, or
-    /// `✗` when one failed.
+    /// A section's summary line counts only what has settled and adds the
+    /// in-flight member as its live tail: a call still running puts no spinner
+    /// and no past-tense count on it — just the neutral mark and `▸ Running a
+    /// command…` — while the listed member row keeps the live spinner; once the
+    /// calls settle the line reads their past-tense counts under `✓`, or `✗`
+    /// when one failed.
     #[test]
     fn a_running_section_summary_shows_no_spinner_while_its_row_still_animates() {
         clear_transcript_cache();
@@ -1898,19 +1903,21 @@ mod cache_tests {
             .collect();
         let collapsed = rows.join("\n");
         assert!(
-            !collapsed.contains("running 1 command"),
-            "the summary names no work in flight: {collapsed}"
+            !collapsed.contains("Ran 1 command"),
+            "the summary counts no call in flight: {collapsed}"
         );
         assert!(
             !SPINNER.iter().any(|mark| collapsed.contains(*mark)),
             "the collapsed summary wears no spinner: {collapsed}"
         );
         assert!(
-            rows.iter().any(|row| row.trim() == "·"),
-            "the summary row stands with its neutral mark: {collapsed}"
+            rows.iter()
+                .any(|row| row.trim() == "· ▸ Running a command…"),
+            "the summary row shows its neutral mark and live tail: {collapsed}"
         );
 
-        // Listed: the running member's own row is where the call animates.
+        // Listed: the running member's own row is where the call animates, and
+        // the summary header keeps the live tail.
         let head = app.transcript()[0].id();
         app.active_tool_groups_mut().insert(head);
         app.invalidate_transcript_view();
@@ -1927,8 +1934,12 @@ mod cache_tests {
             "the running member's row keeps its spinner: {listed}"
         );
         assert!(
-            !listed.contains("ran 1 command"),
+            !listed.contains("Ran 1 command"),
             "the call has not settled, so the summary still counts nothing: {listed}"
+        );
+        assert!(
+            listed.contains("· ▸ Running a command…"),
+            "the live tail stays on the listed summary header: {listed}"
         );
 
         // The call settles: the summary counts it in the past tense under ✓.
@@ -1943,7 +1954,7 @@ mod cache_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            settled.contains("✓ ran 1 command"),
+            settled.contains("✓ Ran 1 command"),
             "the settled summary marks the finished call: {settled}"
         );
 
@@ -1958,7 +1969,7 @@ mod cache_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            failed.contains("✗ ran 1 command · read 1 file"),
+            failed.contains("✗ Ran 1 command · Read 1 file"),
             "a settled failure marks the summary ✗: {failed}"
         );
     }
@@ -2119,7 +2130,7 @@ mod cache_tests {
         );
         assert_eq!(*summary_height, 3, "top pad + summary line + bottom pad");
         assert!(blank(&summary[0]), "top pad row: {summary:?}");
-        assert!(summary[1].contains("ran 1 command"), "{summary:?}");
+        assert!(summary[1].contains("Ran 1 command"), "{summary:?}");
         assert!(blank(&summary[2]), "trailing pad row: {summary:?}");
 
         assert_eq!(*text_height, 2, "the reply and its trailing pad");

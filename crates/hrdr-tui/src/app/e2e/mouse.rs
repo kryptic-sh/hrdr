@@ -39,7 +39,7 @@ async fn a_lone_tool_block_hit_rect_tracks_its_header() {
                         .map(|c| c.symbol().to_string())
                 })
                 .collect::<String>()
-                .contains("ran 1 command")
+                .contains("Ran 1 command")
         })
         .expect("tool summary rendered");
     let (rect, _) = h
@@ -915,7 +915,7 @@ async fn non_actionable_blocks_are_not_hover_targets() {
 
     // Collapsed, the shell section's summary is a click/expand target and
     // hoverable.
-    let summary_row = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    let summary_row = screen_row_of(&term, "Ran 1 command").expect("summary rendered");
     assert!(h.app.on_mouse(mouse_move(2, summary_row)));
     assert!(
         h.app.hovered_rect().is_some(),
@@ -927,7 +927,7 @@ async fn non_actionable_blocks_are_not_hover_targets() {
     h.app.verbose = true;
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let verbose_summary_row =
-        screen_row_of(&term, "ran 1 command").expect("verbose summary rendered");
+        screen_row_of(&term, "Ran 1 command").expect("verbose summary rendered");
     let _ = h.app.on_mouse(mouse_move(2, verbose_summary_row));
     assert_eq!(
         h.app.hovered_rect(),
@@ -960,7 +960,7 @@ async fn non_actionable_blocks_are_not_hover_targets() {
             }
         })
     };
-    for needle in ["ran 1 command", "✓ shell"] {
+    for needle in ["Ran 1 command", "✓ shell"] {
         let row = screen_row_of(&term, needle).unwrap_or_else(|| panic!("{needle} rendered"));
         let _ = h.app.on_mouse(mouse_move(2, row));
         assert_eq!(
@@ -980,7 +980,7 @@ async fn non_actionable_blocks_are_not_hover_targets() {
     // on screen as part of the collapsible section, so it stays hoverable.
     h.app.verbose = false;
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let summary_row = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    let summary_row = screen_row_of(&term, "Ran 1 command").expect("summary rendered");
     click_at(&mut h.app, 2, summary_row);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let _ = h.app.on_mouse(mouse_move(0, 0));
@@ -1033,7 +1033,7 @@ async fn hovering_a_summary_covers_the_pad_rows_around_its_text() {
     let blank = |y: u16| without_bar(&row(y)).is_empty();
 
     let prompt = screen_row_of(&term, "PROMPT").expect("prompt rendered");
-    let summary = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    let summary = screen_row_of(&term, "Ran 1 command").expect("summary rendered");
     let reply = screen_row_of(&term, "REPLY").expect("reply rendered");
     // The visible layout: prompt (top pad, text, bottom pad), summary (top pad,
     // text, bottom pad), reply (text, bottom pad).
@@ -1120,7 +1120,7 @@ async fn a_compact_summary_hover_hugs_its_text_row() {
     let screen = buffer_to_string(term.backend().buffer());
 
     let prompt = screen_row_of(&term, "PROMPT").expect("prompt rendered");
-    let summary = screen_row_of(&term, "ran 1 command").expect("summary rendered");
+    let summary = screen_row_of(&term, "Ran 1 command").expect("summary rendered");
     let reply = screen_row_of(&term, "REPLY").expect("reply rendered");
     assert_eq!(summary, prompt + 1, "no pad row under the prompt: {screen}");
     assert_eq!(reply, summary + 1, "no pad row under the summary: {screen}");
@@ -1186,8 +1186,8 @@ async fn a_wrapped_summary_hover_covers_every_text_row_and_both_pads() {
     let mut term = Terminal::new(TestBackend::new(24, 20)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
-    let first = screen_row_of(&term, "ran 1 command").expect("first summary row rendered");
-    let last = screen_row_of(&term, "read 1 file")
+    let first = screen_row_of(&term, "Ran 1 command").expect("first summary row rendered");
+    let last = screen_row_of(&term, "Read 1 file")
         .unwrap_or_else(|| panic!("the summary wraps to a second row:\n{screen}"));
     assert!(last > first, "the summary wraps:\n{screen}");
 

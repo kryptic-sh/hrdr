@@ -917,7 +917,7 @@ async fn a_thought_and_the_output_after_it_share_one_blank_row() {
     // Untinted → untinted: the summary keeps its top pad and the output above
     // it dropped its bottom pad, so the same one blank row separates them.
     assert_eq!(
-        gap(row_of("the output"), row_of("listed 1 directory")),
+        gap(row_of("the output"), row_of("Listed 1 directory")),
         1,
         "output → tool:\n{screen}"
     );
@@ -1382,7 +1382,7 @@ async fn a_notice_after_a_tool_group_keeps_a_plain_blank_above_its_tint() {
     );
     // …and the row above that is the summary's own content.
     assert!(
-        row(notice_y - 3).contains("ran 1 command"),
+        row(notice_y - 3).contains("Ran 1 command"),
         "the summary sits above the blank:\n{screen}"
     );
 }

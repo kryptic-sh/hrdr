@@ -69,21 +69,38 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   thought body, and the state is transient, never persisted. A tool row carries
   no duration: the transcript records no per-call timing — only a thought's
   `took_ms`.
-- **The activity summary line reports only what has settled** (owner,
-  2027-01-01). Its mark is the settled outcome — `✓` once a member finished
-  without a failure, `✗` when a settled call failed, and a muted `·` while
-  nothing has finished — never the spinner, and its text counts finished members
-  alone, in the past tense
-  (`Thought for 1m 32s · ran 2 commands · read 1 file`): a member still in
-  flight contributes nothing and no label ticks. What is happening right now is
-  the running-turn working row's line (below), and, listed, the member's own row
-  keeps its live spinner and its open body its live tail; under `/verbose` a
-  streaming thought's own block line keeps its spinner and ticking time too. The
-  rule lives in the shared core (`ActivitySummary` and `ActivityMark` in
-  `crates/hrdr-transcript/src/activity.rs`), so the hub renders the same
-  summary; the TUI's `summary_lines` (`ui/tool_group.rs`) only maps the mark to
-  a glyph and colour, and the row stands with its neutral mark while nothing has
-  settled because it is still the section's click target.
+- **The activity summary line is dynamic: closed counts, or settled counts plus
+  the live tail** (owner, 2027-01-02). Its mark is the settled outcome — `✓`
+  once a member finished without a failure, `✗` when a settled call failed, and
+  a muted `·` while nothing has finished — never the spinner. **Closed** (no
+  member of the section in flight): the mark and the muted past-tense counts of
+  the finished members, each segment capitalised as its own statement, joined
+  with `·` whose dots wear `theme.faint`
+  (`✓ Thought for 1m 13s · Ran 4 commands · Read 6 files · Updated 1 memory`).
+  Every built-in tool has an English count (`Ran 2 commands`,
+  `Updated 1 memory`, `Delegated 1 sub-agent`) from the shared table
+  `hrdr_transcript::tool_action`; an unmapped tool (an MCP tool) keeps
+  `{name} {count}`. **Updating** (a member is in flight — a running tool or a
+  thought streaming at the tail): the same settled part plus one final live
+  segment in `theme.accent` bold, introduced by `▸` and ending in `…`, the
+  present-tense phrase the turn status also uses (`▸ Editing a memory…`,
+  `▸ Running "run the session tests"…`, `▸ Thinking…`); when that member
+  settles, the live tail is replaced by its past-tense count. Only a member
+  actually in flight puts the line in updating mode — a turn waiting on the
+  model or writing text stays closed, and the turn status row (below) says what
+  the turn is doing there. The live tail stays on the summary header in listed
+  mode too. The settled segments pack with `pack_segment_rows` (`ui/panels.rs`,
+  shared with the loader packer); the live segment is never dropped: it joins
+  the last settled row when it fits there, wraps to a row of its own otherwise,
+  and on a row too narrow for the whole phrase cuts its tail rather than losing
+  its verb. Nothing on the line pulses or ticks — the pulse and the spinner stay
+  on the turn status row and on the running member's own row. The settled rule
+  lives in the shared core (`ActivitySummary` and `ActivityMark` in
+  `crates/hrdr-transcript/src/activity.rs`), so the hub renders the same summary
+  text; the TUI's `summary_lines` (`ui/tool_group.rs`) maps the mark and the
+  spans and appends the live tail from `section_live_phrase`
+  (`ui/working_line.rs`), and the row stands with its neutral mark while nothing
+  has settled because it is still the section's click target.
 - **A peer message folds to one summary line and opens on a click** (owner,
   2027-01-01). An agent-to-agent message — a received peer message
   (`PeerReceived`) or a sent or relayed one (`PeerRelayed`) — renders as a
@@ -368,22 +385,26 @@ queue:
 
 - **tok/s excludes tool time.** The generating marker divides streamed tokens by
   _model working time_: `infer_elapsed()` pauses while `tools_running > 0`, and
-  the statistics rows hide while a tool call runs — the one-row working line
+  the statistics rows hide while a tool call runs — the one-row turn status
   takes their place then, because the turn is still going even though the model
   is idle. By design: the rate reports model speed, not wall-clock throughput.
   Tracking wall-clock throughput separately is a feature, not a fix.
 
-- **A running turn always shows one working row** (owner, 2026-12-27), without
-  `/verbose`: a row below the last message, heading the live blocks, and it
-  scrolls away with them. It sits **above the queued prompts** (owner,
+- **A running turn always shows one turn status row** (owner, 2026-12-27),
+  without `/verbose`: a row below the last message, heading the live blocks, and
+  it scrolls away with them. It sits **above the queued prompts** (owner,
   2027-01-02): a queued message always sits below what the turn is doing, while
   the todo, sub-agent and background panels stay below the queued prompts — the
-  frame reads transcript, working row, queued prompts, panels
+  frame reads transcript, turn status, queued prompts, panels
   (`working_row_chunks`, `queued_chunks` and `live_panel_chunks` compose it in
-  `ui/mod.rs`'s `draw_chunks`, each told what sits above it by `Above`). It says
-  what the turn is **actually doing**, so the row still describes the work while
-  the activity summary is collapsed and the transcript hides the call's words (a
-  running `edit` or `replace` still shows its own block) (owner, 2027-01-01):
+  `ui/mod.rs`'s `draw_chunks`, each told what sits above it by `Above`). It is
+  the **turn status** (owner, 2027-01-02): one animated line saying what the
+  turn is doing — waiting for the model, writing, thinking, a retry, a running
+  tool — with the wall time and the Esc Esc hint, and it stays as it is while
+  the activity summary line gains its live tail. It says what the turn is
+  **actually doing**, so the row still describes the work while the activity
+  summary is collapsed and the transcript hides the call's words (a running
+  `edit` or `replace` still shows its own block) (owner, 2027-01-01):
   `spinner waiting for <model>… · 6s · Esc Esc to stop` before the round's first
   token, `spinner thinking… · …` while a thought block is still open at the tail
   of the transcript, `spinner writing… · …` while reply text streams, and
@@ -392,8 +413,9 @@ queue:
   (`running "run the session tests"`), else the tool line's one-line summary
   behind the tool's progressive verb (`editing src/lib.rs`,
   `searching for pattern in docs/`) — the verb table is
-  `hrdr_transcript::tool_action`, the same one the collapsed activity summary
-  uses. A tool outside that table is named by its own name (`running task`,
+  `hrdr_transcript::tool_action`, the same one the activity summary line uses
+  for its live tail and its settled counts, and it covers every built-in tool. A
+  tool outside that table is named by its own name (`running task`,
   `running git status --short`). Several calls in flight count them and, when
   the transcript holds the open call, name the newest
   (`running 2 tools: "run the session tests"`); a `ToolEnd` recorded between the
@@ -428,13 +450,14 @@ queue:
   and compaction's row is unchanged. The redraw ticker runs while the row shows
   and stops when the turn does.
 
-  **The loader row's colour pulses** (owner, 2026-12-30): a highlight band
+  **The turn status row's colour pulses** (owner, 2026-12-30): a highlight band
   travels across the row's text, one step per `SPINNER_FRAME_MS` frame on the
   same clock the braille spinner steps on (`ui::animation_tick` —
   `ui/pulse.rs`), so the row reads as working rather than merely printed. It is
-  the loader row's own chrome and nothing else's: a streaming thought's block
-  line, a listed member row and a settled activity summary keep the static
-  colours they had, since the summary counts only settled work. The pulse moves
+  the turn status row's own chrome and nothing else's: the activity summary line
+  (its live tail included), a streaming thought's block line and a listed member
+  row keep the static colours they had — the summary's live tail puts the
+  present-tense phrase in the accent colour and does not pulse. The pulse moves
   no cells — every glyph and every column stays where it was, so the layout and
   the hit rects never shift. Which colours it may use depends on the frame's
   colour depth and glyph set ([tui-guide.md](tui-guide.md#theme)); with no
@@ -544,7 +567,7 @@ puts a boundary between the partial and the restreamed text, and
 `transcript::apply_event` starts the restreamed text as a new assistant entry
 after it. The overflow and the dropped parameter add a `Notice` row (the
 compaction notice, the queued notice); the budget's retry adds none — it is the
-live wait the working row counts down — and instead
+live wait the turn status row counts down — and instead
 `hrdr_transcript::close_open_text` closes the partial's reply block, which is
 the same boundary without a row. The boundary reaches the disk too: the log
 keeps a `Record::Retry` line for it, written without a canonical stamp, and

@@ -328,7 +328,10 @@ stays with each renderer. "Hub-only" is network-stack state.
   core.
 - **Bespoke:** `thinking_summary_lines` (the core's mark glyph, the colours and
   the wrapping; the summary counts only settled work, so it holds no live
-  elapsed time), `activity_summary_block`, the member rows and gap rows
+  elapsed time), `activity_summary_block` and `summary_lines` (the mark, the
+  muted segments with `theme.faint` dots, and the live tail of an updating
+  section from `section_live_phrase` in `working_line.rs`, which the core's
+  settled-only `ActivitySummary` does not carry), the member rows and gap rows
   (`activity_member_row_block`, `activity_list_separator_block`) and
   `tool_call_block` (chunk descriptors and dynamic summary materialization),
   `entry_block_kind`, `lighten_block_bg`, the assembly walk and incremental

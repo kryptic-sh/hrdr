@@ -5,10 +5,12 @@ use super::assembly::{
     PendingBlock,
     cached_body,
 };
+use super::panels::pack_segment_rows;
 use super::tool_render::{
     ToolState,
     tool_lines_on,
 };
+use super::working_line::section_live_phrase;
 
 use hrdr_transcript::{
     ActivityMark,
@@ -32,29 +34,38 @@ pub(crate) fn tool_call_id(kind: &EntryKind) -> Option<&str> {
 }
 
 /// The summary block of an activity section: the packed `{mark} Thought for 1m
-/// 32s · ran 2 commands · read 1 file` line(s) on the page background, like a
+/// 32s · Ran 2 commands · Read 1 file` line(s) on the page background, like a
 /// thought or the model's output. Clicking it toggles the section between
 /// collapsed and listed (`ActivitySectionState`: collapsed → listed → member
 /// body open); listed, one one-line row per member renders below it on the
 /// section's own surface ([`BlockKind::ActivityBody`]), and a row opens its own
-/// member's body there. The line reports only what has settled — its mark is
-/// the settled outcome and its counts cover the finished members
-/// (`ActivitySummary`) — so a member still in flight changes nothing on it; the
-/// member's own row carries the live spinner, and the turn's working row says
-/// what is running now. Built through the same block path as every other entry,
-/// and cached like one: nothing on the line moves between frames, and the
-/// summary, the member sequence and the width it wraps to are all in the body
-/// key, so a member settling or a resize re-renders it and every other frame
-/// reuses the rows.
+/// member's body there.
+///
+/// The line has two modes, and both keep the section's own click target and
+/// settled mark. Closed (nothing in the section is in flight): the mark and the
+/// settled counts alone — `✓ Ran 2 commands · Read 1 file`. Updating (a member
+/// is in flight — a running tool or a thought streaming at the tail): the same
+/// settled counts followed by one live tail naming that member in the present
+/// tense, in the accent colour, `▸ Editing a memory…` ([`section_live_phrase`]).
+/// When the member settles the live tail is replaced by its past-tense count.
+/// The live tail sits on the summary header in listed mode too. A turn waiting
+/// on the model or writing text has no member in flight, so the line stays
+/// closed; the turn status row says what the turn is doing there. The line
+/// never pulses or ticks — the spinner stays on the turn status row and on a
+/// running member's own row — and its settled part changes only when a member
+/// settles, so it is built through the same block path as every other entry and
+/// cached like one: the summary, the member sequence, the live tail and the
+/// width it wraps to are all in the body key.
 pub(super) fn activity_summary_block(
     app: &App,
     transcript: &[Entry],
     section: &ActivitySection,
     w: usize,
 ) -> PendingBlock {
-    // Hash the ordered member sequence and summary, so a call joining, settling
-    // or changing timing re-renders the rows and re-measures the height. The
-    // length keeps repeated equal hashes from cancelling out.
+    let live = section_live_phrase(transcript, section, app.unix_style_paths());
+    // Hash the ordered member sequence, summary and live tail, so a call
+    // joining, settling or changing timing re-renders the rows and re-measures
+    // the height. The length keeps repeated equal hashes from cancelling out.
     let mut hasher = DefaultHasher::new();
     section.members.len().hash(&mut hasher);
     for &member in &section.members {
@@ -63,6 +74,7 @@ pub(super) fn activity_summary_block(
         }
     }
     section.summary.hash(&mut hasher);
+    live.hash(&mut hasher);
     let members_hash = hasher.finish();
     let body_key = (members_hash, w as u16, app.verbose, app.thinking, false);
     let summary = section.summary.clone();
@@ -72,7 +84,7 @@ pub(super) fn activity_summary_block(
         app.render_cache_id,
         summary_body_slot(section.head),
         body_key,
-        || summary_lines(&summary, theme, inner),
+        || summary_lines(&summary, live.as_deref(), theme, inner),
     );
     PendingBlock {
         idx: section.head,
@@ -88,42 +100,83 @@ pub(super) fn activity_summary_block(
     }
 }
 
-/// The summary line's rows: the settled mark, then the ` · `-joined segments of
-/// what the section has finished, packed to `inner` columns. The mark is the
-/// settled outcome (never the spinner — a running member shows its own spinner
-/// in its row, and the working row says what the turn is doing now) and the
-/// segments count the settled members alone.
-fn summary_lines(summary: &ActivitySummary, theme: &Theme, inner: usize) -> Vec<Line<'static>> {
+/// The summary line's rows: the settled mark, then the settled segments packed
+/// to `inner` columns, each segment in the muted colour and the ` · ` dots in
+/// the faint colour, with one live tail segment in the accent colour and bold
+/// when the section is being updated.
+///
+/// The mark is the settled outcome (never the spinner — a running member shows
+/// its own spinner in its row) and the settled segments count the settled
+/// members alone. The live tail is never dropped: it joins the last settled row
+/// when it fits there, otherwise it takes a row of its own, and on a row too
+/// narrow for the whole phrase its tail is cut rather than its verb.
+pub(super) fn summary_lines(
+    summary: &ActivitySummary,
+    live: Option<&str>,
+    theme: &Theme,
+    inner: usize,
+) -> Vec<Line<'static>> {
     let (mark, color) = match summary.mark() {
         ActivityMark::Ok => ("✓", theme.success),
         ActivityMark::Failed => ("✗", theme.error),
         ActivityMark::NothingSettled => ("·", theme.muted),
     };
+    let mark_style = Style::default().fg(color);
     let muted = Style::default().fg(theme.muted);
-    let mut packed = pack_loader_segments(&summary.sections(), inner);
-    if packed.is_empty() {
-        // Nothing settled yet: the row stays — it stands for the section and
-        // carries the click that lists its members — wearing only its neutral
-        // mark.
-        packed.push(String::new());
-    }
-    packed
+    let faint = Style::default().fg(theme.faint);
+    let accent = Style::default().fg(theme.accent).bold();
+    // The mark and its space lead the first row; the settled segments pack to
+    // what is left of it.
+    let mark_label = format!("{mark} ");
+    let segment_width = inner.saturating_sub(mark_label.width());
+    let mut rows: Vec<Vec<Span<'static>>> = pack_segment_rows(&summary.sections(), segment_width)
         .into_iter()
         .enumerate()
-        .map(|(i, text)| {
-            let mut spans = Vec::new();
+        .map(|(i, segments)| {
+            let mut spans: Vec<Span<'static>> = Vec::new();
             if i == 0 {
-                let label = if text.is_empty() {
-                    mark.to_string()
-                } else {
-                    format!("{mark} ")
-                };
-                spans.push(Span::styled(label, Style::default().fg(color)));
+                spans.push(Span::styled(mark_label.clone(), mark_style));
             }
-            spans.push(Span::styled(text, muted));
-            Line::from(spans)
+            for (j, segment) in segments.into_iter().enumerate() {
+                if j > 0 {
+                    spans.push(Span::styled(" · ", faint));
+                }
+                spans.push(Span::styled(segment, muted));
+            }
+            spans
         })
-        .collect()
+        .collect();
+    if rows.is_empty() {
+        let Some(live) = live else {
+            // Nothing settled yet and nothing in flight: the row stays — it
+            // stands for the section and carries the click that lists its
+            // members — wearing only its neutral mark.
+            return vec![Line::from(Span::styled(mark.to_string(), mark_style))];
+        };
+        // Nothing settled yet, a member in flight: the live tail follows the
+        // mark directly.
+        let text = truncate_label(live, segment_width);
+        return vec![Line::from(vec![
+            Span::styled(mark_label, mark_style),
+            Span::styled(text, accent),
+        ])];
+    }
+    if let Some(live) = live {
+        let separator = " · ";
+        let used: usize = rows
+            .last()
+            .map_or(0, |row| row.iter().map(Span::width).sum::<usize>());
+        if used + separator.width() + live.width() <= inner {
+            if let Some(row) = rows.last_mut() {
+                row.push(Span::styled(separator, faint));
+                row.push(Span::styled(live.to_string(), accent));
+            }
+        } else {
+            let text = truncate_label(live, inner.saturating_sub(1));
+            rows.push(vec![Span::styled(" ", faint), Span::styled(text, accent)]);
+        }
+    }
+    rows.into_iter().map(Line::from).collect()
 }
 
 /// One tool call's block — the same path every tool block uses (cached body →

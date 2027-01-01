@@ -1,3 +1,4 @@
+use super::panels::pack_loader_segments;
 use super::status::{
     logo_path,
     logo_size,
@@ -127,6 +128,8 @@ mod block_tests {
     use super::*;
 
     use crate::app::LayoutStyle;
+    use crate::ui::tool_group::summary_lines;
+    use crate::ui::working_line::section_live_phrase;
 
     /// Total display width of a rendered line.
     fn w(line: &Line<'_>) -> usize {
@@ -682,7 +685,7 @@ mod block_tests {
         let section = hrdr_transcript::activity_section_at(&settled, 0).expect("one section");
         assert_eq!(
             section.summary.sections(),
-            vec!["ran 2 commands", "read 1 file"],
+            vec!["Ran 2 commands", "Read 1 file"],
             "verb phrases in first-seen order, no tool total"
         );
         assert!(!section.summary.all_ok, "a failed call fails the section");
@@ -701,9 +704,9 @@ mod block_tests {
         assert_eq!(
             section.summary.sections(),
             vec![
-                "read 1 file",
-                "searched for 1 pattern",
-                "listed 1 directory",
+                "Read 1 file",
+                "Searched for 1 pattern",
+                "Listed 1 directory",
             ],
             "the call in flight is left out until it settles"
         );
@@ -713,10 +716,10 @@ mod block_tests {
             "three members settled without a failure"
         );
 
-        // A lone command call reads `loaded 1 command`, not a bare tool name.
+        // A lone command call reads `Loaded 1 command`, not a bare tool name.
         let solo = vec![entry("s", "command", true, true)];
         let section = hrdr_transcript::activity_section_at(&solo, 0).expect("one section");
-        assert_eq!(section.summary.sections(), vec!["loaded 1 command"]);
+        assert_eq!(section.summary.sections(), vec!["Loaded 1 command"]);
 
         // Pluralization: 2 of each, and `directory` → `directories`.
         let plural = vec![
@@ -727,7 +730,7 @@ mod block_tests {
         let section = hrdr_transcript::activity_section_at(&plural, 0).expect("one section");
         assert_eq!(
             section.summary.sections(),
-            vec!["ran 1 command", "listed 2 directories"]
+            vec!["Ran 1 command", "Listed 2 directories"]
         );
 
         // Nothing settled yet: no counts, and no outcome to mark.
@@ -737,6 +740,206 @@ mod block_tests {
         assert_eq!(
             section.summary.mark(),
             hrdr_transcript::ActivityMark::NothingSettled
+        );
+    }
+
+    /// A tool entry for the summary-line tests: `done` false is a call in
+    /// flight.
+    fn tool_entry(id: &str, name: &str, args: &str, done: bool) -> Entry {
+        Entry::now(EntryKind::Tool {
+            id: id.into(),
+            name: name.into(),
+            args: args.into(),
+            result: String::new(),
+            ok: true,
+            done,
+        })
+    }
+
+    /// A closed section's summary line is the settled mark, then the muted
+    /// past-tense segments joined by faint ` · ` dots — no live tail.
+    #[test]
+    fn a_closed_summary_line_is_the_marked_plain_list() {
+        let theme = Theme::default();
+        let transcript = vec![
+            tool_entry("a", "shell", r#"{"command":"ls"}"#, true),
+            tool_entry("b", "read", r#"{"path":"x"}"#, true),
+        ];
+        let section = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        let live = section_live_phrase(&transcript, &section, true);
+        assert_eq!(live, None, "a closed section has no member in flight");
+        let lines = summary_lines(&section.summary, live.as_deref(), &theme, 80);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(text(&lines[0]), "✓ Ran 1 command · Read 1 file");
+        let spans = &lines[0].spans;
+        assert_eq!(spans[0].content.as_ref(), "✓ ");
+        assert_eq!(spans[0].style.fg, Some(theme.success));
+        assert_eq!(spans[1].content.as_ref(), "Ran 1 command");
+        assert_eq!(spans[1].style.fg, Some(theme.muted));
+        assert_eq!(spans[2].content.as_ref(), " · ");
+        assert_eq!(spans[2].style.fg, Some(theme.faint));
+        assert_eq!(spans[3].content.as_ref(), "Read 1 file");
+        assert_eq!(spans[3].style.fg, Some(theme.muted));
+    }
+
+    /// An updating section's summary line is that settled list plus one final
+    /// live tail segment in the accent colour and bold; when the member settles
+    /// the live tail is replaced by its past-tense count.
+    #[test]
+    fn an_updating_summary_line_ends_with_the_live_tail_in_accent() {
+        let theme = Theme::default();
+        let transcript = vec![
+            tool_entry("a", "shell", r#"{"command":"ls"}"#, true),
+            tool_entry("m", "memory_edit", "{}", false),
+        ];
+        let section = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        let live = section_live_phrase(&transcript, &section, true);
+        assert_eq!(live.as_deref(), Some("▸ Editing a memory…"));
+        let lines = summary_lines(&section.summary, live.as_deref(), &theme, 80);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(text(&lines[0]), "✓ Ran 1 command · ▸ Editing a memory…");
+        let spans = &lines[0].spans;
+        let last = spans.last().expect("the live span");
+        assert_eq!(last.content.as_ref(), "▸ Editing a memory…");
+        assert_eq!(last.style.fg, Some(theme.accent));
+        assert!(
+            last.style.add_modifier.contains(Modifier::BOLD),
+            "the live tail is bold: {:?}",
+            last.style
+        );
+        let separator = spans
+            .iter()
+            .rev()
+            .nth(1)
+            .expect("the separator before the live tail");
+        assert_eq!(separator.content.as_ref(), " · ");
+        assert_eq!(separator.style.fg, Some(theme.faint));
+
+        // Settled: the live tail is gone and its past-tense count is in the
+        // muted settled style instead.
+        let mut settled = transcript;
+        if let EntryKind::Tool { done, .. } = &mut settled[1].kind {
+            *done = true;
+        }
+        let section = hrdr_transcript::activity_section_at(&settled, 0).expect("one section");
+        assert_eq!(section_live_phrase(&settled, &section, true), None);
+        let lines = summary_lines(&section.summary, None, &theme, 80);
+        assert_eq!(text(&lines[0]), "✓ Ran 1 command · Updated 1 memory");
+        assert!(
+            lines[0]
+                .spans
+                .iter()
+                .all(|span| span.style.fg != Some(theme.accent)),
+            "nothing on a closed summary wears the live accent: {:?}",
+            lines[0]
+        );
+    }
+
+    /// Nothing settled yet and a member in flight: the live tail follows the
+    /// neutral mark directly, with no separator before it.
+    #[test]
+    fn an_updating_section_with_nothing_settled_shows_only_its_live_tail() {
+        let theme = Theme::default();
+        let transcript = vec![tool_entry("m", "memory_edit", "{}", false)];
+        let section = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        let live = section_live_phrase(&transcript, &section, true);
+        assert_eq!(live.as_deref(), Some("▸ Editing a memory…"));
+        let lines = summary_lines(&section.summary, live.as_deref(), &theme, 80);
+        assert_eq!(text(&lines[0]), "· ▸ Editing a memory…");
+        assert_eq!(
+            lines[0].spans[0].style.fg,
+            Some(theme.muted),
+            "the neutral settled mark stays"
+        );
+        assert_eq!(lines[0].spans[1].style.fg, Some(theme.accent));
+    }
+
+    /// A thought streaming at the tail is a member in flight, so the summary
+    /// line reads `▸ Thinking…`; settling it closes the line to its count.
+    #[test]
+    fn a_streaming_thought_reads_as_thinking_and_closes_when_it_settles() {
+        let mut transcript = vec![Entry::now(EntryKind::Reasoning {
+            text: "hmm".into(),
+            took_ms: None,
+        })];
+        let section = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        assert_eq!(
+            section_live_phrase(&transcript, &section, true).as_deref(),
+            Some("▸ Thinking…")
+        );
+        if let EntryKind::Reasoning { took_ms, .. } = &mut transcript[0].kind {
+            *took_ms = Some(1_500);
+        }
+        let section = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        assert_eq!(
+            section_live_phrase(&transcript, &section, true),
+            None,
+            "a settled thought has no live tail"
+        );
+        assert_eq!(section.text(), "Thought for 2s");
+    }
+
+    /// A closed section stays mode 1 even while another section further down
+    /// is updating.
+    #[test]
+    fn a_closed_section_before_an_updating_one_has_no_live_tail() {
+        let transcript = vec![
+            tool_entry("a", "shell", r#"{"command":"ls"}"#, true),
+            Entry::assistant("between"),
+            tool_entry("m", "memory_edit", "{}", false),
+        ];
+        let closed = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        assert_eq!(section_live_phrase(&transcript, &closed, true), None);
+        let updating = hrdr_transcript::activity_section_at(&transcript, 2).expect("one section");
+        assert_eq!(
+            section_live_phrase(&transcript, &updating, true).as_deref(),
+            Some("▸ Editing a memory…")
+        );
+    }
+
+    /// The live tail is never dropped: it wraps to a row of its own when the
+    /// settled rows leave no room, and on a row too narrow for the whole phrase
+    /// its tail is cut rather than its verb.
+    #[test]
+    fn the_live_tail_wraps_to_its_own_row_and_keeps_its_verb_when_cut() {
+        let theme = Theme::default();
+        let transcript = vec![
+            tool_entry("a", "shell", r#"{"command":"ls"}"#, true),
+            tool_entry("b", "read", r#"{"path":"x"}"#, true),
+            tool_entry("m", "memory_edit", "{}", false),
+        ];
+        let section = hrdr_transcript::activity_section_at(&transcript, 0).expect("one section");
+        let live = section_live_phrase(&transcript, &section, true);
+        let live = live.as_deref().expect("a live tail");
+
+        // 30 columns: the settled list fits with its mark, the live tail does
+        // not, so it wraps to its own indented row.
+        let lines = summary_lines(&section.summary, Some(live), &theme, 30);
+        assert!(lines.len() > 1, "the live tail wraps: {lines:?}");
+        for line in &lines {
+            assert!(w(line) <= 30, "every row fits: {line:?}");
+        }
+        let last = lines.last().expect("a last row");
+        assert_eq!(text(last), " ▸ Editing a memory…");
+        assert_eq!(
+            last.spans.last().expect("the live span").style.fg,
+            Some(theme.accent)
+        );
+
+        // 16 columns: the live tail's own row is too narrow for the phrase, so
+        // its tail is cut and its leading verb stays.
+        let lines = summary_lines(&section.summary, Some(live), &theme, 16);
+        for line in &lines {
+            assert!(w(line) <= 16, "every row fits: {line:?}");
+        }
+        let last = text(lines.last().expect("a last row"));
+        assert!(
+            last.starts_with(" ▸ Editing"),
+            "the cut row keeps its verb: {last:?}"
+        );
+        assert!(
+            last.ends_with('…'),
+            "the cut row ends in an ellipsis: {last:?}"
         );
     }
 

@@ -1,16 +1,18 @@
-//! The running turn's phrases: what the working line says, and how it shortens.
+//! The turn status's phrases: what the working line says, how it shortens, and
+//! the present-tense words the summary line's live tail borrows from it.
 
 use super::*;
 
 use hrdr_transcript::{
+    ActivitySection,
+    capitalize_first,
     sanitize_display_label,
     tool_action,
 };
 
-/// The phrases the working line offers for the phase `pane` is in, from the
-/// most descriptive to the barest. `working_line` takes the first that
-/// fits, so the row loses its description before it loses what the turn is
-/// doing.
+/// The phrases the turn status row offers for the phase `pane` is in, from the
+/// most descriptive to the barest. `working_line` takes the first that fits,
+/// so the row loses its description before it loses what the turn is doing.
 pub(super) fn working_phrases(
     app: &App,
     pane: &hrdr_agent::Pane,
@@ -128,6 +130,38 @@ fn push_phrase(phrases: &mut Vec<String>, phrase: String) {
     if !phrase.is_empty() && phrases.last() != Some(&phrase) {
         phrases.push(phrase);
     }
+}
+
+/// The summary line's live tail for `section`: the newest member in flight —
+/// a running tool's present-tense phrase ([`tool_words`], the same words the
+/// turn status row offers) or `Thinking` for a thought still streaming at the
+/// tail — capitalised and dressed as `▸ …`. `None` when no member of the
+/// section is in flight: a closed section, or a turn waiting on the model or
+/// writing text, which is the turn status row's to say.
+pub(super) fn section_live_phrase(
+    transcript: &[Entry],
+    section: &ActivitySection,
+    unix_style_paths: bool,
+) -> Option<String> {
+    let open_tail = transcript.len().checked_sub(1);
+    section.members.iter().rev().find_map(|&index| {
+        let entry = transcript.get(index)?;
+        let phrase = match &entry.kind {
+            EntryKind::Tool {
+                name,
+                args,
+                done: false,
+                ..
+            } => tool_words(name, args, unix_style_paths).phrase,
+            // Only the open tail of the transcript is still streaming, the same
+            // rule the section builder counts settled thoughts by.
+            EntryKind::Reasoning { took_ms: None, .. } if open_tail == Some(index) => {
+                "thinking".to_string()
+            }
+            _ => return None,
+        };
+        Some(format!("▸ {}…", capitalize_first(&phrase)))
+    })
 }
 
 /// One running tool call's words, at the lengths the working line offers.
