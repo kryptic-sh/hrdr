@@ -480,6 +480,7 @@ mod roundtrip_audit {
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
                 ),
                 released: true,
+                legacy_paths: LegacyRunPaths::default(),
             }],
             // The id counter's high-water mark: a resume seeds above it.
             last_id: 41,
@@ -2212,11 +2213,15 @@ fn a_run_written_under_one_root_resolves_through_another_store_root() {
     );
 }
 
-/// A stored run path that tries to leave its session — an absolute path,
-/// `..`, a drive prefix or a backslash separator — is refused when a session
-/// file is read, not only when one is written.
+/// A stored run path that tries to leave its session — `..`, a backslash
+/// separator inside a path, or a drive prefix in any component but the first —
+/// is refused when a session file is read, not only when one is written. A
+/// LEADING absolute spelling — POSIX `/…`, a Windows `C:…`, or a leading `\`
+/// (a UNC share or a `\\?\` verbatim path) — is what a file written before runs
+/// stored session-relative paths carries, so it is accepted there and migrated
+/// into the session's own tree; the rest stay refused.
 #[test]
-fn a_run_with_a_traversing_or_absolute_path_is_refused_on_read() {
+fn a_run_with_a_traversing_or_backslash_path_is_refused_on_read() {
     let state = SessionState {
         model: "local://m".parse().unwrap(),
         cwd: "/home/me/proj".into(),
@@ -2236,9 +2241,8 @@ fn a_run_with_a_traversing_or_absolute_path_is_refused_on_read() {
     for bad in [
         "../escape",
         "subagents/../../escape",
-        "/etc/passwd",
-        "C:/Windows",
         "subagents\\x",
+        "subagents/C:x",
     ] {
         for field in ["transcript_dir", "cwd"] {
             let mut value = good.clone();
@@ -2249,6 +2253,626 @@ fn a_run_with_a_traversing_or_absolute_path_is_refused_on_read() {
             );
         }
     }
+}
+
+/// An absolute stored location is a legacy value, never used verbatim: read
+/// through `Session::load_path` it lands inside the session's own tree, and a
+/// column that cannot be named there leaves the run empty rather than escaping.
+#[test]
+fn an_absolute_stored_location_never_escapes_the_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_dir = tmp.path().join("sessions/home-me-proj");
+    let path = session_dir.join("sess-1.json");
+    let cwd = "/home/me/proj";
+    Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: cwd.to_string(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![
+            PersistedSubagentRun {
+                spawn_bg_id: 3,
+                label: "explore".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "003-explore".into(),
+                cwd: SessionRelativePath::parse("src").unwrap(),
+                ..Default::default()
+            },
+            PersistedSubagentRun {
+                spawn_bg_id: 4,
+                label: "other".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "004-other".into(),
+                cwd: SessionRelativePath::parse("src").unwrap(),
+                ..Default::default()
+            },
+            PersistedSubagentRun {
+                spawn_bg_id: 5,
+                label: "third".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "005-third".into(),
+                cwd: SessionRelativePath::parse("src").unwrap(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })
+    .save_to_path(&path, true)
+    .unwrap();
+
+    for (index, (transcript_dir, run_cwd, want_dir, want_cwd)) in [
+        // A legacy transcript dir outside the session falls back to the
+        // session's own sub-agent dir; a cwd under the session's own keeps its
+        // suffix.
+        (
+            "/etc/passwd",
+            "/home/me/proj/src",
+            SessionRelativePath::subagent_dir("sess-1"),
+            SessionRelativePath::parse("src").unwrap(),
+        ),
+        // A Windows spelling, migrated on a POSIX machine the same way: it is
+        // outside this session's tree, so both columns end up empty.
+        (
+            "C:/Windows",
+            "C:/Windows",
+            SessionRelativePath::default(),
+            SessionRelativePath::default(),
+        ),
+        // The legacy `cwd` outside the session's tree empties both columns.
+        (
+            "/etc/passwd",
+            "/home/me/elsewhere",
+            SessionRelativePath::default(),
+            SessionRelativePath::default(),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rewrite_session_json(&path, |session| {
+            session["subagent_runs"][index]["transcript_dir"] = serde_json::json!(transcript_dir);
+            session["subagent_runs"][index]["cwd"] = serde_json::json!(run_cwd);
+        });
+        let loaded = Session::load_path(&path, true).expect("a legacy spelling still loads");
+        let run = &loaded.state.subagent_runs[index];
+        assert_eq!(
+            run.transcript_dir, want_dir,
+            "transcript_dir = {transcript_dir:?} must not be used verbatim"
+        );
+        assert_eq!(
+            run.cwd, want_cwd,
+            "cwd = {run_cwd:?} must not be used verbatim"
+        );
+        assert_eq!(
+            run.transcript_dir_in(&session_dir),
+            want_dir.resolve(&session_dir),
+            "the run's transcript dir stays inside the session"
+        );
+        assert_eq!(
+            run.resolve_cwd(std::path::Path::new(cwd)),
+            want_cwd.resolve(std::path::Path::new(cwd)),
+            "the run's cwd stays inside the session's working directory"
+        );
+    }
+}
+
+/// Rewrite a saved session file through `edit`, so a test can put the shape an
+/// older writer stored (absolute run locations) into a file written today.
+fn rewrite_session_json(path: &std::path::Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    edit(&mut value);
+    std::fs::write(path, serde_json::to_string(&value).unwrap()).unwrap();
+}
+
+/// A session file written before runs stored session-relative paths carries
+/// absolute ones: they are migrated at the read, so the run's transcript still
+/// loads and its working directory resolves under the session's own.
+#[test]
+fn a_legacy_absolute_run_location_is_migrated_at_the_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_dir = tmp.path().join("sessions/home-me-proj");
+    let path = session_dir.join("sess-1.json");
+    let cwd = "/home/me/proj";
+    let run_dir = session_dir.join("subagents/sess-1");
+    write_run_transcript(&run_dir, "003-explore", "found it in auth.rs");
+    Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: cwd.to_string(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![
+            PersistedSubagentRun {
+                spawn_bg_id: 3,
+                label: "explore".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "003-explore".into(),
+                cwd: SessionRelativePath::parse(".worktrees/x").unwrap(),
+                ..Default::default()
+            },
+            PersistedSubagentRun {
+                spawn_bg_id: 4,
+                label: "own-tree".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "004-own-tree".into(),
+                cwd: SessionRelativePath::default(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })
+    .save_to_path(&path, true)
+    .unwrap();
+    rewrite_session_json(&path, |session| {
+        session["subagent_runs"][0]["transcript_dir"] =
+            serde_json::json!(run_dir.to_string_lossy());
+        session["subagent_runs"][0]["cwd"] = serde_json::json!("/home/me/proj/.worktrees/x");
+        session["subagent_runs"][1]["transcript_dir"] =
+            serde_json::json!(run_dir.to_string_lossy());
+        // The session's own working directory: the run was scoped to it.
+        session["subagent_runs"][1]["cwd"] = serde_json::json!(cwd);
+    });
+
+    let loaded = Session::load_path(&path, true).expect("the legacy file loads");
+    let explore = &loaded.state.subagent_runs[0];
+    assert_eq!(
+        explore.transcript_dir,
+        SessionRelativePath::subagent_dir("sess-1")
+    );
+    assert_eq!(
+        explore.cwd,
+        SessionRelativePath::parse(".worktrees/x").unwrap()
+    );
+    assert_eq!(explore.legacy_paths, LegacyRunPaths::default());
+    assert_eq!(
+        explore.resolve_transcript(&session_dir),
+        Some(run_dir.join("003-explore.json")),
+        "the migrated dir is where the run's transcript is read from"
+    );
+    let transcript = explore
+        .load(&session_dir, true)
+        .expect("the run loads")
+        .expect("the run's history is there");
+    assert!(
+        transcript.state.transcript.iter().any(
+            |e| matches!(&e.kind, EntryKind::Assistant(t) if t.contains("found it in auth.rs"))
+        ),
+        "the run's own output came across: {:?}",
+        transcript.state.transcript
+    );
+
+    let own_tree = &loaded.state.subagent_runs[1];
+    assert_eq!(
+        own_tree.cwd,
+        SessionRelativePath::default(),
+        "a legacy cwd equal to the session's own migrates to the empty cwd"
+    );
+    assert_eq!(
+        own_tree.transcript_dir,
+        SessionRelativePath::subagent_dir("sess-1")
+    );
+}
+
+/// A session tree read under another root — a hub reading a node's files —
+/// carries the *writer's* absolute run paths: a transcript dir outside the
+/// session directory falls back to the session's own sub-agent directory, and a
+/// cwd under the session's working directory still migrates.
+#[test]
+fn a_legacy_run_path_from_another_root_falls_back_to_the_sessions_own_tree() {
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let cwd = "/home/me/proj";
+    let session_dir_b = root_b.path().join("sessions/home-me-proj");
+    let path_b = session_dir_b.join("sess-1.json");
+    let run_dir_b = session_dir_b.join("subagents/sess-1");
+    write_run_transcript(&run_dir_b, "003-explore", "found it in auth.rs");
+    Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: cwd.to_string(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "explore".into(),
+            transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+            transcript_stem: "003-explore".into(),
+            cwd: SessionRelativePath::parse(".worktrees/x").unwrap(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .save_to_path(&path_b, true)
+    .unwrap();
+    // What the node's file carries: its own absolute paths, under root A.
+    let run_dir_a = root_a.path().join("sessions/home-me-proj/subagents/sess-1");
+    rewrite_session_json(&path_b, |session| {
+        session["subagent_runs"][0]["transcript_dir"] =
+            serde_json::json!(run_dir_a.to_string_lossy());
+        session["subagent_runs"][0]["cwd"] = serde_json::json!("/home/me/proj/.worktrees/x");
+    });
+
+    let loaded = Session::load_path(&path_b, true).expect("the hub reads the file");
+    let run = &loaded.state.subagent_runs[0];
+    assert_eq!(
+        run.transcript_dir,
+        SessionRelativePath::subagent_dir("sess-1"),
+        "a dir outside this session directory falls back to the session's own"
+    );
+    assert_eq!(run.cwd, SessionRelativePath::parse(".worktrees/x").unwrap());
+    let transcript = run
+        .load(&session_dir_b, true)
+        .expect("the run loads")
+        .expect("the run's history is there");
+    assert!(
+        transcript.state.transcript.iter().any(
+            |e| matches!(&e.kind, EntryKind::Assistant(t) if t.contains("found it in auth.rs"))
+        ),
+        "the run's own output came across: {:?}",
+        transcript.state.transcript
+    );
+}
+
+/// A legacy run whose working directory is outside the session's — the session
+/// was moved with `/cwd`, or the folder respelled — cannot be named inside this
+/// session's tree: both columns come back empty and the run's history is gone,
+/// never read from the session's own directory.
+#[test]
+fn a_legacy_cwd_outside_the_session_leaves_the_run_unrestorable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_dir = tmp.path().join("sessions/home-me-proj");
+    let path = session_dir.join("sess-1.json");
+    // Files where joining an empty transcript dir would land.
+    write_run_transcript(&session_dir, "003-explore", "must not be picked up");
+    Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: "/home/me/proj".into(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "explore".into(),
+            transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+            transcript_stem: "003-explore".into(),
+            cwd: SessionRelativePath::parse("src").unwrap(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .save_to_path(&path, true)
+    .unwrap();
+    rewrite_session_json(&path, |session| {
+        session["subagent_runs"][0]["transcript_dir"] =
+            serde_json::json!(session_dir.join("subagents/sess-1").to_string_lossy());
+        session["subagent_runs"][0]["cwd"] = serde_json::json!("/home/me/elsewhere");
+    });
+
+    let loaded = Session::load_path(&path, true).expect("the legacy file loads");
+    let run = &loaded.state.subagent_runs[0];
+    assert_eq!(
+        run.transcript_dir,
+        SessionRelativePath::default(),
+        "a run that cannot be named inside the session keeps no transcript dir"
+    );
+    assert_eq!(
+        run.cwd,
+        SessionRelativePath::default(),
+        "the recorded folder must not widen to the session's own tree"
+    );
+    assert_eq!(run.resolve_transcript(&session_dir), None);
+    assert!(
+        matches!(run.load(&session_dir, true), Ok(None)),
+        "a file named for the run in the session's own directory is not its transcript"
+    );
+    assert_eq!(loaded.state.subagent_runs.len(), 1, "the row survives");
+}
+
+/// Loading a legacy file and saving it again writes the relative form: no
+/// absolute path of the writing machine survives the round trip.
+#[test]
+fn a_legacy_file_saved_again_stores_session_relative_locations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_dir = tmp.path().join("sessions/home-me-proj");
+    let path = session_dir.join("sess-1.json");
+    let run_dir = session_dir.join("subagents/sess-1");
+    Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: "/home/me/proj".into(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "explore".into(),
+            transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+            transcript_stem: "003-explore".into(),
+            cwd: SessionRelativePath::parse(".worktrees/x").unwrap(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .save_to_path(&path, true)
+    .unwrap();
+    rewrite_session_json(&path, |session| {
+        session["subagent_runs"][0]["transcript_dir"] =
+            serde_json::json!(run_dir.to_string_lossy());
+        session["subagent_runs"][0]["cwd"] = serde_json::json!("/home/me/proj/.worktrees/x");
+    });
+
+    let loaded = Session::load_path(&path, true).expect("the legacy file loads");
+    let resaved = tmp.path().join("resaved.json");
+    loaded.save_to_path(&resaved, true).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&resaved).unwrap()).unwrap();
+    assert_eq!(
+        value["subagent_runs"][0]["transcript_dir"],
+        "subagents/sess-1"
+    );
+    assert_eq!(value["subagent_runs"][0]["cwd"], ".worktrees/x");
+    let written_runs = serde_json::to_string(&value["subagent_runs"]).unwrap();
+    assert!(
+        !written_runs.contains("/home/me/proj")
+            && !written_runs.contains(&tmp.path().display().to_string()),
+        "no absolute location of the writing machine is written back: {written_runs}"
+    );
+    let reloaded = Session::load_path(&resaved, true).expect("the rewritten file loads");
+    assert_eq!(
+        reloaded.state.subagent_runs[0].transcript_dir,
+        SessionRelativePath::subagent_dir("sess-1")
+    );
+}
+
+/// A legacy absolute `transcript_dir` under the session's directory keeps its
+/// own suffix, not just the session's sub-agent directory: a tree that carries
+/// a run in `subagents/<older-id>` still finds it there.
+#[test]
+fn a_legacy_transcript_dir_under_the_session_keeps_its_suffix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_dir = tmp.path().join("sessions/home-me-proj");
+    let path = session_dir.join("sess-1.json");
+    let older_dir = session_dir.join("subagents/older-id");
+    write_run_transcript(&older_dir, "003-explore", "found it in auth.rs");
+    Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: "/home/me/proj".into(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "explore".into(),
+            transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+            transcript_stem: "003-explore".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .save_to_path(&path, true)
+    .unwrap();
+    rewrite_session_json(&path, |session| {
+        session["subagent_runs"][0]["transcript_dir"] =
+            serde_json::json!(older_dir.to_string_lossy());
+        session["subagent_runs"][0]["cwd"] = serde_json::json!("/home/me/proj");
+    });
+
+    let loaded = Session::load_path(&path, true).expect("the legacy file loads");
+    let run = &loaded.state.subagent_runs[0];
+    assert_eq!(
+        run.transcript_dir,
+        SessionRelativePath::parse("subagents/older-id").unwrap(),
+        "a dir under the session keeps its own suffix, not the session's id"
+    );
+    assert_eq!(
+        run.resolve_transcript(&session_dir),
+        Some(older_dir.join("003-explore.json"))
+    );
+    let transcript = run
+        .load(&session_dir, true)
+        .expect("the run loads")
+        .expect("the run's history is there");
+    assert!(
+        transcript.state.transcript.iter().any(
+            |e| matches!(&e.kind, EntryKind::Assistant(t) if t.contains("found it in auth.rs"))
+        ),
+        "the run's own output came across: {:?}",
+        transcript.state.transcript
+    );
+}
+
+/// A run read from a legacy file and written back WITHOUT ever being migrated
+/// keeps the location it came with: the writer writes the legacy absolute
+/// strings, never the empty session-relative form that would drop the run's
+/// transcript on a rewrite.
+#[test]
+fn an_unmigrated_legacy_run_writes_its_absolute_locations_back() {
+    let state = SessionState {
+        model: "local://m".parse().unwrap(),
+        cwd: "/home/me/proj".into(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![PersistedSubagentRun {
+            spawn_bg_id: 3,
+            label: "explore".into(),
+            transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+            transcript_stem: "003-explore".into(),
+            cwd: SessionRelativePath::parse(".worktrees/x").unwrap(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut base = serde_json::to_value(Session::new(state)).unwrap();
+
+    for (transcript_dir, cwd) in [
+        // A POSIX machine's absolute paths.
+        (
+            "/home/me/proj/sessions/subagents/sess-1",
+            "/home/me/proj/.worktrees/x",
+        ),
+        // A Windows drive spelling, read and written back on this platform
+        // exactly as it came.
+        ("C:/Windows", "C:/Windows"),
+        // A verbatim path and a UNC share: both are legacy leading `\`.
+        ("\\\\?\\C:\\x", "\\\\?\\C:\\x"),
+        ("\\\\server\\share\\runs", "\\\\server\\share\\proj"),
+    ] {
+        base["subagent_runs"][0]["transcript_dir"] = serde_json::json!(transcript_dir);
+        base["subagent_runs"][0]["cwd"] = serde_json::json!(cwd);
+
+        // `Session::parse_path` migrates; this is a bare deserialize, so the
+        // run still holds its legacy locations.
+        let session: Session = serde_json::from_value(base.clone()).expect("the legacy run reads");
+        let run = &session.state.subagent_runs[0];
+        assert_eq!(
+            run.transcript_dir,
+            SessionRelativePath::default(),
+            "an unmigrated run holds {transcript_dir:?} as a legacy value"
+        );
+        assert_eq!(
+            run.cwd,
+            SessionRelativePath::default(),
+            "an unmigrated run holds {cwd:?} as a legacy value"
+        );
+
+        let written = serde_json::to_value(Session::new(session.state)).unwrap();
+        assert_eq!(
+            written["subagent_runs"][0]["transcript_dir"],
+            serde_json::json!(transcript_dir),
+            "an unmigrated legacy location is written back byte for byte"
+        );
+        assert_eq!(
+            written["subagent_runs"][0]["cwd"],
+            serde_json::json!(cwd),
+            "an unmigrated legacy cwd is written back byte for byte"
+        );
+    }
+}
+
+/// The shape a real crash had: a session file whose runs all carry absolute
+/// paths reads without error and keeps every run, in order, with the fields a
+/// resume decides from.
+#[test]
+fn a_session_with_several_legacy_runs_loads_keeping_every_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_dir = tmp.path().join("sessions/home-me-proj");
+    let path = session_dir.join("sess-1.json");
+    let run_dir = session_dir.join("subagents/sess-1");
+    write_run_transcript(&run_dir, "003-explore", "first");
+    write_run_transcript(&run_dir, "004-check", "second");
+    Session::new(SessionState {
+        name: "proj".into(),
+        model: "local://m".parse().unwrap(),
+        cwd: "/home/me/proj".into(),
+        messages: vec![crate::Message::user("hi")],
+        subagent_runs: vec![
+            PersistedSubagentRun {
+                spawn_bg_id: 3,
+                label: "explore".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "003-explore".into(),
+                finished_at: Some(SystemTime::UNIX_EPOCH),
+                ..Default::default()
+            },
+            PersistedSubagentRun {
+                spawn_bg_id: 5,
+                label: "check".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "004-check".into(),
+                released: true,
+                finished_at: Some(SystemTime::UNIX_EPOCH),
+                ..Default::default()
+            },
+            PersistedSubagentRun {
+                spawn_bg_id: 6,
+                label: "crashed".into(),
+                transcript_dir: SessionRelativePath::subagent_dir("sess-1"),
+                transcript_stem: "005-crashed".into(),
+                finished_at: None,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })
+    .save_to_path(&path, true)
+    .unwrap();
+    rewrite_session_json(&path, |session| {
+        for run in session["subagent_runs"].as_array_mut().unwrap() {
+            run["transcript_dir"] = serde_json::json!(run_dir.to_string_lossy());
+            run["cwd"] = serde_json::json!("/home/me/proj");
+        }
+    });
+
+    let loaded = Session::load_path(&path, true).expect("every legacy run loads");
+    let runs = &loaded.state.subagent_runs;
+    assert_eq!(runs.len(), 3, "every run is kept");
+    assert_eq!(
+        runs.iter().map(|r| r.spawn_bg_id).collect::<Vec<_>>(),
+        vec![3, 5, 6],
+        "the runs keep their order and ids"
+    );
+    assert_eq!(
+        runs.iter()
+            .map(|r| r.transcript_stem.as_str())
+            .collect::<Vec<_>>(),
+        vec!["003-explore", "004-check", "005-crashed"]
+    );
+    assert_eq!(
+        runs.iter().map(|r| r.released).collect::<Vec<_>>(),
+        vec![false, true, false]
+    );
+    assert_eq!(
+        runs.iter()
+            .map(|r| r.finished_at.is_some())
+            .collect::<Vec<_>>(),
+        vec![true, true, false],
+        "an interrupted run's absent finish time stays absent"
+    );
+    for run in runs {
+        assert_eq!(
+            run.transcript_dir,
+            SessionRelativePath::subagent_dir("sess-1")
+        );
+        assert_eq!(run.cwd, SessionRelativePath::default());
+    }
+    for (stem, text) in [("003-explore", "first"), ("004-check", "second")] {
+        let run = runs
+            .iter()
+            .find(|r| r.transcript_stem == stem)
+            .expect("the run is there");
+        let transcript = run
+            .load(&session_dir, true)
+            .expect("the run loads")
+            .expect("the run's history is there");
+        assert!(
+            transcript
+                .state
+                .transcript
+                .iter()
+                .any(|e| matches!(&e.kind, EntryKind::Assistant(t) if t.contains(text))),
+            "{stem}'s own output came across: {:?}",
+            transcript.state.transcript
+        );
+    }
+}
+
+/// Write a run's settled snapshot and its event trail in `dir`, as a run that
+/// settled leaves them beside each other.
+fn write_run_transcript(dir: &std::path::Path, stem: &str, text: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    Session::new(SessionState {
+        model: "local://m".parse().unwrap(),
+        messages: vec![crate::Message::user("task")],
+        ..Default::default()
+    })
+    .save_to_path(&dir.join(format!("{stem}.json")), true)
+    .unwrap();
+    let trail = format!(
+        "{}\n{}\n",
+        serde_json::to_string(&crate::transcript_log::Record::Start {
+            model: "local://m".into(),
+            label: "explore".into(),
+            prompt: "look".into(),
+            ts: 0,
+        })
+        .unwrap(),
+        serde_json::to_string(&crate::transcript_log::Record::Text { chunk: text.into() }).unwrap(),
+    );
+    std::fs::write(dir.join(format!("{stem}.jsonl")), trail).unwrap();
 }
 
 /// A transcript stem is a file name, not a path: one that tries to leave the

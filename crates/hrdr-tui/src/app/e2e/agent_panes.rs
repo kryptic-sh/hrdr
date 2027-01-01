@@ -912,6 +912,7 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
         released: false,
+        legacy_paths: hrdr_agent::LegacyRunPaths::default(),
     };
     // Retention purged this one — or the run died before it settled. The pointer is
     // in the session file either way.
@@ -1242,6 +1243,7 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
             unix_style_paths: false,
             finished_at: Some(std::time::SystemTime::now()),
             released: false,
+            legacy_paths: hrdr_agent::LegacyRunPaths::default(),
         });
     h.app
         .background_tasks
@@ -1372,6 +1374,7 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
             unix_style_paths: false,
             finished_at: Some(std::time::SystemTime::now()),
             released: false,
+            legacy_paths: hrdr_agent::LegacyRunPaths::default(),
         });
     h.app
         .background_tasks
@@ -1505,6 +1508,7 @@ async fn restored_subagent_with_mismatched_scope_stays_view_only_and_reports_rea
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
         released: false,
+        legacy_paths: hrdr_agent::LegacyRunPaths::default(),
     };
     let mut session = hrdr_app::Session::load_path(&path, true).unwrap();
     session.state.subagent_runs = vec![run];
@@ -1601,6 +1605,7 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
         released: false,
+        legacy_paths: hrdr_agent::LegacyRunPaths::default(),
     };
     let mut session = hrdr_app::Session::load_path(&path, true).unwrap();
     session.state.subagent_runs = vec![run];

@@ -159,6 +159,7 @@ async fn sub_agents_compaction_with_its_end_unhandled(
                 unix_style_paths: true,
                 finished_at: None,
                 released: false,
+                legacy_paths: hrdr_agent::LegacyRunPaths::default(),
             },
             history: Vec::new(),
             rebuild_error: None,

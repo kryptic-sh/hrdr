@@ -3116,6 +3116,7 @@ fn run_pointer(stem: &str, spawn_bg_id: u64) -> crate::PersistedSubagentRun {
         unix_style_paths: true,
         finished_at: None,
         released: false,
+        legacy_paths: crate::LegacyRunPaths::default(),
     }
 }
 

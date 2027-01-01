@@ -78,6 +78,7 @@ pub use retention::{
 pub use state::{
     FailedTurn,
     LAST_LOG_MAX_CHARS,
+    LegacyRunPaths,
     PersistedAcpSession,
     PersistedBackgroundTask,
     PersistedSubagentRun,
@@ -902,6 +903,11 @@ impl Session {
             )
         })?;
         session.state.id = session_id_from_path(path);
+        // A session file written before runs stored session-relative paths
+        // carries them absolutely: migrate here, where the session's own
+        // directory is known.
+        let session_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        session.state.migrate_legacy_run_paths(session_dir);
         Ok(session)
     }
 

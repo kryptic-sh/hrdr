@@ -1145,6 +1145,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
         released: false,
+        legacy_paths: hrdr_agent::LegacyRunPaths::default(),
     };
     let mut session_a = hrdr_app::Session::load_path(&path_a, true).unwrap();
     session_a.state.subagent_runs = vec![run];

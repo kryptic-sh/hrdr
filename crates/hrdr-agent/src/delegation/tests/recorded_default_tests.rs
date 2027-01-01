@@ -466,6 +466,7 @@ pub(super) fn write_settled_subagent_fixture(
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
         released: false,
+        legacy_paths: crate::LegacyRunPaths::default(),
     };
     let saved = record
         .load(session_dir, true)

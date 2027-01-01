@@ -149,7 +149,9 @@ impl PersistedBackgroundTask {
 /// (the folder holding the session's file — `subagents/<session-id>`), and
 /// `cwd` is relative to the owning session's [`SessionState::cwd`] (empty for
 /// the session's own tree). Reading validates them again and resolves them
-/// through the owning session, so a record cannot name a place outside it.
+/// through the owning session, so a record cannot name a place outside it. A
+/// file written before runs stored them this way carries them as absolute paths
+/// and is migrated at the read by `SessionState::migrate_legacy_run_paths`.
 ///
 /// The run's settled [`Session`] snapshot is the sibling `<transcript_stem>.json`
 /// in [`Self::transcript_dir`]; the `.jsonl` beside it is the event trail
@@ -165,7 +167,7 @@ impl PersistedBackgroundTask {
 /// them) — none of them widens what the run may touch, unlike `read_only`,
 /// `allowed_tools` and `sandbox`, which are its scope (see
 /// `rebuild_restored_agent`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedSubagentRun {
     /// The `task#N` minted from the session's counter at spawn — also the
     /// run's `NNN-` transcript number. A resumed session mints above it, so it
@@ -202,7 +204,6 @@ pub struct PersistedSubagentRun {
     /// jailed under every sandbox flag. Written at every spawn. Absent means the
     /// record predates the field, and a jailed one then counts as the built-in
     /// `prisoner`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_prisoner: Option<bool>,
     /// The path style the run was spawned with, which a rebuilt run renders its
     /// paths in.
@@ -215,8 +216,27 @@ pub struct PersistedSubagentRun {
     /// state while leaving its transcript on disk. A resume skips a released
     /// run rather than restoring it into the panel; the transcript remains on
     /// disk. Absent in files written before the field, and reads as `false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub released: bool,
+    /// Legacy absolute paths awaiting `SessionState::migrate_legacy_run_paths`;
+    /// empty for anything read from a file written today. Never serialized as a
+    /// field of its own: an unmigrated one is written back through
+    /// `transcript_dir`/`cwd`, so a record that is read and saved without ever
+    /// being migrated keeps the location it came with.
+    pub legacy_paths: LegacyRunPaths,
+}
+
+/// The absolute locations a run record carried in a session file written
+/// before runs stored them session-relative (the fields were `PathBuf`).
+///
+/// Set only by [`PersistedSubagentRun`]'s `Deserialize`; consumed by
+/// `SessionState::migrate_legacy_run_paths`, which the session loader calls
+/// where the session's directory is known. A file written today never sets
+/// either field, and an unmigrated one is written back through the record's
+/// `transcript_dir`/`cwd` rather than as a field of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LegacyRunPaths {
+    transcript_dir: Option<PathBuf>,
+    cwd: Option<PathBuf>,
 }
 
 impl Default for PersistedSubagentRun {
@@ -236,6 +256,7 @@ impl Default for PersistedSubagentRun {
             unix_style_paths: true,
             finished_at: None,
             released: false,
+            legacy_paths: LegacyRunPaths::default(),
         }
     }
 }
@@ -270,9 +291,11 @@ impl PersistedSubagentRun {
     /// snapshot was compressed (or whose jsonl outlived it) still resolves here
     /// as long as anything of it survives. A `transcript_stem` that is not one
     /// writer-minted file name (see [`Self::has_valid_stem`]) resolves to `None`
-    /// without ever being joined into a path.
+    /// without ever being joined into a path, and so does an empty
+    /// `transcript_dir` — which would otherwise name the session's own
+    /// directory, never a run's.
     pub fn resolve_transcript(&self, session_dir: &Path) -> Option<PathBuf> {
-        if !self.has_valid_stem() {
+        if !self.has_valid_stem() || self.transcript_dir.is_empty() {
             return None;
         }
         let json = self
@@ -292,15 +315,18 @@ impl PersistedSubagentRun {
     ///
     /// `Ok(None)` means the run's history is gone: no snapshot and no `.jsonl`
     /// (never written, or purged by retention), a snapshot whose folded
-    /// transcript is empty with no `.jsonl` beside it, or a `transcript_stem`
-    /// that is not one writer-minted file name ([`Self::has_valid_stem`]), which
-    /// is never joined into a path. An `Err` means a file is there and cannot be
-    /// read. A restore treats gone and unreadable the same way: the row
-    /// survives, its history does not.
+    /// transcript is empty with no `.jsonl` beside it, a `transcript_dir` that
+    /// is empty (a run whose recorded locations could not be migrated, and
+    /// whose stem would otherwise be joined into the session's own directory),
+    /// or a `transcript_stem` that is not one writer-minted file name
+    /// ([`Self::has_valid_stem`]), which is never joined into a path. An `Err`
+    /// means a file is there and cannot be read. A restore treats gone and
+    /// unreadable the same way: the row survives, its history does not.
     pub fn load(&self, session_dir: &Path, unix_style_paths: bool) -> Result<Option<Session>> {
         // A stem that is not one writer-shaped component names no run — never
-        // join it into a path.
-        if !self.has_valid_stem() {
+        // join it into a path. An empty `transcript_dir` names no dir either:
+        // joining there would look in the session's own directory.
+        if !self.has_valid_stem() || self.transcript_dir.is_empty() {
             return Ok(None);
         }
         let jsonl = self
@@ -332,6 +358,199 @@ impl PersistedSubagentRun {
             None => Ok(None),
         }
     }
+
+    /// Consume [`Self::legacy_paths`] (see
+    /// [`SessionState::migrate_legacy_run_paths`]).
+    fn migrate_legacy_paths(
+        &mut self,
+        session_dir: &Path,
+        session_cwd: &Path,
+        session_id: Option<&str>,
+    ) {
+        let legacy = std::mem::take(&mut self.legacy_paths);
+        if let Some(stored) = legacy.transcript_dir {
+            self.transcript_dir = SessionRelativePath::relative_to(session_dir, &stored)
+                .ok()
+                .or_else(|| session_id.map(SessionRelativePath::subagent_dir))
+                .unwrap_or_default();
+        }
+        if let Some(stored) = legacy.cwd {
+            match SessionRelativePath::relative_to(session_cwd, &stored) {
+                Ok(relative) => self.cwd = relative,
+                Err(_) => {
+                    // Cannot be named inside this session's tree: the run is
+                    // not restorable here, and its recorded folder must not
+                    // widen to the session's own tree.
+                    self.transcript_dir = SessionRelativePath::default();
+                    self.cwd = SessionRelativePath::default();
+                }
+            }
+        }
+    }
+}
+
+/// Reading a run record off disk, including the files written before the run's
+/// locations were stored session-relative.
+///
+/// A session file is DATA (see [`SessionState`]'s `Deserialize`): a stored
+/// location that is a plain relative path is validated as one, and an absolute
+/// spelling — what every file written before the change carries — is held in
+/// [`LegacyRunPaths`] for `SessionState::migrate_legacy_run_paths`, which
+/// runs once the owning session's directory is known. Only a value that is
+/// neither is refused.
+impl<'de> Deserialize<'de> for PersistedSubagentRun {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        /// The on-disk shape, exactly as it appears in a session file, with the
+        /// two locations as the strings they are stored as.
+        #[derive(Deserialize)]
+        struct Raw {
+            spawn_bg_id: u64,
+            label: String,
+            transcript_dir: String,
+            transcript_stem: String,
+            model: ModelRef,
+            base_url: String,
+            cwd: String,
+            read_only: bool,
+            allowed_tools: Option<Vec<String>>,
+            sandbox: hrdr_tools::SandboxMode,
+            #[serde(default)]
+            builtin_prisoner: Option<bool>,
+            unix_style_paths: bool,
+            finished_at: Option<SystemTime>,
+            #[serde(default)]
+            released: bool,
+        }
+
+        let raw = Raw::deserialize(d)?;
+        let (transcript_dir, legacy_transcript_dir) = stored_location(&raw.transcript_dir)?;
+        let (cwd, legacy_cwd) = stored_location(&raw.cwd)?;
+        Ok(PersistedSubagentRun {
+            spawn_bg_id: raw.spawn_bg_id,
+            label: raw.label,
+            transcript_dir,
+            transcript_stem: raw.transcript_stem,
+            model: raw.model,
+            base_url: raw.base_url,
+            cwd,
+            read_only: raw.read_only,
+            allowed_tools: raw.allowed_tools,
+            sandbox: raw.sandbox,
+            builtin_prisoner: raw.builtin_prisoner,
+            unix_style_paths: raw.unix_style_paths,
+            finished_at: raw.finished_at,
+            released: raw.released,
+            legacy_paths: LegacyRunPaths {
+                transcript_dir: legacy_transcript_dir,
+                cwd: legacy_cwd,
+            },
+        })
+    }
+}
+
+/// Writing a run record back to a session file, in the field order the struct
+/// declares.
+///
+/// A record read from a legacy file and saved without ever being migrated
+/// (`SessionState::migrate_legacy_run_paths` not called) still writes its
+/// location out: the legacy absolute string while one is held, the
+/// session-relative form otherwise. Writing empty location strings instead
+/// would drop the run's transcript on a rewrite.
+impl Serialize for PersistedSubagentRun {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        /// The on-disk shape, exactly as it appears in a session file.
+        #[derive(Serialize)]
+        struct OnDisk<'a> {
+            spawn_bg_id: u64,
+            label: &'a str,
+            transcript_dir: StoredLocation<'a>,
+            transcript_stem: &'a str,
+            model: &'a ModelRef,
+            base_url: &'a str,
+            cwd: StoredLocation<'a>,
+            read_only: bool,
+            allowed_tools: &'a Option<Vec<String>>,
+            sandbox: &'a hrdr_tools::SandboxMode,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            builtin_prisoner: Option<bool>,
+            unix_style_paths: bool,
+            finished_at: &'a Option<SystemTime>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            released: bool,
+        }
+
+        OnDisk {
+            spawn_bg_id: self.spawn_bg_id,
+            label: &self.label,
+            transcript_dir: StoredLocation {
+                relative: &self.transcript_dir,
+                legacy: self.legacy_paths.transcript_dir.as_deref(),
+            },
+            transcript_stem: &self.transcript_stem,
+            model: &self.model,
+            base_url: &self.base_url,
+            cwd: StoredLocation {
+                relative: &self.cwd,
+                legacy: self.legacy_paths.cwd.as_deref(),
+            },
+            read_only: self.read_only,
+            allowed_tools: &self.allowed_tools,
+            sandbox: &self.sandbox,
+            builtin_prisoner: self.builtin_prisoner,
+            unix_style_paths: self.unix_style_paths,
+            finished_at: &self.finished_at,
+            released: self.released,
+        }
+        .serialize(s)
+    }
+}
+
+/// One run location as it goes into a session file: the legacy absolute string
+/// while [`LegacyRunPaths`] still holds one, the session-relative form
+/// otherwise.
+struct StoredLocation<'a> {
+    relative: &'a SessionRelativePath,
+    legacy: Option<&'a Path>,
+}
+
+impl Serialize for StoredLocation<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.legacy {
+            // Written back byte for byte: a legacy value was read from a
+            // string, so it is one.
+            Some(legacy) => match legacy.to_str() {
+                Some(raw) => s.serialize_str(raw),
+                None => Err(serde::ser::Error::custom(
+                    "a legacy run location is the string it was read from",
+                )),
+            },
+            None => self.relative.serialize(s),
+        }
+    }
+}
+
+/// One stored run location as a session file carries it: the session-relative
+/// form written today, or the absolute path a file written before runs stored
+/// them session-relative carries, held for the migration.
+fn stored_location<E: serde::de::Error>(
+    raw: &str,
+) -> Result<(SessionRelativePath, Option<PathBuf>), E> {
+    match SessionRelativePath::parse(raw) {
+        Ok(relative) => Ok((relative, None)),
+        Err(_) if is_legacy_absolute_path(raw) => {
+            Ok((SessionRelativePath::default(), Some(PathBuf::from(raw))))
+        }
+        Err(e) => Err(E::custom(e)),
+    }
+}
+
+/// Whether `raw` is an absolute path in the POSIX or Windows spelling —
+/// `Path::is_absolute` is platform-specific, and a hub reads files written on
+/// other platforms too.
+fn is_legacy_absolute_path(raw: &str) -> bool {
+    raw.starts_with('/')
+        || raw.starts_with('\\')
+        || (raw.len() >= 2 && raw.as_bytes()[0].is_ascii_alphabetic() && raw.as_bytes()[1] == b':')
 }
 
 /// Whether `stem` is a stem the writer mints (`child_transcript_id`): at least
@@ -850,6 +1069,36 @@ pub(super) mod persisted_messages {
 }
 
 impl SessionState {
+    /// Migrate the run records of a session file written before runs stored
+    /// session-relative paths: `transcript_dir` and `cwd` were absolute paths
+    /// of the machine that wrote it.
+    ///
+    /// `session_dir` is the directory the session's file sits in. A legacy
+    /// `transcript_dir` under it keeps its suffix; one outside it (a session
+    /// tree read under another root, as a hub does) falls back to the session's
+    /// own sub-agent directory, the one directory every writer puts a
+    /// session's runs in. A legacy `transcript_dir` naming `session_dir` itself
+    /// keeps an empty suffix, which names no run: the record reads as gone
+    /// rather than as a transcript in the session's own directory. A legacy
+    /// `cwd` outside the session's working directory cannot be named inside
+    /// this session's tree — the session was moved with `/cwd`, or the folder
+    /// was respelled — so the run is not restorable here: both fields become
+    /// empty and the row survives with its history gone, which is what
+    /// `resolve_transcript`/`load` and `restore_subagent_run` already make of
+    /// an empty `transcript_dir`.
+    pub(super) fn migrate_legacy_run_paths(&mut self, session_dir: &Path) {
+        let SessionState {
+            cwd,
+            id,
+            subagent_runs,
+            ..
+        } = self;
+        let session_cwd = Path::new(cwd.as_str());
+        for run in subagent_runs {
+            run.migrate_legacy_paths(session_dir, session_cwd, id.as_deref());
+        }
+    }
+
     /// The id to register this conversation with the hub: its saved
     /// [`Self::hub_id`], else its session [`Self::id`]. A conversation with
     /// neither — fresh, never saved — mints and keeps a random one here, so the
