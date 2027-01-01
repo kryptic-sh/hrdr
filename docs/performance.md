@@ -555,12 +555,13 @@ measurable beside it.
   36.97ms, max 73.18ms) in jsdom — the main thread is pinned while such a block
   arrives. The performance slot then took that cost, fixed below.
 
-  Those figures predate this measurement and come from a different, denser
-  200-line block in a fresh-process probe: its 71.63ms 200-line render and
-  16.16ms `highlight_code` are cold, like this probe's 82.44ms closing render,
-  while the 24.82ms and 8.56ms in the table below are warm; its 119-reparse
-  stream is the path the before column of the table measures at 223 reparses of
-  a smaller block. The table is the current measurement of the change.
+  Those figures predate this measurement and come from a probe whose 200-line
+  block and chunking were not recorded — 119 reparses at 16-character chunks is
+  at most 1,904 bytes streamed, against the 3,558 bytes of the block below — so
+  the two runs are not comparable row for row, and the table is the current
+  measurement. Its 71.63ms 200-line render and 16.16ms `highlight_code` read as
+  cold, like this probe's 82.44ms closing render, where the table's 24.82ms and
+  8.56ms are warm.
 
   **Fixed 2027-01-02: an unfinished fence renders plain until it closes.**
   `renderMarkdown(text, { streaming: true })` — the call `MarkdownText.svelte`'s
