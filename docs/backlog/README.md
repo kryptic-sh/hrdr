@@ -17,6 +17,7 @@ shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
 - [Rebirth e2e test fails under thread-parallel `cargo test`](rebirth-e2e-test-thread-parallel-flake.md)
+- [Only the main session writes memories; sub-agents read and report candidates](memory-writes-only-main.md)
 - [Per-project folders: simpler slug, hash only when long or colliding](cwd-slug-simple-and-adopt-old.md)
 - [One layout setting: fold the status line's padding into `layout`](tui-layout-includes-statusline-padding.md)
 - [Live panels: what is left after the bounded window landed](tui-panels-scrollable.md)
