@@ -2,33 +2,25 @@
 
 Raised 2027-01-01 by the owner.
 
-**Open:** scrolling up through a long transcript on the hub PWA sometimes
-jitters/shifts on mobile, especially with a fast swipe to scroll a long way. The
-owner first noticed janky scrolling when new transcript events arrive, but is
-not sure of the exact trigger; the reliable report is intermittent jitter while
-scrolling up with fast mobile swipes.
+**Open:** the page used to move the viewport against a swipe. The correction a
+finger held back was applied at `touchend`, the momentum after it — reported
+only as scroll events — did not count as the reader's scroll, and the held
+deltas were summed across anchors that had moved, so the settled position
+overshot (`docs/hub.md`, "Windowing and benchmark", has what the fix does). Two
+things remain:
 
-**Likely areas to investigate (confirm the mechanism before changing):** scroll
-correction and measured-height batch flushing while scrolled up
-(`crates/hrdr-agent/web/hub/src/lib/scroll-correction.js`,
-`flushMeasuredBatch`/`handleItemMeasured` in `App.svelte`), touch/pointer
-gesture tracking and when deferred corrections are applied
-(`handleTranscriptTouch*`, `handleTranscriptPointer*`, `applyGestureCorrection`,
-the pointer safety timer), inertial/momentum scrolling after `touchend` being
-treated as programmatic, and the virtual window's estimated heights and overscan
-(`window.js` `WINDOW_ESTIMATE_HEIGHT`/`WINDOW_OVERSCAN`, `computeWindow`) as
-rows mount/unmount during a long fast swipe. Also check retention trimming
-(`trimTranscript`, `anchoredScrollTop`) and correction interactions with new SSE
-events arriving mid-scroll.
+- **A check on a real phone.** The fix is proved in jsdom and in headless
+  Chromium with the swipe driven as scroll events; neither runs a real inertial
+  fling. One fast swipe up through a long transcript on a phone would confirm
+  the jitter is gone.
+- **Rows that measure during the swipe still shift the text.** With
+  `overflow-anchor: none`, a row that mounts above the reader and measures
+  taller than `WINDOW_ESTIMATE_HEIGHT` moves the visible text while it does, and
+  the settled correction then returns it. That shift is the estimate's, not the
+  page fighting the scroll; a better estimate or browser anchoring during a
+  fling would remove it.
 
-**What it takes:** reproduce with mobile-sized viewport and touch/wheel
-emulation or targeted unit tests around the correction scheduler; fix the
-scroll-position feedback so a fast swipe/momentum scroll is never yanked by
-measured-row or event-driven corrections; add regression tests for fast upward
-swipes, new events arriving while scrolled up, anchor preservation and
-no-oscillation.
-
-**Evidence:** `crates/hrdr-agent/web/hub/src/App.svelte`,
-`crates/hrdr-agent/web/hub/src/lib/scroll-correction.js`,
-`crates/hrdr-agent/web/hub/src/lib/window.js`,
-`crates/hrdr-agent/web/hub/tests/`.
+**Evidence:** `src/lib/scroll-correction.js` (`createHeldCorrection`),
+`src/App.svelte` (`holdForTouchMomentum`, `applyHeldCorrection`),
+`tests/app-render-window.test.js` and `tests/e2e/hub-pwa.spec.js`
+(`crates/hrdr-agent/web/hub/`).
