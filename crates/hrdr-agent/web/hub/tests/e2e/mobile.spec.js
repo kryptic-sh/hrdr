@@ -894,3 +894,47 @@ test("a tool card stays touch-sized and readable on a phone", async ({
   );
   expect(desktop).toBe("11px");
 });
+
+test("the touch keyboard's Enter inserts a newline instead of sending", async ({
+  page,
+  hasTouch,
+}) => {
+  test.skip(!hasTouch, "touch keyboard only");
+  const prompts = [];
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: sseFrame(1, "text_delta", { text: "touch ready" }),
+      });
+    }
+    if (pathname === "/api/sessions/hs_a/prompt") {
+      prompts.push(route.request().postDataJSON());
+      return respondJson(route, { ok: true });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("touch ready")).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => matchMedia("(hover: hover) and (pointer: fine)").matches,
+    ),
+  ).toBe(false);
+
+  const input = page.locator("#prompt-input");
+  await input.fill("touch draft");
+  await input.press("Enter");
+  await expect(input).toHaveValue("touch draft\n");
+  expect(prompts).toEqual([]);
+
+  // Ctrl+Enter still sends on a touch device.
+  await input.press("Control+Enter");
+  await expect.poll(() => prompts.length).toBe(1);
+  expect(prompts).toEqual([{ text: "touch draft" }]);
+});

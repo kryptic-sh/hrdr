@@ -1171,3 +1171,75 @@ test("draws a card per tool, with a todo list diff and bounded output", async ({
   await expect(generic).not.toContainText('{"state"');
   await expect(generic.locator(".tool-pre")).toHaveText("three issues");
 });
+
+test("the desktop composer uses the TUI Enter bindings", async ({ page }) => {
+  const prompts = [];
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: sseFrame(1, "text_delta", { text: "desktop ready" }),
+      });
+    }
+    if (pathname === "/api/sessions/hs_a/prompt") {
+      prompts.push(route.request().postDataJSON());
+      return respondJson(route, { ok: true });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("desktop ready")).toBeVisible();
+  await expect(page.locator(".shortcut-hint")).toContainText("Enter to send");
+  const input = page.locator("#prompt-input");
+  await expect(input).toBeEnabled();
+
+  // Shift+Enter and Alt+Enter insert newlines instead of sending.
+  await input.fill("line one");
+  await input.press("Shift+Enter");
+  await input.type("line two");
+  await expect(input).toHaveValue("line one\nline two");
+  await input.press("Alt+Enter");
+  await expect(input).toHaveValue("line one\nline two\n");
+  expect(prompts).toEqual([]);
+
+  // A trailing backslash before Enter is stripped and becomes a newline.
+  await input.fill("keep this \\");
+  await input.press("Enter");
+  await expect(input).toHaveValue("keep this \n");
+  await input.type("next");
+  expect(prompts).toEqual([]);
+
+  // The Enter that confirms an IME composition is ignored.
+  await input.fill("composing");
+  await input.evaluate((el) => {
+    el.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(input).toHaveValue("composing");
+  expect(prompts).toEqual([]);
+
+  // Ctrl+Enter sends the draft.
+  await input.fill("ctrl enter");
+  await input.press("Control+Enter");
+  await expect.poll(() => prompts.length).toBe(1);
+  expect(prompts).toEqual([{ text: "ctrl enter" }]);
+  await expect(input).toHaveValue("");
+
+  // Plain Enter sends too.
+  await input.fill("plain enter");
+  await input.press("Enter");
+  await expect.poll(() => prompts.length).toBe(2);
+  expect(prompts).toEqual([{ text: "ctrl enter" }, { text: "plain enter" }]);
+  await expect(input).toHaveValue("");
+});

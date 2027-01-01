@@ -33,6 +33,10 @@
   } from "./lib/auth-cookie.js";
   import { sessionIdFromPathname, sessionUrl } from "./lib/session-url.js";
   import { createDraftStore } from "./lib/drafts.js";
+  import {
+    hasDesktopKeyboard,
+    promptKeydownAction,
+  } from "./lib/composer-keys.js";
   import { fitComposer } from "./lib/composer-autosize.js";
   import {
     hubUpdateMessage,
@@ -143,6 +147,11 @@
   );
   let drawerOpen = $state(false);
   let prompt = $state("");
+  // Whether the composer shows the TUI's desktop key bindings (Enter sends,
+  // Shift/Alt+Enter or `\`+Enter inserts a newline); a touch keyboard keeps
+  // Enter as a newline. Checked again on every keydown so a pointer change
+  // takes effect without a reload; this initial value picks the hint text.
+  let desktopKeyboard = $state(hasDesktopKeyboard());
   // Draft composer text per session id, kept in memory only; `prompt` is the
   // selected session's draft and is swapped on every selection change.
   const draftStore = createDraftStore();
@@ -2114,9 +2123,32 @@
   }
 
   function handlePromptKeydown(event) {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    const input = promptInputEl;
+    const action = promptKeydownAction(event, {
+      desktop: hasDesktopKeyboard(),
+      value: prompt,
+      selectionStart: input ? input.selectionStart : prompt.length,
+      selectionEnd: input ? input.selectionEnd : prompt.length,
+    });
+    if (action.action === "submit") {
       event.preventDefault();
       void sendPrompt();
+      return;
+    }
+    if (action.action === "newline") {
+      // The browser cannot produce these newlines itself: Alt+Enter inserts
+      // nothing, and the `\`+Enter escape has a backslash to strip. Write the
+      // draft and caret here, bumping the edit revision like a typed edit.
+      event.preventDefault();
+      prompt = action.value;
+      draftRevision += 1;
+      promptRevision = draftRevision;
+      const caret = action.caret;
+      void tick().then(() => {
+        if (input && promptInputEl === input) {
+          input.setSelectionRange(caret, caret);
+        }
+      });
     }
   }
 
@@ -2484,7 +2516,11 @@
         ></textarea>
         <div class="composer-footer">
           <div class="composer-left">
-            <span class="shortcut-hint">Ctrl/Cmd+Enter to send</span>
+            <span class="shortcut-hint"
+              >{desktopKeyboard
+                ? "Enter to send · Shift/Alt+Enter or \\+Enter for newline"
+                : "Ctrl/Cmd+Enter to send"}</span
+            >
           </div>
           <div class="composer-right">
             <button
