@@ -6,7 +6,8 @@ service worker, Vitest and Playwright E2E, CI freshness gate) and Slice 2
 transcripts, bounded retention and benchmark) shipped 2026-12-20 and are
 recorded in [hub.md](../hub.md). Slice 6a-1 (minimal view-only child wire)
 shipped 2026-12-20; 6a-2 TUI forwarding is deleted by
-[agent-seam](agent-seam.md) slice 5.1. Remaining slices are below; the owner
+[agent-seam](agent-seam.md) slice 5.1; 6a-3 (PWA child transcript, selector and
+view-only child view) shipped 2027-01-02. Remaining slices are below; the owner
 decisions are at the end of the plan.
 
 **Hub on the session seam (owner, 2026-12-26).** [agent-seam](agent-seam.md)
@@ -18,7 +19,7 @@ Slices 3–5 (projection echoes, live state, stamps), 6a-2 TUI forwarding, most 
 Slice 9 TUI backfill and Slice 12 TUI command forwarding are replaced by the
 seam, host commands and the node client. Slice 16 is resolved: `hrdr run` is
 ephemeral and unregistered; hub visibility comes from host processes running a
-hub node client. Keep 6a-3, 9b, 10, 11, 13 (auth), 14, 15 (split into 15a–15c
+hub node client. Keep 9b, 10, 11, 13 (auth), 14, 15 (split into 15a–15c
 below), 17.
 
 The shipped hub work (recorded in [hub.md](../hub.md)) made `hrdr hub`
@@ -140,8 +141,8 @@ Slices 7/8/9. The implementation is split:
 
 What is left needs the hub durable store and Slices 7–9: restored/finished
 durable child history and its backfill. Child sessions, their transcripts and
-live state are already in the protocol, `/api/sessions`, history and SSE. The
-seam's host streams every agent's records, so child events no longer need
+live state are already in the protocol, `/api/sessions` and the SSE replay ring.
+The seam's host streams every agent's records, so child events no longer need
 registry forwarding.
 
 - Model sub-agents as child transcripts under their owning hub session with the

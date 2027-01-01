@@ -38,7 +38,7 @@ the build order below gives dependencies.
   2026-12-20; Markdown rendering and streaming performance and 6a-1 (minimal
   view-only child wire) shipped 2026-12-20. Slices 3–5 are superseded, 6a-2 is
   deleted, 12 is re-scoped onto [agent-seam](agent-seam.md) slices 4.4, 5.1 and
-  5.3, and 16 is resolved. Remaining: 6a-3, 7–11, 9b, 13–15 and 17 — durable hub
+  5.3, and 16 is resolved. Remaining: 7–11, 9b, 13–15 and 17 — durable hub
   store, history API and fetch-on-demand, opening a hub-stored session in the
   TUI, PWA offline/rendering parity, reasoning stats, authorization policy,
   composer parity, attachment uploads (Slice 15 split into 15a upload API and
@@ -287,8 +287,8 @@ can run in parallel.
    `hrdr mcp`, [transcript-core](transcript-core.md) display Slice B), so it can
    run beside steps 2 and 4.
 7. [transcript-core](transcript-core.md)'s remaining slices 6–7;
-   [hub-tui-parity](hub-tui-parity.md)'s remaining slices 6a-3, 7–11, 9b, 13–15
-   and 17 ride agent-seam 5.x, step 3 and step 5.
+   [hub-tui-parity](hub-tui-parity.md)'s remaining slices 7–11, 9b, 13–15 and 17
+   ride agent-seam 5.x, step 3 and step 5.
 8. [Prompt on demand](prompt-on-demand.md): its prerequisite (built-in skill
    extraction, `cdfaae8`) landed 2027-01-01; slices 1–4 can land independently
    and slice 5 records the final measurement and guard. Independent of the seam.
