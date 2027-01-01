@@ -11,6 +11,7 @@ goes into the work queue or its area section at the right priority position.
 
 ## Next
 
+- [The turn-end TODO nudge fires while background commands are still running](todo-nudge-ignores-background-work.md)
 - [Agent list shows each agent's name without its type](agent-list-type-labels.md)
 - [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
