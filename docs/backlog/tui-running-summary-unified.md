@@ -44,28 +44,34 @@ muted).
 
 **Look and feel (decided by the assistant at the owner's request, 2027-01-02)**
 
-- **Summary line, mode 1 (closed / settled):** unchanged — the settled mark (`✓`
-  success, `✗` error, `·` nothing settled yet) then the muted `·`-joined
-  past-tense counts:
-  `✓ Thought for 3s · agent_release 2 · todo_update 1 · memory_view 1`.
+- **Summary line, mode 1 (closed / settled):** the settled mark (`✓` success,
+  `✗` error, `·` nothing settled yet) then the muted past-tense counts in plain
+  English, joined with `, ` (comma-space — owner, 2027-01-02; the turn status
+  row keeps its `·` separators):
+  `✓ Thought for 1m13s, ran 4 commands, read 6 files, updated 1 memory, created 2 memories`.
 - **Summary line, mode 2 (updating):** the same settled part, then one extra
   final segment for the in-flight member, in `theme.accent` **bold**, introduced
-  by `▸` and ending in `…`:
-  `✓ Thought for 3s · agent_release 2 · todo_update 1 · memory_view 1 · ▸ Editing a memory…`
+  by `▸` and ending in `…`, after the same `, ` separator:
+  `✓ Thought for 1m13s, ran 4 commands, read 6 files, updated 1 memory, ▸ Editing a memory…`
   When that member settles the live segment is replaced by its past-tense count
-  in the muted settled style: `… · memory_view 1 · memory_edit 1`. Mode 2 shows
-  only when a member is actually in flight (a running tool or a streaming
-  thought); while the turn is only waiting for the model or writing text with no
-  member in flight the summary stays in mode 1 — the turn status row says
-  `waiting for <model>…` there.
+  in the muted settled style: `…, updated 1 memory, read 1 memory` /
+  `…, updated 2 memories`. Mode 2 shows only when a member is actually in flight
+  (a running tool or a streaming thought); while the turn is only waiting for
+  the model or writing text with no member in flight the summary stays in mode 1
+  — the turn status row says `waiting for <model>…` there. The summary joiner
+  lives in `ActivitySummary::text()` (`activity.rs:180`) and in the TUI's
+  packing of the summary rows (`pack_loader_segments` joins with `·`, shared
+  with the turn status stats — the summary line needs `, ` instead, so give the
+  packer a joiner parameter or a second entry point rather than changing the
+  turn status).
 - **Settled counts read as English for every built-in tool** (owner,
   2027-01-02): today `hrdr_transcript::activity::ActivityToolCount::text()`
   falls back to `{name} {count}` (`memory_write 1`, `todo_update 1`,
   `agent_release 2`) for every tool `tool_action` does not name. Extend
   `tool_action` (`crates/hrdr-transcript/src/activity.rs:590`) to cover every
   built-in tool's name with a past-tense verb and a countable noun, so the
-  counts read as English: `memory_write` → `saved 1 memory`, `memory_edit` →
-  `edited 1 memory`, `memory_view` → `read 1 memory`, `memory_search` →
+  counts read as English: `memory_write` → `created 1 memory`, `memory_edit` →
+  `updated 1 memory`, `memory_view` → `read 1 memory`, `memory_search` →
   `searched 1 memory`, `memory_delete` → `deleted 1 memory`, `todo_list` →
   `read 1 to-do list`, `todo_create` → `created 1 to-do item`, `todo_update` →
   `updated 2 to-do items`, `goal_set` / `goal_show` / `goal_pause` /
