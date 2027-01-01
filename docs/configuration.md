@@ -288,3 +288,45 @@ the tints and the left bars. The flag outranks the environment, which outranks
 the file, and a `--layout` value naming no style stops the launch instead of
 quietly drawing the default. What each style draws is in
 [tui.md](tui.md#transcript-and-frontend-chrome).
+
+## Hub server configuration
+
+`hrdr hub` reads its serving-side settings from the `[hub]` table of
+`config.toml`, the same table a node uses for `addr`/`public_key` (a machine can
+be both). Flags outrank `HRDR_HUB_*` environment variables, which outrank the
+file, which outranks the built-in defaults; each key's flag is the key in
+kebab-case, with `--listen` and `--http-listen` kept as aliases of the two
+listener flags.
+
+```toml
+[hub]
+node_listen_addr = "127.0.0.1:45850"   # Noise IK node listener; $HRDR_HUB_LISTEN_ADDR, --node-listen-addr
+http_listen_addr = "127.0.0.1:45851"   # HTTP/1.1 + SSE API; $HRDR_HUB_HTTP_LISTEN_ADDR, --http-listen-addr
+advertise_addr = "hub.tailnet.ts.net:45850"  # $HRDR_HUB_ADVERTISE_ADDR, --advertise-addr
+token_file = "/etc/hrdr/hub-token"     # bearer token file; --token-file
+allow_insecure_http = false            # --allow-insecure-http / --no-allow-insecure-http
+tailscale_auth = false                 # --tailscale-auth / --no-tailscale-auth
+tailscale_user = "alice@example.com"   # requires tailscale_auth = true; --tailscale-user
+allow_any_tailscale_user = false       # requires tailscale_auth = true; --allow-any-tailscale-user
+```
+
+Server keys are validated only when present and do not require the node-client
+keys (`addr`, `public_key`, `noise_public_key`), which are still required
+together whenever any of the client keys or `auto_connect` is set. A typo'd key
+is refused as an unknown field like any other config key, and a file that states
+two contradictory settings is refused at startup: `tailscale_user` or
+`allow_any_tailscale_user` without `tailscale_auth = true`,
+`allow_any_tailscale_user` with `tailscale_user`, `allow_insecure_http` or
+`token_file` with `tailscale_auth`, and a value that is not a socket address
+(`node_listen_addr`, `http_listen_addr`) or `HOST[:PORT]` (`advertise_addr`).
+
+There is deliberately no token key: the bearer token is a secret and stays in
+`$HRDR_HUB_TOKEN` or the file named by `token_file`. `$HRDR_HUB_TOKEN` outranks
+the file's `token_file`; `--token` and the flag `--token-file` outrank both, and
+a generated token is the last resort. The `--no-*` flags turn a file's boolean
+back off for one run, and a config-file `tailscale_user` or
+`allow_any_tailscale_user` is inert under `--no-tailscale-auth`. Cross-layer
+contradictions are refused with the way out named (for example `--token` against
+`tailscale_auth = true` tells you to pass `--no-tailscale-auth`). See
+[remote-control.md](remote-control.md#running-the-hub-in-production) for
+deployment guidance.

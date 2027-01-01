@@ -158,8 +158,7 @@ fn from_hub_config_validates_and_normalizes_hub_addr() {
         addr: Some("[fd7a:0::1]:45850".to_string()),
         public_key: Some(hub_key.public_key_b64()),
         noise_public_key: Some(hub_key.noise_keypair().public_key_b64()),
-        fingerprint: None,
-        auto_connect: false,
+        ..HubConfig::default()
     };
     let resolved = HubClientConfig::from_hub_config(&cfg).expect("valid hub config");
     assert_eq!(resolved.addr, "[fd7a::1]:45850");

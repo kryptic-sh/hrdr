@@ -200,6 +200,7 @@ impl TestHub {
             noise_public_key: Some(self.noise_public_key.clone()),
             fingerprint: Some(self.fingerprint.clone()),
             auto_connect,
+            ..hrdr_agent::HubConfig::default()
         }
     }
 

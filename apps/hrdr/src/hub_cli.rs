@@ -29,6 +29,7 @@ use hrdr_agent::messaging::{
 use hrdr_agent::{
     AgentConfig,
     ConfigDiagnostics,
+    HubConfig,
 };
 use hrdr_tools::{
     Shutdown,
@@ -37,20 +38,28 @@ use hrdr_tools::{
 
 #[derive(Args, Debug)]
 pub(crate) struct HubArgs {
-    /// TCP address for inbound Noise IK node connections (default 127.0.0.1:45850,
-    /// or $HRDR_HUB_LISTEN_ADDR).
-    #[arg(long = "listen", value_name = "ADDR")]
-    pub(crate) listen: Option<String>,
+    /// TCP address for inbound Noise IK node connections (default 127.0.0.1:45850;
+    /// `--listen` is an alias).
+    #[arg(
+        long = "node-listen-addr",
+        visible_alias = "listen",
+        value_name = "ADDR"
+    )]
+    pub(crate) node_listen_addr: Option<String>,
 
-    /// TCP address for the HTTP/1.1 + SSE client API (default 127.0.0.1:45851,
-    /// or $HRDR_HUB_HTTP_LISTEN_ADDR).
-    #[arg(long = "http-listen", value_name = "ADDR")]
-    pub(crate) http_listen: Option<String>,
+    /// TCP address for the HTTP/1.1 + SSE client API (default 127.0.0.1:45851;
+    /// `--http-listen` is an alias).
+    #[arg(
+        long = "http-listen-addr",
+        visible_alias = "http-listen",
+        value_name = "ADDR"
+    )]
+    pub(crate) http_listen_addr: Option<String>,
 
-    /// Advertised `HOST[:PORT]` that hrdr nodes use to reach this hub (or
-    /// $HRDR_HUB_ADVERTISE_ADDR). When the port is omitted the bound node
-    /// listener port is used. When omitted on an unspecified --listen address
-    /// (0.0.0.0 / ::), startup prints a placeholder and warns.
+    /// Advertised `HOST[:PORT]` that hrdr nodes use to reach this hub. When the
+    /// port is omitted the bound node listener port is used. When omitted on an
+    /// unspecified --node-listen-addr (0.0.0.0 / ::), startup prints a
+    /// placeholder and warns.
     #[arg(long = "advertise-addr", value_name = "HOST[:PORT]")]
     pub(crate) advertise_addr: Option<String>,
 
@@ -81,24 +90,37 @@ pub(crate) struct HubArgs {
     pub(crate) token_file: Option<String>,
 
     /// Serve bearer-authenticated HTTP in cleartext on a non-loopback
-    /// `--http-listen` address. The bearer token is shell-equivalent local
+    /// `--http-listen-addr` address. The bearer token is shell-equivalent local
     /// control and anyone on the network path can capture it; prefer loopback
     /// behind a TLS reverse proxy.
-    #[arg(long = "allow-insecure-http", conflicts_with = "tailscale_auth")]
+    #[arg(
+        long = "allow-insecure-http",
+        conflicts_with_all = ["tailscale_auth", "no_allow_insecure_http"]
+    )]
     pub(crate) allow_insecure_http: bool,
+
+    /// Turn off `hub.allow_insecure_http` from the config file.
+    #[arg(
+        long = "no-allow-insecure-http",
+        conflicts_with = "allow_insecure_http"
+    )]
+    pub(crate) no_allow_insecure_http: bool,
 
     /// Authenticate HTTP/SSE clients using Tailscale's `Tailscale-User-Login`
     /// identity header (loopback only, behind trusted `tailscale serve` or a
     /// local proxy). Requires `--tailscale-user` or
     /// `--allow-any-tailscale-user`.
-    #[arg(long = "tailscale-auth")]
+    #[arg(long = "tailscale-auth", conflicts_with = "no_tailscale_auth")]
     pub(crate) tailscale_auth: bool,
+
+    /// Turn off `hub.tailscale_auth` from the config file.
+    #[arg(long = "no-tailscale-auth", conflicts_with = "tailscale_auth")]
+    pub(crate) no_tailscale_auth: bool,
 
     /// Restrict `--tailscale-auth` to this exact Tailscale user login.
     #[arg(
         long = "tailscale-user",
         value_name = "LOGIN",
-        requires = "tailscale_auth",
         conflicts_with = "allow_any_tailscale_user"
     )]
     pub(crate) tailscale_user: Option<String>,
@@ -107,10 +129,16 @@ pub(crate) struct HubArgs {
     /// `--tailscale-auth` (every tailnet login can then control sessions).
     #[arg(
         long = "allow-any-tailscale-user",
-        requires = "tailscale_auth",
-        conflicts_with = "tailscale_user"
+        conflicts_with_all = ["tailscale_user", "no_allow_any_tailscale_user"]
     )]
     pub(crate) allow_any_tailscale_user: bool,
+
+    /// Turn off `hub.allow_any_tailscale_user` from the config file.
+    #[arg(
+        long = "no-allow-any-tailscale-user",
+        conflicts_with = "allow_any_tailscale_user"
+    )]
+    pub(crate) no_allow_any_tailscale_user: bool,
 
     /// Restrict inbound Noise IK nodes to specific Noise static public keys
     /// (base64 32-byte key or `sha256:<hex>` fingerprint); repeat for more than
@@ -135,6 +163,7 @@ enum BearerTokenSource {
     Cli,
     File,
     Env,
+    ConfigFile,
     Generated,
 }
 
@@ -148,23 +177,40 @@ struct ResolvedHubOptions {
 }
 
 #[cfg(unix)]
-fn token_file_permission_warning(path: &str) -> Result<Option<String>> {
+fn token_file_permission_warning(path: &str, label: &str) -> Result<Option<String>> {
     use std::os::unix::fs::PermissionsExt;
 
-    let metadata =
-        std::fs::metadata(path).with_context(|| format!("reading --token-file {path:?}"))?;
+    let metadata = std::fs::metadata(path).with_context(|| format!("reading {label} {path:?}"))?;
     let mode = metadata.permissions().mode() & 0o777;
     if mode & 0o077 == 0 {
         return Ok(None);
     }
     Ok(Some(format!(
-        "WARNING: --token-file {path:?} has mode {mode:04o}; it holds a bearer token, so make it owner-only (mode 0600)."
+        "WARNING: {label} {path:?} has mode {mode:04o}; it holds a bearer token, so make it owner-only (mode 0600)."
     )))
 }
 
 #[cfg(not(unix))]
-fn token_file_permission_warning(_path: &str) -> Result<Option<String>> {
+fn token_file_permission_warning(_path: &str, _label: &str) -> Result<Option<String>> {
     Ok(None)
+}
+
+/// Read a bearer token file named by the CLI flag or the config file, warning
+/// on permissive Unix modes and refusing a blank or malformed token.
+fn read_token_file(path: &str, label: &str) -> Result<(String, Option<String>)> {
+    let contents =
+        std::fs::read_to_string(path).with_context(|| format!("reading {label} {path:?}"))?;
+    let warning = token_file_permission_warning(path, label)?;
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        bail!("{label} {path:?} is empty");
+    }
+    if has_whitespace_or_control(trimmed) {
+        bail!(
+            "{label} {path:?} must contain a single token with no whitespace or control characters"
+        );
+    }
+    Ok((trimmed.to_string(), warning))
 }
 
 fn has_whitespace_or_control(value: &str) -> bool {
@@ -187,6 +233,7 @@ fn auth_summary(auth: &HubHttpAuth, source: Option<BearerTokenSource>) -> String
             Some(BearerTokenSource::Cli) => "bearer (token from --token)".to_string(),
             Some(BearerTokenSource::File) => "bearer (token from --token-file)".to_string(),
             Some(BearerTokenSource::Env) => "bearer (token from $HRDR_HUB_TOKEN)".to_string(),
+            Some(BearerTokenSource::ConfigFile) => "bearer (token from hub.token_file)".to_string(),
             Some(BearerTokenSource::Generated) | None => {
                 "bearer (generated for this run)".to_string()
             }
@@ -218,7 +265,7 @@ fn advertised_hub_addr(
     if bind.ip().is_unspecified() {
         let addr = format!("<hub-host-or-ip>:{}", bind.port());
         let warning = format!(
-            "WARNING: hub node listener is bound to unspecified address {bind} and no advertise address was configured; replace the <hub-host-or-ip> placeholder with an address nodes can reach (e.g. a Tailscale MagicDNS name) by passing --advertise-addr <HOST[:PORT]> or setting HRDR_HUB_ADVERTISE_ADDR."
+            "WARNING: hub node listener is bound to unspecified address {bind} and no advertise address was configured; replace the <hub-host-or-ip> placeholder with an address nodes can reach (e.g. a Tailscale MagicDNS name) by passing --advertise-addr <HOST[:PORT]>, setting HRDR_HUB_ADVERTISE_ADDR, or setting hub.advertise_addr."
         );
         return (addr, Some(warning));
     }
@@ -226,7 +273,7 @@ fn advertised_hub_addr(
         return (
             bind.to_string(),
             Some(format!(
-                "NOTE: advertise addr {bind} is loopback-only and reachable only by local nodes; pass --advertise-addr <HOST[:PORT]> or set HRDR_HUB_ADVERTISE_ADDR for remote nodes."
+                "NOTE: advertise addr {bind} is loopback-only and reachable only by local nodes; pass --advertise-addr <HOST[:PORT]> or set HRDR_HUB_ADVERTISE_ADDR or hub.advertise_addr for remote nodes."
             )),
         );
     }
@@ -282,7 +329,7 @@ fn insecure_http_warning(config: &HubServerConfig) -> Option<String> {
         return None;
     }
     Some(format!(
-        "WARNING: --allow-insecure-http serves bearer-authenticated HTTP and the bearer token in cleartext over non-loopback {}. The token is shell-equivalent local control of every connected session; anyone on the network path can capture it. Prefer a loopback listener behind a TLS reverse proxy.",
+        "WARNING: --allow-insecure-http (hub.allow_insecure_http) serves bearer-authenticated HTTP and the bearer token in cleartext over non-loopback {}. The token is shell-equivalent local control of every connected session; anyone on the network path can capture it. Prefer a loopback listener behind a TLS reverse proxy.",
         config.http_listen_addr
     ))
 }
@@ -310,110 +357,217 @@ fn hub_build_version() -> Result<HubBuildVersion> {
         .map_err(|reason| anyhow::anyhow!("invalid hub build version {raw:?}: {reason}"))
 }
 
+/// Where a resolved hub option came from, for error messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Cli,
+    Env,
+    Config,
+    Default,
+}
+
+fn trimmed_non_empty(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// The highest-precedence layer naming a non-empty value: flag, environment,
+/// then the `[hub]` config-file key, with the layer it came from.
+fn first_set(
+    flag: Option<&str>,
+    env: Option<String>,
+    config: Option<&str>,
+) -> Option<(String, Layer)> {
+    if let Some(raw) = flag.and_then(trimmed_non_empty) {
+        return Some((raw, Layer::Cli));
+    }
+    if let Some(raw) = env.as_deref().and_then(trimmed_non_empty) {
+        return Some((raw, Layer::Env));
+    }
+    config
+        .and_then(trimmed_non_empty)
+        .map(|raw| (raw, Layer::Config))
+}
+
+/// A boolean whose flag is a positive/`--no-*` pair: whichever flag was passed
+/// wins, otherwise the config file's value.
+fn resolve_toggle(positive: bool, negative: bool, config: bool) -> bool {
+    if positive {
+        true
+    } else if negative {
+        false
+    } else {
+        config
+    }
+}
+
+fn parse_advertise_addr(raw: &str, label: &str) -> Result<AdvertiseAddr> {
+    let (host, port) = parse_hub_host_port(raw)
+        .map_err(|reason| anyhow::anyhow!("{label} is invalid; {reason}"))?;
+    Ok(AdvertiseAddr { host, port })
+}
+
 fn resolve_hub_options(
     args: &HubArgs,
     env_get: impl Fn(&str) -> Option<String>,
     paired_peers: &[PeerConfig],
+    hub_config: &HubConfig,
 ) -> Result<ResolvedHubOptions> {
-    let listen_raw = args
-        .listen
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            env_get("HRDR_HUB_LISTEN_ADDR")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| DEFAULT_HUB_LISTEN_ADDR.to_string());
-    let node_listen_addr: SocketAddr = listen_raw
-        .parse()
-        .with_context(|| format!("invalid --listen address {listen_raw:?}"))?;
+    let (listen_raw, listen_layer) = first_set(
+        args.node_listen_addr.as_deref(),
+        env_get("HRDR_HUB_LISTEN_ADDR"),
+        hub_config.node_listen_addr.as_deref(),
+    )
+    .unwrap_or_else(|| (DEFAULT_HUB_LISTEN_ADDR.to_string(), Layer::Default));
+    let node_listen_addr: SocketAddr = listen_raw.parse().with_context(|| {
+        let label = match listen_layer {
+            Layer::Cli => "--node-listen-addr",
+            Layer::Env => "HRDR_HUB_LISTEN_ADDR",
+            Layer::Config => "hub.node_listen_addr",
+            Layer::Default => "default hub listen",
+        };
+        format!("invalid {label} address {listen_raw:?}")
+    })?;
 
-    let http_listen_raw = args
-        .http_listen
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            env_get("HRDR_HUB_HTTP_LISTEN_ADDR")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| DEFAULT_HUB_HTTP_LISTEN_ADDR.to_string());
-    let http_listen_addr: SocketAddr = http_listen_raw
-        .parse()
-        .with_context(|| format!("invalid --http-listen address {http_listen_raw:?}"))?;
+    let (http_listen_raw, http_listen_layer) = first_set(
+        args.http_listen_addr.as_deref(),
+        env_get("HRDR_HUB_HTTP_LISTEN_ADDR"),
+        hub_config.http_listen_addr.as_deref(),
+    )
+    .unwrap_or_else(|| (DEFAULT_HUB_HTTP_LISTEN_ADDR.to_string(), Layer::Default));
+    let http_listen_addr: SocketAddr = http_listen_raw.parse().with_context(|| {
+        let label = match http_listen_layer {
+            Layer::Cli => "--http-listen-addr",
+            Layer::Env => "HRDR_HUB_HTTP_LISTEN_ADDR",
+            Layer::Config => "hub.http_listen_addr",
+            Layer::Default => "default hub http",
+        };
+        format!("invalid {label} address {http_listen_raw:?}")
+    })?;
 
-    let advertise_addr = match args.advertise_addr.as_deref() {
-        Some(raw) => {
-            if raw.trim().is_empty() {
-                bail!("--advertise-addr must not be empty");
-            }
-            let (host, port) = parse_hub_host_port(raw).map_err(|reason| {
-                anyhow::anyhow!("--advertise-addr {raw:?} is invalid; {reason}")
-            })?;
-            Some(AdvertiseAddr { host, port })
+    let advertise_addr = if let Some(raw) = args.advertise_addr.as_deref() {
+        if raw.trim().is_empty() {
+            bail!("--advertise-addr must not be empty");
         }
-        None => match env_get("HRDR_HUB_ADVERTISE_ADDR") {
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    let (host, port) = parse_hub_host_port(trimmed).map_err(|reason| {
-                        anyhow::anyhow!(
-                            "HRDR_HUB_ADVERTISE_ADDR = {trimmed:?} is invalid; {reason}"
-                        )
-                    })?;
-                    Some(AdvertiseAddr { host, port })
-                }
-            }
-            None => None,
-        },
+        Some(parse_advertise_addr(
+            raw,
+            &format!("--advertise-addr {raw:?}"),
+        )?)
+    } else {
+        match first_set(
+            None,
+            env_get("HRDR_HUB_ADVERTISE_ADDR"),
+            hub_config.advertise_addr.as_deref(),
+        ) {
+            Some((raw, Layer::Env)) => Some(parse_advertise_addr(
+                &raw,
+                &format!("HRDR_HUB_ADVERTISE_ADDR = {raw:?}"),
+            )?),
+            Some((raw, Layer::Config)) => Some(parse_advertise_addr(
+                &raw,
+                &format!("hub.advertise_addr = {raw:?}"),
+            )?),
+            _ => None,
+        }
     };
 
-    if args.allow_insecure_http && args.tailscale_auth {
-        bail!("--allow-insecure-http conflicts with --tailscale-auth");
+    let tailscale_auth = resolve_toggle(
+        args.tailscale_auth,
+        args.no_tailscale_auth,
+        hub_config.tailscale_auth,
+    );
+    let allow_insecure_http = resolve_toggle(
+        args.allow_insecure_http,
+        args.no_allow_insecure_http,
+        hub_config.allow_insecure_http,
+    );
+    if allow_insecure_http && tailscale_auth {
+        bail!(
+            "--allow-insecure-http (hub.allow_insecure_http) conflicts with --tailscale-auth (hub.tailscale_auth)"
+        );
     }
-    if args.allow_any_tailscale_user && !args.tailscale_auth {
-        bail!("--allow-any-tailscale-user requires --tailscale-auth");
+    let flag_tailscale_user = match args.tailscale_user.as_deref() {
+        Some(raw) => {
+            let Some(trimmed) = trimmed_non_empty(raw) else {
+                bail!("--tailscale-user must not be empty");
+            };
+            Some(trimmed)
+        }
+        None => None,
+    };
+    if flag_tailscale_user.is_some() && !tailscale_auth {
+        bail!("--tailscale-user requires --tailscale-auth (or hub.tailscale_auth = true)");
     }
+    // A config-file tailscale login is inert when a flag turns the mode off.
+    let tailscale_user = if tailscale_auth {
+        flag_tailscale_user.or_else(|| {
+            hub_config
+                .tailscale_user
+                .as_deref()
+                .and_then(trimmed_non_empty)
+        })
+    } else {
+        None
+    };
+    let allow_any_tailscale_user = if tailscale_auth {
+        resolve_toggle(
+            args.allow_any_tailscale_user,
+            args.no_allow_any_tailscale_user,
+            hub_config.allow_any_tailscale_user,
+        )
+    } else if args.allow_any_tailscale_user {
+        bail!(
+            "--allow-any-tailscale-user requires --tailscale-auth (or hub.tailscale_auth = true)"
+        );
+    } else {
+        false
+    };
+    if allow_any_tailscale_user && tailscale_user.is_some() {
+        bail!(
+            "--allow-any-tailscale-user (hub.allow_any_tailscale_user) conflicts with --tailscale-user (hub.tailscale_user)"
+        );
+    }
+
+    let config_token_file = hub_config.token_file.as_deref().and_then(trimmed_non_empty);
 
     let mut generated_token = None;
     let mut bearer_token_source = None;
     let mut token_file_warning = None;
-    let http_auth = if args.tailscale_auth {
+    let http_auth = if tailscale_auth {
         if !http_listen_addr.ip().is_loopback() {
             bail!(
-                "--tailscale-auth requires a loopback --http-listen address (got {http_listen_addr})"
+                "--tailscale-auth requires a loopback --http-listen-addr address (got {http_listen_addr})"
             );
         }
-        if args.allow_any_tailscale_user {
-            if args.tailscale_user.is_some() {
-                bail!("--allow-any-tailscale-user conflicts with --tailscale-user");
-            }
+        if let Some(flag) = args
+            .token
+            .as_deref()
+            .map(|_| "--token")
+            .or_else(|| args.token_file.as_deref().map(|_| "--token-file"))
+        {
+            bail!(
+                "{flag} conflicts with tailscale auth; pass --no-tailscale-auth to use bearer auth"
+            );
+        }
+        if config_token_file.is_some() {
+            bail!(
+                "hub.token_file conflicts with --tailscale-auth; pass --no-tailscale-auth or clear hub.token_file"
+            );
+        }
+        if allow_any_tailscale_user {
             HubHttpAuth::TailscaleAnyUser
         } else {
-            let Some(raw) = args.tailscale_user.as_deref() else {
+            let Some(raw) = tailscale_user else {
                 bail!(
-                    "--tailscale-auth requires --tailscale-user <LOGIN> or --allow-any-tailscale-user"
+                    "--tailscale-auth requires --tailscale-user <LOGIN> or --allow-any-tailscale-user (or hub.tailscale_user / hub.allow_any_tailscale_user)"
                 );
             };
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                bail!("--tailscale-user must not be empty");
-            }
-            HubHttpAuth::Tailscale {
-                allowed_user: trimmed.to_string(),
-            }
+            HubHttpAuth::Tailscale { allowed_user: raw }
         }
     } else {
-        if !http_listen_addr.ip().is_loopback() && !args.allow_insecure_http {
+        if !http_listen_addr.ip().is_loopback() && !allow_insecure_http {
             bail!(
-                "bearer auth on a non-loopback --http-listen address ({http_listen_addr}) requires a loopback listener behind a TLS reverse proxy, or explicit --allow-insecure-http"
+                "bearer auth on a non-loopback --http-listen-addr (hub.http_listen_addr) address ({http_listen_addr}) requires a loopback listener behind a TLS reverse proxy, or explicit --allow-insecure-http (hub.allow_insecure_http)"
             );
         }
         let explicit_token = if let Some(raw) = args.token.as_deref() {
@@ -429,19 +583,9 @@ fn resolve_hub_options(
             if raw_path.trim().is_empty() {
                 bail!("--token-file must not be empty");
             }
-            let contents = std::fs::read_to_string(raw_path)
-                .with_context(|| format!("reading --token-file {raw_path:?}"))?;
-            token_file_warning = token_file_permission_warning(raw_path)?;
-            let trimmed = contents.trim();
-            if trimmed.is_empty() {
-                bail!("--token-file {raw_path:?} is empty");
-            }
-            if has_whitespace_or_control(trimmed) {
-                bail!(
-                    "--token-file {raw_path:?} must contain a single token with no whitespace or control characters"
-                );
-            }
-            Some((trimmed.to_string(), BearerTokenSource::File))
+            let (token, warning) = read_token_file(raw_path, "--token-file")?;
+            token_file_warning = warning;
+            Some((token, BearerTokenSource::File))
         } else if let Some(raw) = env_get("HRDR_HUB_TOKEN") {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -451,6 +595,10 @@ fn resolve_hub_options(
             } else {
                 Some((trimmed.to_string(), BearerTokenSource::Env))
             }
+        } else if let Some(raw_path) = config_token_file {
+            let (token, warning) = read_token_file(&raw_path, "hub.token_file")?;
+            token_file_warning = warning;
+            Some((token, BearerTokenSource::ConfigFile))
         } else {
             None
         };
@@ -470,7 +618,7 @@ fn resolve_hub_options(
 
     let mut config = HubServerConfig::new(node_listen_addr, http_listen_addr, http_auth);
     config.build_version = hub_build_version()?;
-    config.allow_insecure_http = args.allow_insecure_http;
+    config.allow_insecure_http = allow_insecure_http;
     if args.allow_node.is_empty() {
         config.allow_peers(paired_peers);
     } else {
@@ -496,23 +644,23 @@ fn resolve_hub_options(
     })
 }
 
-fn hub_paired_peers_from_loaded_config(
+fn hub_agent_config_from_loaded(
     config: AgentConfig,
     diags: ConfigDiagnostics,
     mut warn: impl FnMut(&str),
-) -> Result<Vec<PeerConfig>> {
+) -> Result<AgentConfig> {
     if let Some(msg) = diags.error_message() {
         bail!("{msg}");
     }
     if let Some(msg) = diags.warning_message() {
         warn(&msg);
     }
-    Ok(config.peers)
+    Ok(config)
 }
 
-fn load_hub_paired_peers() -> Result<Vec<PeerConfig>> {
+fn load_hub_agent_config() -> Result<AgentConfig> {
     let (config, diags) = AgentConfig::load_diagnosed();
-    hub_paired_peers_from_loaded_config(config, diags, |msg| eprintln!("{msg}"))
+    hub_agent_config_from_loaded(config, diags, |msg| eprintln!("{msg}"))
 }
 
 /// Ctrl+C and, on Unix, SIGTERM.
@@ -534,8 +682,13 @@ pub(crate) async fn run(args: HubArgs) -> Result<()> {
     // that arrives immediately after the summary still takes the graceful path.
     let mut shutdown_signals = install_shutdown_signals()?;
 
-    let paired_peers = load_hub_paired_peers()?;
-    let resolved = resolve_hub_options(&args, |k| std::env::var(k).ok(), &paired_peers)?;
+    let agent_config = load_hub_agent_config()?;
+    let resolved = resolve_hub_options(
+        &args,
+        |k| std::env::var(k).ok(),
+        &agent_config.peers,
+        &agent_config.hub,
+    )?;
     if let Some(warning) = bearer_token_warning(resolved.bearer_token_source) {
         eprintln!("{warning}");
     }
@@ -598,6 +751,16 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    /// `resolve_hub_options` with an empty `[hub]` config-file layer, for tests
+    /// that exercise the flags and environment only.
+    fn resolve_hub_options(
+        args: &HubArgs,
+        env_get: impl Fn(&str) -> Option<String>,
+        paired_peers: &[PeerConfig],
+    ) -> Result<ResolvedHubOptions> {
+        super::resolve_hub_options(args, env_get, paired_peers, &HubConfig::default())
+    }
 
     fn paired_peer(name: &str) -> (PeerConfig, String) {
         let key = InstallKey::generate();
@@ -828,9 +991,21 @@ mod tests {
         };
         assert!(err.to_string().contains("--tailscale-user"), "{err}");
 
-        // --allow-any-tailscale-user requires --tailscale-auth and conflicts with --tailscale-user.
-        let err = parse_hub(&["--allow-any-tailscale-user"])
-            .expect_err("any-user opt-in requires --tailscale-auth");
+        // --allow-any-tailscale-user requires --tailscale-auth and conflicts with
+        // --tailscale-user (checked on the merged layers: the config file may
+        // supply the auth switch).
+        let args = parse_hub(&["--allow-any-tailscale-user"]).expect("parse any-user opt-in");
+        let err = match resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer)) {
+            Ok(_) => panic!("any-user opt-in requires --tailscale-auth"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("--tailscale-auth"), "{err}");
+        let args =
+            parse_hub(&["--tailscale-user", "alice@example.com"]).expect("parse bare tailscale");
+        let err = match resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer)) {
+            Ok(_) => panic!("--tailscale-user requires --tailscale-auth"),
+            Err(err) => err,
+        };
         assert!(err.to_string().contains("--tailscale-auth"), "{err}");
         let err = parse_hub(&[
             "--tailscale-auth",
@@ -899,7 +1074,7 @@ mod tests {
             !malformed.errors.is_empty(),
             "malformed TOML must produce diagnostics"
         );
-        let err = hub_paired_peers_from_loaded_config(AgentConfig::default(), malformed, |_| {})
+        let err = hub_agent_config_from_loaded(AgentConfig::default(), malformed, |_| {})
             .expect_err("malformed config must fail hub startup");
         let message = err.to_string();
         assert!(message.contains("could not parse config file"), "{message}");
@@ -915,7 +1090,7 @@ mod tests {
             !invalid_peer.errors.is_empty(),
             "invalid peer entry must produce diagnostics"
         );
-        let err = hub_paired_peers_from_loaded_config(AgentConfig::default(), invalid_peer, |_| {})
+        let err = hub_agent_config_from_loaded(AgentConfig::default(), invalid_peer, |_| {})
             .expect_err("invalid peer entry must fail hub startup");
         let message = err.to_string();
         assert!(message.contains("peers[0]"), "{message}");
@@ -925,7 +1100,7 @@ mod tests {
         );
 
         let mut warnings = Vec::new();
-        let peers = hub_paired_peers_from_loaded_config(
+        let loaded = hub_agent_config_from_loaded(
             AgentConfig::default(),
             ConfigDiagnostics {
                 errors: Vec::new(),
@@ -934,11 +1109,409 @@ mod tests {
             |msg| warnings.push(msg.to_string()),
         )
         .expect("warnings must not fail hub startup");
-        assert!(peers.is_empty());
+        assert!(loaded.peers.is_empty());
         assert_eq!(
             warnings,
             vec!["hrdr: configuration warnings:\n  HRDR_EXAMPLE warning"]
         );
+    }
+
+    fn hub_config_with_server_addrs() -> HubConfig {
+        HubConfig {
+            node_listen_addr: Some("127.0.0.1:48000".to_string()),
+            http_listen_addr: Some("127.0.0.1:48001".to_string()),
+            advertise_addr: Some("hub.config.ts.net:9877".to_string()),
+            ..HubConfig::default()
+        }
+    }
+
+    #[test]
+    fn hub_cli_config_file_layers_under_environment_and_flags() {
+        let (peer, _) = paired_peer("paired");
+        let config = hub_config_with_server_addrs();
+
+        // Config alone beats the defaults: both listeners and the advertise
+        // address come from [hub].
+        let args = parse_hub(&[]).expect("parse bare hub");
+        let resolved =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &config)
+                .expect("resolve from config file");
+        assert_eq!(
+            resolved.config.node_listen_addr,
+            "127.0.0.1:48000".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolved.config.http_listen_addr,
+            "127.0.0.1:48001".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolved.advertise_addr,
+            Some(AdvertiseAddr {
+                host: "hub.config.ts.net".to_string(),
+                port: Some(9877),
+            })
+        );
+
+        // The environment outranks the file...
+        let env = |k: &str| match k {
+            "HRDR_HUB_LISTEN_ADDR" => Some("127.0.0.1:48100".to_string()),
+            "HRDR_HUB_HTTP_LISTEN_ADDR" => Some("127.0.0.1:48101".to_string()),
+            "HRDR_HUB_ADVERTISE_ADDR" => Some("hub.env.ts.net:1111".to_string()),
+            _ => None,
+        };
+        let resolved = super::resolve_hub_options(&args, env, std::slice::from_ref(&peer), &config)
+            .expect("resolve from environment over config");
+        assert_eq!(
+            resolved.config.node_listen_addr,
+            "127.0.0.1:48100".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolved.config.http_listen_addr,
+            "127.0.0.1:48101".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolved.advertise_addr,
+            Some(AdvertiseAddr {
+                host: "hub.env.ts.net".to_string(),
+                port: Some(1111),
+            })
+        );
+
+        // ...and an explicit flag outranks both.
+        let flag_args = parse_hub(&[
+            "--node-listen-addr",
+            "127.0.0.1:48200",
+            "--http-listen-addr",
+            "127.0.0.1:48201",
+            "--advertise-addr",
+            "hub.flag.ts.net:2222",
+        ])
+        .expect("parse canonical hub flags");
+        let resolved = super::resolve_hub_options(&flag_args, env, &[peer], &config)
+            .expect("resolve from flags over environment over config");
+        assert_eq!(
+            resolved.config.node_listen_addr,
+            "127.0.0.1:48200".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolved.config.http_listen_addr,
+            "127.0.0.1:48201".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolved.advertise_addr,
+            Some(AdvertiseAddr {
+                host: "hub.flag.ts.net".to_string(),
+                port: Some(2222),
+            })
+        );
+
+        // The older short flags remain aliases of the canonical names.
+        let alias_args = parse_hub(&[
+            "--listen",
+            "127.0.0.1:48300",
+            "--http-listen",
+            "127.0.0.1:48301",
+        ])
+        .expect("parse alias hub flags");
+        assert_eq!(
+            alias_args.node_listen_addr.as_deref(),
+            Some("127.0.0.1:48300")
+        );
+        assert_eq!(
+            alias_args.http_listen_addr.as_deref(),
+            Some("127.0.0.1:48301")
+        );
+    }
+
+    #[test]
+    fn hub_cli_config_file_refuses_unknown_and_invalid_hub_server_keys() {
+        let config_errors = |contents: &str| {
+            let dir = tempfile::tempdir().expect("create temp config dir");
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, contents).expect("write temp config");
+            hrdr_agent::config_file_errors(&path)
+        };
+
+        // A typo'd server key is refused as an unknown field, like any other
+        // config key.
+        let errors = config_errors("[hub]\nnode_listen = \"127.0.0.1:45850\"\n");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].contains("could not parse config file"),
+            "{errors:?}"
+        );
+        assert!(errors[0].contains("node_listen"), "{errors:?}");
+
+        // A bearer token is never a config key.
+        let errors = config_errors("[hub]\ntoken = \"a-bearer-token\"\n");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("token"), "{errors:?}");
+
+        // Invalid server values and contradictory auth pairs are refused with
+        // the key named.
+        for (contents, needle) in [
+            (
+                "[hub]\nnode_listen_addr = \"not-an-addr\"\n",
+                "hub.node_listen_addr",
+            ),
+            (
+                "[hub]\nhttp_listen_addr = \"127.0.0.1\"\n",
+                "hub.http_listen_addr",
+            ),
+            (
+                "[hub]\nadvertise_addr = \"http://hub:9877\"\n",
+                "hub.advertise_addr",
+            ),
+            ("[hub]\ntoken_file = \"   \"\n", "hub.token_file"),
+            (
+                "[hub]\ntailscale_user = \"alice@example.com\"\n",
+                "hub.tailscale_user requires hub.tailscale_auth",
+            ),
+            (
+                "[hub]\nallow_insecure_http = true\ntailscale_auth = true\n",
+                "hub.allow_insecure_http conflicts with hub.tailscale_auth",
+            ),
+        ] {
+            let errors = config_errors(contents);
+            assert!(!errors.is_empty(), "{contents:?} must be refused");
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "{contents:?}: {errors:?}"
+            );
+        }
+
+        // Server keys alone are valid without the node-client keys; a node
+        // client block still requires its three keys.
+        assert!(
+            config_errors("[hub]\nnode_listen_addr = \"127.0.0.1:45850\"\n").is_empty(),
+            "server-only [hub] must be valid"
+        );
+        let errors =
+            config_errors("[hub]\nnode_listen_addr = \"127.0.0.1:45850\"\npublic_key = \"x\"\n");
+        assert!(
+            errors.iter().any(|e| e.contains("hub.addr is required")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn hub_cli_config_file_sets_token_file_and_bearer_auth_under_flags() {
+        let (peer, _) = paired_peer("paired");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub-token");
+        std::fs::write(&path, "config-file-token\n").unwrap();
+        let path_str = path.to_str().unwrap();
+        let config = HubConfig {
+            token_file: Some(path_str.to_string()),
+            ..HubConfig::default()
+        };
+
+        let args = parse_hub(&[]).expect("parse bare hub");
+        let resolved =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &config)
+                .expect("resolve token file from config");
+        assert_eq!(
+            resolved.config.http_auth,
+            HubHttpAuth::Bearer("config-file-token".to_string())
+        );
+        assert_eq!(
+            resolved.bearer_token_source,
+            Some(BearerTokenSource::ConfigFile)
+        );
+        let summary = auth_summary(&resolved.config.http_auth, resolved.bearer_token_source);
+        assert_eq!(summary, "bearer (token from hub.token_file)");
+        assert!(!summary.contains("config-file-token"), "{summary}");
+
+        // HRDR_HUB_TOKEN outranks the config file's token_file.
+        let resolved = super::resolve_hub_options(
+            &args,
+            |k| (k == "HRDR_HUB_TOKEN").then(|| "env-token".to_string()),
+            std::slice::from_ref(&peer),
+            &config,
+        )
+        .expect("resolve env token over config token file");
+        assert_eq!(resolved.bearer_token_source, Some(BearerTokenSource::Env));
+        assert_eq!(
+            resolved.config.http_auth,
+            HubHttpAuth::Bearer("env-token".to_string())
+        );
+
+        // --token-file outranks both.
+        let flag_path = dir.path().join("flag-token");
+        std::fs::write(&flag_path, "flag-token\n").unwrap();
+        let args = parse_hub(&["--token-file", flag_path.to_str().unwrap()])
+            .expect("parse token-file flag");
+        let resolved = super::resolve_hub_options(
+            &args,
+            |k| (k == "HRDR_HUB_TOKEN").then(|| "env-token".to_string()),
+            &[peer],
+            &config,
+        )
+        .expect("resolve flag token file over env and config");
+        assert_eq!(resolved.bearer_token_source, Some(BearerTokenSource::File));
+        assert_eq!(
+            resolved.config.http_auth,
+            HubHttpAuth::Bearer("flag-token".to_string())
+        );
+    }
+
+    #[test]
+    fn hub_cli_config_file_sets_auth_switches_and_flags_override_them() {
+        let (peer, _) = paired_peer("paired");
+
+        // Tailscale auth and the pinned login come from [hub].
+        let tailscale = HubConfig {
+            tailscale_auth: true,
+            tailscale_user: Some("alice@example.com".to_string()),
+            ..HubConfig::default()
+        };
+        let args = parse_hub(&[]).expect("parse bare hub");
+        let resolved =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &tailscale)
+                .expect("resolve tailscale auth from config");
+        assert_eq!(
+            resolved.config.http_auth,
+            HubHttpAuth::Tailscale {
+                allowed_user: "alice@example.com".to_string(),
+            }
+        );
+
+        // A --tailscale-user flag replaces the configured login.
+        let args = parse_hub(&["--tailscale-user", "bob@example.com"]).expect("parse flag login");
+        let resolved =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &tailscale)
+                .expect("resolve flag login over config login");
+        assert_eq!(
+            resolved.config.http_auth,
+            HubHttpAuth::Tailscale {
+                allowed_user: "bob@example.com".to_string(),
+            }
+        );
+
+        // --no-tailscale-auth switches the config's mode back to bearer.
+        let args = parse_hub(&["--no-tailscale-auth"]).expect("parse negative flag");
+        let resolved =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &tailscale)
+                .expect("resolve bearer over configured tailscale auth");
+        assert!(matches!(resolved.config.http_auth, HubHttpAuth::Bearer(_)));
+
+        // A bearer flag contradicts the config's tailscale mode.
+        let args = parse_hub(&["--token", "flag-token"]).expect("parse token flag");
+        let err =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &tailscale)
+                .expect_err("token flag must conflict with configured tailscale auth");
+        assert!(err.to_string().contains("--no-tailscale-auth"), "{err}");
+
+        // An any-user config conflicts with a pinned flag login.
+        let any_user = HubConfig {
+            tailscale_auth: true,
+            allow_any_tailscale_user: true,
+            ..HubConfig::default()
+        };
+        let args = parse_hub(&["--tailscale-user", "alice@example.com"]).expect("parse flag login");
+        let err =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &any_user)
+                .expect_err("any-user config must conflict with a pinned flag login");
+        assert!(
+            err.to_string().contains("hub.allow_any_tailscale_user"),
+            "{err}"
+        );
+
+        // The cleartext opt-in comes from [hub], and its --no- flag turns it
+        // off (which then refuses the non-loopback bearer listener).
+        let insecure = HubConfig {
+            http_listen_addr: Some("0.0.0.0:48001".to_string()),
+            allow_insecure_http: true,
+            ..HubConfig::default()
+        };
+        let args = parse_hub(&[]).expect("parse bare hub");
+        let resolved =
+            super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &insecure)
+                .expect("resolve cleartext opt-in from config");
+        assert!(resolved.config.allow_insecure_http);
+        assert!(insecure_http_warning(&resolved.config).is_some());
+        let args = parse_hub(&["--no-allow-insecure-http"]).expect("parse negative opt-in");
+        let err = super::resolve_hub_options(&args, |_| None, &[peer], &insecure)
+            .expect_err("negative opt-in must refuse non-loopback bearer");
+        assert!(err.to_string().contains("--allow-insecure-http"), "{err}");
+    }
+
+    #[test]
+    fn hub_cli_reads_hub_server_options_from_the_xdg_config_path() {
+        hrdr_test_support::with_test_env(|tmp| {
+            let config_dir = tmp.path().join("config").join("hrdr");
+            std::fs::create_dir_all(&config_dir).expect("create config dir");
+            let key = InstallKey::generate();
+            let contents = format!(
+                "[[peers]]\nname = \"node-a\"\nhost = \"127.0.0.1\"\nport = 45850\npublic_key = \"{}\"\nnoise_public_key = \"{}\"\n\n[hub]\nnode_listen_addr = \"127.0.0.1:48400\"\nhttp_listen_addr = \"127.0.0.1:48401\"\nadvertise_addr = \"hub.file.ts.net:9877\"\n",
+                key.public_key_b64(),
+                key.noise_keypair().public_key_b64(),
+            );
+            std::fs::write(config_dir.join("config.toml"), contents).expect("write config");
+
+            let loaded = load_hub_agent_config().expect("load hub agent config");
+            assert_eq!(loaded.peers.len(), 1);
+            assert_eq!(
+                loaded.hub.node_listen_addr.as_deref(),
+                Some("127.0.0.1:48400")
+            );
+            assert_eq!(
+                loaded.hub.http_listen_addr.as_deref(),
+                Some("127.0.0.1:48401")
+            );
+            assert_eq!(
+                loaded.hub.advertise_addr.as_deref(),
+                Some("hub.file.ts.net:9877")
+            );
+
+            let args = parse_hub(&[]).expect("parse bare hub");
+            let resolved = super::resolve_hub_options(&args, |_| None, &loaded.peers, &loaded.hub)
+                .expect("resolve from the loaded config");
+            assert_eq!(
+                resolved.config.node_listen_addr,
+                "127.0.0.1:48400".parse::<SocketAddr>().unwrap()
+            );
+            assert_eq!(
+                resolved.config.http_listen_addr,
+                "127.0.0.1:48401".parse::<SocketAddr>().unwrap()
+            );
+            assert_eq!(
+                resolved.advertise_addr,
+                Some(AdvertiseAddr {
+                    host: "hub.file.ts.net".to_string(),
+                    port: Some(9877),
+                })
+            );
+            assert_eq!(resolved.config.allowed_node_fingerprints.len(), 1);
+
+            // A flag still wins over the file.
+            let args = parse_hub(&["--node-listen-addr", "127.0.0.1:48500"])
+                .expect("parse upstream listen flag");
+            let resolved = super::resolve_hub_options(&args, |_| None, &loaded.peers, &loaded.hub)
+                .expect("resolve flag over the loaded config");
+            assert_eq!(
+                resolved.config.node_listen_addr,
+                "127.0.0.1:48500".parse::<SocketAddr>().unwrap()
+            );
+            assert_eq!(
+                resolved.config.http_listen_addr,
+                "127.0.0.1:48401".parse::<SocketAddr>().unwrap()
+            );
+        });
+
+        // An invalid server key on the config path fails hub startup.
+        hrdr_test_support::with_test_env(|tmp| {
+            let config_dir = tmp.path().join("config").join("hrdr");
+            std::fs::create_dir_all(&config_dir).expect("create config dir");
+            std::fs::write(
+                config_dir.join("config.toml"),
+                "[hub]\nnode_listen_addr = \"not-an-addr\"\n",
+            )
+            .expect("write config");
+            let err = load_hub_agent_config().expect_err("invalid [hub] key must fail startup");
+            let message = err.to_string();
+            assert!(message.contains("hub.node_listen_addr"), "{message}");
+        });
     }
 
     #[test]

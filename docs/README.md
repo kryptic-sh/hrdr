@@ -27,7 +27,7 @@ plans and open work are linked at the end of this index.
 - [sandbox-guide.md](sandbox-guide.md): Sandbox modes, filesystem confinement,
   and dependency caches.
 - [configuration.md](configuration.md): Context, caching, sampling, cost, goal,
-  idle, and ask settings.
+  idle, ask and hub server settings.
 - [remote-control.md](remote-control.md): Using and deploying hrdr hub for
   browser remote control.
 - [memory.md](memory.md): Durable agent memory scopes, storage, tools, and

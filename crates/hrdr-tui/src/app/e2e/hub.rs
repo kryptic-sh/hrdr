@@ -546,7 +546,7 @@ async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_
         public_key: Some(hub_key.public_key_b64()),
         noise_public_key: Some(hub_key.noise_keypair().public_key_b64()),
         fingerprint: Some(hub_key.fingerprint()),
-        auto_connect: false,
+        ..hrdr_agent::HubConfig::default()
     };
 
     let (send_prompt_tx, send_prompt_rx) = tokio::sync::oneshot::channel::<()>();

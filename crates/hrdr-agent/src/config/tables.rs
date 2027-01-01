@@ -4,6 +4,13 @@
 use super::*;
 
 /// Remote-control hub configuration (`[hub]` in `config.toml`; opt-in).
+///
+/// One table serves both sides: a node reads the client keys (`addr`,
+/// `public_key`, `noise_public_key`, `fingerprint`, `auto_connect`) and
+/// `hrdr hub` reads the serving keys (`node_listen_addr`, `http_listen_addr`,
+/// `advertise_addr`, `token_file` and the auth switches). There is deliberately
+/// no token key: a bearer token is a secret and stays in `$HRDR_HUB_TOKEN` or a
+/// token file named by `token_file`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubConfig {
@@ -24,6 +31,42 @@ pub struct HubConfig {
     /// `$HRDR_REMOTE_CONTROL`). Default: `false`.
     #[serde(default)]
     pub auto_connect: bool,
+    /// `hrdr hub`: TCP address for inbound Noise IK node connections
+    /// (`--node-listen-addr` / `$HRDR_HUB_LISTEN_ADDR`; default
+    /// `127.0.0.1:45850`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_listen_addr: Option<String>,
+    /// `hrdr hub`: TCP address for the HTTP/1.1 + SSE client API
+    /// (`--http-listen-addr` / `$HRDR_HUB_HTTP_LISTEN_ADDR`; default
+    /// `127.0.0.1:45851`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_listen_addr: Option<String>,
+    /// `hrdr hub`: advertised `HOST[:PORT]` nodes use to reach the hub
+    /// (`--advertise-addr` / `$HRDR_HUB_ADVERTISE_ADDR`). The port defaults to
+    /// the bound node listener port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertise_addr: Option<String>,
+    /// `hrdr hub`: path to the file holding the bearer HTTP token
+    /// (`--token-file`). The token itself is never a config key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
+    /// `hrdr hub`: serve bearer-authenticated HTTP in cleartext on a
+    /// non-loopback `http_listen_addr` (`--allow-insecure-http`). Default:
+    /// `false`.
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+    /// `hrdr hub`: authenticate HTTP/SSE clients from Tailscale's
+    /// `Tailscale-User-Login` header (`--tailscale-auth`). Default: `false`.
+    #[serde(default)]
+    pub tailscale_auth: bool,
+    /// `hrdr hub`: restrict Tailscale auth to this exact login
+    /// (`--tailscale-user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_user: Option<String>,
+    /// `hrdr hub`: accept any non-empty `Tailscale-User-Login`
+    /// (`--allow-any-tailscale-user`). Default: `false`.
+    #[serde(default)]
+    pub allow_any_tailscale_user: bool,
 }
 
 pub(super) fn is_valid_sha256_fingerprint(s: &str) -> bool {
@@ -34,59 +77,111 @@ pub(super) fn is_valid_sha256_fingerprint(s: &str) -> bool {
 
 impl HubConfig {
     /// Validate any populated `[hub]` fields, returning human-readable errors.
+    ///
+    /// The client keys are required together as one set; the serving keys
+    /// (`node_listen_addr`, `http_listen_addr`, `advertise_addr`, `token_file`,
+    /// `tailscale_user`) are each checked on their own, and a file that states
+    /// two contradictory auth settings is refused. Flags and the environment
+    /// are merged with these values later, so what the file leaves out may
+    /// still arrive from either.
     pub fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
-        let any_set = self.addr.is_some()
+        let any_client_set = self.addr.is_some()
             || self.public_key.is_some()
             || self.noise_public_key.is_some()
             || self.fingerprint.is_some()
             || self.auto_connect;
-        if !any_set {
-            return errors;
-        }
-        if self.addr.is_none() {
-            errors.push("hub.addr is required when [hub] is configured".to_string());
-        }
-        if self.public_key.is_none() {
-            errors.push("hub.public_key is required when [hub] is configured".to_string());
-        }
-        if self.noise_public_key.is_none() {
-            errors.push("hub.noise_public_key is required when [hub] is configured".to_string());
-        }
-        if let Some(addr) = &self.addr
-            && let Err(reason) = crate::hub::validate_hub_node_addr(addr)
-        {
-            errors.push(format!("hub.addr = {addr:?} is invalid; {reason}"));
-        }
-        let decoded_pk = match self.public_key.as_deref() {
-            Some(raw) => match crate::messaging::peers::decode_ed25519_public_key(raw) {
-                Ok(bytes) => Some(bytes),
-                Err(err) => {
-                    errors.push(format!("hub.{err}"));
-                    None
-                }
-            },
-            None => None,
-        };
-        if let Some(raw) = self.noise_public_key.as_deref()
-            && let Err(err) = crate::messaging::peers::decode_noise_public_key(raw)
-        {
-            errors.push(format!("hub.{err}"));
-        }
-        if let Some(fp) = self.fingerprint.as_deref() {
-            let trimmed = fp.trim();
-            if !is_valid_sha256_fingerprint(trimmed) {
-                errors.push(format!(
-                    "hub.fingerprint = {fp:?} is invalid; expected \"sha256:<64 lowercase hex chars>\""
-                ));
-            } else if let Some(pk_bytes) = decoded_pk {
-                let actual = crate::messaging::identity::fingerprint_from_bytes(&pk_bytes);
-                if trimmed != actual {
+        if any_client_set {
+            if self.addr.is_none() {
+                errors.push("hub.addr is required when [hub] is configured".to_string());
+            }
+            if self.public_key.is_none() {
+                errors.push("hub.public_key is required when [hub] is configured".to_string());
+            }
+            if self.noise_public_key.is_none() {
+                errors
+                    .push("hub.noise_public_key is required when [hub] is configured".to_string());
+            }
+            if let Some(addr) = &self.addr
+                && let Err(reason) = crate::hub::validate_hub_node_addr(addr)
+            {
+                errors.push(format!("hub.addr = {addr:?} is invalid; {reason}"));
+            }
+            let decoded_pk = match self.public_key.as_deref() {
+                Some(raw) => match crate::messaging::peers::decode_ed25519_public_key(raw) {
+                    Ok(bytes) => Some(bytes),
+                    Err(err) => {
+                        errors.push(format!("hub.{err}"));
+                        None
+                    }
+                },
+                None => None,
+            };
+            if let Some(raw) = self.noise_public_key.as_deref()
+                && let Err(err) = crate::messaging::peers::decode_noise_public_key(raw)
+            {
+                errors.push(format!("hub.{err}"));
+            }
+            if let Some(fp) = self.fingerprint.as_deref() {
+                let trimmed = fp.trim();
+                if !is_valid_sha256_fingerprint(trimmed) {
                     errors.push(format!(
-                        "hub.fingerprint ({trimmed}) does not match hub.public_key ({actual})"
+                        "hub.fingerprint = {fp:?} is invalid; expected \"sha256:<64 lowercase hex chars>\""
                     ));
+                } else if let Some(pk_bytes) = decoded_pk {
+                    let actual = crate::messaging::identity::fingerprint_from_bytes(&pk_bytes);
+                    if trimmed != actual {
+                        errors.push(format!(
+                            "hub.fingerprint ({trimmed}) does not match hub.public_key ({actual})"
+                        ));
+                    }
                 }
             }
+        }
+        for (field, value) in [
+            ("node_listen_addr", self.node_listen_addr.as_deref()),
+            ("http_listen_addr", self.http_listen_addr.as_deref()),
+        ] {
+            if let Some(raw) = value
+                && raw.parse::<std::net::SocketAddr>().is_err()
+            {
+                errors.push(format!(
+                    "hub.{field} = {raw:?} is invalid; expected a socket address like \"127.0.0.1:45850\" or \"0.0.0.0:45850\""
+                ));
+            }
+        }
+        if let Some(raw) = self.advertise_addr.as_deref()
+            && let Err(reason) = crate::hub::parse_hub_host_port(raw)
+        {
+            errors.push(format!("hub.advertise_addr = {raw:?} is invalid; {reason}"));
+        }
+        if let Some(raw) = self.token_file.as_deref()
+            && raw.trim().is_empty()
+        {
+            errors.push("hub.token_file must not be empty".to_string());
+        }
+        if let Some(raw) = self.tailscale_user.as_deref()
+            && raw.trim().is_empty()
+        {
+            errors.push("hub.tailscale_user must not be empty".to_string());
+        }
+        if self.tailscale_user.is_some() && !self.tailscale_auth {
+            errors.push("hub.tailscale_user requires hub.tailscale_auth = true".to_string());
+        }
+        if self.allow_any_tailscale_user && !self.tailscale_auth {
+            errors.push(
+                "hub.allow_any_tailscale_user requires hub.tailscale_auth = true".to_string(),
+            );
+        }
+        if self.allow_any_tailscale_user && self.tailscale_user.is_some() {
+            errors
+                .push("hub.allow_any_tailscale_user conflicts with hub.tailscale_user".to_string());
+        }
+        if self.allow_insecure_http && self.tailscale_auth {
+            errors.push("hub.allow_insecure_http conflicts with hub.tailscale_auth".to_string());
+        }
+        if self.token_file.is_some() && self.tailscale_auth {
+            errors.push("hub.token_file conflicts with hub.tailscale_auth".to_string());
         }
         errors
     }

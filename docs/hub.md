@@ -538,14 +538,19 @@ tail is appended to the transcript already on the page.
   a restarted hub on that first frame.
 - **Deployment.** `hrdr hub` prints its node/HTTP addresses, auth summary,
   allowed-node count and a concrete `[hub]` client config block. Pass
-  `--advertise-addr <HOST[:PORT]>` or `HRDR_HUB_ADVERTISE_ADDR` to replace the
-  placeholder with an address nodes can reach; an unspecified bind without an
-  advertise address warns, and a loopback advertise address notes local-only
-  reachability. Paired peers are loaded from the agent config; `[hub] addr` and
-  `HRDR_HUB_ADDR` are validated as `host:port` (IPv6 bracketed). SIGINT and
-  SIGTERM shut down gracefully, and the server logs connections and requests.
-  The bearer token is shell-equivalent local control, so treat the hub's HTTP
-  surface as admin access and use `tailscale serve`/TLS for remote access.
+  `--node-listen-addr` / `--http-listen-addr` (the older `--listen` /
+  `--http-listen` flags remain aliases), `--advertise-addr <HOST[:PORT]>` or
+  `HRDR_HUB_ADVERTISE_ADDR` to replace the placeholder with an address nodes can
+  reach; an unspecified bind without an advertise address warns, and a loopback
+  advertise address notes local-only reachability. Paired peers and the hub
+  server's own listen/advertise/token-file/auth settings are loaded from the
+  agent config's `[hub]` table with flag over `HRDR_HUB_*` environment over file
+  precedence ([configuration.md](configuration.md#hub-server-configuration));
+  `[hub] addr` and `HRDR_HUB_ADDR` are validated as `host:port` (IPv6
+  bracketed). SIGINT and SIGTERM shut down gracefully, and the server logs
+  connections and requests. The bearer token is shell-equivalent local control,
+  so treat the hub's HTTP surface as admin access and use `tailscale serve`/TLS
+  for remote access.
 
 ## API and stream behaviour offline
 
@@ -569,9 +574,6 @@ their own retry/cursor handling.
 - **Headless `hrdr run` sessions do not connect to the hub.** `hrdr run` stays
   ephemeral and unregistered; hub visibility comes from host processes running a
   hub node client ([agent-seam](plan/agent-seam.md)).
-- **Hub server CLI has no config-file loading** for its own listen/token options
-  (flags/env only; paired peers still load from the agent config); see
-  [hub-cli-config-loading.md](backlog/hub-cli-config-loading.md).
 - **An update made while the PWA boots offline shows no banner.** The PWA's
   baseline is the first `X-Hrdr-Version` the hub reports to the tab, not the
   build its shell came from ([PWA stack](#pwa-stack)). A tab that boots from the

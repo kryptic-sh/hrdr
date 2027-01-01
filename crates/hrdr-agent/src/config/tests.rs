@@ -1852,8 +1852,7 @@ fn valid_hub_config() -> HubConfig {
         addr: Some("hub.tailnet.ts.net:9877".to_string()),
         public_key: Some(key.public_key_b64()),
         noise_public_key: Some(key.noise_keypair().public_key_b64()),
-        fingerprint: None,
-        auto_connect: false,
+        ..HubConfig::default()
     }
 }
 
@@ -1916,6 +1915,144 @@ fn hub_config_validate_rejects_invalid_hub_addr_with_shared_reason() {
             assert_eq!(errors[0], missing_port);
         }
     }
+}
+
+#[test]
+fn hub_config_validate_accepts_server_only_settings_without_node_client_keys() {
+    let cfg = HubConfig {
+        node_listen_addr: Some("127.0.0.1:45850".to_string()),
+        http_listen_addr: Some("0.0.0.0:45851".to_string()),
+        advertise_addr: Some("[fd7a::1]:45850".to_string()),
+        token_file: Some("/etc/hrdr/hub-token".to_string()),
+        allow_insecure_http: true,
+        ..HubConfig::default()
+    };
+    assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+
+    let tailscale = HubConfig {
+        tailscale_auth: true,
+        tailscale_user: Some("alice@example.com".to_string()),
+        ..HubConfig::default()
+    };
+    assert!(
+        tailscale.validate().is_empty(),
+        "{:?}",
+        tailscale.validate()
+    );
+
+    let any_user = HubConfig {
+        tailscale_auth: true,
+        allow_any_tailscale_user: true,
+        ..HubConfig::default()
+    };
+    assert!(any_user.validate().is_empty(), "{:?}", any_user.validate());
+}
+
+#[test]
+fn hub_config_validate_rejects_invalid_server_values_and_contradictory_auth() {
+    for (cfg, needle) in [
+        (
+            HubConfig {
+                node_listen_addr: Some("not-an-addr".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.node_listen_addr",
+        ),
+        (
+            HubConfig {
+                http_listen_addr: Some("127.0.0.1".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.http_listen_addr",
+        ),
+        (
+            HubConfig {
+                advertise_addr: Some("http://hub:9877".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.advertise_addr",
+        ),
+        (
+            HubConfig {
+                token_file: Some("   ".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.token_file must not be empty",
+        ),
+        (
+            HubConfig {
+                tailscale_auth: true,
+                tailscale_user: Some("  ".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.tailscale_user must not be empty",
+        ),
+        (
+            HubConfig {
+                tailscale_user: Some("alice@example.com".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.tailscale_user requires hub.tailscale_auth = true",
+        ),
+        (
+            HubConfig {
+                allow_any_tailscale_user: true,
+                ..HubConfig::default()
+            },
+            "hub.allow_any_tailscale_user requires hub.tailscale_auth = true",
+        ),
+        (
+            HubConfig {
+                tailscale_auth: true,
+                allow_any_tailscale_user: true,
+                tailscale_user: Some("alice@example.com".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.allow_any_tailscale_user conflicts with hub.tailscale_user",
+        ),
+        (
+            HubConfig {
+                tailscale_auth: true,
+                allow_insecure_http: true,
+                ..HubConfig::default()
+            },
+            "hub.allow_insecure_http conflicts with hub.tailscale_auth",
+        ),
+        (
+            HubConfig {
+                tailscale_auth: true,
+                token_file: Some("/etc/hrdr/hub-token".to_string()),
+                ..HubConfig::default()
+            },
+            "hub.token_file conflicts with hub.tailscale_auth",
+        ),
+    ] {
+        let errors = cfg.validate();
+        assert!(!errors.is_empty(), "{cfg:?} must be refused");
+        assert!(
+            errors.iter().any(|e| e.contains(needle)),
+            "{cfg:?}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn hub_config_reads_server_keys_from_toml_and_refuses_unknown_and_secret_keys() {
+    let fc: FileConfig = toml::from_str(
+        "[hub]\nnode_listen_addr = \"127.0.0.1:45850\"\nhttp_listen_addr = \"127.0.0.1:45851\"\nadvertise_addr = \"hub.example:45850\"\ntoken_file = \"/etc/hrdr/hub-token\"\nallow_insecure_http = true\n",
+    )
+    .expect("parse [hub] serving keys");
+    let hub = fc.hub.expect("hub table parsed");
+    assert_eq!(hub.node_listen_addr.as_deref(), Some("127.0.0.1:45850"));
+    assert_eq!(hub.http_listen_addr.as_deref(), Some("127.0.0.1:45851"));
+    assert_eq!(hub.advertise_addr.as_deref(), Some("hub.example:45850"));
+    assert_eq!(hub.token_file.as_deref(), Some("/etc/hrdr/hub-token"));
+    assert!(hub.allow_insecure_http);
+    assert!(hub.validate().is_empty(), "{:?}", hub.validate());
+
+    // An unknown key and a bearer-token key are refused by the strict table.
+    assert!(toml::from_str::<FileConfig>("[hub]\nlistn_addr = \"127.0.0.1:45850\"\n").is_err());
+    assert!(toml::from_str::<FileConfig>("[hub]\ntoken = \"a-bearer-token\"\n").is_err());
 }
 
 #[test]
