@@ -147,7 +147,7 @@ async fn background_task_oversized_report_is_middle_truncated_and_points_at_the_
 
 /// A `SubagentTool` over `cfg`, with the background handles reachable so a test
 /// can inspect them beside the live registry.
-fn subagent_tool_from(cfg: AgentConfig) -> SubagentTool {
+pub(super) fn subagent_tool_from(cfg: AgentConfig) -> SubagentTool {
     subagent_tool_with_live(cfg, super::AgentRegistry::new(), None)
 }
 

@@ -130,8 +130,9 @@ async fn a_hosted_provider_gets_the_default_cap_and_a_fan_out_stagger() {
         Duration::ZERO,
         "the first spawn of a batch starts immediately"
     );
+    let second = gate.spawn_stagger();
     assert!(
-        gate.spawn_stagger() >= Duration::from_millis(500),
-        "the next spawn in the same batch is staggered"
+        (Duration::from_millis(500)..=Duration::from_millis(600)).contains(&second),
+        "the next spawn in the same batch takes the next 500 ms slot, got {second:?}"
     );
 }

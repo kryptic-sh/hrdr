@@ -11,6 +11,7 @@ use crate::{
 
 mod child_setup;
 mod continuations;
+mod rate_limit;
 mod release;
 mod results;
 mod transcripts;
