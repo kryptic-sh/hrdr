@@ -138,8 +138,8 @@ test("serves the core from the service-worker cache across an offline reload", a
     }
   });
 
-  // Offline the API cannot answer, so the fixture transcript cannot reload; the
-  // app shell, the core's two hashed assets and the core's instantiation can.
+  // Offline the app shell, the core's two hashed assets and the core's
+  // instantiation are all answered from the service-worker cache.
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator(".app")).toHaveAttribute("data-transcript-core", "ready");

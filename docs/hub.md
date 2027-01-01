@@ -17,7 +17,7 @@ web-specific stays bespoke (owner goal, 2027-01-01).
 ## PWA stack
 
 The PWA framework and toolchain decisions are resolved (2026-12-20): the PWA is
-Svelte 5/Vite with embedded built assets, strict CSP, service-worker v2, Vitest
+Svelte 5/Vite with embedded built assets, strict CSP, service-worker v3, Vitest
 unit/component tests, Playwright headless-Chromium E2E and the PWA freshness
 gate in the CI `linux` job, and it renders sanitized GFM Markdown (`marked`
 18.4.2 + `DOMPurify` 3.5.1, exact-pinned) with per-entry LRU caching, debounced
@@ -39,17 +39,17 @@ harness.
   built deterministically by `scripts/build-wasm.mjs` with pinned rustc 1.100.1
   and wasm-bindgen-cli 0.2.131, checked by `scripts/check-wasm.mjs`) is checked
   in beside the PWA and built into `dist/assets/` as content-hashed
-  `transcript_core-<hash>.js` and `transcript_core_bg-<hash>.wasm` (Vite `?url`
-  imports from `src/lib/transcript-core.js`); `scripts/build.mjs` fails when
-  either asset is missing, the embedded table and the service-worker precache
-  pick up every `/assets/*` file, and `build.rs` serves `.wasm` as
-  `application/wasm`. CSP is `'self'` only plus `'wasm-unsafe-eval'` for the
-  transcript core's WebAssembly (no inline script/style, no JavaScript `eval`,
-  no CDN or external origin); hashed `/assets/*` are immutable, while
-  HTML/`sw.js` and manifest/icons revalidate. Service-worker
-  `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v3"` precaches the versioned
-  built shell, leaves API/SSE/auth/POST/cross-origin traffic and `/sw.js`
-  unhandled, and clears old `hrdr-hub-shell-*` caches.
+  `transcript_core-<hash>.js` and `transcript_core_bg-<hash>.wasm` (Vite
+  `?url&no-inline` imports from `src/lib/transcript-core.js`);
+  `scripts/build.mjs` fails when either asset is missing, the embedded table and
+  the service-worker precache pick up every `/assets/*` file, and `build.rs`
+  serves `.wasm` as `application/wasm`. CSP is `'self'` only plus
+  `'wasm-unsafe-eval'` for the transcript core's WebAssembly (no inline
+  script/style, no JavaScript `eval`, no CDN or external origin); hashed
+  `/assets/*` are immutable, while HTML/`sw.js` and manifest/icons revalidate.
+  Service-worker `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v3"` precaches the
+  versioned built shell, leaves API/SSE/auth/POST/cross-origin traffic and
+  `/sw.js` unhandled, and clears old `hrdr-hub-shell-*` caches.
 - **Shared transcript core.** `src/lib/transcript-core.js` is the PWA adapter
   that loads `hrdr-transcript-wasm` at boot and installs its `highlight_code`
   export through `setCodeHighlighter`; `main.js` runs it and records the outcome

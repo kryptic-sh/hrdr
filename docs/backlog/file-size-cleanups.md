@@ -9,7 +9,7 @@ Raised 2026-12-23.
   1716, `hrdr-agent/src/messaging/identity.rs` 1964 (its inline tests start at
   line 1502), `hrdr-agent/src/messaging/mod.rs` 1578 and
   `hrdr-agent/src/prompt.rs` 1576, all four past the limit, so each must be
-  split; `crates/hrdr-agent/web/hub/src/App.svelte` 2298 (the hub PWA's single
+  split; `crates/hrdr-agent/web/hub/src/App.svelte` 2305 (the hub PWA's single
   component — extract its panels/menus into child components);
   `hrdr-tools/src/memory.rs` 1474; `hrdr-agent/src/hub/client.rs` 1437;
   `hrdr-tui/src/ui/mod.rs` 1490 (one commit from the limit as of 2027-01-01).

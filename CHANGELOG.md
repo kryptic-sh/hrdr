@@ -93,6 +93,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   streamed chunk crosses as its delta and only the sections from the first that
   may have changed are sent (`crates/hrdr-transcript`,
   `crates/hrdr-transcript-wasm`).
+- **The hub PWA runs the shared transcript core as WebAssembly:** the PWA now
+  loads the checked-in transcript-core module (served as `application/wasm` and
+  emitted content-hashed into `dist/assets/`, precached by service worker
+  `hrdr-hub-shell-v3`), its CSP `script-src` gains `'wasm-unsafe-eval'`, and
+  fenced code blocks highlight through the core's shared highlighter (recoloured
+  when a block rendered before the module loaded). A module that fails to load
+  or compile surfaces `#transcript-core-error` instead of falling back to a
+  JavaScript core (`crates/hrdr-agent`).
 
 ### Changed
 

@@ -218,26 +218,25 @@ slice 2.
   wasm-bindgen-cli 0.2.131, path remapping, size budgets, and the `linux` CI
   step. Details and measurements are in
   [transcript-core.md](../transcript-core.md).
-- **S4-B (remaining):** make the bridge's live `apply` patch incremental —
-  **done 2027-01-01 (part 1):** `apply` now returns `entry_ops` (append
-  operations for streamed text, reasoning and tool output, a settle and a
-  replace) plus `sections_from` with only the activity sections from the first
-  one that may have changed on, backed by the core seams
-  `TranscriptMutation.ops` (`EntryOp`) and `activity_sections_delta`, with
-  incrementality tests in both crates and the rebuilt checked-in artifact;
-  `earliest_dirty` stays. Part 2 (done 2027-01-01) landed the PWA side:
-  `'wasm-unsafe-eval'` in the hub and dev servers' `script-src` and
-  `application/wasm` MIME serving (`build.rs`, `scripts/serve-dist.mjs`); Vite
-  emitting the checked-in artifact as content-hashed
-  `dist/assets/transcript_core-<hash>.js` + `transcript_core_bg-<hash>.wasm`
-  with a `scripts/build.mjs` guard, `build.rs` embedding and the
-  `hrdr-hub-shell-v3` service-worker precache; the `src/lib/transcript-core.js`
-  adapter with explicit `module`/`fetch`/`compile` failure semantics (the
-  `#transcript-core-error` banner and `console.error`, no JS fallback for the
-  core); and `setCodeHighlighter` installing the wasm `highlight_code` at boot,
-  with already-rendered blocks recoloured on install. Browser tests cover the
-  load, a fixture transcript's coloured code spans, offline reload and the
-  explicit failure. Nothing remains in S4-B.
+- **S4-B:** make the bridge's live `apply` patch incremental — **done 2027-01-01
+  (part 1):** `apply` now returns `entry_ops` (append operations for streamed
+  text, reasoning and tool output, a settle and a replace) plus `sections_from`
+  with only the activity sections from the first one that may have changed on,
+  backed by the core seams `TranscriptMutation.ops` (`EntryOp`) and
+  `activity_sections_delta`, with incrementality tests in both crates and the
+  rebuilt checked-in artifact; `earliest_dirty` stays. Part 2 (done 2027-01-01)
+  landed the PWA side: `'wasm-unsafe-eval'` in the hub and dev servers'
+  `script-src` and `application/wasm` MIME serving (`build.rs`,
+  `scripts/serve-dist.mjs`); Vite emitting the checked-in artifact as
+  content-hashed `dist/assets/transcript_core-<hash>.js` +
+  `transcript_core_bg-<hash>.wasm` with a `scripts/build.mjs` guard, `build.rs`
+  embedding and the `hrdr-hub-shell-v3` service-worker precache; the
+  `src/lib/transcript-core.js` adapter with explicit `module`/`fetch`/`compile`
+  failure semantics (the `#transcript-core-error` banner and `console.error`, no
+  JS fallback for the core); and `setCodeHighlighter` installing the wasm
+  `highlight_code` at boot, with already-rendered blocks recoloured on install.
+  Browser tests cover the load, a fixture transcript's coloured code spans,
+  offline reload and the explicit failure. Nothing remains in S4-B.
 
 **Done when** the same Rust core runs in the PWA via WASM with a verified,
 reproducible embedded artifact and explicit failure semantics.

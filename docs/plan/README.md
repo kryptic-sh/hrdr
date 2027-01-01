@@ -18,11 +18,12 @@ the build order below gives dependencies.
   2c, 2d and 2e are done; Display Slices A and B and Slice 3 (TUI consumes the
   unified activity view model) are done; Slice 4 S4-A (the
   `hrdr-transcript-wasm` bridge crate and deterministic checked-in WASM artifact
-  pipeline) is done (2027-01-01); the `SessionStore` layout seam of Slice 2
-  landed 2027-01-01. Remaining: the rest of Slice 2 (the hub on `SessionStore`,
-  `PersistedSubagentRun` paths relative to the session directory), Display Slice
-  C, S4-B (CSP, MIME serving, service-worker versioning, PWA loader and browser
-  tests), Slices 5–7; its owner calls are decided
+  pipeline) and S4-B (CSP/MIME serving, service-worker precache, the PWA adapter
+  loader, the shared highlighter and browser tests) are done (2027-01-01); the
+  `SessionStore` layout seam of Slice 2 landed 2027-01-01. Remaining: the rest
+  of Slice 2 (the hub on `SessionStore`, `PersistedSubagentRun` paths relative
+  to the session directory), Display Slice C and Slices 5–7; its owner calls are
+  decided
 - [One session seam](agent-seam.md) — **in progress** — slices 1–2 (2026-12-29)
   and 4.1 (2026-12-30) are done, and slice 3 is `hrdr mcp`, shipped 2026-12-29
   ([mcp-server.md](../mcp-server.md)). Remaining: slices 4.2–4.4 (TUI on the
@@ -32,17 +33,17 @@ the build order below gives dependencies.
   [transcript-core](transcript-core.md) Display Slice C (`/export`); 5.2 needs
   [transcript-core](transcript-core.md) Slice 2 (storage seam)
 - [Full hub ↔ TUI parity](hub-tui-parity.md) — **in progress** — Svelte 5 PWA
-  migration (Vite/npm, embedded built assets, strict CSP, service-worker v2,
-  Vitest + Playwright E2E and build-freshness CI gate) shipped 2026-12-20;
-  Markdown rendering and streaming performance and 6a-1 (minimal view-only child
-  wire) shipped 2026-12-20. Slices 3–5 are superseded, 6a-2 is deleted, 12 is
-  re-scoped onto [agent-seam](agent-seam.md) slices 4.4, 5.1 and 5.3, and 16 is
-  resolved. Remaining: 6a-3, 7–11, 9b, 13–15 and 17 — durable hub store, history
-  API and fetch-on-demand, opening a hub-stored session in the TUI, PWA
-  offline/rendering parity, reasoning stats, authorization policy, composer
-  parity, attachment uploads (Slice 15 split into 15a upload API and host
-  delivery, 15b PWA composer, 15c transcript rendering/history/lifecycle; among
-  other prerequisites it needs agent-seam 5.1–5.3, Slice 8's history API,
+  migration (Vite/npm, embedded built assets, strict CSP, versioned service
+  worker, Vitest + Playwright E2E and build-freshness CI gate) shipped
+  2026-12-20; Markdown rendering and streaming performance and 6a-1 (minimal
+  view-only child wire) shipped 2026-12-20. Slices 3–5 are superseded, 6a-2 is
+  deleted, 12 is re-scoped onto [agent-seam](agent-seam.md) slices 4.4, 5.1 and
+  5.3, and 16 is resolved. Remaining: 6a-3, 7–11, 9b, 13–15 and 17 — durable hub
+  store, history API and fetch-on-demand, opening a hub-stored session in the
+  TUI, PWA offline/rendering parity, reasoning stats, authorization policy,
+  composer parity, attachment uploads (Slice 15 split into 15a upload API and
+  host delivery, 15b PWA composer, 15c transcript rendering/history/lifecycle;
+  among other prerequisites it needs agent-seam 5.1–5.3, Slice 8's history API,
   [transcript-core](transcript-core.md) Slice 5's attachment-reference record
   field, Slice 13's authorization policy and
   [messaging-router](messaging-router.md) slice 3 — the dependencies are in the
@@ -281,9 +282,9 @@ can run in parallel.
    ([agent-seam](agent-seam.md) slice 2, the shared MCP protocol module from
    `hrdr mcp`, [transcript-core](transcript-core.md) display Slice B), so it can
    run beside steps 2 and 4.
-7. [transcript-core](transcript-core.md)'s remaining slices: S4-B, then Slices
-   6–7; [hub-tui-parity](hub-tui-parity.md)'s remaining slices 6a-3, 7–11, 9b,
-   13–15 and 17 ride agent-seam 5.x, step 3 and step 5.
+7. [transcript-core](transcript-core.md)'s remaining slices 6–7;
+   [hub-tui-parity](hub-tui-parity.md)'s remaining slices 6a-3, 7–11, 9b, 13–15
+   and 17 ride agent-seam 5.x, step 3 and step 5.
 8. [Prompt on demand](prompt-on-demand.md): its prerequisite (built-in skill
    extraction, `cdfaae8`) landed 2027-01-01; slices 1–4 can land independently
    and slice 5 records the final measurement and guard. Independent of the seam.

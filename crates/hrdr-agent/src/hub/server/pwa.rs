@@ -17,7 +17,7 @@ pub(super) const HUB_ICON_512_PNG: &[u8] = include_bytes!("../../../web/hub/dist
 /// Embedded static-shell service worker served at `GET /sw.js`.
 pub(super) const HUB_SW_JS: &str = include_str!("../../../web/hub/dist/sw.js");
 
-/// Cache policy for content-hashed built JS/CSS assets embedded by `build.rs`.
+/// Cache policy for content-hashed built JS/CSS/WASM assets embedded by `build.rs`.
 pub(super) const HUB_PWA_ASSET_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 /// Strict Content-Security-Policy for the embedded Svelte PWA (zero external

@@ -18,7 +18,6 @@ TUI front-end/UI polish mixed in.
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
-- [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
