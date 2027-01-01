@@ -214,9 +214,9 @@ pub struct AcpServerSpec {
     pub reports_cost: bool,
     /// The ACP `authenticate` methods hrdr may invoke non-interactively, in
     /// preference order (the config's `auth_methods` allowlist). After
-    /// `initialize`, hrdr authenticates with the first one the agent advertised
-    /// in `authMethods` and fails clearly when the agent advertised none of
-    /// them; empty sends no `authenticate` request at all.
+    /// `initialize`, hrdr tries the ones the agent advertised in `authMethods`
+    /// in this order until one succeeds, and fails clearly when the agent
+    /// advertised none of them; empty sends no `authenticate` request at all.
     #[serde(default)]
     pub auth_methods: Vec<String>,
 }

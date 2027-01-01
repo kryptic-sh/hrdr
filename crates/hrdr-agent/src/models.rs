@@ -95,8 +95,9 @@ fn configured_providers(config: &AgentConfig, active: Option<&str>) -> Vec<Confi
     };
 
     // Custom providers are always in — the user defined them explicitly. A
-    // preset override only changes a built-in preset's billing: it defines no
-    // provider, so the preset is in only where it is detected, as without it.
+    // preset override only changes a built-in preset's `billing` and
+    // `auth_methods`: it defines no provider, so the preset is in only where it
+    // is detected, as without it.
     for (name, c) in &config.providers {
         if c.is_preset_override(name) {
             continue;

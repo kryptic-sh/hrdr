@@ -1187,8 +1187,10 @@ const GROK_ACP_ENV: &[(&str, &str)] = &[("GROK_DISABLE_AUTOUPDATER", "1")];
 
 /// The auth methods the `grok-acp` preset may invoke non-interactively, in
 /// preference order: the API key from the environment, then a cached login
-/// token. Grok also advertises interactive `grok.com`/`oidc` logins, which
-/// hrdr never drives — the user runs `grok login` themselves.
+/// token. hrdr never drives an interactive login; the design note read a
+/// signed-in Grok Build as also advertising `grok.com` and `oidc`, but an
+/// unsigned `grok 1.0.121` advertised only `grok.com`, so the full list of
+/// advertised methods is not confirmed live (`docs/providers.md#grok-xai-support`).
 const GROK_ACP_AUTH_METHODS: &[&str] = &["xai.api_key", "cached_token"];
 
 /// Built-in ACP server presets supported out of the box, each with its
@@ -1255,15 +1257,19 @@ pub fn detect_installed_acp_presets_in_path(path: Option<&OsStr>) -> Vec<AcpServ
         .collect()
 }
 
-/// Authenticate an ACP connection after its `initialize` handshake: invoke the
-/// first method in `spec.auth_methods` that `init` advertised in
-/// `authMethods`.
+/// Authenticate an ACP connection after its `initialize` handshake: try each
+/// method in `spec.auth_methods` that `init` advertised in `authMethods`, in
+/// allowlist order, until one succeeds.
 ///
 /// A spec with an empty allowlist sends no `authenticate` request (every preset
-/// but `grok-acp`, and any custom provider that configures none). Otherwise an
-/// agent that advertised none of the allowlisted methods fails with
+/// but `grok-acp`, and any custom provider that configures none). An agent that
+/// advertised none of the allowlisted methods fails with
 /// [`AcpError::AuthMethodUnavailable`]: hrdr never falls back to a method it
-/// was not allowed to invoke, such as a browser login it cannot drive.
+/// was not allowed to invoke, such as a browser login it cannot drive. An
+/// advertised method may still refuse here — an API-key method with no key in
+/// the child's environment — so the next allowlisted one is tried, and a
+/// `grok login` user whose `xai.api_key` refuses still authenticates with
+/// `cached_token`; when every candidate fails, the last refusal is returned.
 pub async fn authenticate_acp_client(
     client: &AcpClient,
     spec: &AcpServerSpec,
@@ -1273,18 +1279,26 @@ pub async fn authenticate_acp_client(
         return Ok(());
     }
     let advertised = init.parsed_auth_methods();
-    let Some(method_id) = spec
+    let mut candidates = spec
         .auth_methods
         .iter()
-        .find(|allowed| advertised.iter().any(|method| method.id == **allowed))
-    else {
+        .filter(|allowed| advertised.iter().any(|method| method.id == **allowed))
+        .map(String::as_str);
+    let Some(first) = candidates.next() else {
         return Err(AcpError::AuthMethodUnavailable {
             provider: spec.name.clone(),
             allowed: spec.auth_methods.clone(),
             advertised: advertised.into_iter().map(|method| method.id).collect(),
         });
     };
-    client.authenticate(method_id).await
+    let mut last_err = None;
+    for method_id in std::iter::once(first).chain(candidates) {
+        match client.authenticate(method_id).await {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.expect("every candidate was tried and each one failed"))
 }
 
 /// Probe an already-connected [`AcpClient`] by running `initialize`, the
@@ -2285,6 +2299,93 @@ mod tests {
             "{rendered}"
         );
         client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn authenticate_acp_client_falls_back_to_the_next_allowlisted_method() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let first = read_json_line(&mut server_in).await.expect("authenticate");
+            assert_eq!(first["method"], "authenticate");
+            assert_eq!(
+                first["params"],
+                json!({ "methodId": "xai.api_key", "_meta": { "headless": true } }),
+                "the first allowlisted method is tried first"
+            );
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": first["id"],
+                    "error": {
+                        "code": -32000,
+                        "message": "Authentication required",
+                        "data": "Set XAI_API_KEY or add api_key/env_key to config.toml."
+                    }
+                }),
+            )
+            .await;
+
+            let second = read_json_line(&mut server_in).await.expect("authenticate");
+            assert_eq!(second["method"], "authenticate");
+            assert_eq!(
+                second["params"],
+                json!({ "methodId": "cached_token", "_meta": { "headless": true } }),
+                "a refusal sends hrdr on to the next allowlisted method"
+            );
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": second["id"], "result": {} }),
+            )
+            .await;
+        });
+        let spec = builtin_acp_preset("grok-acp").expect("grok-acp preset");
+        let init = initialize_with_auth_methods(&["xai.api_key", "cached_token"]);
+        authenticate_acp_client(&client, &spec, &init)
+            .await
+            .expect("the second allowlisted method authenticates");
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn authenticate_acp_client_surfaces_the_last_refusal_when_every_candidate_fails() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            for method_id in ["xai.api_key", "cached_token"] {
+                let req = read_json_line(&mut server_in).await.expect("authenticate");
+                assert_eq!(req["params"]["methodId"].as_str(), Some(method_id));
+                send_json_line(
+                    &mut server_out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "error": {
+                            "code": -32000,
+                            "message": format!("refused {method_id}")
+                        }
+                    }),
+                )
+                .await;
+            }
+        });
+        let spec = builtin_acp_preset("grok-acp").expect("grok-acp preset");
+        let init = initialize_with_auth_methods(&["xai.api_key", "cached_token"]);
+        let err = authenticate_acp_client(&client, &spec, &init)
+            .await
+            .expect_err("every allowlisted method refused");
+        match err {
+            AcpError::Rpc(rpc) => {
+                assert_eq!(rpc.code, -32000);
+                assert_eq!(
+                    rpc.message, "refused cached_token",
+                    "the last refusal is what surfaces"
+                );
+            }
+            other => panic!("expected AcpError::Rpc, got: {other}"),
+        }
+        client.shutdown().await;
+        server.await.expect("server task");
     }
 
     #[tokio::test]

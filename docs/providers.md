@@ -511,17 +511,20 @@ preset and the generic ACP `authenticate` handshake it needs are built.
   child env. The generic handshake behind it: `AcpServerSpec.auth_methods` (the
   config's `auth_methods` allowlist, ACP providers only),
   `AcpClient::authenticate` with a headless `_meta` (`{"headless": true}`), and
-  `authenticate_acp_client` — the first allowlisted method the agent advertised
-  in `authMethods`, called after `initialize()` in `ensure_acp_session` and
+  `authenticate_acp_client` — the allowlisted methods the agent advertised in
+  `authMethods`, in allowlist order, stopping at the first that succeeds (so a
+  `grok login` user whose `xai.api_key` refuses still authenticates with
+  `cached_token`), called after `initialize()` in `ensure_acp_session` and
   `probe_acp_client`. An agent advertising none of the allowlisted methods fails
   the turn with `AcpError::AuthMethodUnavailable` (naming the allowlist and what
-  the agent did advertise) rather than hrdr driving `grok.com`/`oidc`, the
-  interactive browser logins. **Not verified live:** the `_meta` key and the
-  advertised `authMethods` were not confirmed against a signed-in `grok` binary
-  on this machine (an unauthenticated `grok 1.0.121` advertises only
-  `grok.com`); an agent that does not know the `_meta` key ignores it per ACP's
-  extension rule. Follow-ups: `_meta.grokShell.availableCommands` and unverified
-  live-binary capabilities/platform behavior (Windows via PowerShell/WSL).
+  the agent did advertise), and one refusing every allowlisted method reports
+  the last refusal — rather than hrdr driving `grok.com`/`oidc`, the interactive
+  browser logins. **Not verified live:** the `_meta` key and the advertised
+  `authMethods` were not confirmed against a signed-in `grok` binary on this
+  machine (an unauthenticated `grok 1.0.121` advertises only `grok.com`); an
+  agent that does not know the `_meta` key ignores it per ACP's extension rule.
+  Follow-ups: `_meta.grokShell.availableCommands` and unverified live-binary
+  capabilities/platform behavior (Windows via PowerShell/WSL).
 
 ## Usage sources
 

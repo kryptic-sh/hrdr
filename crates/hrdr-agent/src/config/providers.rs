@@ -139,7 +139,7 @@ pub fn resolve_provider_in(
     {
         if c.is_preset_override(canonical.as_str()) {
             // Not a replacement: the preset as built in, with this entry's
-            // `billing`.
+            // `billing` and `auth_methods`.
             let mut resolved = builtin_provider(canonical.as_str())?;
             resolved.acp = resolved.acp.map(|spec| c.override_preset(spec));
             return Some(resolved);

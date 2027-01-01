@@ -303,7 +303,7 @@ cost is shown on its `/usage` card as "API-equivalent" and counts toward none of
 them. Only a USD cost is ever counted; another currency is shown, never summed
 with USD. To change only a built-in preset's billing, write an entry with
 `billing` and no `command` — it changes the preset instead of replacing it, and
-may set nothing else:
+may set only `billing` and `auth_methods`:
 
 ```toml
 [providers.claude-acp]
@@ -326,17 +326,23 @@ command = "my-agent-acp"
 auth_methods = ["xai.api_key", "cached_token"]
 ```
 
-After the `initialize` handshake hrdr sends one `authenticate` request for the
-first method in `auth_methods` the agent advertised in `authMethods`, and fails
-clearly when the agent advertised none of them: it never invokes a method
-outside the allowlist, such as a browser login it cannot drive. With no
-`auth_methods` (the default, and every built-in preset but `grok-acp`) hrdr
-sends no `authenticate`. The request carries a headless `_meta`
+After the `initialize` handshake hrdr authenticates with the methods in
+`auth_methods` that the agent advertised in `authMethods`, in allowlist order,
+stopping at the first that succeeds: an advertised method may still refuse (an
+API-key method with no key in the child's environment), and the next one is then
+tried. When the agent advertised none of the allowlisted methods the turn fails
+clearly, and when every one it advertised refuses, the last refusal is reported;
+hrdr never invokes a method outside the allowlist, such as a browser login it
+cannot drive. With no `auth_methods` (the default, and every built-in preset but
+`grok-acp`) hrdr sends no `authenticate`. The request carries a headless `_meta`
 (`{"headless": true}`), and an agent that does not know the key ignores it. The
 `grok-acp` preset ships the allowlist `["xai.api_key", "cached_token"]`, so a
-Grok session uses `XAI_API_KEY` or a token from `grok login` and never opens a
-login flow; the user signs in with `grok login` themselves when neither exists.
-hrdr never forwards its own saved `xai` key into an ACP child's environment.
+Grok session authenticates with `XAI_API_KEY` or a token from `grok login` and
+never opens a login flow; the user signs in with `grok login` themselves when
+neither exists. hrdr never forwards its own saved `xai` key into an ACP child's
+environment. **Not verified live:** the `authMethods` a signed-in Grok Build
+advertises and the headless `_meta` key were not confirmed against the `grok`
+binary here — see [providers.md](providers.md#grok-xai-support).
 
 Under a built-in preset's name an override may set `auth_methods` too, which
 replaces the preset's list:
