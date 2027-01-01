@@ -48,10 +48,10 @@ pub(crate) use hrdr_tools::CWD_MARKER_FILE;
 /// and an empty cwd or root `/` → `root`.
 ///
 /// No hash suffix in the ordinary case. A slug longer than
-/// [`CWD_SLUG_MAX_BYTES`] is cut to fit beside `-` and the first
-/// [`CWD_SLUG_HASH_HEX_CHARS`] hex digits of the SHA-256 of the normalized path.
-/// The resolver ([`project_dir`]) adds that suffix too
-/// when the plain slug already names a folder belonging to a different cwd (see
+/// `CWD_SLUG_MAX_BYTES` is cut to fit beside `-` and
+/// `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256 of the normalized path.
+/// The folder resolver (`paths::project_dir`) adds that suffix too when the
+/// plain slug already names a folder belonging to a different cwd (see
 /// [`CWD_MARKER_FILE`]). SHA-256 rather than `std`'s `DefaultHasher`, whose
 /// algorithm is unspecified and may change between Rust releases: the suffix
 /// names folders on disk, so it has to stay the same across toolchains.
