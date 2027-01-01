@@ -184,7 +184,7 @@ storage seam:
   byte-compatible records and both readers accept the same files. The storage
   API takes a root (`sessions_dir()` takes none today), and
   `PersistedSubagentRun`'s `transcript_dir` and `cwd` are stored relative to the
-  session directory (a format change, no migration).
+  session directory (a format change, migrated at the read).
 - Files: `crates/hrdr-agent/src/session/*`, `transcript_log.rs`,
   `attachment_store.rs` and `paths.rs`, with round-trip, torn-line and migration
   tests beside them.

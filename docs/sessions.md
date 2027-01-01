@@ -108,7 +108,8 @@ session's last save is written, also when none is pending behind it.
   `session/tests.rs` prove the writer writes the first byte for byte — whether
   it serializes a session or saves one through `SessionStore` — and that the
   second still loads and migrates to exactly those bytes. A deliberate format
-  change updates both files in the same change.
+  change regenerates `session.json`, and regenerates `legacy-session.json` too
+  when the pre-relative shape it carries is what changed.
 - A new `Record` VARIANT is read forward only (2027-01-01, `Record::Retry`): a
   build that predates it cannot parse the line — the unknown `t` fails the parse
   — and `fold_lines` counts it in `skipped`, as it does a torn line. It adds no
