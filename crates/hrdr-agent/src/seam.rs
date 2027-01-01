@@ -537,10 +537,10 @@ impl Mailbox {
     }
 
     /// Take the held command that is due, as [`Self::take_due_command`] does,
-    /// only while `can_run` accepts it. A refused command is put back at the
-    /// head of the held part unchanged, with the input held behind it still
-    /// behind it, and nothing is taken: the caller asks again once the command
-    /// can run.
+    /// only while `can_run` accepts it. A refused command is left at the head
+    /// of the held part unchanged, with the input held behind it still behind
+    /// it, and nothing is taken: the caller asks again once the command can
+    /// run. A held part that does not start with a command is left alone too.
     pub fn take_due_command_when(
         &self,
         can_run: impl Fn(&crate::QueuedCommand) -> bool,
@@ -549,13 +549,19 @@ impl Mailbox {
         if !state.queue.is_empty() {
             return None;
         }
-        let Some(Held::Command(command)) = state.held.pop_front() else {
-            return None;
+        // Peek before popping: a head that is not a command is not ours to
+        // take, and popping it to find out would lose the message.
+        let accepted = match state.held.front() {
+            Some(Held::Command(command)) => can_run(command),
+            Some(Held::Message(_)) | None => false,
         };
-        if !can_run(&command) {
-            state.held.push_front(Held::Command(command));
+        if !accepted {
             return None;
         }
+        let Some(Held::Command(command)) = state.held.pop_front() else {
+            // The head was the command `accepted` was read off, under this lock.
+            return None;
+        };
         while let Some(Held::Message(_)) = state.held.front() {
             if let Some(Held::Message(envelope)) = state.held.pop_front() {
                 state.queue.push_back(*envelope);
@@ -1843,5 +1849,28 @@ mod tests {
             .expect("in-process delivery cannot fail");
         assert_eq!(status, SendStatus::Unavailable);
         assert!(mailbox.is_empty(), "an unregistered mailbox gets nothing");
+    }
+
+    /// Only a command is ever taken off the held part: a held message seen
+    /// first is left where it is, never popped to find out what it was.
+    #[test]
+    fn a_held_part_starting_with_a_message_keeps_it_across_a_take() {
+        // Nothing public builds this shape — a held part starts with a command
+        // — so the state is built here to prove the take cannot lose a message.
+        let mailbox = Mailbox {
+            state: Mutex::new(State {
+                held: VecDeque::from([Held::Message(Box::new(user_envelope("kept")))]),
+                ..State::default()
+            }),
+            notify: Notify::new(),
+        };
+
+        assert!(mailbox.take_due_command().is_none(), "nothing is due");
+        let waiting: Vec<String> = mailbox
+            .waiting()
+            .into_iter()
+            .map(|envelope| envelope.body.sent)
+            .collect();
+        assert_eq!(waiting, ["kept"], "the held message is still held");
     }
 }
