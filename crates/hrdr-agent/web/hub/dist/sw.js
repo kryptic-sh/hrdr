@@ -16,10 +16,10 @@ const SHELL_PATHS = [
   "/icon-180.png",
   "/icon-192.png",
   "/icon-512.png",
-  "/assets/index-pgP6XDCW.js",
+  "/assets/index-R0Gan5gY.js",
   "/assets/style-CBI7wDzP.css",
   "/assets/transcript_core-lm41iCnQ.js",
-  "/assets/transcript_core_bg-BmlremHB.wasm"
+  "/assets/transcript_core_bg-CFp11ksr.wasm"
 ];
 const ORIGIN = self.location.origin;
 const SHELL_URLS = SHELL_PATHS.map(function (path) {
