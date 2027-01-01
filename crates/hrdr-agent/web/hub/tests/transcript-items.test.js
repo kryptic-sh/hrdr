@@ -110,6 +110,26 @@ describe("the page's items over the core's patches", () => {
     expect(long.lookups).toBe(short.lookups);
   });
 
+  it("creates an activity section collapsed, as the TUI's section starts", () => {
+    const core = new CoreTranscript(Transcript);
+    const harness = pageHarness();
+    let seq = 0;
+    try {
+      for (const event of cycleEvents(0)) {
+        seq += 1;
+        const patch = core.applyHubEvent(event, { seq, ts: 1_700_000_000 + seq });
+        if (patch) {
+          harness.coreItems.apply(patch);
+        }
+      }
+    } finally {
+      core.free();
+    }
+    const sections = harness.items.filter((item) => item.type === "activity");
+    expect(sections).toHaveLength(1);
+    expect(sections[0].listed).toBe(false);
+  });
+
   it("lands on the same items whether a patch syncs the tail or every section", () => {
     const events = [...cycleEvents(0), ...cycleEvents(1), ...lateSettleEvents()];
     const { partial, staleAt } = runStream(events);

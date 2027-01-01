@@ -694,6 +694,9 @@ test("secondary text is at least 12px on a phone", async ({ page, context }) => 
   });
   await page.setViewportSize(PHONE_VIEWPORTS[0]);
   await page.goto("/");
+  // The shell call is a section member: the reader lists its collapsed section.
+  await expect(page.locator(".activity-summary")).toHaveCount(1);
+  await page.locator(".activity-summary").click();
   await expect(page.getByText("Pick")).toBeVisible();
   await expect(page.locator(".usage-pill")).toBeVisible();
   await expect(page.locator(".tool-error-tail")).toHaveText("boom");
@@ -828,6 +831,9 @@ test("a tool card stays touch-sized and readable on a phone", async ({
   });
   await page.setViewportSize(PHONE_VIEWPORTS[0]);
   await page.goto("/");
+  // Both calls are section members: the reader lists the collapsed section.
+  await expect(page.locator(".activity-summary")).toHaveCount(1);
+  await page.locator(".activity-summary").click();
   await expect(page.locator(".tool-card")).toHaveCount(2);
 
   for (const viewport of PHONE_VIEWPORTS) {

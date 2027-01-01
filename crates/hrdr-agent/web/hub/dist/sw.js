@@ -16,7 +16,7 @@ const SHELL_PATHS = [
   "/icon-180.png",
   "/icon-192.png",
   "/icon-512.png",
-  "/assets/index-DHCBEV3-.js",
+  "/assets/index-BZ-8iwmI.js",
   "/assets/style-B79ASGPH.css",
   "/assets/transcript_core-lm41iCnQ.js",
   "/assets/transcript_core_bg-DkRROsXD.wasm"

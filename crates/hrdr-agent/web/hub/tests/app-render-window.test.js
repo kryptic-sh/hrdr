@@ -178,6 +178,14 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
 
+    // Both activity sections arrive collapsed: the reader lists them.
+    await waitFor(() =>
+      expect(document.querySelectorAll(".activity-summary")).toHaveLength(2),
+    );
+    for (const summary of document.querySelectorAll(".activity-summary")) {
+      await fireEvent.click(summary);
+    }
+
     await waitFor(() =>
       expect(document.querySelector(".reasoning-body strong")).toHaveTextContent("Thinking"),
     );
@@ -1297,6 +1305,13 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
       scrollTop: MAX_RETAINED_ITEMS * WINDOW_ESTIMATE_HEIGHT,
     });
     scrollTranscriptUser(transcript, MAX_RETAINED_ITEMS * WINDOW_ESTIMATE_HEIGHT);
+    await waitFor(() =>
+      expect(document.querySelector(".activity-summary")).not.toBeNull(),
+    );
+    // The last call sits in a section of its own, collapsed until the reader
+    // lists it.
+    const summaries = document.querySelectorAll(".activity-summary");
+    await fireEvent.click(summaries[summaries.length - 1]);
     await waitFor(() => {
       const names = Array.from(document.querySelectorAll(".tool-name")).map(
         (element) => element.textContent,

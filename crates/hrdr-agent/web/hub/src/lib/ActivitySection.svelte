@@ -4,7 +4,9 @@
   // section's member entries drawn by `TranscriptItem`. Which entries belong to
   // the section, their order and the summary line are the core's; the PWA keeps
   // only whether the reader has this section listed and each member's own
-  // body, which is the browser's `<details>` state.
+  // body, which is the browser's `<details>` state. A section arrives collapsed
+  // — the summary line alone — and the summary button lists its members, the
+  // way the TUI's summary walks its section's states.
   import TranscriptItem from "./TranscriptItem.svelte";
 
   let { item, onAskReply, onToggleActivity } = $props();

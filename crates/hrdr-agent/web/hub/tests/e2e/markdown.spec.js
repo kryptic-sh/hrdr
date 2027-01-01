@@ -192,7 +192,10 @@ test("renders sanitized markdown constructs and neutralizes XSS payloads", async
   });
 
   await page.goto("/");
-
+  await expect(page.locator(".activity-summary")).toHaveCount(2);
+  for (const summary of await page.locator(".activity-summary").all()) {
+    await summary.click();
+  }
   const assistant = page.locator(".msg-assistant");
   await expect(assistant.locator("h1")).toHaveText("Heading");
   await expect(assistant.locator("strong")).toHaveText("bold");
@@ -273,6 +276,8 @@ test("expanded reasoning grows to its full height so only the transcript scrolls
   });
 
   await page.goto("/");
+  // The thought sits in a collapsed section: the reader lists it first.
+  await page.locator(".activity-summary").click();
   await page.locator(".reasoning-card summary").click();
   const body = page.locator(".reasoning-body");
   await expect(body).toContainText("reasoning line 79");

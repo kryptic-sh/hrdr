@@ -91,9 +91,12 @@ harness.
   rows, which the reader folds away and back with the summary itself. Which
   entries a section groups, their order and the summary text are the core's;
   whether a section is listed and each member's own body (`<details>`) stay the
-  page's transient state. `edit` and `replace` calls break a section and render
-  in full, and the summary counts only settled work, so it is empty until a
-  member finishes and never animates.
+  page's transient state. A section starts collapsed — the summary line alone,
+  as the TUI's `ActivitySectionState::Collapsed` — and a click on the summary
+  lists its member rows; a section the reader opened stays open across live
+  updates. `edit` and `replace` calls break a section and render in full, and
+  the summary counts only settled work, so it is empty until a member finishes
+  and never animates.
 - **A card per tool.** A tool entry draws through its own renderer, not one
   generic card: `src/lib/tools/view.js` takes the page's render item for it —
   `{ name, args, result, status }`, the whole of what the core's

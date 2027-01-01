@@ -84,9 +84,13 @@ describe('hub PWA activity sections from the shared core', () => {
     const summary = section.querySelector('.activity-summary');
     // The summary line is the core's (`ActivitySection::text`), not the page's.
     expect(summary).toHaveTextContent('Thought for 0s · ran 1 command');
-    expect(summary).toHaveAttribute('aria-expanded', 'true');
+    // A section arrives collapsed, as the TUI's does: the summary line alone.
+    expect(summary).toHaveAttribute('aria-expanded', 'false');
+    expect(section.querySelector('.activity-members')).toBeNull();
 
-    // The members are the section's own rows, in the core's order.
+    // One click on the summary lists the members, the core's order kept.
+    await fireEvent.click(summary);
+    expect(summary).toHaveAttribute('aria-expanded', 'true');
     const members = Array.from(
       section.querySelectorAll('.activity-members > .activity-member')
     );
@@ -102,7 +106,7 @@ describe('hub PWA activity sections from the shared core', () => {
     stream.close();
   });
 
-  it("folds the section's members away and back on the summary line", async () => {
+  it("lists a section's members and folds them away on the summary line", async () => {
     capturePollTimer();
     const stream = controllableSse();
     installStream(() => stream.response);
@@ -128,6 +132,11 @@ describe('hub PWA activity sections from the shared core', () => {
       )
     );
     const summary = document.querySelector('.activity-summary');
+    expect(summary).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('.tool-card')).toBeNull();
+
+    await fireEvent.click(summary);
+    expect(summary).toHaveAttribute('aria-expanded', 'true');
     expect(document.querySelector('.tool-card')).not.toBeNull();
 
     await fireEvent.click(summary);
@@ -137,6 +146,59 @@ describe('hub PWA activity sections from the shared core', () => {
     await fireEvent.click(summary);
     expect(summary).toHaveAttribute('aria-expanded', 'true');
     expect(document.querySelector('.tool-card')).not.toBeNull();
+    stream.close();
+  });
+
+  it("keeps a section the reader opened listed as live updates arrive", async () => {
+    capturePollTimer();
+    const stream = controllableSse();
+    installStream(() => stream.response);
+    render(App);
+    await waitForStream();
+
+    stream.push(
+      sseFrame(1, 'tool_start', {
+        id: 'r1',
+        name: 'read',
+        args: '{"path":"a.rs"}',
+      })
+    );
+    await waitFor(() =>
+      expect(document.querySelector('.activity-summary')).toBeTruthy()
+    );
+    const summary = document.querySelector('.activity-summary');
+    await fireEvent.click(summary);
+    expect(summary).toHaveAttribute('aria-expanded', 'true');
+
+    // The section grows and its summary moves on: the reader's click holds.
+    stream.push(
+      sseFrame(2, 'tool_start', {
+        id: 'r2',
+        name: 'read',
+        args: '{"path":"b.rs"}',
+      }) +
+        sseFrame(3, 'tool_end', {
+          id: 'r1',
+          name: 'read',
+          result: 'x',
+          ok: true,
+        }) +
+        sseFrame(4, 'tool_end', {
+          id: 'r2',
+          name: 'read',
+          result: 'y',
+          ok: true,
+        })
+    );
+    await waitFor(() =>
+      expect(document.querySelector('.activity-summary')).toHaveTextContent(
+        'read 2 files'
+      )
+    );
+    expect(summary).toHaveAttribute('aria-expanded', 'true');
+    expect(document.querySelectorAll('.activity-members .tool-card')).toHaveLength(
+      2
+    );
     stream.close();
   });
 
@@ -159,6 +221,11 @@ describe('hub PWA activity sections from the shared core', () => {
           args: '{"path":"a.rs"}',
         })
     );
+    await waitFor(() =>
+      expect(document.querySelector('.activity-summary')).toBeTruthy()
+    );
+    // The reader lists the section, so the member cards are on the page.
+    await fireEvent.click(document.querySelector('.activity-summary'));
     await waitFor(() =>
       expect(
         Array.from(document.querySelectorAll('.tool-badge')).map((badge) =>
@@ -260,6 +327,9 @@ describe('hub PWA activity sections from the shared core', () => {
       document.querySelectorAll('.activity-summary')
     ).map((node) => node.textContent.trim());
     expect(summaries).toEqual(['ran 1 command', 'ran 1 command']);
+    // Each section starts collapsed; the edit call is a row of its own.
+    await fireEvent.click(document.querySelectorAll('.activity-summary')[0]);
+    await fireEvent.click(document.querySelectorAll('.activity-summary')[1]);
     // `edit` renders in full, outside either section.
     expect(document.querySelectorAll('.tool-card')).toHaveLength(3);
     expect(
@@ -304,6 +374,12 @@ describe('hub PWA activity sections from the shared core', () => {
           ok: true,
         })
     );
+    await waitFor(() =>
+      expect(document.querySelector('.activity-summary')).toHaveTextContent(
+        'read 2 files'
+      )
+    );
+    await fireEvent.click(document.querySelector('.activity-summary'));
     await waitFor(() =>
       expect(document.querySelectorAll('.tool-card')).toHaveLength(2)
     );
@@ -362,6 +438,10 @@ describe('hub PWA activity sections from the shared core', () => {
         sseFrame(2, 'reasoning_delta', { text: 'more' })
     );
     await waitFor(() =>
+      expect(document.querySelector('.activity-summary')).toBeTruthy()
+    );
+    await fireEvent.click(document.querySelector('.activity-summary'));
+    await waitFor(() =>
       expect(
         document.querySelector('.activity-section .reasoning-body')
       ).toHaveTextContent('more')
@@ -408,6 +488,11 @@ describe('hub PWA activity sections from the shared core', () => {
     await waitFor(() =>
       expect(document.querySelector('.msg-user')).toHaveTextContent('typed')
     );
+    await waitFor(() =>
+      expect(document.querySelector('.activity-summary')).toBeTruthy()
+    );
+    // The reader lists the section, so its members are rows like live.
+    await fireEvent.click(document.querySelector('.activity-summary'));
     await waitFor(() => expect(renderedRows()).toHaveLength(5));
     const liveRows = renderedRows();
     live.close();
@@ -421,6 +506,7 @@ describe('hub PWA activity sections from the shared core', () => {
         'Thought for 0s · ran 1 command'
       )
     );
+    await fireEvent.click(document.querySelector('.activity-summary'));
     await waitFor(() => expect(renderedRows()).toEqual(liveRows));
     expect(liveRows).toHaveLength(5);
     expect(liveRows[0]).toBe('Turn started');
@@ -507,6 +593,7 @@ describe('hub PWA activity sections from the shared core', () => {
     expect(document.querySelector('.activity-summary')).toHaveTextContent(
       'Thought for 0s · read 1 file'
     );
+    await fireEvent.click(document.querySelector('.activity-summary'));
     expect(
       document.querySelector('.activity-members .reasoning-body')
     ).toHaveTextContent('child thought');

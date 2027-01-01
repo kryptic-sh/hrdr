@@ -153,7 +153,10 @@ export function createTranscriptItems({
   }
 
   // The activity section item for a core section, created when the core first
-  // reports a member for it.
+  // reports a member for it. It starts collapsed — the summary line alone, as
+  // the TUI's `ActivitySectionState::Collapsed` does — and the reader lists its
+  // members with a click on the summary; `listed` is the page's own state and no
+  // patch writes it again, so a section the reader opened stays open.
   function ensureSectionItem(section) {
     const existing = sectionItem(section.head);
     if (existing) {
@@ -165,7 +168,7 @@ export function createTranscriptItems({
       summary: section.summary,
       summaryText: section.summary_text,
       members: [],
-      listed: true,
+      listed: false,
     });
     sectionItems.set(section.head, item.id);
     return item;

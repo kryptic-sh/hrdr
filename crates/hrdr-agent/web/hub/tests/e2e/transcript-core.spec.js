@@ -288,12 +288,18 @@ test("renders the core's activity section, and a reload replays the same rows", 
   // The summary line and the grouping are the shared core's, not the page's.
   const summary = page.locator(".activity-section .activity-summary");
   await expect(summary).toHaveText("Thought for 0s · ran 1 command");
+  // A section starts collapsed, as the TUI's does: the summary line alone.
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".activity-members")).toHaveCount(0);
+  await expect(page.locator(".msg-assistant")).toHaveText("all done");
+
+  // One click lists the members; a fold and a second click bring them back.
+  await summary.click();
   await expect(summary).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator(".activity-members .reasoning-body")).toHaveText(
     "think it through",
   );
   await expect(page.locator(".activity-members .tool-card .tool-badge")).toHaveText("ok");
-  await expect(page.locator(".msg-assistant")).toHaveText("all done");
   const live = await renderedRows();
   expect(live).toHaveLength(3);
 
@@ -304,10 +310,12 @@ test("renders the core's activity section, and a reload replays the same rows", 
   await expect(page.locator(".activity-members .tool-card")).toHaveCount(1);
 
   // A reload replays the ring into a fresh page: the shared core folds it into
-  // the same rows.
+  // the same rows, and the section starts collapsed again.
   await page.reload();
   await expect(page.locator(".app")).toHaveAttribute("data-transcript-core", "ready");
   await expect(summary).toHaveText("Thought for 0s · ran 1 command");
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await summary.click();
   await expect(page.locator(".msg-assistant")).toHaveText("all done");
   expect(await renderedRows()).toEqual(live);
   expect(errors).toEqual([]);

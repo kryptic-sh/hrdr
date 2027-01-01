@@ -128,6 +128,11 @@ test("renders live transcript, tool cards, ask replies, prompts and cancel", asy
 
   await page.goto("/");
   await expect(page.getByText("Hello E2E")).toBeVisible();
+  // Both activity sections arrive collapsed: the reader lists them.
+  await expect(page.locator(".activity-summary")).toHaveCount(2);
+  for (const summary of await page.locator(".activity-summary").all()) {
+    await summary.click();
+  }
   await expect(page.locator(".reasoning-body")).toHaveText("think it through");
   await expect(page.getByText("missed 5 events")).toBeVisible();
   await expect(page.locator(".tool-card")).toContainText("read");
@@ -837,6 +842,10 @@ test("collapses tool calls, colours diffs and keeps question actions usable", as
   });
 
   await page.goto("/");
+  // The shell call is a section member: the section arrives collapsed, so the
+  // reader lists it before its card is on the page.
+  await expect(page.locator(".activity-summary")).toHaveCount(1);
+  await page.locator(".activity-summary").click();
   await expect(page.locator(".tool-card")).toHaveCount(2);
   const cards = page.locator(".tool-card");
   await expect(cards.nth(0)).not.toHaveAttribute("open");
@@ -1134,6 +1143,8 @@ test("draws a card per tool, with a todo list diff and bounded output", async ({
   });
 
   await page.goto("/");
+  await expect(page.locator(".activity-summary")).toHaveCount(1);
+  await page.locator(".activity-summary").click();
   const cards = page.locator(".tool-card");
   await expect(cards).toHaveCount(3);
 

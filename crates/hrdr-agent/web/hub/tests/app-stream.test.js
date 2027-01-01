@@ -79,6 +79,13 @@ describe("Svelte hub PWA stream rendering and actions", () => {
         requests.filter((request) => request.path === "/api/sessions").length,
       ).toBe(2),
     );
+    // Both activity sections arrive collapsed: the reader lists them.
+    await waitFor(() =>
+      expect(document.querySelectorAll(".activity-summary")).toHaveLength(2),
+    );
+    for (const summary of document.querySelectorAll(".activity-summary")) {
+      await fireEvent.click(summary);
+    }
     expect(screen.getByText("Status (waiting_ask): awaiting")).toBeInTheDocument();
     expect(screen.getByText("Hello world")).toBeInTheDocument();
     expect(screen.getByText("plan")).toBeInTheDocument();
@@ -772,6 +779,12 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       Array.from(document.querySelectorAll(".tool-badge")).map((node) =>
         node.textContent.trim(),
       );
+    // The run of thinking and tool calls is one collapsed section until the
+    // reader opens it.
+    await waitFor(() =>
+      expect(document.querySelector(".activity-summary")).toBeTruthy(),
+    );
+    await fireEvent.click(document.querySelector(".activity-summary"));
     await waitFor(() => expect(badges()).toEqual(["ok", "error"]));
     const names = Array.from(document.querySelectorAll(".tool-name")).map(
       (node) => node.textContent,
@@ -826,6 +839,10 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     });
 
     render(App);
+    await waitFor(() =>
+      expect(document.querySelector(".activity-summary")).toBeTruthy(),
+    );
+    await fireEvent.click(document.querySelector(".activity-summary"));
     await waitFor(() => expect(document.querySelectorAll(".tool-card").length).toBe(5));
     const cards = Array.from(document.querySelectorAll(".tool-card"));
     expect(cards[0].querySelector(".tool-headline")).toHaveTextContent("a[2Jb");
