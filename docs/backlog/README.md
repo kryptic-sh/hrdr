@@ -20,7 +20,6 @@ TUI front-end/UI polish mixed in.
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
-- [The activity summary line shows a spinner and in-progress work](tui-activity-summary-completed-only.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
@@ -169,7 +168,6 @@ TUI front-end/UI polish mixed in.
 
 ## TUI and editor
 
-- [The activity summary line shows a spinner and in-progress work](tui-activity-summary-completed-only.md)
 - [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
 - [TUI output that could read better: a polish pass over the formatters](tui-output-polish-pass.md)
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)

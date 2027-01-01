@@ -10,8 +10,9 @@ TUI has landed the snug status line by default (`statusline_padded`), the
 sandbox-mode status badge, the agent list's type labels and hover row, the
 sticky user-message excerpt, agent-list grouping, the session name on the input
 box's top padding row (right-aligned), the descriptive working row
-(`waiting for <model>…`, `running "run the session tests"`) and the activity
-section member list (`▸ thinking — …`, `▸ shell: …`).
+(`waiting for <model>…`, `running "run the session tests"`), the activity
+section member list (`▸ thinking — …`, `▸ shell: …`) and the settled-only
+activity summary line.
 
 **Open:** recapture both screenshots so they show the current TUI (snug status
 line, sandbox badge, agent list with type labels and grouping, the session name

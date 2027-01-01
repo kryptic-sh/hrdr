@@ -104,6 +104,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The collapsed activity summary line now reports only what has finished: no
+  spinner, no progressive wording and no ticking time. Its mark is `✓`, `✗` when
+  a settled call failed, or a quiet `·` while nothing has finished
+  (`ActivityMark` in `crates/hrdr-transcript`); what is running now is the
+  working row, and a listed member row keeps its own spinner
+  (`crates/hrdr-transcript`, `crates/hrdr-tui`).
 - Activity sections now expand to one line per member: clicking the summary
   lists a one-line row per thinking block and tool call, clicking a row opens
   only that member's body, clicking the blank line between rows (or `Esc`, or
