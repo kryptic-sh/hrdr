@@ -22,6 +22,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Snug status line by default (`statusline_padded`):** a new boolean key
+  `statusline_padded` (default `false`), env `HRDR_STATUSLINE_PADDED` and CLI
+  `--statusline-padded` / `--no-statusline-padded` control the status line's
+  padding: the default draws it flush against the input box with no gap above or
+  below, keeping the usual left and right padding of transcript rows, while
+  `true` keeps the previous padded rendering (`crates/hrdr-app`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 - **Hub PWA notices a new hub build:** every hub HTTP response — API JSON,
   static/PWA assets, errors and the SSE stream head — now carries
   `X-Hrdr-Version` with the hub's build identity, the crate version plus the
@@ -135,6 +142,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **File watcher collapses bulk changes and skips worktrees:** a flush whose
+  batch actually changed more paths than `WATCH_BULK_PATH_THRESHOLD` (8) now
+  emits one summary notice per agent and source
+  (`[shell] changed 12 files (bulk change)`) with no per-file diffs and spends
+  none of the turn's diff budget; ordinary edits keep their per-file notice and
+  unified diff. `.worktrees/` and any nested working tree (a child directory
+  carrying its own `.git` entry) are excluded from the watcher and the baseline
+  walk, and an `edit`/`write` aimed at a skipped path no longer suppresses
+  pending changes (`crates/hrdr-app`).
+- **Selected agent row wears the hover surface across the whole row:** the TUI
+  agent switcher marks the active pane with the pointer's hover background over
+  the panel's full inner width — padding columns and left bar included — instead
+  of reverse video over the label; at `ColorDepth::None` (no colour) it keeps
+  reverse video as the only signal (`crates/hrdr-tui`).
 - **The hub PWA remembers a bearer-token login in a cookie.** The token moved
   from `sessionStorage` to the `hrdr_hub_token` cookie (URL-encoded, `Path=/`,
   `Max-Age` `AUTH_COOKIE_MAX_AGE_SECS`, `SameSite=Strict`, `Secure` on HTTPS
@@ -211,6 +232,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Session files written before session-relative run paths load again:**
+  `PersistedSubagentRun.transcript_dir` / `cwd` stored as absolute paths are
+  migrated on read in `Session::parse_path` — a dir under the session keeps its
+  suffix, one outside it falls back to the session's own sub-agent directory,
+  and a `cwd` outside the session's working directory leaves the run
+  un-restorable instead of widening it; an unmigrated record writes its absolute
+  locations back on save, and an empty `transcript_dir` resolves no transcript
+  (`crates/hrdr-agent`).
+- **Session and run-snapshot files carrying removed `MessageOrigin` names load
+  again:** `Steering` reads as `User` and `BackgroundResult` as `Tool`
+  (`crates/hrdr-llm`).
 - **Shell completions no longer offer hidden commands or flags, and `--help`
   drops maintainer asides.** `--completions` filters hidden root subcommands and
   hidden `--completions`/`--man` flags for all six shells, and the
