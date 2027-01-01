@@ -13,6 +13,13 @@ authors.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+syntect = { workspace = true, optional = true }
+
+[features]
+# Code-block syntax highlighting (`highlight`): syntect's bundled syntax set and
+# themes. Off by default so a consumer that renders no code keeps the pure core
+# small; the TUI and the WASM bridge both turn it on.
+highlight = ["dep:syntect"]
 
 [dev-dependencies]
 # Sandboxes $HOME + the XDG roots before ANY test in this crate runs (ctor, no opt-in).

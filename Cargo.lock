@@ -1702,11 +1702,11 @@ dependencies = [
  "hrdr-agent",
  "hrdr-test-support",
  "hrdr-tools",
+ "hrdr-transcript",
  "jiff",
  "notify",
  "serde",
  "serde_json",
- "syntect",
  "tempfile",
  "tokio",
  "toml",
@@ -1797,6 +1797,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "syntect",
 ]
 
 [[package]]

@@ -17,6 +17,8 @@ mod activity;
 mod display;
 mod event;
 mod harness;
+#[cfg(feature = "highlight")]
+pub mod highlight;
 mod label;
 mod peer;
 mod record;

@@ -23,7 +23,6 @@ mod effort;
 pub mod error_log;
 mod file_watch;
 mod format;
-mod highlight;
 mod history;
 mod login;
 mod palette;
@@ -52,8 +51,10 @@ pub use error_log::{
 };
 pub use file_watch::*;
 pub use format::*;
-pub use highlight::*;
+// Code highlighting moved into the shared transcript core; re-export every
+// moved public item so downstream `hrdr_app::…` uses keep compiling.
 pub use history::*;
+pub use hrdr_transcript::highlight::*;
 pub use login::*;
 pub use palette::*;
 pub use pane::{
