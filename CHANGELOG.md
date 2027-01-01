@@ -153,6 +153,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   endpoint detection, preset, model refs and a mock-server turn are pinned by
   tests; the `grok-acp` preset and its `authenticate` handshake stay open
   (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`).
+- **Retry countdown on the working row:** a retry is now live state rather than
+  a frozen notice row, so the TUI's working row counts the wait down
+  (`rate limited (HTTP 429) — retrying in 12s (attempt 2/10)`), read fresh each
+  frame, and clears when the attempt's first event lands; with `/verbose` it
+  leads the statistics row. `hrdr run` and the hub keep the same `notice` line.
+  The boundary is persisted as a row-less `Record::Retry` that settles an open
+  reply block and an open thought on read
+  (`hrdr_transcript::apply_retry_boundary`), so a resumed session and the hub
+  PWA split the two blocks as the live transcript does (`crates/hrdr-agent`,
+  `crates/hrdr-transcript`, `crates/hrdr-tui`).
 
 ### Changed
 

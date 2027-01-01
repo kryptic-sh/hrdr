@@ -31,7 +31,6 @@ TUI front-end/UI polish mixed in.
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
 - [grok-acp preset and the ACP `authenticate` handshake](grok-acp-preset.md)
 - [`ask` blocks the turn; questions should be non-blocking and queued](non-blocking-ask-queue.md)
-- [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
 - [One session seam](../plan/agent-seam.md)
 - [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
