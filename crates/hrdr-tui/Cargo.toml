@@ -36,6 +36,7 @@ async-trait = "0.1"
 hudr = { version = "0.8.0", default-features = false }
 toml.workspace = true
 hrdr-transcript.workspace = true
+unicode-segmentation = "1.14.0"
 
 [dev-dependencies]
 # Sandboxes $HOME + the XDG roots before ANY test in this crate runs (ctor, no opt-in).

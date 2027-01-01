@@ -1046,6 +1046,11 @@ async fn a_deferred_frame_wakes_the_event_wait_when_due() {
     assert!(Instant::now() >= due, "woke before the frame was due");
 }
 
+/// How far past a frame's start the pulse test pins the loader's clock: enough
+/// that a draw has to stall most of a frame before the side of the boundary it
+/// lands on changes.
+const FRAME_SLACK_MS: u64 = 10;
+
 /// The colour pulse belongs to the active loader row alone: one frame apart it
 /// paints the working row in different colours, while the settled activity
 /// summary and its listed member row keep every colour they had.
@@ -1081,16 +1086,19 @@ async fn the_working_row_pulses_while_settled_rows_keep_their_colour() {
     click_at(&mut h.app, 2, summary_row);
 
     // Draw one frame at a pinned animation tick: the turn's own wall clock is
-    // the loader's clock, so pinning its start pins the frame index.
+    // the loader's clock, so pinning its start pins the frame index. The pin
+    // lands just after the frame's start and the two frames sample ticks three
+    // apart, so a stalled draw has to slip three frames — not one — before the
+    // two frames could paint the same band.
     let frame_at = |h: &mut Harness, tick: u64| -> Buffer {
-        let millis = tick * crate::ui::SPINNER_FRAME_MS + crate::ui::SPINNER_FRAME_MS / 2;
+        let millis = tick * crate::ui::SPINNER_FRAME_MS + FRAME_SLACK_MS;
         h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
             entry.turn.started = Some(Instant::now() - Duration::from_millis(millis));
         });
         h.frame()
     };
     let first = frame_at(&mut h, 42);
-    let next = frame_at(&mut h, 43);
+    let next = frame_at(&mut h, 45);
 
     let row_with = |buf: &Buffer, needle: &str| -> u16 {
         (0..buf.area.height)
@@ -1110,6 +1118,14 @@ async fn the_working_row_pulses_while_settled_rows_keep_their_colour() {
             .filter_map(|x| buf.cell(Position::new(x, y)).map(|c| c.fg))
             .collect()
     };
+    // The cells a row itself painted: past its last glyph the row is the buffer
+    // default, which no assertion about the row's colours should count.
+    let painted_fgs = |buf: &Buffer, y: u16| -> Vec<Color> {
+        row_fgs(buf, y)
+            .into_iter()
+            .take_while(|&fg| fg != Color::Reset)
+            .collect()
+    };
 
     let working = row_with(&first, "waiting for test-model");
     assert_eq!(
@@ -1117,14 +1133,14 @@ async fn the_working_row_pulses_while_settled_rows_keep_their_colour() {
         row_with(&next, "waiting for test-model"),
         "the working row sits on the same screen row in both frames"
     );
-    let first_fgs = row_fgs(&first, working);
+    let first_fgs = painted_fgs(&first, working);
     assert!(
-        first_fgs.iter().any(|&fg| fg != first_fgs[0]),
+        first_fgs.len() > 1 && first_fgs.iter().any(|&fg| fg != first_fgs[0]),
         "the band shows on the working row in one frame: {first_fgs:?}"
     );
     assert_ne!(
         first_fgs,
-        row_fgs(&next, working),
+        painted_fgs(&next, working),
         "the working row's colours move with the tick"
     );
 
@@ -1134,8 +1150,8 @@ async fn the_working_row_pulses_while_settled_rows_keep_their_colour() {
         let row = row_with(&first, needle);
         assert_eq!(row, row_with(&next, needle), "{needle:?} holds its row");
         assert_eq!(
-            row_fgs(&first, row),
-            row_fgs(&next, row),
+            painted_fgs(&first, row),
+            painted_fgs(&next, row),
             "{needle:?} does not pulse"
         );
     }

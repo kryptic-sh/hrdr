@@ -9,6 +9,7 @@ use crate::theme::{
     rgb,
 };
 use hrdr_app::Glyphs;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Half-width of the highlight band, in display cells: the band is brightest at
 /// its centre and fades back to the row's resting colour this many cells out.
@@ -21,9 +22,15 @@ const PULSE_STEP_CELLS: f32 = 1.5;
 /// accent outright instead of the resting colour.
 const PULSE_ACCENT_WEIGHT: f32 = 0.5;
 
-/// The loader row `text` wearing the pulse at `tick`: every cell keeps its
-/// glyph and its column, and its colour is the row's resting `theme.warn` away
-/// from the band and a blend toward `theme.accent` at the band's peak.
+/// The loader row `text` wearing the pulse at `tick`: every grapheme cluster
+/// keeps its glyph and its column, and its colour is the row's resting
+/// `theme.warn` away from the band and a blend toward `theme.accent` at the
+/// band's peak.
+///
+/// Spans break only between clusters: ratatui segments each span on its own, so
+/// a cluster cut across two spans loses its zero-width parts (a combining mark,
+/// a variation selector) or draws as several glyphs (a ZWJ emoji), and the row
+/// outgrows the columns it had.
 pub(super) fn pulse_line(
     text: &str,
     theme: &Theme,
@@ -35,12 +42,19 @@ pub(super) fn pulse_line(
     if !pulses(depth, glyphs) {
         return Line::from(Span::styled(text.to_string(), base));
     }
-    let centre = band_centre(tick, UnicodeWidthStr::width(text));
+    let clusters: Vec<&str> = text.graphemes(true).collect();
+    // The band sweeps the columns the clusters advance, so a wide cluster (a CJK
+    // char, a ZWJ emoji) takes the cells it paints.
+    let width: usize = clusters
+        .iter()
+        .map(|cluster| UnicodeWidthStr::width(*cluster))
+        .sum();
+    let centre = band_centre(tick, width);
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut run = String::new();
     let mut run_color = theme.warn;
     let mut column = 0usize;
-    for c in text.chars() {
+    for cluster in clusters {
         let color = pulse_color(
             theme.warn,
             theme.accent,
@@ -51,8 +65,8 @@ pub(super) fn pulse_line(
             spans.push(Span::styled(std::mem::take(&mut run), base.fg(run_color)));
         }
         run_color = color;
-        run.push(c);
-        column += UnicodeWidthChar::width(c).unwrap_or(0);
+        run.push_str(cluster);
+        column += UnicodeWidthStr::width(cluster);
     }
     if !run.is_empty() {
         spans.push(Span::styled(run, base.fg(run_color)));

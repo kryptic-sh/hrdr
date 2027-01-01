@@ -96,6 +96,77 @@ fn every_cell_keeps_its_glyph_and_its_column() {
     );
 }
 
+/// Render `line` into a one-row buffer and read back what it painted, cell by
+/// cell: a wide grapheme occupies its own cell and leaves the ones after it
+/// untouched, so the walk steps by the painted symbol's width.
+fn painted_text(line: &Line<'_>, columns: usize) -> String {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::widgets::Paragraph;
+    let mut terminal =
+        Terminal::new(TestBackend::new(columns as u16, 1)).expect("a one-row terminal");
+    terminal
+        .draw(|frame| frame.render_widget(Paragraph::new(line.clone()), frame.area()))
+        .expect("drawing one row");
+    let buf = terminal.backend().buffer();
+    let mut out = String::new();
+    let mut x = 0usize;
+    while x < columns {
+        let symbol = buf
+            .cell(Position::new(x as u16, 0))
+            .expect("inside the row")
+            .symbol();
+        out.push_str(symbol);
+        x += UnicodeWidthStr::width(symbol).max(1);
+    }
+    out
+}
+
+/// A row carrying clusters — a decomposed accent (NFD, which is what macOS
+/// hands back), a variation selector, a ZWJ emoji — paints whole at every tick
+/// of a sweep: no span starts inside a cluster, so ratatui's per-span
+/// segmentation neither drops a zero-width part nor draws one cluster as
+/// several glyphs, and the row keeps the columns it had.
+#[test]
+fn a_decomposed_or_joined_cluster_paints_whole() {
+    let theme = theme();
+    for row in [
+        " ⠹ running cafe\u{301} · 6s",
+        " ⠹ running ⚠\u{fe0f} · 6s",
+        " ⠹ running \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} · 6s",
+    ] {
+        let columns = UnicodeWidthStr::width(row);
+        // Every tick of one sweep, so the band's edge crosses the cluster.
+        let ticks =
+            ((columns as f32 + 2.0 * PULSE_BAND_HALF_CELLS) / PULSE_STEP_CELLS).ceil() as usize;
+        for tick in 0..ticks {
+            let line = pulse_line(row, &theme, tick, ColorDepth::TrueColor, Glyphs::Unicode);
+            for span in &line.spans {
+                let first = span
+                    .content
+                    .chars()
+                    .next()
+                    .expect("the pulse never emits an empty span");
+                assert!(
+                    first != '\u{200d}' && UnicodeWidthChar::width(first) != Some(0),
+                    "tick {tick}: a span starts inside a cluster: {:?}",
+                    span.content
+                );
+            }
+            assert_eq!(
+                line.width(),
+                columns,
+                "{row:?} keeps the columns it measures at tick {tick}"
+            );
+            assert_eq!(
+                painted_text(&line, columns),
+                row,
+                "{row:?} paints whole at tick {tick}"
+            );
+        }
+    }
+}
+
 /// The band's peak wears the accent and the cells away from it the row's
 /// resting colour, with a blend between the two.
 #[test]
