@@ -556,7 +556,7 @@ measurable beside it.
   arrives. The performance slot then took that cost, fixed below.
 
   Those figures predate this measurement and come from a probe whose 200-line
-  block and chunking were not recorded — 119 reparses at 16-character chunks is
+  block was not recorded — 119 reparses at the stated 16-character chunking is
   at most 1,904 bytes streamed, against the 3,558 bytes of the block below — so
   the two runs are not comparable row for row, and the table is the current
   measurement. Its 71.63ms 200-line render and 16.16ms `highlight_code` read as
