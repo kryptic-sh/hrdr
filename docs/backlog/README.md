@@ -15,9 +15,12 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [Make the hub PWA work well on a phone](hub-mobile-ux.md)
+- [The input cursor sits on the last column instead of wrapping to the next row](input-cursor-at-wrapped-line-end.md)
 - [Nudge the model to save memories before it compacts and on an interval](pre-compaction-memory-nudge.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
-- [Group the agent list by type](agent-list-group-by-type.md)
+- [Show the session name on the right of the input box](session-name-in-input-padding.md)
+- [The hub update banner prints full commit hashes](hub-update-banner-short-hashes.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [A screenshots doc showcasing the TUI and the hub](screenshots-doc.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
@@ -42,7 +45,6 @@ TUI front-end/UI polish mixed in.
 - [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
-- [Hub code blocks have no syntax highlighting](hub-code-block-syntax-highlighting.md)
 - [Rate limits hit by bursts of parallel sub-agent requests](rate-limit-pacing-across-provider-requests.md)
 - [`ask` blocks the turn; questions should be non-blocking and queued](non-blocking-ask-queue.md)
 - [The retry notice's countdown never moves](retry-notice-countdown-does-not-tick.md)
@@ -59,7 +61,6 @@ TUI front-end/UI polish mixed in.
 - [Prompt on demand: move procedural guidance into built-in skills](../plan/prompt-on-demand.md)
 - [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
 - [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
-- [Old hrdr session files pile up on disk](prune-old-session-files.md)
 
 ## CI and dependencies
 
@@ -93,7 +94,6 @@ TUI front-end/UI polish mixed in.
 ## Hub
 
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
-- [Hub code blocks have no syntax highlighting](hub-code-block-syntax-highlighting.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
 - [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
@@ -203,7 +203,6 @@ TUI front-end/UI polish mixed in.
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 - [A TUI resume does not re-apply the persisted agent profile](tui-resume-does-not-reapply-agent-profile.md)
-- [Old hrdr session files pile up on disk](prune-old-session-files.md)
 
 ## Testing and flakes
 
