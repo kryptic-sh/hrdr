@@ -3,8 +3,8 @@ use super::*;
 // ── (c) 429 then 200 retry ────────────────────────────────────────────
 
 /// Agent::run: first request returns 429 (transient), agent retries
-/// with backoff (≈0.5s), second request succeeds.  Asserts a Notice
-/// event for the retry and a final Text event for the answer.
+/// with backoff (≈0.5s), second request succeeds.  Asserts a Retry
+/// event for the wait and a final Text event for the answer.
 #[tokio::test]
 async fn agent_run_429_then_200_retry() {
     let server = MockServer::start(vec![

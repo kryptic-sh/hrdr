@@ -333,7 +333,8 @@ impl Agent {
     }
 }
 
-/// Short human label for a retry cause, used in retry notices.
+/// Short human label for a retry cause, used as the cause `AgentEvent::Retry`
+/// carries.
 fn retry_cause_label(err: &anyhow::Error) -> std::borrow::Cow<'static, str> {
     if let Some(ce) = err.downcast_ref::<hrdr_llm::ChatError>()
         && ce.kind == hrdr_llm::ChatErrorKind::Timeout
