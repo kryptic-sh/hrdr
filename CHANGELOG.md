@@ -208,6 +208,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The hub page now starts its transcript again from the hub's replay on a stream
+  `Reset` (a hub restart, or a cursor that no longer applies) instead of drawing
+  repeated prompts, answers, questions and error cards; one reset notice is
+  kept, and a reconnect the hub serves from the cursor still appends
+  (`crates/hrdr-agent`).
 - The input box counts a tab as one cell throughout: the wrap model, the painted
   row and the cursor column agree, so a pasted, recalled or `$EDITOR`-loaded
   tab-bearing line no longer puts a normal-mode cursor on the wrong row or grows

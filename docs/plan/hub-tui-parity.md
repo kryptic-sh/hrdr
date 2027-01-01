@@ -27,10 +27,8 @@ allowlists, hardened HTTP auth, a streaming PWA, protocol v5 (with minimal child
 wire), replay/gap handling and graceful shutdown. This plan closes the remaining
 gap between what the TUI shows/does and what the hub/PWA can show/do: durable
 transcript storage, backfill, complete entry rendering, Markdown, sub-agent
-transcripts, remote command execution and the live defects recorded in the
-backlog
-([hub restart or `Reset` duplicates events](../backlog/hub-restart-reset-duplicate-events.md),
-[hub transcript not backfilled](../backlog/hub-durable-history.md)).
+transcripts, remote command execution and the live defect recorded in the
+backlog ([hub transcript not backfilled](../backlog/hub-durable-history.md)).
 
 The tree today (protocol v6, `HUB_PROTOCOL_VERSION = 6`, prologue `hrdr-hub-v6`,
 command domain `hrdr-hub-command-v6`; the variant lists below were checked
