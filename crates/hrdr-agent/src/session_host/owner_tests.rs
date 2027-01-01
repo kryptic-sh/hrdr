@@ -360,6 +360,7 @@ fn resume_owner_reaps_a_stale_lock_and_loads_the_saved_session() {
                 profile: None,
                 narrowing: Narrowing::default(),
                 trust: Some(TrustMode::Trusted),
+                wait_for_subagents: false,
             };
             let request = OwnerRequest::Resume {
                 session_id: session_id.clone(),

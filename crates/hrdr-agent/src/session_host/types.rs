@@ -225,6 +225,12 @@ pub struct ResumeOptions {
     /// The frontend's trust decision for this session's working directory;
     /// `None` uses the service config's trust decision.
     pub trust: Option<TrustMode>,
+    /// Whether the resumed host waits for delegated sub-agents and background
+    /// work after a turn ends and starts delivery turns for owed reports, as
+    /// [`SessionSpec::wait_for_subagents`](crate::SessionSpec) asks of a
+    /// started session. A frontend that awaits delegated reports has to say so
+    /// here: the saved session does not record it.
+    pub wait_for_subagents: bool,
 }
 
 /// The policy a live session runs under: its effective sandbox mode, the

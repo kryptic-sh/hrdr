@@ -397,6 +397,7 @@ async fn session_resume(state: &Arc<ServerState>, arguments: Value) -> Result<Va
         profile: agent.clone(),
         narrowing,
         trust: Some(trust),
+        wait_for_subagents: false,
     };
     let id = SessionId::new(args.session_id.clone());
     let _resume = state

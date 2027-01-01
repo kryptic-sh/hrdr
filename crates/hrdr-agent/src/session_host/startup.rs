@@ -251,7 +251,7 @@ pub(super) async fn start_restored(
         open_lock: Some(open_lock),
         session_id_reservation: None,
         persistence: Persistence::Save,
-        wait_for_subagents: false,
+        wait_for_subagents: options.wait_for_subagents,
         ask_policy: service.ask_policy,
         trusted: matches!(trust, TrustMode::Trusted),
         live_hosts,

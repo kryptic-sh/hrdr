@@ -394,27 +394,35 @@ pub(super) async fn restore_session(
                 replay::replay_updates(&records, snapshot.cwd, state.unix_style_paths)
             }
             Err(error) => {
-                // A history that cannot be read leaves nothing to replay, and a
-                // half-open session would keep holding the session's open lock:
-                // close it before refusing.
-                for note in handle.close().await.unwrap_or_default() {
-                    eprintln!("hrdr acp: {note}");
-                }
+                close_unloaded(handle).await;
                 return Err(session_error_to_rpc(error));
             }
         }
     } else {
         Vec::new()
     };
-    let session = state
-        .sessions
-        .insert_with_id(request.session_id.clone(), handle);
-    spawn_ask_watcher(state, &session);
+    // The replay goes out before the session is registered: a write that fails
+    // half way leaves no session in the store holding its open lock, and the
+    // host is closed so the next attempt can reopen it.
     for update in &updates {
-        send_update(state, &session.id, update).await?;
+        if let Err(error) = send_update(state, &request.session_id, update).await {
+            close_unloaded(handle).await;
+            return Err(error);
+        }
     }
+    let session = state.sessions.insert_with_id(request.session_id, handle);
+    spawn_ask_watcher(state, &session);
     serde_json::to_value(SessionResumeResult::default())
         .map_err(|error| RpcError::internal(format!("failed to encode {method}: {error}")))
+}
+
+/// Close a session host this request could not finish opening, logging its
+/// notes, so a refused load leaves neither a registered session nor its open
+/// lock behind.
+async fn close_unloaded(handle: SessionHandle) {
+    for note in handle.close().await.unwrap_or_default() {
+        eprintln!("hrdr acp: {note}");
+    }
 }
 
 /// Cancel and close the session `session_id` names, returning `{}`.
@@ -433,6 +441,10 @@ pub(super) async fn close_session(
     let Some(session) = state.sessions.remove(session_id) else {
         return Ok(json!({}));
     };
+    // The entry is gone before the host closes, so a failing final persist
+    // reports its error here but a retry of the same `session/close` answers
+    // `{}` without retrying the save; the session's own persisted state is
+    // whatever the last successful save wrote.
     let notes = session.handle.close().await.map_err(session_error_to_rpc)?;
     for note in notes {
         eprintln!("hrdr acp: {note}");
@@ -718,13 +730,16 @@ fn acp_narrowing() -> Narrowing {
 
 /// The options `session/load` and `session/resume` hand the seam: hrdr's own
 /// model and profile, the ACP narrowing (which only ever narrows what the
-/// session saved) and this session's trust decision.
+/// session saved), this session's trust decision, and the quiescence
+/// `session/new` asks for — a reloaded session awaits its delegated sub-agent
+/// reports exactly as a freshly started one does.
 fn restore_options(trust: TrustMode) -> ResumeOptions {
     ResumeOptions {
         model: None,
         profile: None,
         narrowing: acp_narrowing(),
         trust: Some(trust),
+        wait_for_subagents: true,
     }
 }
 

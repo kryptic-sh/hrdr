@@ -112,7 +112,7 @@ load can widen what `hrdr mcp` started.
    `AskPolicy::Interactive` are added by this slice or
    [agent-seam](agent-seam.md) slice 4.1, whichever lands first.
 4. **Persisted sessions, load/list/close/resume and replay.**
-   `acp/server/{session,replay}.rs` on `SessionHandle::history` and
+   `acp/server/{session,list,replay}.rs` on `SessionHandle::history` and
    `SessionService::resume`. **Done:** a session started by `hrdr mcp` (closed
    first, per the header above) loads in `hrdr acp` and replays history without
    re-running tools; two `hrdr acp` processes share an isolated data dir;

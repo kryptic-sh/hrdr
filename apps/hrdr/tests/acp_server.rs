@@ -1730,58 +1730,131 @@ fn a_subagent_guardrail_ask_after_cancel_does_not_hang_the_session() {
     });
 }
 
+/// The scripted model turns of one delegated sub-agent report turn: the main
+/// turn delegates, the sub-agent's report is held until `release_sub`, the
+/// main turn's second request is held until `release_main`, and the delivery
+/// turn answers once the report has arrived.
+struct DelegatedReportScript {
+    server: MockServer,
+    release_sub: std::sync::mpsc::Sender<()>,
+    release_main: std::sync::mpsc::Sender<()>,
+}
+
+fn delegated_report_script() -> DelegatedReportScript {
+    let agent_args = json!({ "prompt": "subtask-marker", "description": "probe" }).to_string();
+    let (sub_release_tx, sub_release_rx) = std::sync::mpsc::channel();
+    let (main2_release_tx, main2_release_rx) = std::sync::mpsc::channel();
+    let server = MockServer::start(vec![
+        Chat::When {
+            matches: Box::new(|body| {
+                body.contains("delegate-please") && !body.contains("subtask-marker")
+            }),
+            lines: vec![
+                tool_start_chunk("delegate-1", "call_1", "agent"),
+                tool_args_chunk("delegate-1", &agent_args),
+                tool_calls_stop_chunk("delegate-1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::WhenGated {
+            matches: Box::new(|body| {
+                body.contains("subtask-marker") && !body.contains("delegate-please")
+            }),
+            release: sub_release_rx,
+            lines: vec![
+                text_chunk("subagent-1", "subagent final report"),
+                stop_chunk("subagent-1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::WhenGated {
+            matches: Box::new(|body| {
+                body.contains("delegate-please") && body.contains("subtask-marker")
+            }),
+            release: main2_release_rx,
+            lines: vec![
+                text_chunk("delegate-2", "main delegated"),
+                stop_chunk("delegate-2"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body| {
+                body.contains("delegate-please") && body.contains("subagent final report")
+            }),
+            lines: vec![
+                text_chunk("delegate-3", "delivery complete"),
+                stop_chunk("delegate-3"),
+                "[DONE]".to_string(),
+            ],
+        },
+    ]);
+    DelegatedReportScript {
+        server,
+        release_sub: sub_release_tx,
+        release_main: main2_release_tx,
+    }
+}
+
+/// Run one delegated-report prompt turn on the open session `session_id` and
+/// assert the prompt stays open until the sub-agent's report is delivered.
+async fn assert_prompt_waits_for_delegated_report(
+    process: &AcpProcess,
+    session_id: &str,
+    script: &DelegatedReportScript,
+) {
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let client = Arc::clone(&process.client);
+    let sink = Arc::clone(&updates);
+    let session_id = session_id.to_string();
+    let prompt_task = tokio::spawn(async move {
+        client
+            .session_prompt(
+                &session_id,
+                vec![ContentBlock::text("delegate-please")],
+                move |notification| {
+                    sink.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(notification);
+                },
+                |_| async { PermissionOutcome::Cancelled },
+            )
+            .await
+    });
+    let _ = script.release_main.send(());
+    wait_for_message(&updates, "main delegated").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !prompt_task.is_finished(),
+        "session/prompt returned before the delegated sub-agent report turn completed"
+    );
+    let _ = script.release_sub.send(());
+    let result = timeout(Duration::from_secs(30), prompt_task)
+        .await
+        .expect("prompt settles")
+        .expect("prompt task")
+        .expect("prompt response");
+    assert_eq!(result.stop_reason, "end_turn");
+    let text = {
+        let guard = updates.lock().unwrap_or_else(PoisonError::into_inner);
+        message_text(&guard)
+    };
+    assert!(text.contains("delivery complete"), "{text}");
+    assert!(
+        script
+            .server
+            .chat_bodies()
+            .iter()
+            .any(|body| body.to_string().contains("subagent final report")),
+        "the report reached a main-agent model request"
+    );
+}
+
 #[test]
 fn prompt_waits_for_a_delegated_subagent_report_turn() {
     hrdr_test_support::with_test_env(|tmp| {
-        let agent_args = json!({ "prompt": "subtask-marker", "description": "probe" }).to_string();
-        let (sub_release_tx, sub_release_rx) = std::sync::mpsc::channel();
-        let (main2_release_tx, main2_release_rx) = std::sync::mpsc::channel();
-        let server = MockServer::start(vec![
-            Chat::When {
-                matches: Box::new(|body| {
-                    body.contains("delegate-please") && !body.contains("subtask-marker")
-                }),
-                lines: vec![
-                    tool_start_chunk("delegate-1", "call_1", "agent"),
-                    tool_args_chunk("delegate-1", &agent_args),
-                    tool_calls_stop_chunk("delegate-1"),
-                    "[DONE]".to_string(),
-                ],
-            },
-            Chat::WhenGated {
-                matches: Box::new(|body| {
-                    body.contains("subtask-marker") && !body.contains("delegate-please")
-                }),
-                release: sub_release_rx,
-                lines: vec![
-                    text_chunk("subagent-1", "subagent final report"),
-                    stop_chunk("subagent-1"),
-                    "[DONE]".to_string(),
-                ],
-            },
-            Chat::WhenGated {
-                matches: Box::new(|body| {
-                    body.contains("delegate-please") && body.contains("subtask-marker")
-                }),
-                release: main2_release_rx,
-                lines: vec![
-                    text_chunk("delegate-2", "main delegated"),
-                    stop_chunk("delegate-2"),
-                    "[DONE]".to_string(),
-                ],
-            },
-            Chat::When {
-                matches: Box::new(|body| {
-                    body.contains("delegate-please") && body.contains("subagent final report")
-                }),
-                lines: vec![
-                    text_chunk("delegate-3", "delivery complete"),
-                    stop_chunk("delegate-3"),
-                    "[DONE]".to_string(),
-                ],
-            },
-        ]);
-        let project = setup_project(tmp.path(), &server);
+        let script = delegated_report_script();
+        let project = setup_project(tmp.path(), &script.server);
         runtime().block_on(async {
             let process = spawn_acp(tmp.path(), &project).await;
             process.client.initialize().await.expect("initialize");
@@ -1790,50 +1863,39 @@ fn prompt_waits_for_a_delegated_subagent_report_turn() {
                 .session_new(&project)
                 .await
                 .expect("session/new");
-            let updates = Arc::new(Mutex::new(Vec::new()));
-            let client = Arc::clone(&process.client);
-            let session_id = session.session_id.clone();
-            let sink = Arc::clone(&updates);
-            let prompt_task = tokio::spawn(async move {
-                client
-                    .session_prompt(
-                        &session_id,
-                        vec![ContentBlock::text("delegate-please")],
-                        move |notification| {
-                            sink.lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .push(notification);
-                        },
-                        |_| async { PermissionOutcome::Cancelled },
-                    )
-                    .await
-            });
-            let _ = main2_release_tx.send(());
-            wait_for_message(&updates, "main delegated").await;
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            assert!(
-                !prompt_task.is_finished(),
-                "session/prompt returned before the delegated sub-agent report turn completed"
-            );
-            let _ = sub_release_tx.send(());
-            let result = timeout(Duration::from_secs(30), prompt_task)
+            assert_prompt_waits_for_delegated_report(&process, &session.session_id, &script).await;
+            process.finish().await;
+        });
+    });
+}
+
+/// A session reopened by `session/load` awaits its delegated sub-agent reports
+/// exactly as a started one does: waiting is not a property of how the session
+/// was opened.
+#[test]
+fn a_loaded_session_prompt_waits_for_a_delegated_subagent_report_turn() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let script = delegated_report_script();
+        let project = setup_project(tmp.path(), &script.server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
                 .await
-                .expect("prompt settles")
-                .expect("prompt task")
-                .expect("prompt response");
-            assert_eq!(result.stop_reason, "end_turn");
-            let text = {
-                let guard = updates.lock().unwrap_or_else(PoisonError::into_inner);
-                message_text(&guard)
-            };
-            assert!(text.contains("delivery complete"), "{text}");
-            assert!(
-                server
-                    .chat_bodies()
-                    .iter()
-                    .any(|body| body.to_string().contains("subagent final report")),
-                "the report reached a main-agent model request"
-            );
+                .expect("session/new");
+            process
+                .client
+                .session_close(&session.session_id)
+                .await
+                .expect("session/close");
+            process
+                .client
+                .session_load(&session.session_id, &project)
+                .await
+                .expect("session/load");
+            assert_prompt_waits_for_delegated_report(&process, &session.session_id, &script).await;
             process.finish().await;
         });
     });

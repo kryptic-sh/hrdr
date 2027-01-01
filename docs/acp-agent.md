@@ -38,9 +38,11 @@ An ACP session id is opaque, stable across reconnects and processes, and bound
 to both the session's working directory and its hrdr session id, since hrdr
 session ids are unique only within their directory. `session/new`,
 `session/list` and `session/load` therefore hand a client an id a later
-`hrdr acp` process resolves back to the same saved session; `session/load` and
-`session/resume` refuse a `sessionId` that was not issued by `hrdr acp` or that
-belongs to another directory.
+`hrdr acp` process resolves back to the same saved session. The id is a
+deterministic encoding, not a token the server authenticates: `session/load` and
+`session/resume` decode it and require the directory it is bound to to equal the
+request's `cwd`, and a well-formed id naming a session the store does not hold
+is refused as an unknown session.
 
 A client-driven session is a `Persistence::Save` session, so it can be resumed
 later from a process of hrdr's own (`hrdr mcp`, another `hrdr acp`, the TUI)

@@ -181,6 +181,12 @@ async fn handle_line(state: &Arc<ServerState>, text: &str) {
         // Notifications other than the two cancellation methods need no reply.
         return;
     };
+    // Everything but `session/prompt` is served inline on the stdin read loop,
+    // `session/new`, `session/load` and `session/resume` included: while one of
+    // those builds or reopens a host, no other frame is read — a `session/cancel`
+    // or a permission answer for another session waits until it returns. That is
+    // also why a `session/load` writes its replay before the session is
+    // registered (setting up a session and opening it cannot interleave).
     match method.as_str() {
         METHOD_INITIALIZE => {
             state
