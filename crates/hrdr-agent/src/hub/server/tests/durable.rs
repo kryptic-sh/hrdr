@@ -535,6 +535,20 @@ fn a_writable_or_linked_state_dir_is_refused() {
         .expect("a symlinked state dir is refused");
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
     assert!(err.to_string().contains("symlink"), "{err}");
+
+    // A link to a path that is not there gets the same diagnostic, not the raw
+    // `EEXIST` a create under it would raise.
+    let dangling = root.path().join("dangling");
+    std::os::unix::fs::symlink(root.path().join("missing"), &dangling)
+        .expect("link a path that is not there");
+    let err = HubDurableStore::open(&dangling)
+        .err()
+        .expect("a dangling symlink is refused");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
+    assert!(
+        err.to_string().contains("must be a real directory"),
+        "{err}"
+    );
 }
 
 /// The state directory, the session's own folder and the files in it are
@@ -770,7 +784,7 @@ fn a_child_event_writes_no_durable_files() {
         &parent_id,
         1,
     );
-    let (child_replay, parent_replay, child_replay_index) = {
+    let (child_replay, parent_replay, child_replay_events) = {
         let sessions = state.sessions.lock().unwrap();
         let child = sessions.get(&child_id).expect("child record");
         let parent = sessions.get(&parent_id).expect("parent record");
@@ -786,7 +800,7 @@ fn a_child_event_writes_no_durable_files() {
     };
     assert_eq!(child_replay, 1, "the child event reached its ring");
     assert_eq!(
-        child_replay_index,
+        child_replay_events,
         vec![HubEvent::Notice {
             message: "from the child".to_string(),
         }]

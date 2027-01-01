@@ -99,8 +99,9 @@ impl HubDurableStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when `state_dir` is not an absolute path, cannot be
-    /// created, or cannot be written to.
+    /// Returns an error when `state_dir` is not an absolute path, is not a real
+    /// directory (a file or a symlink, dangling or not), is group- or
+    /// world-writable on Unix, cannot be created, or cannot be written to.
     pub(super) fn open(state_dir: &Path) -> io::Result<Self> {
         prepare_state_dir(state_dir)?;
         let (tx, mut rx) = mpsc::channel::<DurableWrite>(HUB_DURABLE_QUEUE_CAPACITY);
@@ -138,8 +139,10 @@ impl HubDurableStore {
         })
     }
 
-    /// Queue one accepted transcript record, stamped with the hub's own stream
-    /// sequence and time. Returns whether the write was queued.
+    /// Queue one accepted transcript record with the hub's own stream sequence
+    /// and time; the writer stamps the line with the sequence this session's
+    /// transcript continues from (see `OpenSession::seq_offset`). Returns
+    /// whether the write was queued.
     pub(super) fn record_transcript(
         &self,
         hub_session_id: &str,
@@ -226,10 +229,15 @@ fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
             ),
         ));
     }
-    if state_dir.exists() {
-        check_existing_state_dir(state_dir)?;
-    } else {
-        crate::auth::create_dir_owner_only(state_dir)?;
+    // Branch on the path's own metadata, not `exists()`: that is false for a
+    // dangling symlink, which would then be created over and fail with a raw
+    // `EEXIST` instead of the "not a real directory" diagnostic. Only a path
+    // that is not there at all is created.
+    match std::fs::symlink_metadata(state_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            crate::auth::create_dir_owner_only(state_dir)?;
+        }
+        _ => check_existing_state_dir(state_dir)?,
     }
     let probe = state_dir.join(format!(".hub-state-probe-{}", std::process::id()));
     crate::write_atomic(&probe, b"")
