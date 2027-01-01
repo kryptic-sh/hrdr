@@ -569,12 +569,14 @@ output, aarch64.
   one line: a muted leading column (spinner, `#id` right-aligned to the widest
   id on screen, a sub-agent's `[owner]`), the label cut to two fifths of what is
   left and padded to it, then the last log line in a muted suffix whose
-  whitespace is collapsed and whose home directory reads `~`. The label is the
-  compact form (`hrdr_tools::compact_background_label`), which keeps the
-  `<type>: ` prefix and replaces the command after it with the script's own name
-  (`watch: watch_issue.py`) or the command's first words, shared with the
-  `/background` list rows (`format_background_list_row`) and a watch run
-  report's own label (`watch #N run M:`, `deliver_watch_run`). The stored
+  whitespace is collapsed and whose home directory reads `~`. The label, the
+  owner and the log line each pass through `expand_tabs`, so a live escape in a
+  command's text cannot reach the terminal. The label is the compact form
+  (`hrdr_tools::compact_background_label`), which keeps the `<type>: ` prefix
+  and replaces the command after it with a script's own name when an interpreter
+  runs it, or else the command's first words, shared with the `/background` list
+  rows (`format_background_list_row`) and a watch run report's own label
+  (`watch #N run M:`, `deliver_watch_run`). A running command's stored
   `BackgroundTask::label` stays full and is what the detail popup shows.
 - **Retention is agent-side.** A finished `BackgroundKind::Command` row stays
   for the configured `retention_command_purge_after` window (`retention_expired`
