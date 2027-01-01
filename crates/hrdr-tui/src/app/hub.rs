@@ -157,6 +157,12 @@ impl App {
     /// record and an empty stream: what the node last said — its queue and its
     /// failed-turn note — would be missing from it until the next change, so a
     /// link that comes back clears the synced snapshot and states it again.
+    ///
+    /// This runs on a drawn frame, so the re-state reaches the hub only while
+    /// the TUI keeps drawing frames: a queue behind a running turn, whose
+    /// spinner keeps them coming, is stated again; a status that changed while
+    /// an idle session drew no frame — a queued special delivery, the
+    /// failed-turn note — waits for the next frame something else causes.
     pub(super) fn sync_hub_queued(&mut self) {
         let link_status = self
             .hub_client

@@ -246,14 +246,16 @@ harness.
   put up, whether a turn started the prompt or a cancel discarded it. The hub
   keeps that status in the session's live stream like any other event, so a page
   that connects later, or reconnects after a hub restart, replays the queue as
-  it stands; a node whose link comes back states its whole status again, so a
-  hub that restarted learns the queue without waiting for it to change.
-  `src/lib/queued-prompts.js` words the badge per origin (`Queued`,
-  `Queued peer`, `Queued tool result`), and only the user's own prompt takes the
-  prompt look: a peer's message or a tool's report draws as a notice, so a
-  delivery the user did not write never reads as their own words. A prompt past
-  its byte cap shows the truncation marker, and a queue past the cap shows its
-  head — the prompts past it still run on the node.
+  it stands. A node whose link comes back states its whole status again on its
+  next drawn frame, so a hub that restarted learns a queue behind a running turn
+  — whose spinner keeps the TUI drawing — without waiting for it to change; a
+  status that changed while an idle session drew no frame waits for the next
+  frame something else causes. `src/lib/queued-prompts.js` words the badge per
+  origin (`Queued`, `Queued peer`, `Queued tool result`), and only the user's
+  own prompt takes the prompt look: a peer's message or a tool's report draws as
+  a notice, so a delivery the user did not write never reads as their own words.
+  A prompt past its byte cap shows the truncation marker, and a queue past the
+  cap shows its head — the prompts past it still run on the node.
 - **Ask cards and composer drafts.** A question is open only while it is the
   session's latest ask and the run state is `waiting_ask` — a status the TUI
   sends before the next `ask_prompt` and also when something else changes while
@@ -466,7 +468,8 @@ sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
   states they do not know, so a field of its own has to wait for the next
   protocol version. Hence the session list and `/api/sessions` do not have it. A
   session says its status on every connect, and what it said last is sent again
-  when the link comes back, so the note survives a restart of the hub.
+  on the next frame the TUI draws after the link comes back, so the note reaches
+  a restarted hub on that first frame.
 - **Deployment.** `hrdr hub` prints its node/HTTP addresses, auth summary,
   allowed-node count and a concrete `[hub]` client config block. Pass
   `--advertise-addr <HOST[:PORT]>` or `HRDR_HUB_ADVERTISE_ADDR` to replace the
