@@ -180,32 +180,112 @@ fn an_empty_fold_yields_an_empty_view_and_bad_fallback_times_are_rejected() {
     );
 }
 
+/// The consumer side of the patch contract: an entry list and a section list
+/// updated only through the patch JSON, the way the PWA applies it.
+#[derive(Debug, Default)]
+struct Consumer {
+    entries: Vec<Value>,
+    sections: Vec<Value>,
+}
+
+impl Consumer {
+    fn apply(&mut self, patch: &Value) {
+        for op in patch["entry_ops"].as_array().expect("entry_ops array") {
+            let index = op["index"].as_u64().expect("entry index") as usize;
+            match op["op"].as_str().expect("op name") {
+                "push" => {
+                    assert_eq!(
+                        index,
+                        self.entries.len(),
+                        "a push lands at the end of the entry list"
+                    );
+                    self.entries.push(op["entry"].clone());
+                }
+                "append_text" => {
+                    let delta = op["delta"].as_str().expect("append_text delta");
+                    let data = &mut self.entries[index]["data"];
+                    match data {
+                        Value::String(text) => text.push_str(delta),
+                        Value::Object(fields) => {
+                            let text = fields["text"].as_str().expect("reasoning text").to_owned();
+                            fields["text"] = Value::String(text + delta);
+                        }
+                        other => panic!("append_text on entry data {other:?}"),
+                    }
+                }
+                "append_result" => {
+                    let delta = op["delta"].as_str().expect("append_result delta");
+                    let result = self.entries[index]["data"]["result"]
+                        .as_str()
+                        .expect("tool result")
+                        .to_owned();
+                    self.entries[index]["data"]["result"] = Value::String(result + delta);
+                }
+                "settle_thought" => {
+                    self.entries[index]["data"]["took_ms"] = op["took_ms"].clone();
+                }
+                "replace" => {
+                    self.entries[index] = op["entry"].clone();
+                }
+                other => panic!("unknown entry op {other:?}"),
+            }
+        }
+        let from = patch["sections_from"].as_u64().expect("sections_from") as usize;
+        assert!(
+            from <= self.sections.len(),
+            "sections_from {from} is past the {} cached sections",
+            self.sections.len()
+        );
+        self.sections.truncate(from);
+        self.sections.extend(
+            patch["sections"]
+                .as_array()
+                .expect("sections array")
+                .iter()
+                .cloned(),
+        );
+    }
+}
+
 #[test]
-fn apply_returns_the_dirty_tail_patch_and_view_matches() {
+fn apply_sends_incremental_entry_ops_and_the_view_matches() {
     let mut state = TranscriptState::new();
+    let mut consumer = Consumer::default();
 
     let patch = apply(&mut state, 1, T0, json!({ "text": "hello" }));
-    assert_eq!(patch["earliest_dirty"], 0);
+    consumer.apply(&patch);
     assert_eq!(
-        patch["entries"],
-        json!([{
-            "kind": "assistant",
-            "data": "hello",
-            "time": T0 / 1000,
-            "seq": 1,
-            "first_at_ms": T0,
-        }])
+        patch,
+        json!({
+            "earliest_dirty": 0,
+            "entry_ops": [{
+                "op": "push",
+                "index": 0,
+                "entry": {
+                    "kind": "assistant",
+                    "data": "hello",
+                    "time": T0 / 1000,
+                    "seq": 1,
+                    "first_at_ms": T0,
+                },
+            }],
+            "sections_from": 0,
+            "sections": [],
+        })
     );
-    assert!(patch["sections"].as_array().expect("sections").is_empty());
 
     let patch = apply(&mut state, 2, T0 + 50, json!({ "text": " world" }));
-    assert_eq!(patch["earliest_dirty"], 0);
+    consumer.apply(&patch);
     assert_eq!(
-        patch["entries"].as_array().expect("entries").len(),
-        1,
-        "the coalesced entry is the only tail entry"
+        patch,
+        json!({
+            "earliest_dirty": 0,
+            "entry_ops": [{ "op": "append_text", "index": 0, "delta": " world" }],
+            "sections_from": 0,
+            "sections": [],
+        }),
+        "a streamed text chunk crosses as its delta alone, not the entry"
     );
-    assert_eq!(patch["entries"][0]["data"], "hello world");
 
     let patch = apply(
         &mut state,
@@ -213,13 +293,30 @@ fn apply_returns_the_dirty_tail_patch_and_view_matches() {
         T0 + 100,
         json!({ "tool_start": { "id": "c1", "name": "shell", "args": r#"{"command":"ls"}"# } }),
     );
+    consumer.apply(&patch);
     assert_eq!(patch["earliest_dirty"], 1);
     assert_eq!(
-        patch["entries"].as_array().expect("entries").len(),
-        1,
-        "the patch carries only entries from the earliest dirty index"
+        patch["entry_ops"],
+        json!([{
+            "op": "push",
+            "index": 1,
+            "entry": {
+                "kind": "tool",
+                "data": {
+                    "id": "c1",
+                    "name": "shell",
+                    "args": r#"{"command":"ls"}"#,
+                    "result": "",
+                    "ok": true,
+                    "done": false,
+                },
+                "time": (T0 + 100) / 1000,
+                "seq": 3,
+                "first_at_ms": T0 + 100,
+            },
+        }])
     );
-    assert_eq!(patch["entries"][0]["kind"], "tool");
+    assert_eq!(patch["sections_from"], 0);
     assert_eq!(patch["sections"][0]["head"], 1);
     assert_eq!(patch["sections"][0]["members"], json!([1]));
     assert_eq!(patch["sections"][0]["summary"]["tools_running"], true);
@@ -231,35 +328,51 @@ fn apply_returns_the_dirty_tail_patch_and_view_matches() {
         T0 + 200,
         json!({ "tool_end": { "id": "c1", "name": "shell", "result": "ok", "ok": true } }),
     );
+    consumer.apply(&patch);
     assert_eq!(patch["earliest_dirty"], 1);
-    assert_eq!(patch["entries"][0]["data"]["done"], true);
-    assert_eq!(patch["entries"][0]["data"]["result"], "ok");
+    assert_eq!(patch["entry_ops"][0]["op"], "replace");
+    assert_eq!(patch["entry_ops"][0]["index"], 1);
+    assert_eq!(patch["entry_ops"][0]["entry"]["data"]["done"], true);
+    assert_eq!(patch["entry_ops"][0]["entry"]["data"]["result"], "ok");
     assert_eq!(patch["sections"][0]["summary"]["tools_running"], false);
     assert_eq!(patch["sections"][0]["summary"]["all_ok"], true);
 
     let patch = apply(&mut state, 5, T0 + 300, json!({ "reasoning": "hmm" }));
+    consumer.apply(&patch);
     assert_eq!(patch["earliest_dirty"], 2);
     assert_eq!(
-        patch["entries"].as_array().expect("entries").len(),
-        1,
+        patch["entry_ops"],
+        json!([{
+            "op": "push",
+            "index": 2,
+            "entry": {
+                "kind": "reasoning",
+                "data": { "text": "hmm", "took_ms": null },
+                "time": (T0 + 300) / 1000,
+                "seq": 5,
+                "first_at_ms": T0 + 300,
+            },
+        }]),
         "the reasoning entry is appended after the tool"
     );
-    assert_eq!(patch["entries"][0]["data"]["text"], "hmm");
     assert_eq!(patch["sections"][0]["members"], json!([1, 2]));
 
     let patch = apply(&mut state, 6, T0 + 350, json!({ "text": "hi" }));
+    consumer.apply(&patch);
     assert_eq!(
         patch["earliest_dirty"], 2,
         "settling the thought precedes the appended reply"
     );
-    let tail = patch["entries"].as_array().expect("entries");
-    assert_eq!(tail.len(), 2);
+    let ops = patch["entry_ops"].as_array().expect("entry_ops");
+    assert_eq!(ops.len(), 2);
     assert_eq!(
-        tail[0]["data"],
-        json!({ "text": "hmm", "took_ms": 50 }),
-        "the closing event measures the thought's duration"
+        ops[0],
+        json!({ "op": "settle_thought", "index": 2, "took_ms": 50 }),
+        "the closing event measures the thought's duration without resending its text"
     );
-    assert_eq!(tail[1]["data"], "hi");
+    assert_eq!(ops[1]["op"], "push");
+    assert_eq!(ops[1]["index"], 3);
+    assert_eq!(ops[1]["entry"]["data"], "hi");
     assert_eq!(
         patch["sections"][0]["summary"]["thought_ms"], 50,
         "the section summary reflects the settled thought"
@@ -271,16 +384,275 @@ fn apply_returns_the_dirty_tail_patch_and_view_matches() {
         4,
         "the view always carries the full state"
     );
+    assert_eq!(view["entries"], json!(consumer.entries));
+    assert_eq!(view["sections"], json!(consumer.sections));
     assert_eq!(view["skipped"], 0);
     assert_eq!(view["cost"], Value::Null);
+}
+
+#[test]
+fn a_streamed_reasoning_append_sends_only_the_delta() {
+    let mut state = TranscriptState::new();
+    apply(&mut state, 1, T0, json!({ "reasoning": "thinking" }));
+    let patch = apply(&mut state, 2, T0 + 10, json!({ "reasoning": " more" }));
+    assert_eq!(
+        patch["entry_ops"],
+        json!([{
+            "op": "append_text",
+            "index": 0,
+            "delta": " more",
+        }]),
+        "the reasoning entry grows by its delta, not by re-sending the entry"
+    );
+    assert_eq!(patch["earliest_dirty"], 0);
+    assert!(
+        !patch.to_string().contains("thinking "),
+        "the already-sent reasoning text is not re-sent: {patch}"
+    );
+    let view = parse(&state.view().expect("view serializes"));
+    assert_eq!(
+        view["entries"][0]["data"]["text"], "thinking more",
+        "the state itself holds the joined text"
+    );
+}
+
+#[test]
+fn a_streamed_tool_output_append_sends_only_its_chunk() {
+    let mut state = TranscriptState::new();
+    apply(
+        &mut state,
+        1,
+        T0,
+        json!({ "tool_start": { "id": "c1", "name": "shell", "args": "{}" } }),
+    );
+    let patch = apply(
+        &mut state,
+        2,
+        T0 + 10,
+        json!({ "tool_output": { "id": "c1", "chunk": "chunk one" } }),
+    );
+    assert_eq!(patch["earliest_dirty"], 0, "the tool entry sits at index 0");
+    assert_eq!(
+        patch["entry_ops"],
+        json!([{
+            "op": "append_result",
+            "index": 0,
+            "delta": "chunk one",
+        }]),
+        "tool output crosses as its own chunk, never as the whole result"
+    );
+    let view = parse(&state.view().expect("view serializes"));
+    assert_eq!(view["entries"][0]["data"]["result"], "chunk one");
+}
+
+#[test]
+fn a_change_in_the_last_section_resends_only_that_section() {
+    let mut state = TranscriptState::new();
+    apply(&mut state, 1, T0, json!({ "reasoning": "think" }));
+    apply(&mut state, 2, T0 + 100, json!({ "text": "reply" }));
+    apply(
+        &mut state,
+        3,
+        T0 + 200,
+        json!({ "tool_start": { "id": "c1", "name": "shell", "args": "{}" } }),
+    );
+    let view = parse(&state.view().expect("view serializes"));
+    assert_eq!(view["sections"].as_array().expect("sections").len(), 2);
+
+    let patch = apply(
+        &mut state,
+        4,
+        T0 + 300,
+        json!({ "tool_end": { "id": "c1", "name": "shell", "result": "ok", "ok": true } }),
+    );
+    assert_eq!(
+        patch["sections_from"], 1,
+        "the first section is cached and stays out of the patch"
+    );
+    let sections = patch["sections"].as_array().expect("sections");
+    assert_eq!(sections.len(), 1, "only the changed tail section is sent");
+    assert_eq!(sections[0]["head"], 2);
+    assert_eq!(sections[0]["summary"]["tools_running"], false);
+    assert!(
+        !patch["sections"].to_string().contains(r#""head":0"#),
+        "the untouched section is not serialized: {patch}"
+    );
+}
+
+#[test]
+fn a_change_in_an_early_section_resends_it_and_the_sections_after_it() {
+    let mut state = TranscriptState::new();
+    apply(
+        &mut state,
+        1,
+        T0,
+        json!({ "tool_start": { "id": "c1", "name": "shell", "args": "{}" } }),
+    );
+    apply(&mut state, 2, T0 + 100, json!({ "text": "reply" }));
+    apply(&mut state, 3, T0 + 200, json!({ "reasoning": "think" }));
+    let view = parse(&state.view().expect("view serializes"));
+    assert_eq!(view["sections"].as_array().expect("sections").len(), 2);
+
+    let patch = apply(
+        &mut state,
+        4,
+        T0 + 300,
+        json!({ "tool_end": { "id": "c1", "name": "shell", "result": "ok", "ok": true } }),
+    );
+    assert_eq!(
+        patch["sections_from"], 0,
+        "the earliest changed section heads the replaced tail"
+    );
+    let sections = patch["sections"].as_array().expect("sections");
+    assert_eq!(
+        sections.len(),
+        2,
+        "every section after the changed one comes with it"
+    );
+    assert_eq!(sections[0]["head"], 0);
+    assert_eq!(sections[0]["summary"]["tools_running"], false);
+    assert_eq!(sections[1]["head"], 2);
+}
+
+#[test]
+fn applied_patches_reconstruct_the_full_view_and_a_fold_of_the_same_log() {
+    let steps: [(Value, Value); 12] = [
+        (
+            json!({ "text": "Hel" }),
+            json!({ "t": "text", "chunk": "Hel" }),
+        ),
+        (
+            json!({ "text": "lo" }),
+            json!({ "t": "text", "chunk": "lo" }),
+        ),
+        (
+            json!({ "reasoning": "think" }),
+            json!({ "t": "reasoning", "text": "think" }),
+        ),
+        (
+            json!({ "reasoning": "ing" }),
+            json!({ "t": "reasoning", "text": "ing" }),
+        ),
+        (
+            json!({ "text": " done" }),
+            json!({ "t": "text", "chunk": " done" }),
+        ),
+        (
+            json!({ "tool_start": { "id": "c1", "name": "shell", "args": r#"{"command":"ls"}"# } }),
+            json!({ "t": "tool_start", "id": "c1", "name": "shell", "args": r#"{"command":"ls"}"# }),
+        ),
+        (
+            json!({ "tool_output": { "id": "c1", "chunk": "out1" } }),
+            json!({ "t": "tool_output", "id": "c1", "chunk": "out1" }),
+        ),
+        (
+            json!({ "tool_output": { "id": "c1", "chunk": "out2" } }),
+            json!({ "t": "tool_output", "id": "c1", "chunk": "out2" }),
+        ),
+        (
+            json!({ "tool_end": { "id": "c1", "name": "shell", "result": "out1out2", "ok": true } }),
+            json!({ "t": "tool_end", "id": "c1", "name": "shell", "result": "out1out2", "ok": true }),
+        ),
+        (
+            json!({ "notice": "note" }),
+            json!({ "t": "notice", "msg": "note" }),
+        ),
+        (
+            json!({ "steered": "user" }),
+            json!({ "t": "steered", "text": "user" }),
+        ),
+        (
+            json!({ "text": "answer" }),
+            json!({ "t": "text", "chunk": "answer" }),
+        ),
+    ];
+
+    let mut state = TranscriptState::new();
+    let mut consumer = Consumer::default();
+    let mut log = Vec::new();
+    for (offset, (body, record)) in steps.into_iter().enumerate() {
+        let seq = offset as u64 + 1;
+        let at_ms = T0 + offset as i64 * 100;
+        let patch = parse(
+            &state
+                .apply(&event(seq, at_ms, body))
+                .expect("event applies"),
+        );
+        consumer.apply(&patch);
+        let mut line = record;
+        line["seq"] = json!(seq);
+        line["at_ms"] = json!(at_ms);
+        log.push(line.to_string());
+    }
+
+    let view = parse(&state.view().expect("view serializes"));
+    assert_eq!(view["entries"], json!(consumer.entries));
+    assert_eq!(view["sections"], json!(consumer.sections));
+    assert!(
+        !view["sections"].as_array().expect("sections").is_empty(),
+        "the sequence produces activity sections to compare"
+    );
+
+    let mut folded = TranscriptState::new();
+    let folded_view = parse(
+        &folded
+            .fold(&log.join("\n"), T0)
+            .expect("the same log folds"),
+    );
+    assert_eq!(
+        folded_view["entries"], view["entries"],
+        "applying every patch equals folding the same log"
+    );
+    assert_eq!(folded_view["sections"], view["sections"]);
+    assert_eq!(folded_view["skipped"], 0);
+}
+
+#[test]
+fn a_fold_starts_the_section_cache_fresh_for_later_patches() {
+    let mut state = TranscriptState::new();
+    apply(&mut state, 1, T0, json!({ "reasoning": "think" }));
+    let jsonl = [
+        format!(
+            r#"{{"t":"text","chunk":"hi","seq":2,"at_ms":{}}}"#,
+            T0 + 100
+        ),
+        format!(
+            r#"{{"t":"tool_start","id":"c1","name":"shell","args":"{{}}","seq":3,"at_ms":{}}}"#,
+            T0 + 200
+        ),
+    ]
+    .join("\n");
+    let folded = parse(&state.fold(&jsonl, T0).expect("fold succeeds"));
+    assert_eq!(folded["sections"].as_array().expect("sections").len(), 1);
+
+    let patch = apply(&mut state, 4, T0 + 300, json!({ "text": "reply" }));
+    assert_eq!(
+        patch["sections_from"], 0,
+        "the section cache was rebuilt from the folded log"
+    );
+    let sections = patch["sections"].as_array().expect("sections");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0]["head"], 1);
+    assert_eq!(
+        parse(&state.view().expect("view"))["sections"],
+        json!(sections),
+        "only the folded log's own section exists after the patch"
+    );
 }
 
 #[test]
 fn an_empty_delta_changes_nothing_and_reports_a_null_earliest_dirty() {
     let mut state = TranscriptState::new();
     let patch = apply(&mut state, 1, T0, json!({ "text": "" }));
-    assert_eq!(patch["earliest_dirty"], Value::Null);
-    assert_eq!(patch["entries"], json!([]));
+    assert_eq!(
+        patch,
+        json!({
+            "earliest_dirty": null,
+            "entry_ops": [],
+            "sections_from": 0,
+            "sections": [],
+        })
+    );
     assert_eq!(
         state.view().expect("view"),
         r#"{"entries":[],"sections":[],"skipped":0,"cost":null}"#
@@ -289,7 +661,7 @@ fn an_empty_delta_changes_nothing_and_reports_a_null_earliest_dirty() {
     apply(&mut state, 2, T0 + 10, json!({ "text": "kept" }));
     let patch = apply(&mut state, 3, T0 + 20, json!({ "text": "" }));
     assert_eq!(patch["earliest_dirty"], Value::Null);
-    assert_eq!(patch["entries"], json!([]));
+    assert_eq!(patch["entry_ops"], json!([]));
     assert_eq!(
         parse(&state.view().expect("view"))["entries"][0]["data"],
         "kept"
@@ -417,12 +789,13 @@ fn out_of_range_times_fall_back_to_the_injected_time_and_keep_the_raw_stamp() {
     let mut state = TranscriptState::new();
     let patch = apply(&mut state, 7, huge, json!({ "text": "future" }));
     assert_eq!(patch["earliest_dirty"], 0);
+    assert_eq!(patch["entry_ops"][0]["op"], "push");
     assert_eq!(
-        patch["entries"][0]["time"], 0,
+        patch["entry_ops"][0]["entry"]["time"], 0,
         "apply falls back to the Unix epoch for an out-of-range at_ms"
     );
-    assert_eq!(patch["entries"][0]["seq"], 7);
-    assert_eq!(patch["entries"][0]["first_at_ms"], huge);
+    assert_eq!(patch["entry_ops"][0]["entry"]["seq"], 7);
+    assert_eq!(patch["entry_ops"][0]["entry"]["first_at_ms"], huge);
 
     let mut state = TranscriptState::new();
     let jsonl = format!(r#"{{"t":"text","chunk":"future","seq":8,"at_ms":{huge}}}"#);
