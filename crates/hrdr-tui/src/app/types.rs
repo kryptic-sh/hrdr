@@ -4,6 +4,35 @@
 
 use super::*;
 
+/// One live panel's scroll state: where its window stands, and whether the
+/// reader put it there.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PanelScroll {
+    /// The body row the window started at in the last frame drawn — where a
+    /// first notch starts from while the panel is still following its active
+    /// row.
+    pub(crate) start: usize,
+    /// The row the reader scrolled the window to. `None` while the panel
+    /// follows its active row (the agent on screen, the in-progress todo, the
+    /// newest background command).
+    pub(crate) offset: Option<usize>,
+}
+
+impl PanelScroll {
+    /// Move the window one row for a wheel notch — `up` shows earlier rows. The
+    /// frame that draws the panel clamps it inside the list and writes the
+    /// clamped row back, so the notch needs no bounds of its own and a burst of
+    /// notches before the next draw still lands at the end of the list.
+    ///
+    /// One row, where the transcript's wheel moves `MOUSE_SCROLL_LINES` rows a
+    /// notch: a panel shows a handful of rows, and a notch that moved the whole
+    /// page would skip the rows the reader is stepping through.
+    pub(crate) fn wheel(&mut self, up: bool) {
+        let from = self.offset.unwrap_or(self.start);
+        self.offset = Some(if up { from.saturating_sub(1) } else { from + 1 });
+    }
+}
+
 /// An opened session waiting for the jailed-resume confirmation.
 pub(crate) enum PendingJailedResume {
     /// Startup auto-resume, already loaded (and tail-first if applicable) under
@@ -68,8 +97,8 @@ pub(crate) enum UserShellCancelOutcome {
 pub(crate) enum PopupKind {
     Notice,
     Usage,
-    /// Interactive `/background` command list (opened by `/background`, `F3`,
-    /// the status bar count, or `… N more`). Refreshes live on render and
+    /// Interactive `/background` command list (opened by `/background`, `F3` or
+    /// the status bar count). Refreshes live on render and
     /// supports keyboard selection (`Up`/`Down`/`j`/`k`/`PgUp`/`PgDn`, `Enter`
     /// to open the selected command's live detail view, `Esc`/`Ctrl+C` to
     /// close).

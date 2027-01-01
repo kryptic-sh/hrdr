@@ -528,8 +528,9 @@ queue:
   spawn order, so a finished oldest agent keeps its group's place while it is
   listed and sorts to the bottom of it. No group header rows: every row prints
   its type (`kind · title`), and a header would spend a row that is not a click
-  target. Past `SUBAGENT_PANEL_MAX_ROWS` the oldest rows of the grouped list
-  drop off the top, as before.
+  target. The panel draws one page of the grouped list at a time — the page that
+  holds the agent on screen while the reader has not scrolled it — and names the
+  rest in its header ([Live panels](#live-panels)).
 
 ## Mid-stream retry partials
 
@@ -588,6 +589,48 @@ folded both ways in the one test).
   ConPTY on Windows (`apps/hrdr/tests/tui_pty.rs`). The reported "tab stays
   PowerShell" never reproduced; the missing datum is which terminal and profile.
   Keep until it recurs.
+
+## Live panels
+
+- **Bounded height, one page at a time.** The three live panels that close the
+  transcript — the todo list, the agent switcher and the background commands —
+  each draw at most `LIVE_PANEL_MAX_ROWS` body rows, so the share of the screen
+  they take is the same however long their list is. A body that fits is drawn
+  whole with no header and no other scrolling chrome; a longer one spends its
+  first row on a muted header naming the panel and the window it shows
+  (`agents 3–6 of 12`, `todo 1–4 of 7`, `background 4–7 of 7`), and the rest of
+  the rows are a wheel notch away. `panel_window` picks the window (pure, so the
+  arithmetic is unit-tested) and `window_body` draws it, rebasing the click hits
+  onto the rows actually drawn — a hidden row publishes no hit, and a drawn one
+  keeps the action of the row it shows (`RowHit::Agent` still switches to the
+  agent named on that row).
+- **Each panel scrolls on its own.** `App::panel_scroll` holds one `PanelScroll`
+  per panel (`PanelId`), and a wheel notch over a panel scrolls that panel one
+  row rather than the transcript behind it — one row, where the transcript's
+  notch moves `MOUSE_SCROLL_LINES`: a panel shows a handful of rows, and a page
+  per notch would skip the rows being stepped through. The frame publishes each
+  panel chunk's screen rect in `App::panel_hits`, and `App::on_mouse` checks it
+  before its transcript wheel handling, so a panel notch leaves the transcript
+  scroll, its selection and the reader's place in it alone. The state keeps the
+  row the last frame drew (`start`) and the row the reader scrolled to
+  (`offset`, `None` while following). A notch needs no bounds of its own because
+  the next draw clamps the window inside the list and writes the row back: the
+  clamped row for a scrolled panel, so a burst of notches lands at the end of
+  the list rather than overshooting, and `None` for a following one — writing
+  the followed window back as an offset is what would end following after one
+  draw. A resumed session resets both the rects and the offsets (a fresh
+  session's panels open on their own active rows).
+- **Unscrolled panels follow the active row.** With `offset` unset the window
+  puts the panel's own active row at its bottom: the focused agent
+  (`panes.active()`), the in-progress todo, or the newest running background
+  command (the highest `BackgroundTask::id`). Following survives every redraw —
+  the stored offset stays `None` however the frame wrote the window — so a focus
+  switch or a new background command moves the page with the active row. A list
+  that fits again clears the offset, so a panel that was scrolled and then
+  shrinks back to its page follows its active row once more. The background
+  panel's old `… N more` fold is gone with this: the panel lists every running
+  command, windowed, and the full `/background` list stays on the status-bar
+  count, `F3` and `/background`.
 
 ## Todo panel cut-off report
 
@@ -705,8 +748,10 @@ output, aarch64.
   rendering. `/background` or `F3` opens the keyboard/click-selectable command
   list (finished commands included, `[owner]` marking a sub-agent's),
   `/background <id>` or a row click opens a live-refreshing detail popup, and
-  the `… N more` row opens the full list. The popup/list kinds and key handling
-  live in `PopupKind::BackgroundList` / `BackgroundDetail` and `App::popup_key`.
+  the panel itself draws one page of running commands at a time, the wheel over
+  it showing the rest ([Live panels](#live-panels)). The popup/list kinds and
+  key handling live in `PopupKind::BackgroundList` / `BackgroundDetail` and
+  `App::popup_key`.
 - **Rows show a compact label, then the log's last line in its own column.**
   `background_row_line` (`hrdr-tui/src/ui/panels.rs`) lays one command out as
   one line: a muted leading column (spinner, `#id` right-aligned to the widest

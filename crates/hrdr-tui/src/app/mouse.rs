@@ -222,11 +222,23 @@ impl App {
         }
         match m.kind {
             MouseEventKind::ScrollUp => {
+                // A live panel under the pointer is the specific target: its own
+                // list scrolls, and the transcript behind it stays where the
+                // reader left it — selection included, since no transcript row
+                // moved.
+                if let Some(id) = self.panel_under(m.column, m.row) {
+                    self.panel_scroll[id.index()].wheel(true);
+                    return true;
+                }
                 // The rows under a selection are about to be different rows.
                 self.selection = None;
                 self.scroll_offset = self.scroll_offset.saturating_add(MOUSE_SCROLL_LINES);
             }
             MouseEventKind::ScrollDown => {
+                if let Some(id) = self.panel_under(m.column, m.row) {
+                    self.panel_scroll[id.index()].wheel(false);
+                    return true;
+                }
                 self.selection = None;
                 self.scroll_offset = self.scroll_offset.saturating_sub(MOUSE_SCROLL_LINES);
             }
@@ -353,6 +365,18 @@ impl App {
         true
     }
 
+    /// The live panel under the pointer, when the pointer is over one: the
+    /// panel's own list scrolls and the transcript stays put, its mouse
+    /// selection included. A selection that overlaps the panel's own rows reads
+    /// whatever the notch brought under those cells on the next copy; every
+    /// other row it covers is unchanged.
+    fn panel_under(&self, column: u16, row: u16) -> Option<crate::ui::PanelId> {
+        self.panel_hits
+            .iter()
+            .find(|(rect, _)| rect.contains(column, row))
+            .map(|(_, id)| *id)
+    }
+
     /// Whether a full-page modal owns the transcript area. The popup and the
     /// selectors render over that whole region, so a click there belongs to the
     /// page and never reaches the blocks the page is covering.
@@ -405,10 +429,6 @@ impl App {
                 crate::ui::RowHit::Background(id, owner) => {
                     // The row and `/background <id>` are one implementation.
                     self.open_background_detail_for(id, owner, false);
-                }
-                crate::ui::RowHit::BackgroundList => {
-                    // The `… N more` row opens the full list, like the count.
-                    self.background_cmd("");
                 }
             }
             return;

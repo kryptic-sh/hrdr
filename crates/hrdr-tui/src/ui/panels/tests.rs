@@ -105,11 +105,9 @@ mod todo_panel_tests {
 #[cfg(test)]
 mod subagent_tests {
     use super::{
-        SUBAGENT_PANEL_MAX_ROWS,
         agent_panel_rows,
         agent_row_line,
         agent_sort_key,
-        subagent_scroll,
         todo_sort_key,
     };
     use crate::theme::{
@@ -683,11 +681,12 @@ gutter = "$comment"
         assert_eq!(ordered, expected);
     }
 
-    /// Past the panel's row budget the oldest rows of the grouped list drop off
-    /// the top, and each drawn row's id still names the agent on that row — the
-    /// click-target mapping is the drawn order, one for one.
+    /// The grouped order of a long list is the same one a short list gets: main
+    /// pinned first, then one block per agent type, every row keeping its own id.
+    /// The panel's window slides over this list rather than reordering it, so a
+    /// drawn row always names the agent on that row.
     #[test]
-    fn the_window_drops_the_oldest_grouped_rows_and_keeps_the_row_ids_aligned() {
+    fn the_grouped_order_keeps_every_agents_row_and_id_aligned() {
         let mut rows = vec![agent_row(PaneId::MAIN, "main", PaneStatus::Idle)];
         for n in 1..=19 {
             let kind = match n % 2 {
@@ -722,46 +721,305 @@ gutter = "$comment"
                 PaneId(16),
                 PaneId(18),
             ],
-            "the grouped order before the window"
+            "the grouped order, every agent once and each with its own id"
+        );
+    }
+}
+
+#[cfg(test)]
+mod panel_window_tests {
+    use super::{
+        LIVE_PANEL_MAX_ROWS,
+        PanelBody,
+        PanelId,
+        PanelWindow,
+        panel_window,
+        window_body,
+    };
+    use crate::app::App;
+    use crate::theme::Theme;
+    use ratatui::text::{
+        Line,
+        Span,
+    };
+
+    /// A panel body of `total` plain rows, each carrying the hit that names its
+    /// index, so a test can read back which rows were drawn and what a click on
+    /// each of them does.
+    fn body(id: PanelId, total: usize, follow: usize) -> PanelBody {
+        PanelBody {
+            id,
+            lines: (0..total)
+                .map(|row| Line::from(Span::raw(format!("row {row}"))))
+                .collect(),
+            hits: (0..total).map(|row| (row, hit_for(row))).collect(),
+            follow,
+        }
+    }
+
+    /// The click target a body row carries in these tests: its own index,
+    /// spelled as the background id a click would open.
+    fn hit_for(row: usize) -> crate::ui::RowHit {
+        crate::ui::RowHit::Background(row as u64, None)
+    }
+
+    /// The text of a line, for the header assertions.
+    fn text(line: &Line<'static>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    /// The rows a window draws, by their own text, header excluded.
+    fn drawn_rows(
+        id: PanelId,
+        total: usize,
+        follow: usize,
+        offset: Option<usize>,
+    ) -> (Vec<String>, Vec<(usize, crate::ui::RowHit)>) {
+        let window = panel_window(total, follow, offset, LIVE_PANEL_MAX_ROWS);
+        let body = body(id, total, follow);
+        let (lines, hits) = window_body(body, window, 60, &Theme::default());
+        assert!(
+            lines.len() <= LIVE_PANEL_MAX_ROWS,
+            "the window never draws more than the cap: {lines:?}"
+        );
+        let skip = usize::from(window.capped);
+        let rows = lines[skip..].iter().map(text).collect();
+        (rows, hits)
+    }
+
+    /// A list that fits the panel is the panel it always was: every row, in
+    /// order, and no header row taking one of them.
+    #[test]
+    fn a_list_that_fits_draws_every_row_with_no_header() {
+        let window = panel_window(LIVE_PANEL_MAX_ROWS, 0, None, LIVE_PANEL_MAX_ROWS);
+        assert!(!window.capped, "nothing is hidden");
+        assert_eq!((window.start, window.visible), (0, LIVE_PANEL_MAX_ROWS));
+
+        let (rows, hits) = drawn_rows(PanelId::Agents, LIVE_PANEL_MAX_ROWS, 0, None);
+        assert_eq!(rows.len(), LIVE_PANEL_MAX_ROWS, "{rows:?}");
+        assert_eq!(rows[0], "row 0");
+        assert_eq!(
+            hits,
+            (0..LIVE_PANEL_MAX_ROWS)
+                .map(|row| (row, hit_for(row)))
+                .collect::<Vec<_>>(),
+            "no header shifts the hits"
+        );
+        // A body shorter than the cap has no row budget spent on it either.
+        let (rows, _) = drawn_rows(PanelId::Todo, 2, 0, None);
+        assert_eq!(rows, vec!["row 0".to_string(), "row 1".to_string()]);
+    }
+
+    /// A list longer than the panel spends one of its rows on the header and
+    /// draws the rest of the budget: the panel's height is the same however long
+    /// the list is, and the header names the rows of the total it is showing.
+    #[test]
+    fn a_long_list_caps_its_height_and_its_header_names_the_hidden_rows() {
+        let window = panel_window(12, 0, None, LIVE_PANEL_MAX_ROWS);
+        assert!(window.capped, "twelve rows do not fit five");
+        assert_eq!(window.visible, LIVE_PANEL_MAX_ROWS - 1);
+
+        let body = body(PanelId::Agents, 12, 0);
+        let (lines, _) = window_body(body, window, 60, &Theme::default());
+        assert_eq!(lines.len(), LIVE_PANEL_MAX_ROWS, "{lines:?}");
+        assert_eq!(
+            text(&lines[0]),
+            format!("agents 1–{} of 12", LIVE_PANEL_MAX_ROWS - 1),
+            "the header names the window and the whole list"
+        );
+        assert_eq!(text(&lines[1]), "row 0", "the rows follow the header");
+
+        // The header is muted, like the panel's other secondary text.
+        let style = lines[0].spans[0].style;
+        assert_eq!(style.fg, Some(Theme::default().muted));
+        assert_eq!(style.bg, Some(Theme::default().user_bg));
+    }
+
+    /// While the reader has not scrolled a panel it follows the active row: the
+    /// window moves so the agent on screen, the in-progress todo or the newest
+    /// command is in view, and it sits at the bottom of the window when it can.
+    #[test]
+    fn following_keeps_the_active_row_in_the_window() {
+        let window = panel_window(12, 7, None, LIVE_PANEL_MAX_ROWS);
+        assert!(window.capped);
+        assert_eq!(window.start, 4, "rows 5–8 of 12, the active row last");
+        let (rows, hits) = drawn_rows(PanelId::Agents, 12, 7, None);
+        assert_eq!(
+            rows,
+            vec!["row 4", "row 5", "row 6", "row 7"],
+            "the window holds the active row"
+        );
+        assert_eq!(
+            hits,
+            vec![
+                (1, hit_for(4)),
+                (2, hit_for(5)),
+                (3, hit_for(6)),
+                (4, hit_for(7)),
+            ],
+            "a click on a drawn row names that row, header included"
         );
 
-        let scroll = subagent_scroll(ordered.len(), SUBAGENT_PANEL_MAX_ROWS) as usize;
-        assert_eq!(scroll, 2, "two oldest rows of the grouped list drop off");
-        let drawn: Vec<PaneId> = ordered.iter().skip(scroll).map(|row| row.id).collect();
-        assert_eq!(drawn.len(), SUBAGENT_PANEL_MAX_ROWS as usize);
+        // An active row near the ends clamps the window inside the body instead
+        // of running off it.
+        assert_eq!(panel_window(12, 0, None, LIVE_PANEL_MAX_ROWS).start, 0);
+        assert_eq!(panel_window(12, 1, None, LIVE_PANEL_MAX_ROWS).start, 0);
+        assert_eq!(panel_window(12, 11, None, LIVE_PANEL_MAX_ROWS).start, 8);
+    }
+
+    /// A scrolled panel draws the rows the reader scrolled to, whatever the
+    /// active row is, and clamps at both ends of the list.
+    #[test]
+    fn scrolling_draws_the_rows_the_reader_scrolled_to() {
+        // Following would put the window on the active row (row 10); a scroll
+        // offset replaces that, not blends with it.
+        let (rows, hits) = drawn_rows(PanelId::Todo, 12, 10, Some(2));
+        assert_eq!(rows, vec!["row 2", "row 3", "row 4", "row 5"]);
         assert_eq!(
-            drawn,
-            vec![
-                PaneId(3),
-                PaneId(5),
-                PaneId(7),
-                PaneId(9),
-                PaneId(11),
-                PaneId(13),
-                PaneId(15),
-                PaneId(17),
-                PaneId(19),
-                PaneId(2),
-                PaneId(4),
-                PaneId(6),
-                PaneId(8),
-                PaneId(10),
-                PaneId(12),
-                PaneId(14),
-                PaneId(16),
-                PaneId(18),
-            ],
-            "the drawn rows: the coders keep their order and the reviewers \
-             follow, with main and the first coder scrolled off the top"
+            hits.first(),
+            Some(&(1, hit_for(2))),
+            "the first drawn row is the second of the body, under the header"
+        );
+
+        let window = panel_window(12, 10, Some(11), LIVE_PANEL_MAX_ROWS);
+        assert_eq!(
+            window.start, 8,
+            "an offset past the end clamps to the last page"
+        );
+        assert_eq!(panel_window(12, 10, Some(0), LIVE_PANEL_MAX_ROWS).start, 0);
+        let base = PanelWindow {
+            start: 0,
+            visible: 0,
+            capped: true,
+        };
+        assert_eq!(
+            panel_window(12, 10, Some(0), LIVE_PANEL_MAX_ROWS),
+            PanelWindow {
+                start: 0,
+                visible: LIVE_PANEL_MAX_ROWS - 1,
+                ..base
+            }
         );
     }
 
-    /// Rows past the panel's height scroll off the top, newest at the bottom.
+    /// Scrolling a panel one row at a time moves its window one row, and the
+    /// rows it draws are a rolling window: the hits keep naming the drawn rows
+    /// however far it has moved.
     #[test]
-    fn scroll_pins_the_newest_agent_to_the_bottom() {
-        assert_eq!(subagent_scroll(2, 4), 0, "content fits");
-        assert_eq!(subagent_scroll(0, 4), 0, "empty");
-        assert_eq!(subagent_scroll(6, 4), 2, "two oldest scrolled off");
+    fn every_scroll_step_draws_the_next_window_of_rows() {
+        for start in 0..=8 {
+            let (rows, hits) = drawn_rows(PanelId::Background, 12, 0, Some(start));
+            assert_eq!(
+                rows,
+                (start..start + LIVE_PANEL_MAX_ROWS - 1)
+                    .map(|row| format!("row {row}"))
+                    .collect::<Vec<_>>(),
+                "window at {start}"
+            );
+            assert_eq!(
+                hits,
+                (0..LIVE_PANEL_MAX_ROWS - 1)
+                    .map(|i| (i + 1, hit_for(start + i)))
+                    .collect::<Vec<_>>(),
+                "hits at {start}"
+            );
+        }
+    }
+
+    /// Each panel's header leads with its own name, so a capped panel says which
+    /// list the hidden rows belong to.
+    #[test]
+    fn each_panel_names_itself_in_its_header() {
+        for (id, title) in [
+            (PanelId::Todo, "todo"),
+            (PanelId::Agents, "agents"),
+            (PanelId::Background, "background"),
+        ] {
+            let window = panel_window(9, 0, None, LIVE_PANEL_MAX_ROWS);
+            let (lines, _) = window_body(body(id, 9, 0), window, 60, &Theme::default());
+            assert!(
+                text(&lines[0]).starts_with(&format!("{title} 1–")),
+                "{title}: {:?}",
+                text(&lines[0])
+            );
+        }
+    }
+
+    /// A row of the body that the window hides publishes no hit: a click on a
+    /// drawn row must never fire the action of a row that is not on screen.
+    #[test]
+    fn hidden_rows_publish_no_hits() {
+        let window = panel_window(12, 0, Some(4), LIVE_PANEL_MAX_ROWS);
+        let (lines, hits) =
+            window_body(body(PanelId::Agents, 12, 0), window, 60, &Theme::default());
+        assert_eq!(lines.len(), 5);
+        assert!(
+            hits.iter()
+                .all(|(row, hit)| *row < lines.len() && *hit == hit_for(row - 1 + 4)),
+            "every hit names a drawn row and its own action: {hits:?}"
+        );
+        assert_eq!(hits.len(), LIVE_PANEL_MAX_ROWS - 1);
+        // The first four rows have scrolled out; none of them is clickable now.
+        assert!(
+            hits.iter()
+                .all(|(_, hit)| matches!(hit, crate::ui::RowHit::Background(id, _) if *id >= 4)),
+            "{hits:?}"
+        );
+    }
+
+    /// The todo panel's follow row is the task being worked on: with a goal row
+    /// above it, the panel names the in-progress row, not the top of the list.
+    #[test]
+    fn the_todo_panel_follows_the_task_in_progress() {
+        let tmp = tempfile::tempdir().expect("temporary cwd");
+        let mut app = App::new(
+            hrdr_agent::AgentConfig {
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                model: "local://test-model".parse().expect("test model"),
+                cwd: tmp.path().to_path_buf(),
+                sandbox: hrdr_tools::SandboxMode::None,
+                ..Default::default()
+            },
+            hrdr_app::UiConfig {
+                auto_resume: false,
+                ..Default::default()
+            },
+            "logo",
+        )
+        .expect("test app");
+        *app.goal.lock().expect("goal lock") = Some(hrdr_agent::Goal::new("ship it".to_string()));
+        *app.todos.lock().expect("todo lock") = vec![
+            hrdr_agent::Todo {
+                content: "waiting".to_string(),
+                id: 1,
+                status: "pending".to_string(),
+                evidence: None,
+                waits_on: None,
+            },
+            hrdr_agent::Todo {
+                content: "being worked on".to_string(),
+                id: 2,
+                status: "in_progress".to_string(),
+                evidence: None,
+                waits_on: None,
+            },
+        ];
+
+        app.sync_panes();
+        let body = super::super::todo_lines(&app, 60).expect("a todo panel");
+        assert_eq!(body.id, PanelId::Todo);
+        assert_eq!(
+            body.follow, 1,
+            "the goal row is above the task being worked on"
+        );
+        assert!(
+            text(&body.lines[body.follow]).contains("being worked on"),
+            "the followed row is the in-progress task: {:?}",
+            text(&body.lines[body.follow])
+        );
     }
 }
 
@@ -1740,7 +1998,8 @@ mod background_rows_tests {
                 },
             ]);
 
-        let (lines, hits) = super::super::background_lines(&app, 60).expect("two rows");
+        let body = super::super::background_lines(&app, 60).expect("two rows");
+        let (lines, hits) = (body.lines, body.hits);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(hits.len(), 2, "every row is a click target: {hits:?}");
         assert!(

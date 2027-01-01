@@ -775,6 +775,7 @@ fn flush<'a>(
         logo: block.kind == BlockKind::Header && dynamic_valid,
         hit_target,
         row_hits: Vec::new(),
+        panel: None,
     });
     if separate {
         chunks.push(separator());

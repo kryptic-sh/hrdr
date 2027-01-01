@@ -185,6 +185,7 @@ impl App {
     pub(super) fn clear_transcript_hits(&mut self) {
         self.tool_hits.clear();
         self.row_hits.clear();
+        self.panel_hits.clear();
         self.sticky_hit = None;
         self.user_marks.clear();
         self.pending_scroll_entry = None;

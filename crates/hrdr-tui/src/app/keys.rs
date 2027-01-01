@@ -92,8 +92,8 @@ impl App {
         }
 
         // `F3` opens the interactive `/background` command list (alongside
-        // `/background`, the status-bar count, and the panel's `… N more` row).
-        // Handled before the editor so it works in both plain and vim modes.
+        // `/background` and the status-bar count). Handled before the editor so
+        // it works in both plain and vim modes.
         if key.code == KeyCode::F(3) && key.modifiers.is_empty() {
             self.background_cmd("");
             return Action::None;

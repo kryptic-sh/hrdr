@@ -411,6 +411,8 @@ impl App {
             idle_nudge_deadline: None,
             turn_retry: Default::default(),
             row_hits: Vec::new(),
+            panel_hits: Vec::new(),
+            panel_scroll: [PanelScroll::default(); crate::ui::PanelId::COUNT],
             sticky_hit: None,
             user_marks: Vec::new(),
             show_done_todos: false,

@@ -43,6 +43,7 @@ use crate::app::{
     Entry,
     EntryKind,
     HitRect,
+    PanelScroll,
     SelectionSpan,
     StatusBarMode,
 };
@@ -122,7 +123,10 @@ pub(crate) use modals::{
     SessionRows,
     truncate_chars,
 };
-pub(crate) use panels::todo_is_finished;
+pub(crate) use panels::{
+    PanelId,
+    todo_is_finished,
+};
 pub(crate) use status::{
     splash_lines,
     status_inputs,
@@ -492,6 +496,8 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) -> bool {
     app.max_scroll = frame.max_scroll;
     app.tool_hits = frame.tool_hits;
     app.row_hits = frame.row_hits;
+    app.panel_hits = frame.panel_hits;
+    app.panel_scroll = frame.panel_scroll;
     app.sticky_hit = frame.sticky_hit;
     app.user_marks = frame.user_marks;
     draw_scrollbar(f, app, area, frame.max_scroll, frame.scroll_offset);
@@ -551,6 +557,11 @@ struct TranscriptFrame {
     tool_hits: Vec<(HitRect, ChunkTarget)>,
     /// Visible live-panel rows → what clicking one does.
     row_hits: Vec<(HitRect, RowHit)>,
+    /// Visible live panels → which panel each one is, for the wheel.
+    panel_hits: Vec<(HitRect, PanelId)>,
+    /// The per-panel scroll state this frame laid out, for the app to write
+    /// back once the chunks are gone.
+    panel_scroll: [PanelScroll; PanelId::COUNT],
     /// The sticky excerpt band's row → the message clicking it jumps to.
     sticky_hit: Option<(HitRect, usize)>,
     /// Where each user message sits in the framed transcript.
@@ -595,7 +606,8 @@ fn draw_chunks(
     } else {
         Above::Block(Color::Reset)
     };
-    chunks.extend(live_panel_chunks(app, text_area.width, above));
+    let (panel_chunks, panel_scroll) = live_panel_chunks(app, text_area.width, above);
+    chunks.extend(panel_chunks);
     // The screen row each block starts at. A block's rows come out of
     // `render_block` already wrapped and padded to the render width, so a row is a
     // row: no measuring, no re-wrapping, just a running total.
@@ -699,6 +711,7 @@ fn draw_chunks(
     // back to u16.
     let mut tool_hits = Vec::new();
     let mut row_hits = Vec::new();
+    let mut panel_hits = Vec::new();
     for (i, c) in chunks.iter().enumerate() {
         // A live panel's rows: each one is a single screen row, below the
         // block's top pad row in the comfy style (the compact style has none).
@@ -714,6 +727,23 @@ fn draw_chunks(
                         h: 1,
                     },
                     hit.clone(),
+                ));
+            }
+        }
+        // A live panel's whole block — pads and all — is what the wheel over it
+        // scrolls, so its rect is the chunk's own visible span.
+        if let Some(id) = c.panel {
+            let vis_start = cum[i].max(scroll_us);
+            let vis_end = cum[i + 1].min(view_end);
+            if vis_end > vis_start {
+                panel_hits.push((
+                    HitRect {
+                        x: text_area.x,
+                        y: text_area.y + (vis_start - scroll_us) as u16,
+                        w: text_area.width,
+                        h: (vis_end - vis_start) as u16,
+                    },
+                    id,
                 ));
             }
         }
@@ -823,6 +853,8 @@ fn draw_chunks(
         max_scroll: max_scroll as usize,
         tool_hits,
         row_hits,
+        panel_hits,
+        panel_scroll,
         sticky_hit,
         user_marks: marks,
     }
@@ -1304,6 +1336,9 @@ struct Chunk<'a> {
     /// this — they ride in the transcript, so their click targets scroll like
     /// everything else.
     row_hits: Vec<(usize, RowHit)>,
+    /// Which live panel this chunk draws, when it is one: the frame publishes
+    /// the chunk's screen rect so the wheel over the panel scrolls its own list.
+    panel: Option<PanelId>,
 }
 
 impl<'a> Chunk<'a> {
@@ -1314,6 +1349,7 @@ impl<'a> Chunk<'a> {
             logo: false,
             hit_target,
             row_hits: Vec::new(),
+            panel: None,
         }
     }
 }
@@ -1331,8 +1367,6 @@ pub(crate) enum RowHit {
     ToggleDoneTodos,
     /// Open background command `(id, owner)`'s live detail popup (`/background <id>`).
     Background(u64, Option<String>),
-    /// The panel's `… N more` row: open the full `/background` list.
-    BackgroundList,
 }
 
 /// A chunk's rows — laid out already, or laid out only if they are looked at.

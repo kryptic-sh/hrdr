@@ -67,6 +67,7 @@ mod mock_server;
 mod models;
 mod mouse;
 mod notices;
+mod panels;
 mod persistence;
 mod popups;
 mod queue;
@@ -109,6 +110,7 @@ use harness::{
     screen_row_of,
     subagent_entry,
     user_entries,
+    wheel_at,
     without_bar,
 };
 // The test constructors in `app::startup` are outside this module's tree.

@@ -594,6 +594,27 @@ pub(super) fn click_at(app: &mut App, column: u16, row: u16) {
     }
 }
 
+/// Wheel one notch at a cell: up shows earlier rows, down later ones. It is the
+/// only mouse event a panel scroll answers to, so a test that scrolls a panel
+/// drives this rather than the transcript's own keys.
+pub(super) fn wheel_at(app: &mut App, up: bool, column: u16, row: u16) {
+    use crossterm::event::{
+        KeyModifiers,
+        MouseEvent,
+        MouseEventKind,
+    };
+    app.on_mouse(MouseEvent {
+        kind: if up {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        },
+        column,
+        row,
+        modifiers: KeyModifiers::empty(),
+    });
+}
+
 pub(super) fn buffer_to_string(buf: &Buffer) -> String {
     let area = buf.area;
     let mut out = String::new();

@@ -474,49 +474,53 @@ async fn a_wrapped_status_section_pushes_the_count_rect_to_its_real_row() {
     );
 }
 
-/// Past the cap the panel keeps a handful of rows and folds the rest into one
-/// `… N more` row, which opens the full list — the panel never grows with the
-/// registry.
+/// Past the cap the panel keeps a bounded window of rows and names the whole
+/// list in its header; the rows below the window are one wheel notch away, and
+/// the panel never grows with the registry.
 #[tokio::test]
-async fn the_panel_caps_its_rows_and_the_more_row_opens_the_list() {
+async fn the_panel_caps_its_rows_and_the_wheel_scrolls_the_rest_into_view() {
     let mut h = Harness::new(vec![]).await;
     for id in 1..=7 {
         push_background_command(&mut h, id, &format!("shell: job {id}"), "");
     }
     let screen = h.render_h(50);
-    for id in 1..=4 {
+    assert!(
+        screen.contains("background 4–7 of 7"),
+        "the header names the window and the whole list: {screen}"
+    );
+    for id in 4..=7 {
         assert!(
             screen.contains(&format!("#{id} shell: job {id}")),
-            "row {id} is shown: {screen}"
+            "row {id} is in the newest window: {screen}"
         );
     }
     assert!(
-        !screen.contains("#5 shell: job 5"),
-        "the fifth command is folded into the more row: {screen}"
-    );
-    assert!(
-        screen.contains("… 3 more"),
-        "the folded tail is counted: {screen}"
+        !screen.contains("#1 shell: job 1"),
+        "the oldest commands are above the window: {screen}"
     );
 
-    let (row, _) = h
+    let rect = h
         .app
-        .row_hits
+        .panel_hits
         .iter()
-        .find(|(_, hit)| matches!(hit, crate::ui::RowHit::BackgroundList))
-        .cloned()
-        .expect("the more row is a click target");
-    click_at(&mut h.app, row.x + 2, row.y);
-    let popup = h.app.popup.as_ref().expect("the full list opened");
+        .find(|(_, id)| *id == crate::ui::PanelId::Background)
+        .map(|(rect, _)| *rect)
+        .expect("the panel publishes its rect for the wheel");
+    for _ in 0..3 {
+        wheel_at(&mut h.app, true, rect.x + 2, rect.y);
+    }
+    let screen = h.render_h(50);
     assert!(
-        popup.text.contains("background commands (7)"),
-        "the more row opens the whole list: {}",
-        popup.text
+        screen.contains("background 1–4 of 7"),
+        "the wheel scrolled the panel to its first page: {screen}"
     );
     assert!(
-        popup.text.contains("#7 shell: job 7 — running"),
-        "{}",
-        popup.text
+        screen.contains("#1 shell: job 1"),
+        "the oldest command is on screen now: {screen}"
+    );
+    assert!(
+        !screen.contains("#7 shell: job 7"),
+        "the newest command is below the window: {screen}"
     );
 }
 

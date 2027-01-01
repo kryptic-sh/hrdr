@@ -9,14 +9,135 @@ use super::*;
 
 use hrdr_app::relative_time;
 
-/// Max rows (one per agent) the sub-agent panel lists; beyond this the panel
-/// scrolls its rows off the top (newest at the bottom).
-const SUBAGENT_PANEL_MAX_ROWS: u16 = 18;
+use crate::app::PanelScroll;
 
-/// Rows clipped from the top so the newest agent sits at the bottom of a panel
-/// `height` rows tall. Pure, so the scroll math is testable without rendering.
-fn subagent_scroll(items: usize, height: u16) -> u16 {
-    (items as u16).saturating_sub(height)
+/// Most body rows one live panel draws — the capped header row included — so
+/// the share of the screen a panel takes is the same however long its list is.
+/// Rows past the window are reached by scrolling the panel: the wheel over it
+/// moves its window one row a notch.
+const LIVE_PANEL_MAX_ROWS: usize = 5;
+
+/// Which live panel a wheel notch or a remembered scroll offset belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PanelId {
+    Todo,
+    Agents,
+    Background,
+}
+
+impl PanelId {
+    /// Every panel, in the order they are drawn and indexed. A new panel is
+    /// added here (and to `title`) — the state array and the index derive from
+    /// it, so a fourth cannot silently share another's slot.
+    const ALL: [PanelId; 3] = [Self::Todo, Self::Agents, Self::Background];
+
+    /// How many panels there are — the length of the app's per-panel scroll
+    /// state.
+    pub(crate) const COUNT: usize = PanelId::ALL.len();
+
+    /// This panel's slot in the app's per-panel scroll state, which is its place
+    /// in [`Self::ALL`].
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|panel| *panel == self)
+            .expect("every PanelId is listed in ALL")
+    }
+
+    /// The name its capped header leads with, so the reader knows which list
+    /// the rows below belong to while the header hides the rest.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Agents => "agents",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// The rows of a panel body its bounded window draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PanelWindow {
+    /// Index of the first body row drawn.
+    start: usize,
+    /// Body rows drawn — the capped header row is not counted.
+    visible: usize,
+    /// Whether anything is hidden, so the header row goes above the rows.
+    capped: bool,
+}
+
+/// Which rows of a `total`-row panel body the window draws, when the reader has
+/// scrolled it to `offset` or (`None`) left it following `follow`.
+///
+/// A body that fits `max_rows` is drawn whole and with no header: a short list
+/// keeps exactly the panel it had. A longer one spends one of its `max_rows`
+/// rows on the header that names the window, and shows the `max_rows - 1` rows
+/// from `start` — the scrolled offset, or, while following, the window that
+/// puts `follow` at its bottom, like the newest output at the bottom of the
+/// transcript. The window never runs past either end of the body.
+fn panel_window(
+    total: usize,
+    follow: usize,
+    offset: Option<usize>,
+    max_rows: usize,
+) -> PanelWindow {
+    if total <= max_rows {
+        return PanelWindow {
+            start: 0,
+            visible: total,
+            capped: false,
+        };
+    }
+    // A capped panel spends one of its rows on the header, so the window itself
+    // shows the rest of the budget.
+    let visible = max_rows.saturating_sub(1).max(1);
+    let max_start = total.saturating_sub(visible);
+    let start = match offset {
+        Some(offset) => offset,
+        None => follow.saturating_sub(visible - 1),
+    }
+    .min(max_start);
+    PanelWindow {
+        start,
+        visible,
+        capped: true,
+    }
+}
+
+/// The capped panel's header: which rows of how many the window is showing, so
+/// the reader sees there is more than the panel draws and where the window sits
+/// in it.
+fn panel_header(
+    id: PanelId,
+    window: PanelWindow,
+    total: usize,
+    inner: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let label = format!(
+        "{} {}–{} of {total}",
+        id.title(),
+        window.start + 1,
+        window.start + window.visible
+    );
+    Line::from(Span::styled(
+        truncate_columns(&label, inner),
+        Style::default().fg(theme.muted).bg(theme.user_bg),
+    ))
+}
+
+/// One live panel's whole list, before the bounded window picks the rows it
+/// draws.
+struct PanelBody {
+    /// Which panel this is: the scroll state and the wheel target it owns.
+    id: PanelId,
+    /// Every row the panel would draw, in order.
+    lines: Vec<Line<'static>>,
+    /// What a click on each row does, by index into `lines`.
+    hits: Vec<(usize, RowHit)>,
+    /// The row the window keeps in view while the reader has not scrolled the
+    /// panel: the in-progress todo, the agent on screen, the newest command.
+    follow: usize,
 }
 
 /// TODO-panel sort order by status: in-progress items on top, the not-yet-
@@ -109,9 +230,6 @@ fn goal_row(goal: &hrdr_tools::Goal) -> String {
     format!("○ /goal {state}")
 }
 
-/// A live panel's laid-out body rows, plus what a click on each row does.
-type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
-
 /// The TODO panel's rows — one compact goal row first (when a goal is set),
 /// then one row per task still to do, marked by status — and what a
 /// click on each row does. `None` when the panel has nothing to show at all.
@@ -183,6 +301,9 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     let inner = inner_width(width) as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<(usize, RowHit)> = Vec::new();
+    // The row the panel follows while the reader has not scrolled it: the task
+    // being worked on. With nothing in progress it stays at the top of the list.
+    let mut follow: Option<usize> = None;
     if let Some(goal_row) = goal_row {
         lines.push(Line::from(Span::styled(
             truncate_columns(&goal_row, inner),
@@ -204,6 +325,9 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
         )));
     };
     for t in &active {
+        if follow.is_none() && t.status == "in_progress" {
+            follow = Some(lines.len());
+        }
         push_todo(&mut lines, t);
     }
     // The rest of the active work is one click away rather than silently cut —
@@ -248,7 +372,12 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     if lines.is_empty() {
         return None;
     }
-    Some((lines, hits))
+    Some(PanelBody {
+        id: PanelId::Todo,
+        lines,
+        hits,
+        follow: follow.unwrap_or(0),
+    })
 }
 
 /// One agent switcher row: its marker, the agent's type beside its name, cut to
@@ -316,9 +445,10 @@ fn agent_row_line(
 /// No header separates the groups: every row already prints its type beside
 /// its name, and a header would spend a row that is not a click target.
 ///
-/// Beyond `SUBAGENT_PANEL_MAX_ROWS` agents the oldest rows of the grouped list
-/// drop off the top, so the bottom of the grouped order is what shows.
-fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hrdr_app::PaneId>)> {
+/// The panel follows the agent on screen: while the reader has not scrolled it
+/// the window keeps the focused agent's row in view, and past
+/// [`LIVE_PANEL_MAX_ROWS`] agents the rest are a wheel notch away.
+fn subagent_lines(app: &App, width: usize) -> Option<PanelBody> {
     if !app.panes.show_switcher() {
         return None;
     }
@@ -326,23 +456,31 @@ fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hr
     if items.is_empty() {
         return None;
     }
-    let scroll = subagent_scroll(items.len(), SUBAGENT_PANEL_MAX_ROWS) as usize;
+    let follow = items
+        .iter()
+        .position(|item| item.id == app.panes.active())
+        .unwrap_or(0);
 
     // A running row leads with the same animated spinner as the inference loader
     // (driven off the free-running header clock so it ticks even while idle).
     let frame = spinner_frame(app.header_anchor.elapsed());
     let inner = inner_width(width) as usize;
-    let (lines, ids) = items
+    let (lines, hits) = items
         .iter()
-        .skip(scroll)
-        .map(|item| {
+        .enumerate()
+        .map(|(row, item)| {
             (
                 agent_row_line(item, frame, inner, &app.theme, app.color_depth),
-                item.id,
+                (row, RowHit::Agent(item.id)),
             )
         })
         .unzip();
-    Some((lines, ids))
+    Some(PanelBody {
+        id: PanelId::Agents,
+        lines,
+        hits,
+        follow,
+    })
 }
 
 /// One switcher row's pieces — the marker, the agent's type with its `·`
@@ -392,8 +530,10 @@ fn char_boundary(s: &str, chars: usize) -> usize {
 /// widest id on screen, the compact label in its own column, then the log's
 /// last line in a muted suffix.
 ///
-/// Past [`hrdr_app::BACKGROUND_PANEL_MAX_ROWS`] the tail folds into one
-/// `… N more` row, which opens the full `/background` list.
+/// The panel follows the newest running command (the highest id): the window
+/// keeps its row in view while the reader has not scrolled the panel, and the
+/// rest are a wheel notch away. The full `/background` list stays on the status
+/// bar's count and on `/background`.
 fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
     let rows = hrdr_app::running_rows_across(&app.background_task_sources());
     if rows.is_empty() {
@@ -404,37 +544,33 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
     // header clock so it ticks even while nothing else is moving.
     let frame = spinner_frame(app.header_anchor.elapsed());
     let inner = inner_width(width) as usize;
-    let max = hrdr_app::BACKGROUND_PANEL_MAX_ROWS;
-    let shown = if rows.len() > max {
-        max - 1
-    } else {
-        rows.len()
-    };
-    // One column width for every id on screen, so the labels and the previews
-    // below them start in the same column whichever ids are listed.
+    // One column width for every id the panel lists, so the labels and the
+    // previews start in the same column whichever ids they are.
     let id_columns = rows
         .iter()
-        .take(shown)
         .map(|row| format!("#{}", row.id).len())
         .max()
         .unwrap_or_default();
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
-    let mut hits: Vec<(usize, RowHit)> = Vec::with_capacity(shown + 1);
-    for (index, command) in rows.iter().take(shown).enumerate() {
-        lines.push(background_row_line(
-            command, frame, id_columns, inner, &app.theme, bg,
-        ));
-        hits.push((index, RowHit::Background(command.id, command.owner.clone())));
-    }
-    if rows.len() > max {
-        let more = rows.len() - shown;
-        lines.push(Line::from(Span::styled(
-            truncate_columns(&format!("… {more} more"), inner),
-            Style::default().fg(app.theme.muted).bg(bg),
-        )));
-        hits.push((shown, RowHit::BackgroundList));
-    }
-    Some((lines, hits))
+    let lines: Vec<Line<'static>> = rows
+        .iter()
+        .map(|command| background_row_line(command, frame, id_columns, inner, &app.theme, bg))
+        .collect();
+    let hits: Vec<(usize, RowHit)> = rows
+        .iter()
+        .enumerate()
+        .map(|(row, command)| (row, RowHit::Background(command.id, command.owner.clone())))
+        .collect();
+    let follow = rows
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, command)| command.id)
+        .map_or(0, |(row, _)| row);
+    Some(PanelBody {
+        id: PanelId::Background,
+        lines,
+        hits,
+        follow,
+    })
 }
 
 /// Share of the columns left after the leading column that the label takes when
@@ -824,10 +960,22 @@ pub(super) fn working_row_chunks(app: &App, width: u16, above: Above) -> Vec<Chu
 /// blank line, like every other box, after a queued prompt's own trailing
 /// separator. The compact layout style has no pad rows and no separators: every
 /// panel is its own body rows, flush against the one above it.
-pub(super) fn live_panel_chunks(app: &App, width: u16, above: Above) -> Vec<Chunk<'static>> {
+///
+/// Each panel's body is clipped to [`LIVE_PANEL_MAX_ROWS`] rows — the capped
+/// header row included — so a long list costs the same rows as a short one; the
+/// rows past the window are a wheel notch away ([`panel_window`]). Beside the
+/// chunks it hands back the scroll state the frame publishes — the window
+/// bounds a wheel notch clamps against, by panel index — which the frame writes
+/// back once the chunks it borrowed are gone.
+pub(super) fn live_panel_chunks(
+    app: &App,
+    width: u16,
+    above: Above,
+) -> (Vec<Chunk<'static>>, [PanelScroll; PanelId::COUNT]) {
     let w = width as usize;
     let compact = app.layout == LayoutStyle::Compact;
     let mut out = Vec::new();
+    let mut scrolls = [PanelScroll::default(); PanelId::COUNT];
     // Whether the next tinted panel needs a separator above it: a tinted
     // surface above — or the working row, which has no bottom pad of its own —
     // does; an untinted block's pad row and a queued prompt's trailing
@@ -839,7 +987,41 @@ pub(super) fn live_panel_chunks(app: &App, width: u16, above: Above) -> Vec<Chun
             Above::Block(bg) => bg != Color::Reset,
             Above::WorkingRow => true,
         };
-    if let Some((body, hits)) = todo_lines(app, w) {
+    let bodies = [
+        todo_lines(app, w),
+        subagent_lines(app, w),
+        background_lines(app, w),
+    ];
+    for (id, body) in PanelId::ALL.into_iter().zip(bodies) {
+        // A panel with nothing to show holds no scroll: it opens on its own
+        // active row the next time it has a list. Its slot stays the default,
+        // which is what the frame writes back.
+        let Some(body) = body else {
+            continue;
+        };
+        let total = body.lines.len();
+        let offset = app.panel_scroll[id.index()].offset;
+        let window = panel_window(total, body.follow, offset, LIVE_PANEL_MAX_ROWS);
+        scrolls[id.index()] = PanelScroll {
+            start: window.start,
+            // Offsets only exist for a panel the reader scrolled: following
+            // stays `None` (writing `Some(window.start)` back here would turn
+            // the followed window into a scroll offset, and the panel would stop
+            // following the active row after one draw), and a list that fits
+            // again drops the offset so following resumes. A remembered offset
+            // is the row the frame clamped it to, so a burst of notches cannot
+            // drift past the end.
+            offset: match (window.capped, offset) {
+                (true, Some(_)) => Some(window.start),
+                _ => None,
+            },
+        };
+        let (body, hits) = window_body(body, window, w, &app.theme);
+        let rule = match id {
+            PanelId::Todo => app.theme.success,
+            PanelId::Agents => app.theme.accent,
+            PanelId::Background => app.theme.warn,
+        };
         if spacer {
             out.push(separator());
         }
@@ -847,46 +1029,57 @@ pub(super) fn live_panel_chunks(app: &App, width: u16, above: Above) -> Vec<Chun
             body,
             w,
             app.theme.user_bg,
-            app.theme.success,
+            rule,
             app.layout,
             hits,
+            id,
         ));
-        // The sub-agent panel below is tinted too: it needs its own separator.
+        // The panel below is tinted too: it needs its own separator.
         spacer = !compact;
     }
-    if let Some((body, ids)) = subagent_lines(app, w) {
-        if spacer {
-            out.push(separator());
+    (out, scrolls)
+}
+
+/// Draw one panel's body through its bounded window: the capped header row when
+/// anything is hidden, the rows the window shows, and the click hits rebased
+/// onto the rows actually drawn, so a click still lands on what is under the
+/// pointer.
+fn window_body(
+    body: PanelBody,
+    window: PanelWindow,
+    width: usize,
+    theme: &Theme,
+) -> (Vec<Line<'static>>, Vec<(usize, RowHit)>) {
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(window.visible + 1);
+    // The header takes the first row, so every hit below it moves down one.
+    let shift = match window.capped {
+        true => {
+            let total = body.lines.len();
+            lines.push(panel_header(
+                body.id,
+                window,
+                total,
+                inner_width(width) as usize,
+                theme,
+            ));
+            1
         }
-        let hits = ids
+        false => 0,
+    };
+    lines.extend(
+        body.lines
             .into_iter()
-            .enumerate()
-            .map(|(i, id)| (i, RowHit::Agent(id)))
-            .collect();
-        out.extend(panel(
-            body,
-            w,
-            app.theme.user_bg,
-            app.theme.accent,
-            app.layout,
-            hits,
-        ));
-        spacer = !compact;
-    }
-    if let Some((body, hits)) = background_lines(app, w) {
-        if spacer {
-            out.push(separator());
-        }
-        out.extend(panel(
-            body,
-            w,
-            app.theme.user_bg,
-            app.theme.warn,
-            app.layout,
-            hits,
-        ));
-    }
-    out
+            .skip(window.start)
+            .take(window.visible),
+    );
+    let end = window.start + window.visible;
+    let hits = body
+        .hits
+        .into_iter()
+        .filter(|(row, _)| (window.start..end).contains(row))
+        .map(|(row, hit)| (row - window.start + shift, hit))
+        .collect();
+    (lines, hits)
 }
 
 /// One live panel: the panel itself — `bg` behind it, a `rule`-colored left
@@ -896,6 +1089,9 @@ pub(super) fn live_panel_chunks(app: &App, width: u16, above: Above) -> Vec<Chun
 /// style `layout_pad` keeps none); [`live_panel_chunks`] adds the separator a
 /// tinted surface above needs, so a panel's spacing matches the blocks around
 /// it in every case. The panel never emits a separator of its own.
+///
+/// The chunk carries its [`PanelId`], which is how the frame publishes the
+/// panel's screen rect for the wheel and where its scroll state lives.
 fn panel(
     body: Vec<Line<'static>>,
     width: usize,
@@ -903,12 +1099,14 @@ fn panel(
     rule: Color,
     style: LayoutStyle,
     hits: Vec<(usize, RowHit)>,
+    id: PanelId,
 ) -> [Chunk<'static>; 1] {
     [Chunk {
         rows: ChunkRows::Ready(Rc::new(render_block(body, width, bg, Some(rule), style))),
         logo: false,
         hit_target: None,
         row_hits: hits,
+        panel: Some(id),
     }]
 }
 

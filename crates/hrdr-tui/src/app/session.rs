@@ -1635,6 +1635,9 @@ impl super::App {
         self.tool_groups.clear();
         self.open_entries.clear();
         self.clear_transcript_hits();
+        // A fresh session's panels open on their own active rows rather than at
+        // whatever offset the session we left was scrolled to.
+        self.panel_scroll = [PanelScroll::default(); crate::ui::PanelId::COUNT];
         crate::ui::clear_transcript_cache();
 
         for loss in &losses {

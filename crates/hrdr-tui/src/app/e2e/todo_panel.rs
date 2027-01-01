@@ -247,7 +247,9 @@ async fn clicking_the_finished_row_unfolds_the_done_todos() {
 
 /// Active tasks past the panel's cap fold behind a `more` row instead of being
 /// silently dropped: the first five are shown, the rest are one click away, and
-/// the finished count keeps its own row.
+/// the finished count keeps its own row. The panel draws one page of them at a
+/// time and names the whole list in its header, so the fold rows are a wheel
+/// notch down rather than pushing the panel taller.
 #[tokio::test]
 async fn the_todo_panel_pages_active_tasks_behind_a_more_row() {
     let mut h = Harness::new(vec![]).await;
@@ -293,17 +295,45 @@ async fn the_todo_panel_pages_active_tasks_behind_a_more_row() {
     };
 
     let screen = draw(&mut h, &mut term);
-    for id in 1..=5 {
+    assert!(
+        screen.contains("todo 1–4 of 7"),
+        "the header names the page and the whole list:\n{screen}"
+    );
+    for id in 1..=4 {
         assert!(
             screen.contains(&format!("task {id}")),
             "task {id} is on the first page:\n{screen}"
         );
     }
-    assert!(!screen.contains("task 6"), "the rest is folded:\n{screen}");
-    assert!(!screen.contains("task 7"), "the rest is folded:\n{screen}");
+    assert!(!screen.contains("task 5"), "the rest is folded:\n{screen}");
     assert!(
         !screen.contains("landed"),
         "finished tasks stay folded:\n{screen}"
+    );
+
+    // The fold rows close the list, so they are the page below the first one.
+    let wheel_to_end = |h: &mut Harness| -> u16 {
+        let rect = h
+            .app
+            .panel_hits
+            .iter()
+            .find(|(_, id)| *id == crate::ui::PanelId::Todo)
+            .map(|(rect, _)| *rect)
+            .expect("the todo panel publishes its rect");
+        for _ in 0..20 {
+            wheel_at(&mut h.app, false, rect.x + 2, rect.y);
+        }
+        rect.y
+    };
+    wheel_to_end(&mut h);
+    let screen = draw(&mut h, &mut term);
+    assert!(
+        screen.contains("todo 4–7 of 7"),
+        "the panel scrolled to its last page:\n{screen}"
+    );
+    assert!(
+        screen.contains("task 5"),
+        "the fifth task is one page down:\n{screen}"
     );
     let more_y = row_of(&screen, "▸ 2 more — click to show");
     let fold_y = row_of(&screen, "▸ 2 finished — click to show");
@@ -314,10 +344,11 @@ async fn the_todo_panel_pages_active_tasks_behind_a_more_row() {
 
     click_at(&mut h.app, 4, more_y);
     assert!(h.app.show_all_todos, "the click revealed the rest");
+    wheel_to_end(&mut h);
     let screen = draw(&mut h, &mut term);
     assert!(
         screen.contains("task 6") && screen.contains("task 7"),
-        "every active row is shown:\n{screen}"
+        "every active row is in the list:\n{screen}"
     );
     assert!(
         screen.contains("▾ show less — click to hide"),
@@ -327,6 +358,7 @@ async fn the_todo_panel_pages_active_tasks_behind_a_more_row() {
     let hide_y = row_of(&screen, "show less");
     click_at(&mut h.app, 4, hide_y);
     assert!(!h.app.show_all_todos, "clicking again folds them back");
+    wheel_to_end(&mut h);
     let screen = draw(&mut h, &mut term);
     assert!(
         !screen.contains("task 6") && !screen.contains("task 7"),
@@ -468,9 +500,10 @@ async fn panel_rows_publish_hits_on_the_rows_they_render() {
     }
 }
 
-/// Unfolding the finished row shows every finished task — completed first,
-/// then cancelled — so the row's count and the rows under it always agree, even
-/// past what used to be the panel's line cap.
+/// Unfolding the finished row puts every finished task in the list — completed
+/// first, then cancelled — so the row's count and the rows under it always
+/// agree. The panel draws one page of them at a time and names the whole list in
+/// its header, so every row is reachable and no page is taller than the cap.
 #[tokio::test]
 async fn unfolding_finished_tasks_shows_all_of_them_in_order() {
     let mut h = Harness::new(vec![]).await;
@@ -520,20 +553,51 @@ async fn unfolding_finished_tasks_shows_all_of_them_in_order() {
     let fold_y = row_of(&screen, "8 finished");
     click_at(&mut h.app, 4, fold_y);
     assert!(h.app.show_done_todos, "the fold row toggled");
+
+    // The unfolded list is eight finished rows and the fold row back out: nine
+    // rows, drawn as a page at a time.
+    let rect = h
+        .app
+        .panel_hits
+        .iter()
+        .find(|(_, id)| *id == crate::ui::PanelId::Todo)
+        .map(|(rect, _)| *rect)
+        .expect("the todo panel publishes its rect");
+    for _ in 0..20 {
+        wheel_at(&mut h.app, true, rect.x + 2, rect.y);
+    }
     let screen = draw(&mut h, &mut term);
-    for id in 1..=6 {
+    assert!(
+        screen.contains("todo 1–4 of 9"),
+        "the header counts the finished rows too:\n{screen}"
+    );
+    for id in 1..=4 {
         assert!(
             screen.contains(&format!("done {id}")),
-            "completed task {id} is shown:\n{screen}"
+            "completed task {id} is on the first page:\n{screen}"
         );
     }
+    assert!(!screen.contains("done 5"), "{screen}");
+
+    for _ in 0..20 {
+        wheel_at(&mut h.app, false, rect.x + 2, rect.y);
+    }
+    let screen = draw(&mut h, &mut term);
     assert!(
-        screen.contains("dropped 1") && screen.contains("dropped 2"),
-        "cancelled tasks are shown too:\n{screen}"
+        screen.contains("todo 6–9 of 9"),
+        "the last page holds the tail of the list:\n{screen}"
+    );
+    assert!(
+        screen.contains("done 6") && screen.contains("dropped 1"),
+        "the finished rows run to the end:\n{screen}"
     );
     assert!(
         row_of(&screen, "done 6") < row_of(&screen, "dropped 1"),
         "completed rows come before cancelled ones:\n{screen}"
+    );
+    assert!(
+        screen.contains("▾ 8 finished — click to hide"),
+        "the fold row closes the list:\n{screen}"
     );
 }
 

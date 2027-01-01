@@ -50,6 +50,15 @@ agent of its type, and the groups below it move up. Inside a group, running and
 idle agents come before finished (`✓`) ones, in spawn order. Clicking a row
 switches the view to that agent.
 
+The panel, the todo list above it and the background-command panel below the
+message each draw a page of at most five rows, so a long list never takes more
+of the screen than a short one. A list that fits shows every row as it is; a
+longer one puts its first row on a header naming the panel and the rows it is
+showing (`agents 3–6 of 12`, `todo 1–4 of 7`, `background 4–7 of 7`). The wheel
+over a panel scrolls that panel a row a notch and leaves the transcript where it
+was. Until you scroll one, it follows its own active row: the agent on screen,
+the task in progress, or the newest running command.
+
 ## Keybindings
 
 | Key                       | Action                                                                                                                                                                                                                                                                                                                                |
@@ -60,7 +69,7 @@ switches the view to that agent.
 | `Up` / `Down`             | Recall previous inputs (single-line); drive the `/` menu                                                                                                                                                                                                                                                                              |
 | `@name` / `@path`         | Mention a sub-agent (routes to it), attach a file (an image or PDF goes as the file, not its bytes), or attach a directory's listing                                                                                                                                                                                                  |
 | `Ctrl+G`                  | Edit the input in `$EDITOR` / `$VISUAL`                                                                                                                                                                                                                                                                                               |
-| `PageUp/Down`, mouse      | Scroll the transcript — wheel, or click/drag a scrollbar position; `End` follows the newest output. Scrolled up, an excerpt on the transcript's top row names the last user message above the viewport; clicking it jumps back to that message                                                                                        |
+| `PageUp/Down`, mouse      | Scroll the transcript — wheel, or click/drag a scrollbar position; `End` follows the newest output. Scrolled up, an excerpt on the transcript's top row names the last user message above the viewport; clicking it jumps back to that message. The wheel over a live panel (todo, agents, background) scrolls that panel instead     |
 | `Shift+Up` / `Shift+Down` | Jump between user messages: `Shift+Up` to the newest prompt that starts above the viewport (at the bottom, the last prompt, or the newest one still hidden above it), `Shift+Down` to the next prompt, or back to following the newest output past the last one                                                                       |
 | Drag in the transcript    | Select text; releasing copies it to the clipboard (a toast confirms)                                                                                                                                                                                                                                                                  |
 | `Ctrl+]`                  | Paste the clipboard: text into the input, image or PDF bytes as an attachment, a copied file (`text/uri-list`) read from disk and attached                                                                                                                                                                                            |

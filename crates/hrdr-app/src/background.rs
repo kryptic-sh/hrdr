@@ -35,10 +35,6 @@ use hrdr_tools::{
 /// delegated sub-agent).
 pub type BackgroundSource = (Option<String>, Arc<Mutex<Vec<BackgroundTask>>>);
 
-/// Most rows the live panel renders before folding the rest into one `… N more`
-/// row that opens the full `/background` list.
-pub const BACKGROUND_PANEL_MAX_ROWS: usize = 5;
-
 /// One running command's panel row. Built under the registry lock, so the
 /// frontend formats it without touching the registry (or copying the log).
 #[derive(Debug, Clone, PartialEq, Eq)]

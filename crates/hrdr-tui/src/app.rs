@@ -104,6 +104,7 @@ pub(crate) use types::{
     LoginModal,
     MouseSelection,
     NoticePopup,
+    PanelScroll,
     PendingJailedResume,
     PopupKind,
     SelectionArea,
@@ -727,6 +728,13 @@ pub(crate) struct App {
     /// each one does. They scroll with the transcript, so the frame recomputes
     /// them every draw, exactly like [`Self::tool_hits`].
     pub(crate) row_hits: Vec<(HitRect, crate::ui::RowHit)>,
+    /// Screen rects of the live panels on screen → which panel each one is, set
+    /// during draw. A wheel notch over one scrolls that panel's own list instead
+    /// of the transcript.
+    pub(crate) panel_hits: Vec<(HitRect, crate::ui::PanelId)>,
+    /// Per-panel scroll state, by [`crate::ui::PanelId::index`]: a panel the
+    /// reader has not scrolled follows its active row.
+    pub(crate) panel_scroll: [PanelScroll; crate::ui::PanelId::COUNT],
     /// The sticky excerpt band's screen row → the message clicking it jumps to
     /// (see `pending_goto`). `None` while the band is hidden: following the
     /// newest output, or no user message scrolled wholly above the viewport.
