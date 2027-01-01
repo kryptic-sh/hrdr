@@ -17,6 +17,7 @@ use hrdr_app::{
     StatusLinePayload,
     UsageExtras,
 };
+use hrdr_tools::SandboxMode;
 use hudr::state::{
     HarnessKind,
     HudInput,
@@ -113,7 +114,7 @@ pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> Hu
 
 /// What a rendered row is a function of besides the payload and the width:
 /// hrdr's `[hudr]` table layered over hudr's config, the frame's glyph and
-/// colour decisions, and the jail state.
+/// colour decisions, and the sandbox mode the pane is running in.
 ///
 /// [`render`] applies the frame's decisions to the loaded config last — after
 /// the table is merged — so hrdr's `[hudr]` table wins over hudr's own file
@@ -129,8 +130,10 @@ pub(crate) struct Facts {
     pub(crate) glyphs: Glyphs,
     /// The frame's colour depth, mapped onto hudr's `color` last of all.
     pub(crate) depth: ColorDepth,
-    /// Whether hudr's sandbox segment belongs on the row.
-    pub(crate) jailed: bool,
+    /// The sandbox mode the pane being shown runs in: hudr's own sandbox
+    /// segment is off in its config, and hrdr turns it on for every mode but
+    /// the default `Write` so a session that is not plainly confined says so.
+    pub(crate) sandbox: SandboxMode,
 }
 
 /// Render `input` through hudr, in the user's config layered with `overrides`
@@ -175,11 +178,13 @@ fn render_with(
     {
         problems.push(err.to_string());
     }
-    // Jail gets hudr's own sandbox segment beside the context gauge, but only
-    // where the segments are where hudr puts them: a config that moved them
-    // placed them itself, and padding, mode or width alone moves nothing. hudr
-    // ships the segment off, so jail switches it on with the layout entry.
-    if facts.jailed && segments_at_hudrs_default(&config.layout) {
+    // Jail and every other mode but the default `Write` get hudr's own sandbox
+    // segment beside the context gauge — an unconfined `--yolo` session must
+    // not look like a confined one — but only where the segments are where
+    // hudr puts them: a config that moved them placed them itself, and padding,
+    // mode or width alone moves nothing. hudr ships the segment off, so hrdr
+    // switches it on with the layout entry.
+    if facts.sandbox != SandboxMode::Write && segments_at_hudrs_default(&config.layout) {
         // The default split layout puts the context gauge on the right side;
         // the segment goes in after it wherever it sits.
         let layout = &mut config.layout;
@@ -201,6 +206,12 @@ fn render_with(
             None => layout.left.push(hudr::config::SegmentId::Sandbox),
         }
         config.segments.sandbox.common.enabled = true;
+        // `--yolo` is the one badge that warns: hudr's named `yellow` is the
+        // theme's warn colour rather than a pinned index, and a colour the
+        // reader picked for the segment themselves stays.
+        if facts.sandbox == SandboxMode::None && config.palette.sandbox_fg.is_none() {
+            config.palette.sandbox_fg = Some(hudr::theme::ColorSpec::Text("yellow".to_string()));
+        }
     }
     // The frame's decisions come last: neither the table nor hudr's own file
     // can put back a glyph or a colour the frame would have to strip.
@@ -296,13 +307,18 @@ mod tests {
 
     /// The render facts a test asks for unless it says otherwise: hrdr's table
     /// as given, Unicode glyphs and no colour (so the output does not depend
-    /// on the terminal the tests run on), and no jail.
+    /// on the terminal the tests run on), and the default `Write` sandbox mode.
     fn facts(overrides: Option<&toml::Value>) -> Facts {
+        facts_in(SandboxMode::Write, overrides)
+    }
+
+    /// The same facts for a pane running in `mode`.
+    fn facts_in(mode: SandboxMode, overrides: Option<&toml::Value>) -> Facts {
         Facts {
             overrides: overrides.cloned().map(Arc::new),
             glyphs: Glyphs::Unicode,
             depth: ColorDepth::None,
-            jailed: false,
+            sandbox: mode,
         }
     }
 
@@ -376,6 +392,16 @@ mod tests {
 
     fn text(spans: &[Span<'static>]) -> String {
         spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    /// hudr's colour as the span carries it, so a test can name the colour it
+    /// expects from hudr's own palette instead of pinning a number.
+    fn rat_color(color: hudr::theme::Color) -> ratatui::style::Color {
+        match color {
+            hudr::theme::Color::Rgb(r, g, b) => ratatui::style::Color::Rgb(r, g, b),
+            hudr::theme::Color::Ansi256(idx) => ratatui::style::Color::Indexed(idx),
+            hudr::theme::Color::Reset => ratatui::style::Color::Reset,
+        }
     }
 
     fn width(text: &str) -> usize {
@@ -560,50 +586,124 @@ mod tests {
         assert_eq!(state.task_count, 0);
     }
 
-    /// A jailed session gets hudr's own sandbox segment on the bar — but only
-    /// where the segments are where hudr puts them: a config that moved them
-    /// placed them itself, and outside jail the segment has nothing to say.
+    /// Every sandbox mode but the plainly confined default gets hudr's own
+    /// sandbox segment on the bar, carrying the mode's label — an unconfined
+    /// `--yolo` session must not look like a confined one, and jail stays said
+    /// out loud — but only where the segments are where hudr puts them: a
+    /// config that moved them placed them itself.
     #[test]
-    fn the_jailed_bar_carries_the_sandbox_segment() {
-        let jailed_inputs = StatusInputs {
-            sandbox: Some("Jail"),
-            ..inputs()
+    fn a_bar_outside_the_write_mode_carries_the_sandbox_segment() {
+        let base = table("color = \"never\"\nicons = \"unicode\"");
+        let padded = table("color = \"never\"\nicons = \"unicode\"\nlayout.padding_cols = 4");
+        let own = table("color = \"never\"\nicons = \"unicode\"\nlayout.left = [\"model\"]");
+
+        for (mode, label) in [
+            (SandboxMode::None, "Yolo"),
+            (SandboxMode::Read, "Read Only"),
+            (SandboxMode::Jail, "Jail"),
+        ] {
+            assert_eq!(
+                hrdr_app::sandbox_label(mode),
+                label,
+                "the label the payload carries for {mode:?}"
+            );
+            let inputs = StatusInputs {
+                sandbox: Some(label),
+                ..inputs()
+            };
+            let input = typed_from(&inputs, &extras());
+            let badge = format!("◈ {label}");
+
+            let (spans, _) = render(&input, 120, &facts_in(mode, Some(&base)));
+            let rendered = text(&spans);
+            assert!(
+                rendered.contains(&badge),
+                "{mode:?} draws hudr's sandbox segment with its label: {rendered}"
+            );
+
+            // Padding moves the row's width, not the segments: the badge still goes in.
+            let (padded_spans, _) = render(&input, 120, &facts_in(mode, Some(&padded)));
+            let padded_line = text(&padded_spans);
+            assert!(
+                padded_line.contains(&badge),
+                "padding alone does not move the segments: {padded_line}"
+            );
+
+            // A config that places the segments itself keeps its own layout.
+            let (own_spans, _) = render(&input, 120, &facts_in(mode, Some(&own)));
+            let own_line = text(&own_spans);
+            assert!(
+                !own_line.contains(&badge),
+                "an own left places the segments: {own_line}"
+            );
+        }
+    }
+
+    /// The default `Write` mode has nothing to say, so hudr's sandbox segment
+    /// stays off the row: neither its label nor its icon is drawn.
+    #[test]
+    fn a_plain_write_bar_carries_no_sandbox_segment() {
+        let (spans, _) = render(
+            &typed_from(&inputs(), &extras()),
+            120,
+            &facts(Some(&table("color = \"never\"\nicons = \"unicode\""))),
+        );
+        let rendered = text(&spans);
+
+        assert!(
+            !rendered.contains("Write"),
+            "the write bar names no mode: {rendered}"
+        );
+        assert!(
+            !rendered.contains('◈'),
+            "and draws no sandbox icon: {rendered}"
+        );
+    }
+
+    /// `--yolo` is the badge that warns: hudr's named `yellow` is the theme's
+    /// warn colour, so the `Yolo` segment draws in it while `Jail` keeps the
+    /// theme's sandbox colour — and a `palette.sandbox_fg` the reader set for
+    /// the segment themselves wins over the warning.
+    #[test]
+    fn the_yolo_badge_warns_where_jail_keeps_the_sandbox_colour() {
+        let theme = hudr::theme::Palette::for_preset(hudr::config::Config::default().theme);
+        let badge_span = |mode: SandboxMode, label: &str, overrides: &toml::Value| {
+            let inputs = StatusInputs {
+                sandbox: Some(label),
+                ..inputs()
+            };
+            let mut coloured = facts_in(mode, Some(overrides));
+            coloured.depth = ColorDepth::TrueColor;
+            let (spans, problems) = render(&typed_from(&inputs, &extras()), 120, &coloured);
+            assert!(
+                problems.is_empty(),
+                "a good table is not an error: {problems:?}"
+            );
+            let badge = spans
+                .iter()
+                .find(|span| span.content.contains(label))
+                .unwrap_or_else(|| panic!("the {label} badge is drawn: {spans:?}"));
+            badge.style.fg
         };
-        let input = typed_from(&jailed_inputs, &extras());
-        let base = table("color = \"never\"");
 
-        let mut jailed_facts = facts(Some(&base));
-        jailed_facts.jailed = true;
-        let (jailed_spans, _) = render(&input, 120, &jailed_facts);
-        let jailed = text(&jailed_spans);
-        assert!(
-            jailed.contains("Jail"),
-            "the segment draws the mode: {jailed}"
+        assert_eq!(
+            badge_span(SandboxMode::None, "Yolo", &table("color = \"always\"")),
+            Some(rat_color(theme.tasks)),
+            "the unconfined badge warns"
         );
-
-        let (free_spans, _) = render(&input, 120, &facts(Some(&base)));
-        let free = text(&free_spans);
-        assert!(!free.contains("Jail"), "outside jail: {free}");
-
-        // Padding moves the row's width, not the segments: the jail still goes in.
-        let padded = table("color = \"never\"\nlayout.padding_cols = 4");
-        let mut padded_facts = facts(Some(&padded));
-        padded_facts.jailed = true;
-        let (padded_spans, _) = render(&input, 120, &padded_facts);
-        let padded = text(&padded_spans);
-        assert!(
-            padded.contains("Jail"),
-            "padding alone does not move the segments: {padded}"
+        assert_eq!(
+            badge_span(SandboxMode::Jail, "Jail", &table("color = \"always\"")),
+            Some(rat_color(theme.sandbox)),
+            "jail keeps the theme's sandbox colour"
         );
-
-        let own = table("color = \"never\"\nlayout.left = [\"model\"]");
-        let mut own_facts = facts(Some(&own));
-        own_facts.jailed = true;
-        let (own_spans, _) = render(&input, 120, &own_facts);
-        let own = text(&own_spans);
-        assert!(
-            !own.contains("Jail"),
-            "an own left places the segments: {own}"
+        assert_eq!(
+            badge_span(
+                SandboxMode::None,
+                "Yolo",
+                &table("color = \"always\"\npalette.sandbox_fg = \"#123456\"")
+            ),
+            Some(ratatui::style::Color::Rgb(0x12, 0x34, 0x56)),
+            "a colour the reader chose for the segment stays"
         );
     }
 
@@ -1074,7 +1174,7 @@ mod tests {
             overrides: Some(Arc::new(overrides)),
             glyphs: Glyphs::Unicode,
             depth: ColorDepth::TrueColor,
-            jailed: false,
+            sandbox: SandboxMode::Write,
         };
 
         let (remaining, problems) =

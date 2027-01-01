@@ -13,14 +13,23 @@ narrow one keeps what hudr's priorities rank highest and drops the rest. hrdr
 always reports its sub-agent count — a `0` included — so hudr draws the robot
 segment, `0` with the default `active_only` (`0/0` without it), unless your hudr
 config hides it or a narrow row drops it, and a running background command draws
-hudr's `background` segment with its count. It is re-rendered when the session's
-payload moves — turn start/finish, usage, the sub-agent and task counts, the
-running background-command count, a rename, a resize, the frame's glyph and
-colour decisions and the jail state — the row's width changes, or hudr's own
-config files change; a frame that changed none of these paints the render it
-already has. hudr's `config.toml` and `layout.toml` are watched beside hrdr's
-own config on the same rule as every file, so an edit of either redraws the row
-within about two seconds.
+hudr's `background` segment with its count. The row names the sandbox mode
+whenever it is not the default `write`: hudr ships its sandbox segment off, and
+hrdr switches it on for every other mode, so a `--yolo` session (unconfined) and
+a jailed one say so beside the context gauge — `Yolo`, `Read Only` or `Jail`
+with hudr's sandbox icon, the same label the native bar's badge prints. `Yolo`
+is drawn in the theme's warn colour (hudr's named `yellow`); jail keeps the
+theme's sandbox colour, and a `palette.sandbox_fg` you set in `[hudr]` wins over
+both. The segment is only added where your hudr config leaves the segments where
+hudr puts them: a `layout.left`/`layout.right` of your own places them itself,
+while padding, `layout.mode` or a fallback width alone moves nothing. It is
+re-rendered when the session's payload moves — turn start/finish, usage, the
+sub-agent and task counts, the running background-command count, a rename, a
+resize, the frame's glyph and colour decisions and the sandbox mode — the row's
+width changes, or hudr's own config files change; a frame that changed none of
+these paints the render it already has. hudr's `config.toml` and `layout.toml`
+are watched beside hrdr's own config on the same rule as every file, so an edit
+of either redraws the row within about two seconds.
 
 ```toml
 statusbar_renderer = "hudr"   # the default; $HRDR_STATUSBAR_RENDERER, --statusbar-renderer

@@ -330,16 +330,24 @@ impl App {
         self.running_sandbox_mode() == hrdr_tools::SandboxMode::Jail
     }
 
+    /// The sandbox mode the **active** pane (the one being viewed) actually
+    /// runs in: its own effective mode, or the config's effective mode only
+    /// before the first pane sync. The status bar's sandbox badge follows this
+    /// pane, as its model, provider and context gauge do.
+    pub(crate) fn active_pane_sandbox_mode(&self) -> hrdr_tools::SandboxMode {
+        if self.panes_synced {
+            self.panes.active_pane().sandbox
+        } else {
+            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
+        }
+    }
+
     /// Whether the **active** pane (the one being viewed) is jailed — its own
     /// effective mode, or the config's effective mode only before the first
     /// pane sync. The `/model` ACP probe is about that pane's confinement, not
     /// the session's main pane.
     pub(crate) fn active_pane_jailed(&self) -> bool {
-        if self.panes_synced {
-            self.panes.active_pane().sandbox == hrdr_tools::SandboxMode::Jail
-        } else {
-            self.cfg.is_jailed()
-        }
+        self.active_pane_sandbox_mode() == hrdr_tools::SandboxMode::Jail
     }
 
     /// Apply a `/model` pick without driving the picker's UI — the same

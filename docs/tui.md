@@ -57,6 +57,14 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   prints a `sandbox: <mode>` line in every mode, and the hudr status bar adds
   hudr's own sandbox segment — unless your config places the segments itself or
   picks another preset (the native bar already had its badge).
+- **So is `--yolo`** (owner, 2027-01-01): the hudr bar turns that same sandbox
+  segment on for **every** mode but the default `write`, so an unconfined
+  `--yolo` session cannot be mistaken for a confined one. The label is
+  `sandbox_label`'s — `Yolo`, `Read Only`, `Jail` — and `Yolo` alone is drawn in
+  the theme's warn colour (hudr's named `yellow`), which a `palette.sandbox_fg`
+  in `[hudr]` still overrides. The badge follows the active pane's mode, as the
+  bar's model, provider and context gauge do. Rules and the layout caveat:
+  [status-line.md](status-line.md#status-line).
 
 ## Rebirth
 
@@ -453,11 +461,11 @@ alone.
   The frame's glyph and colour decisions are applied to the loaded config last
   (`Config::limit_to_ascii`, the frame's colour depth), so the table reaches
   hudr exactly as written, and the render cache is keyed on the payload, the
-  width, that table, those decisions and the jail state. hudr's config files are
-  watched beside hrdr's own, and an event for one drops the cache for the next
-  frame, which loads them again. A hudr row is one row — of a multi-line hudr
-  layout only its first line is painted — and publishes no click targets; hudr's
-  `wrap` layout is not used yet.
+  width, that table, those decisions and the sandbox mode. hudr's config files
+  are watched beside hrdr's own, and an event for one drops the cache for the
+  next frame, which loads them again. A hudr row is one row — of a multi-line
+  hudr layout only its first line is painted — and publishes no click targets;
+  hudr's `wrap` layout is not used yet.
 - **Payload shapes.** The flat keys in the payload are canonical; the nested
   `cost`, `vim`, `subagents` and `quota` shapes are hudr-compatibility keys
   emitted only when their figure is known (`subagents` always, empty at zero).

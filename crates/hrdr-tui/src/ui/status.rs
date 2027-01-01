@@ -245,19 +245,19 @@ pub(super) fn draw_statusbar(
     // The embedded hudr bar: hrdr's default renderer, one row tall, painted with
     // hudr's own layout and theme. Its spans are cached against the payload, the
     // width, hrdr's `[hudr]` table, the frame's glyph and colour decisions and
-    // the jail state, so a frame that changed nothing does not re-render; hudr's
+    // the sandbox mode, so a frame that changed nothing does not re-render; hudr's
     // config files are watched, and an event for one drops the cache for the
     // next frame. No hit rects are published — the row is hudr's, and
     // select-to-copy reads the painted cells like any other block.
     if app.hudr_bar_active() {
         let (input, payload) = statusline::hudr_input(app);
-        let jailed = app.active_pane_jailed();
+        let sandbox = app.active_pane_sandbox_mode();
         {
             let facts = crate::hudr_status::Facts {
                 overrides: app.hudr_overrides.clone(),
                 glyphs: app.glyphs,
                 depth: app.color_depth,
-                jailed,
+                sandbox,
             };
             let spans = app.hudr_bar.line(&input, payload, inner as u16, facts);
             // The row is one row: hudr's renderer hands back the first line of

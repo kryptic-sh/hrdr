@@ -394,7 +394,7 @@ fn frame_inputs<'a>(
 
 /// The embedded hudr bar's current render, cached by everything it is a
 /// function of: the payload, the width, hrdr's `[hudr]` table, the frame's
-/// glyph and colour decisions, and the jail state.
+/// glyph and colour decisions, and the sandbox mode.
 ///
 /// hudr's renderer reads its config file and resolves its colour mode, so
 /// re-running it for a frame that changed nothing is pure waste: the cache is
@@ -446,7 +446,7 @@ impl HudrBar {
 
     /// The spans to paint for this frame, rendering through hudr only when the
     /// payload, the width, the override table, the frame's decisions or the
-    /// jail state moved.
+    /// sandbox mode moved.
     pub(crate) fn line(
         &mut self,
         input: &hudr::state::HudInput,
@@ -688,17 +688,17 @@ mod tests {
         input.tokens_in = Some(1_200);
         let overrides: toml::Value = toml::from_str("color = \"never\"").expect("a valid table");
         let facts =
-            |overrides: Option<toml::Value>, glyphs, depth, jailed| crate::hudr_status::Facts {
+            |overrides: Option<toml::Value>, glyphs, depth, sandbox| crate::hudr_status::Facts {
                 overrides: overrides.map(Arc::new),
                 glyphs,
                 depth,
-                jailed,
+                sandbox,
             };
         let plain = facts(
             None,
             hrdr_app::Glyphs::Unicode,
             hrdr_app::ColorDepth::None,
-            false,
+            hrdr_tools::SandboxMode::Write,
         );
         let mut bar = HudrBar::default();
 
@@ -722,7 +722,7 @@ mod tests {
                 Some(overrides.clone()),
                 hrdr_app::Glyphs::Unicode,
                 hrdr_app::ColorDepth::None,
-                false,
+                hrdr_tools::SandboxMode::Write,
             ),
         );
         assert_eq!(bar.renders, 4, "a changed override table re-renders");
@@ -734,7 +734,7 @@ mod tests {
                 Some(overrides.clone()),
                 hrdr_app::Glyphs::Ascii,
                 hrdr_app::ColorDepth::None,
-                false,
+                hrdr_tools::SandboxMode::Write,
             ),
         );
         assert_eq!(bar.renders, 5, "a changed glyph decision re-renders");
@@ -746,7 +746,7 @@ mod tests {
                 Some(overrides.clone()),
                 hrdr_app::Glyphs::Ascii,
                 hrdr_app::ColorDepth::TrueColor,
-                false,
+                hrdr_tools::SandboxMode::Write,
             ),
         );
         assert_eq!(bar.renders, 6, "a changed colour depth re-renders");
@@ -758,10 +758,10 @@ mod tests {
                 Some(overrides),
                 hrdr_app::Glyphs::Ascii,
                 hrdr_app::ColorDepth::TrueColor,
-                true,
+                hrdr_tools::SandboxMode::None,
             ),
         );
-        assert_eq!(bar.renders, 7, "a jail change re-renders");
+        assert_eq!(bar.renders, 7, "a sandbox mode change re-renders");
 
         bar.reset();
         assert!(bar.key.is_none(), "a config reload drops the cached render");
@@ -781,7 +781,7 @@ mod tests {
             )),
             glyphs: hrdr_app::Glyphs::Unicode,
             depth: hrdr_app::ColorDepth::None,
-            jailed: false,
+            sandbox: hrdr_tools::SandboxMode::Write,
         };
         let mut bar = HudrBar::default();
 
@@ -812,7 +812,7 @@ mod tests {
             overrides: None,
             glyphs: hrdr_app::Glyphs::Unicode,
             depth: hrdr_app::ColorDepth::None,
-            jailed: false,
+            sandbox: hrdr_tools::SandboxMode::Write,
         };
         let mut bar = HudrBar::default();
 

@@ -622,16 +622,25 @@ async fn the_default_status_row_is_hudrs_bar_with_no_hit_rects() {
         !row.contains(" bg 1 "),
         "the built-in count is not on hudr's row: {row:?}\n{painted}"
     );
+    // The harness's pane runs unconfined (`SandboxMode::None`), and the mode
+    // travels from the active pane's sandbox, through `Facts.sandbox` and into
+    // hudr's own sandbox segment — the real draw path, not just a
+    // `hudr_status` unit test. The nerd sandbox icon is hudr's, so the badge
+    // cannot come from the built-in bar.
+    assert!(
+        row.contains("\u{f0483} Yolo"),
+        "the unconfined session's badge is on hudr's row: {row:?}\n{painted}"
+    );
     assert!(
         h.app.background_button.is_none(),
         "hudr's row publishes no hit rects"
     );
 }
 
-/// The jail mode travels from the active pane's confinement to the drawn
-/// hudr row: the segment is fed by `active_pane_jailed()`, so a reader sees
-/// the mode where every other session fact already is — and a free session
-/// draws no such segment.
+/// The sandbox mode travels from the active pane's confinement to the drawn
+/// hudr row: the segment is fed by `active_pane_sandbox_mode()` through
+/// `Facts.sandbox`, so a reader sees the mode where every other session fact
+/// already is — and the default `write` mode draws no such segment.
 #[tokio::test]
 async fn the_jailed_sessions_hudr_bar_draws_the_mode() {
     let mut h = Harness::jailed(vec![]).await;
@@ -647,12 +656,16 @@ async fn the_jailed_sessions_hudr_bar_draws_the_mode() {
         "hudr's row carries the jail mode: {row:?}\n{painted}"
     );
 
-    let mut free = Harness::new(vec![]).await;
-    let painted = free.render();
+    let mut write = Harness::build(vec![], 50, hrdr_tools::SandboxMode::Write, false).await;
+    let painted = write.render();
     let row = status_row(&painted);
     assert!(
-        !row.contains("Jail"),
-        "a free session draws no jail segment: {row:?}\n{painted}"
+        !row.contains('\u{f0483}'),
+        "a write session draws no sandbox segment: {row:?}\n{painted}"
+    );
+    assert!(
+        !row.contains("Yolo") && !row.contains("Jail"),
+        "and names no mode: {row:?}\n{painted}"
     );
 }
 
