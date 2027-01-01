@@ -58,6 +58,30 @@ muted).
   thought); while the turn is only waiting for the model or writing text with no
   member in flight the summary stays in mode 1 — the turn status row says
   `waiting for <model>…` there.
+- **Settled counts read as English for every built-in tool** (owner,
+  2027-01-02): today `hrdr_transcript::activity::ActivityToolCount::text()`
+  falls back to `{name} {count}` (`memory_write 1`, `todo_update 1`,
+  `agent_release 2`) for every tool `tool_action` does not name. Extend
+  `tool_action` (`crates/hrdr-transcript/src/activity.rs:590`) to cover every
+  built-in tool's name with a past-tense verb and a countable noun, so the
+  counts read as English: `memory_write` → `saved 1 memory`, `memory_edit` →
+  `edited 1 memory`, `memory_view` → `read 1 memory`, `memory_search` →
+  `searched 1 memory`, `memory_delete` → `deleted 1 memory`, `todo_list` →
+  `read 1 to-do list`, `todo_create` → `created 1 to-do item`, `todo_update` →
+  `updated 2 to-do items`, `goal_set` / `goal_show` / `goal_pause` /
+  `goal_resume` / `goal_clear` → `set 1 goal` / `checked 1 goal` /
+  `paused 1 goal` / …, `ask` → `asked 1 question`, `agent` →
+  `delegated 1 sub-agent`, `agent_release` / `agent_cancel` →
+  `released 1 sub-agent` / `cancelled 1 sub-agent`, `session_message` →
+  `messaged 2 peers`, `session_list` → `listed 1 session`, `session_rename` →
+  `renamed 1 session`, `web_fetch` → `fetched 1 page`, `web_search` →
+  `searched for 1 query`, `models` / `skill` / `command` / `rebirth` / the
+  `nurture_*` and `agent_*` family by the same rule. The exact phrasing is the
+  coder's to make read naturally; a tool with no mapping (an MCP tool) keeps
+  `{name} {count}`. The `progressive` and `noun` fields are what the live tail
+  uses (`▸ Editing a memory…`), so one table serves both modes and the turn
+  status. Update the core tests and the golden parity expectations that pin the
+  old `{name} {count}` text.
 - **The live phrase** is the shared present-tense wording the turn status
   already uses (`crates/hrdr-tui/src/ui/working_line.rs` `tool_words`, built on
   `hrdr_transcript::tool_action`'s `progressive` + `noun` and
