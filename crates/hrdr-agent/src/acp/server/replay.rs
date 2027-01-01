@@ -68,6 +68,7 @@ mod tests {
             model: "mock-model".to_string(),
             label: "l".to_string(),
             prompt: "hello".to_string(),
+            attachments: Vec::new(),
             ts: 1,
         }
     }
