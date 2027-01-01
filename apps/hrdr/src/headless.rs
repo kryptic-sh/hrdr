@@ -684,7 +684,7 @@ fn emit_headless_heartbeat(line: &str, json: bool, quiet: bool) {
         HeartbeatSink::Chrome => {
             chrome_line(
                 crossterm::style::Color::DarkGrey,
-                &format!("[{}]", sanitize_terminal_text(line)),
+                &notice_chrome_text(line),
                 "",
             );
         }
