@@ -22,7 +22,6 @@ TUI front-end/UI polish mixed in.
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
-- [Transcript core Slice 7: cross-UI parity drift guard](../plan/transcript-core.md)
 - [Transcript core Slice 2 rest: hub on `SessionStore`](../plan/transcript-core.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
