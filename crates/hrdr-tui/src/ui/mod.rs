@@ -58,6 +58,7 @@ use hrdr_transcript::human_duration;
 
 mod assembly;
 mod block;
+mod diff_block;
 mod modals;
 mod panels;
 mod peer;
@@ -514,6 +515,10 @@ pub(crate) enum ChunkTarget {
     ActivityListGap(usize),
     /// A rendered entry block, keyed by its transcript index.
     Entry(usize),
+    /// A large `edit`/`replace` diff block middle-truncated to the transcript
+    /// viewport, keyed by its transcript index. Clicking it opens the
+    /// full-diff popup; a diff that fits the viewport publishes no target.
+    Diff(usize),
 }
 
 impl ChunkTarget {
@@ -525,6 +530,7 @@ impl ChunkTarget {
             Self::ActivityMember(index) => Self::ActivityMember(index.saturating_add(offset)),
             Self::ActivityListGap(index) => Self::ActivityListGap(index.saturating_add(offset)),
             Self::Entry(index) => Self::Entry(index.saturating_add(offset)),
+            Self::Diff(index) => Self::Diff(index.saturating_add(offset)),
         }
     }
 }

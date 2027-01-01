@@ -86,6 +86,10 @@ pub(crate) enum PopupKind {
         /// returns to the list rather than closing straight to the transcript.
         from_list: bool,
     },
+    /// The full diff of a middle-truncated `edit`/`replace` block, opened by
+    /// clicking the truncated block in the transcript. Static text: a finished
+    /// call's result does not change.
+    Diff,
 }
 
 /// A slash command's data output (`/status`, `/usage`, `/help`, …), shown as a
@@ -162,6 +166,20 @@ impl NoticePopup {
                 owner,
                 from_list,
             },
+            cols: 0,
+        }
+    }
+
+    /// A truncated `edit`/`replace` diff's full text: its heading line on the
+    /// title row and the whole diff beneath it, colored as the transcript
+    /// colors it.
+    pub(crate) fn diff(text: String) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::Diff,
             cols: 0,
         }
     }

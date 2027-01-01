@@ -49,6 +49,7 @@ mod commands;
 mod compaction;
 mod completion;
 mod contrast;
+mod diff_popup;
 mod display;
 mod file_watch;
 mod goal;

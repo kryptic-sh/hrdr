@@ -45,6 +45,7 @@ mod activity;
 mod alerts;
 mod compaction;
 mod config_reload;
+mod diff_popup;
 mod file_watch;
 mod hub;
 mod idle_nudge;

@@ -92,6 +92,9 @@ impl App {
             ChunkTarget::ActivityMember(idx) => {
                 self.toggle_member(idx);
             }
+            ChunkTarget::Diff(idx) => {
+                self.open_diff_popup(idx);
+            }
             ChunkTarget::Entry(idx) => {
                 let transcript = self.panes.active_transcript();
                 let Some(entry) = transcript.get(idx) else {

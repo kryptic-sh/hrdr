@@ -252,6 +252,7 @@ impl App {
                     }
                 }
             }
+            PopupKind::Diff => {}
             PopupKind::Notice => {}
         }
     }

@@ -46,7 +46,7 @@ pub(super) type BodyKey = (u64, u16, bool, bool, bool);
 /// which the body key can't see: the block kind, the role that pairs a summary
 /// line with the model text below it, the timestamp/stats rows lent to it by a
 /// following entry, and which vertical pad rows it keeps around the body.
-type BlockKey = (BodyKey, u64);
+pub(super) type BlockKey = (BodyKey, u64);
 
 /// Render-cache slots reserved for a listed activity section's decoration: the
 /// high bits no transcript index reaches name a member row and the blank
@@ -138,6 +138,7 @@ pub(crate) fn clear_transcript_cache() {
     BLOCK_CACHE.with(|c| c.borrow_mut().clear());
     ASSEMBLY_CACHE.with(|c| *c.borrow_mut() = None);
     LAZY_HEIGHTS.with(|c| c.borrow_mut().clear());
+    diff_block::clear_cap_cache();
 }
 
 /// What the session header *shows* — everything but the animation, which changes
@@ -524,12 +525,13 @@ struct DynamicFrame<'a> {
     spinner: &'static str,
 }
 
-/// What every block is framed against: the colour theme its surfaces come
-/// from, and the layout style that picks its vertical chrome.
+/// What every block is framed against: the colour theme its surfaces come from,
+/// the layout style that picks its vertical chrome, and the diff viewport height.
 #[derive(Clone, Copy)]
 struct BlockChrome<'a> {
     theme: &'a Theme,
     style: LayoutStyle,
+    viewport_rows: usize,
 }
 
 /// What sits next to a block: the block above it, when that one owns the blank
@@ -594,9 +596,13 @@ fn flush<'a>(
         next_list_gap,
         next_bg,
     } = neighbours;
-    let BlockChrome { theme, style } = chrome;
+    let BlockChrome {
+        theme,
+        style,
+        viewport_rows,
+    } = chrome;
     let Some(block) = pending else { return false };
-    let (msgs, hit_target, slot) = (block.msgs, block.hit_target, block_slot(&block));
+    let (msgs, mut hit_target, slot) = (block.msgs, block.hit_target, block_slot(&block));
     let animated = matches!(block.body, BodySource::Dynamic(_));
     let dynamic_valid = match (&block.body, frame_context.app) {
         (BodySource::Dynamic(dynamic), Some(app)) => dynamic.matches(app),
@@ -695,6 +701,15 @@ fn flush<'a>(
         }
     } else {
         let rows = cached_block(cache_id, slot, key, render);
+        let rows = diff_block::cap_hit_target(
+            &mut hit_target,
+            cache_id,
+            slot,
+            key,
+            rows,
+            viewport_rows,
+            diff_block::CapStyle::new(width, bg, border, theme.muted),
+        );
         match animated_mark {
             Some(mark) => ChunkRows::AnimatedChrome { rows, mark },
             None => ChunkRows::Ready(rows),
@@ -944,6 +959,8 @@ fn assemble_transcript(
         // chrome.
         // Numbered messages starting at the block this entry produces.
         let mut msg_here = 0usize;
+        // The click target a block opts into; `flush` drops it when it does not apply.
+        let mut hit_target = None;
         let (kind, role, body) = match entry.display() {
             // Rebuilt every frame it is *seen*: the logo animation advances with
             // the wall clock, and the details mirror the live model/provider. A
@@ -1033,6 +1050,7 @@ fn assemble_transcript(
                 } else {
                     BodySource::CachedAnimated { rows: body }
                 };
+                hit_target = diff_block::diff_hit_target(i, name, ok, done);
                 (BlockKind::Tool, BlockRole::Other, body)
             }
             // Slash-command output and status notices read like assistant output
@@ -1136,9 +1154,9 @@ fn assemble_transcript(
             lent: Vec::new(),
             body_key: ck,
             // Always-full blocks (an `edit`/`replace` diff) and other plain
-            // entries have nothing to collapse or expand; a middle-truncated
-            // diff that opens the full-diff window opts in here when it lands.
-            hit_target: None,
+            // entries have nothing to collapse or expand; a diff that fits the
+            // viewport publishes no target either.
+            hit_target,
             msgs: msg_here,
         });
     }
@@ -1206,7 +1224,11 @@ fn materialize_transcript<'a>(
                 next_bg: finalized.next_bg,
             },
             width as usize,
-            BlockChrome { theme, style },
+            BlockChrome {
+                theme,
+                style,
+                viewport_rows: app.transcript_height as usize,
+            },
             frame_context,
         );
         // A block that rendered no rows (a stale descriptor) passes the gap

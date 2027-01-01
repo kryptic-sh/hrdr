@@ -262,7 +262,12 @@ pub(super) fn diff_line_color(line: &str, theme: &Theme) -> Color {
 /// resumes (a non-space line that is not itself the `[lsp]` header). The edit
 /// summary's `+N/-N` pair is split green/red so the two counts read at a
 /// glance. `in_lsp` is threaded across the lines of one result.
-fn diff_line_spans(line: &str, theme: &Theme, bg: Color, in_lsp: &mut bool) -> Vec<Span<'static>> {
+pub(super) fn diff_line_spans(
+    line: &str,
+    theme: &Theme,
+    bg: Color,
+    in_lsp: &mut bool,
+) -> Vec<Span<'static>> {
     let text = expand_tabs(line);
     // A non-space line that isn't the `[lsp]` header is the diff resuming
     // (`---`, `+++`, `@@`, `+`, `-`); the diagnostics block ends there.

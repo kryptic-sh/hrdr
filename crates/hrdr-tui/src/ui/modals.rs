@@ -1,5 +1,7 @@
 use super::*;
 
+use super::tool_render::diff_line_spans;
+
 use ratatui::widgets::{
     Block,
     Clear,
@@ -244,6 +246,7 @@ pub(super) fn draw_notice_popup(
     let (title, body) = popup_title_and_body(&popup.text);
     let (inner, close) = modal_frame(f, theme, area, title, true)?;
     let bg = theme.user_bg;
+    let mut in_lsp = false;
     if let crate::app::PopupKind::BackgroundList { selected, .. } = &popup.kind {
         let rows: Vec<&str> = body.lines().collect();
         let list_height = inner.height.saturating_sub(2) as usize; // blank + hint
@@ -298,13 +301,19 @@ pub(super) fn draw_notice_popup(
     let mut lines: Vec<Line> = body
         .lines()
         .map(|l| {
-            // Command output and spooled logs reach a popup verbatim — a raw ESC
-            // in one must not become a buffer symbol, or writing the frame would
-            // clear the screen or spoof a cursor.
-            Line::from(Span::styled(
-                expand_tabs(l),
-                Style::default().fg(theme.assistant).bg(bg),
-            ))
+            if popup.kind == crate::app::PopupKind::Diff {
+                // The full diff wears the transcript's own diff colors (and its
+                // `[lsp]` diagnostics block).
+                Line::from(diff_line_spans(l, theme, bg, &mut in_lsp))
+            } else {
+                // Command output and spooled logs reach a popup verbatim — a raw ESC
+                // in one must not become a buffer symbol, or writing the frame would
+                // clear the screen or spoof a cursor.
+                Line::from(Span::styled(
+                    expand_tabs(l),
+                    Style::default().fg(theme.assistant).bg(bg),
+                ))
+            }
         })
         .collect();
     lines.push(Line::from(""));
@@ -318,7 +327,9 @@ pub(super) fn draw_notice_popup(
         crate::app::PopupKind::BackgroundDetail {
             from_list: false, ..
         } => "live · Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll",
-        crate::app::PopupKind::Notice | crate::app::PopupKind::BackgroundList { .. } => {
+        crate::app::PopupKind::Notice
+        | crate::app::PopupKind::Diff
+        | crate::app::PopupKind::BackgroundList { .. } => {
             "Esc to dismiss · click [X] · Up/Down, PgUp/PgDn to scroll"
         }
     };

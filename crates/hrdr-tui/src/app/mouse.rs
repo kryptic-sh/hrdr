@@ -202,7 +202,10 @@ impl App {
                         }
                     }
                 }
-                PopupKind::Notice | PopupKind::Usage | PopupKind::BackgroundDetail { .. } => {
+                PopupKind::Notice
+                | PopupKind::Usage
+                | PopupKind::Diff
+                | PopupKind::BackgroundDetail { .. } => {
                     let step = MOUSE_SCROLL_LINES as u16;
                     match m.kind {
                         MouseEventKind::ScrollUp => {

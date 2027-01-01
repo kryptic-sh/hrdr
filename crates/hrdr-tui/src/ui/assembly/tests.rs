@@ -846,6 +846,7 @@ mod cache_tests {
                 BlockChrome {
                     theme: &app.theme,
                     style: app.layout,
+                    viewport_rows: app.transcript_height as usize,
                 },
                 frame,
             );
@@ -874,6 +875,7 @@ mod cache_tests {
                 BlockChrome {
                     theme: &app.theme,
                     style: app.layout,
+                    viewport_rows: app.transcript_height as usize,
                 },
                 DynamicFrame {
                     app: Some(&app),
@@ -2565,6 +2567,7 @@ mod block_tests {
                 BlockChrome {
                     theme: &theme,
                     style,
+                    viewport_rows: 24,
                 },
                 DynamicFrame {
                     app: None,
@@ -2587,6 +2590,7 @@ mod block_tests {
                     BlockChrome {
                         theme: &theme,
                         style,
+                        viewport_rows: 24,
                     },
                     DynamicFrame {
                         app: None,
@@ -2684,6 +2688,7 @@ mod block_tests {
                 BlockChrome {
                     theme: &theme,
                     style,
+                    viewport_rows: 24,
                 },
                 DynamicFrame {
                     app: None,
@@ -2751,6 +2756,7 @@ mod block_tests {
             BlockChrome {
                 theme: &theme,
                 style,
+                viewport_rows: 24,
             },
             DynamicFrame {
                 app: None,
@@ -2913,6 +2919,7 @@ mod block_tests {
             BlockChrome {
                 theme: &theme,
                 style: LayoutStyle::Comfy,
+                viewport_rows: 24,
             },
             DynamicFrame {
                 app: None,

@@ -84,6 +84,32 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   summary; the TUI's `DynamicBody::Activity` arm (`ui/assembly.rs`) only maps
   the mark to a glyph and colour, and the row stands with its neutral mark while
   nothing has settled because it is still the section's click target.
+- **A diff taller than the transcript viewport is middle-truncated, and a click
+  opens the full diff** (owner, 2026-12-30). A finished, successful
+  `edit`/`replace` block renders in full while it fits the cap, which is the
+  transcript area's height (`viewport`, the transcript region's row count) with
+  a floor of three rows; taller than that, `split_diff_rows` and
+  `cap_block_rows` in `crates/hrdr-tui/src/ui/diff_block.rs` split the block's
+  laid-out rows around one marker row — `(cap - 1) / 2` rows above it and the
+  rest below, so an even cap gives the spare row to the bottom half — and put a
+  muted `⋮ N lines hidden — click to open the full diff` row between the halves,
+  N being the screen rows the marker stands in for, always at least two. The
+  capped block is `cap` rows, so at `viewport >= 3` it never exceeds the
+  viewport; a shorter area — the layout solver can shrink the transcript below
+  its `Constraint::Min(3)` on a one- or two-row terminal — still caps at three
+  rows, and a block no taller than the cap is left in full rather than grown. A
+  running diff keeps its live tail and a failed one its error text. The
+  truncated block is a `ChunkTarget::Diff` click target, keyed by its transcript
+  index and entry id so a click on a stale index whose entry has been replaced
+  opens nothing. It is therefore also a hover target; clicking it opens the full
+  diff in the full-page modal (`PopupKind::Diff`, `NoticePopup::diff`), whose
+  title row names the call (`edit src/lib.rs`) and whose body wears the
+  transcript's own diff colors (`diff_line_spans`), scrolled with Up/Down,
+  PgUp/PgDn and the wheel and dismissed with Esc or its `[X]`. A diff that fits
+  the viewport publishes no target and paints no hover. The capped rows are
+  cached per viewport in `CAP_CACHE` (dropped with the transcript caches), so a
+  terminal resize re-splits the diff, and closing the popup returns to the
+  transcript at the scroll position it was opened from.
 - **The transcript belongs to the conversation; frontend chrome is toast or
   popup, never an entry.** A slash command's status line toasts and its data
   output opens a dismissible popup, so nothing a command prints can split a
