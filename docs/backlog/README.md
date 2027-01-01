@@ -17,6 +17,7 @@ TUI front-end/UI polish mixed in.
 
 - [Nudge the model to save memories before it compacts and on an interval](pre-compaction-memory-nudge.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
+- [Group the agent list by type](agent-list-group-by-type.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
