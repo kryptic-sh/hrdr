@@ -1051,7 +1051,7 @@ async fn a_deferred_frame_wakes_the_event_wait_when_due() {
 /// lands on changes.
 const FRAME_SLACK_MS: u64 = 10;
 
-/// The colour pulse belongs to the active loader row alone: one frame apart it
+/// The colour pulse belongs to the active loader row alone: three ticks apart it
 /// paints the working row in different colours, while the settled activity
 /// summary and its listed member row keep every colour they had.
 #[tokio::test]
@@ -1118,11 +1118,13 @@ async fn the_working_row_pulses_while_settled_rows_keep_their_colour() {
             .filter_map(|x| buf.cell(Position::new(x, y)).map(|c| c.fg))
             .collect()
     };
-    // The cells a row itself painted: past its last glyph the row is the buffer
-    // default, which no assertion about the row's colours should count.
+    // The cells a row itself painted: before its first glyph and past its last
+    // the row is the buffer default, which no assertion about the row's colours
+    // should count (a padded row starts with background-only cells too).
     let painted_fgs = |buf: &Buffer, y: u16| -> Vec<Color> {
         row_fgs(buf, y)
             .into_iter()
+            .skip_while(|&fg| fg == Color::Reset)
             .take_while(|&fg| fg != Color::Reset)
             .collect()
     };
@@ -1149,10 +1151,11 @@ async fn the_working_row_pulses_while_settled_rows_keep_their_colour() {
     for needle in ["Thought for 1m 32s", "▸ thinking — SETTLED-THOUGHT"] {
         let row = row_with(&first, needle);
         assert_eq!(row, row_with(&next, needle), "{needle:?} holds its row");
-        assert_eq!(
-            painted_fgs(&first, row),
-            painted_fgs(&next, row),
-            "{needle:?} does not pulse"
+        let before = painted_fgs(&first, row);
+        assert!(
+            before.len() >= needle.chars().count(),
+            "{needle:?} painted cells to compare: {before:?}"
         );
+        assert_eq!(before, painted_fgs(&next, row), "{needle:?} does not pulse");
     }
 }
