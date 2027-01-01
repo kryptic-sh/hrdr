@@ -127,6 +127,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `rate_limit_requests_per_minute` (a host that needs no limit says so instead),
   and a sub-agent fan-out staggers its first requests half a second apart
   (`crates/hrdr-llm`, `crates/hrdr-agent`).
+- **Per-tool cards on the hub page:** a tool call in the PWA transcript is drawn
+  by a card for its family — `shell` (command, output, exit or signal chip),
+  `read`/`write`, `edit`/`replace` (a diff with `[lsp]` diagnostics split into
+  their own panel), `grep`/`find`, `ls`/`tree`, `git`, the todo tools as a list
+  diff (added rows marked, cancelled rows struck through, what changed on each
+  row), and `goal_*`, `agent`, `fetch`/`search`, `memory_*` and `ask`, with a
+  key/value card for anything else. Every card keeps a status mark, bounded
+  output behind a show-more control, a copy button and phone-sized targets, and
+  a failed call shows the tool's own error in place of an empty state
+  (`crates/hrdr-agent`).
 
 ### Changed
 
