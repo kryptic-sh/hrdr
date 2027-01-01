@@ -324,10 +324,11 @@ async fn cancelling_a_message_drops_its_pending_attachment() {
     assert!(sent_attachments(&h).await.is_empty());
 }
 
-/// Ctrl+C on an *empty* box with an image pending clears the image rather than
-/// arming the quit: a composer holding a picture is not an empty composer.
+/// Ctrl+C on an *empty* box with an image pending puts the draft aside rather
+/// than arming the quit: a composer holding a picture is not an empty composer,
+/// and the image waits on the stash with it.
 #[tokio::test]
-async fn ctrl_c_with_only_an_attachment_pending_clears_it_instead_of_arming_quit() {
+async fn ctrl_c_with_only_an_attachment_pending_stashes_it_instead_of_arming_quit() {
     let mut h = Harness::new(vec![]).await;
     let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
     m.preset_available(
@@ -345,6 +346,13 @@ async fn ctrl_c_with_only_an_attachment_pending_clears_it_instead_of_arming_quit
     assert_eq!(h.app.pending_attachments.len(), 1);
     h.ctrl('c');
     assert!(h.app.pending_attachments.is_empty());
+    assert_eq!(h.app.stash.len(), 1, "the image went with the draft");
     assert!(!h.app.quit_armed, "the quit offer was not armed");
     assert!(!h.app.should_quit);
+
+    // Ctrl+S hands the picture back, not just the text.
+    h.ctrl('s');
+    assert_eq!(h.app.pending_attachments.len(), 1);
+    assert_eq!(h.app.pending_attachments[0].filename(), "pasted-1.png");
+    assert!(h.app.stash.is_empty());
 }

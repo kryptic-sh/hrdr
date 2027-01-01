@@ -379,7 +379,7 @@ async fn ctrl_c_stops_it_on_an_empty_input_only() {
     let mut h = after_first_turn(vec![refused(402)]).await;
     h.type_str("a draft");
     h.ctrl('c');
-    assert!(h.app.turn_retry_armed(), "that cleared the draft");
+    assert!(h.app.turn_retry_armed(), "that stashed the draft");
     h.ctrl('c');
     assert!(!h.app.turn_retry_armed());
     assert!(!h.app.quit_armed, "and did not ask to quit");

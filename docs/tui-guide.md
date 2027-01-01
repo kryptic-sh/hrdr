@@ -29,11 +29,11 @@ completes the **argument** too — enum values (`/thinking on`, `/verbose on`),
 theme names, session ids for `/resume`, and a command's declared `args:` values.
 
 The input box's top padding row is a status line for the box: the attachments,
-stashed drafts (`Ctrl+S`) and the history position (`Up`/`Down`) sit on its left
-joined with `·`, and the session's name is right-aligned on the same row. A
-narrow pane shortens the name with `…` to the room the bits leave it — the name
-gives way first, and the bits clip at the band's edge only when they alone
-overflow — and an unnamed session leaves the right side empty.
+stashed drafts (`Ctrl+S` and `Ctrl+C`) and the history position (`Up`/`Down`)
+sit on its left joined with `·`, and the session's name is right-aligned on the
+same row. A narrow pane shortens the name with `…` to the room the bits leave it
+— the name gives way first, and the bits clip at the band's edge only when they
+alone overflow — and an unnamed session leaves the right side empty.
 
 ## Agent list
 
@@ -66,7 +66,7 @@ switches the view to that agent.
 | `Ctrl+]`                  | Paste the clipboard: text into the input, image or PDF bytes as an attachment, a copied file (`text/uri-list`) read from disk and attached                                                                                                                                                                                            |
 | `Ctrl+L`                  | Clear + repaint the screen                                                                                                                                                                                                                                                                                                            |
 | `Ctrl+S`                  | Stash the input (a stack); on an empty input, pop the newest stash back                                                                                                                                                                                                                                                               |
-| `Ctrl+C`                  | Clear a non-empty input; on an empty one, interrupt the running turn or `!command`, or let go of a failed turn that waits                                                                                                                                                                                                             |
+| `Ctrl+C`                  | Stash a non-empty input (the same stack as `Ctrl+S`); on an empty one, interrupt the running turn or `!command`, or let go of a failed turn that waits                                                                                                                                                                                |
 | `Esc` twice               | Interrupt the running turn or `!command`, or let go of a failed turn that waits                                                                                                                                                                                                                                                       |
 | `Ctrl+C` twice            | Quit when idle with an empty input; `Ctrl+Q` quits at once                                                                                                                                                                                                                                                                            |
 

@@ -2,20 +2,34 @@
 
 use super::*;
 
-/// Ctrl+C reads most-local-first: a non-empty box is a draft to clear; an empty
-/// one with something in flight is an interrupt; an empty one with nothing
-/// running arms, then confirms, the quit.
+/// Ctrl+C reads most-local-first: a non-empty box is a draft put aside on the
+/// stash (the same stack `Ctrl+S` hands back); an empty one with something in
+/// flight is an interrupt; an empty one with nothing running arms, then
+/// confirms, the quit.
 #[tokio::test]
-async fn ctrl_c_clears_the_draft_then_interrupts_then_quits() {
+async fn ctrl_c_stashes_the_draft_then_interrupts_then_quits() {
     let mut h = Harness::new(vec![]).await;
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     h.type_str("half-typed");
 
     h.ctrl('c');
-    assert_eq!(h.app.editor.content().trim(), "", "the draft is cleared");
-    assert!(h.app.running(), "clearing a draft leaves the turn alone");
+    assert_eq!(h.app.editor.content().trim(), "", "the box is cleared");
+    assert_eq!(h.app.stash.len(), 1, "the draft went onto the stash");
+    assert!(h.app.running(), "stashing a draft leaves the turn alone");
     assert!(!h.app.quit_armed, "and doesn't arm the quit");
 
+    // The box says where it went, and Ctrl+S hands it straight back.
+    let screen = h.render();
+    assert!(screen.contains("1 draft stashed"), "it says so:\n{screen}");
+    h.ctrl('s');
+    assert_eq!(
+        h.app.editor.content().trim(),
+        "half-typed",
+        "the interrupted draft comes back"
+    );
+    assert!(h.app.stash.is_empty());
+
+    h.app.editor.set_content("");
     h.ctrl('c');
     assert!(!h.app.running(), "an empty box makes Ctrl+C an interrupt");
     assert!(

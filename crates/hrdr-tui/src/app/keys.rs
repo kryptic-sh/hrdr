@@ -167,17 +167,17 @@ impl App {
         // Ctrl+C / Ctrl+Q / Ctrl+G, plus vim-mode scroll.
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                // Ctrl+C, most-local-first: clear a non-empty input box, else
-                // interrupt what is in flight or let go of a failed turn that
-                // waits, else arm quit — and a second
+                // Ctrl+C, most-local-first: put a non-empty input box aside on
+                // the draft stack, else interrupt what is in flight or let go of
+                // a failed turn that waits, else arm quit — and a second
                 // consecutive Ctrl+C on that armed, idle, empty state quits.
                 KeyCode::Char('c') => {
                     // A pasted image is part of the half-written message, so a
-                    // box holding one is not empty: Ctrl+C discards it with the
-                    // text, and the bytes go with it.
+                    // box holding one is not empty: Ctrl+C puts it aside with
+                    // the text, on the stack `Ctrl+S` hands drafts back from —
+                    // the indicator says how many wait there.
                     if !self.composer_is_empty() {
-                        self.editor.set_content("");
-                        self.pending_attachments.clear();
+                        self.stash_draft();
                         self.quit_armed = false;
                     } else if self.cancel_in_flight() {
                         self.quit_armed = false;
@@ -196,15 +196,14 @@ impl App {
                 // Ctrl+L clears + repaints the screen (fix terminal corruption).
                 KeyCode::Char('l') => return Action::Redraw,
                 // Ctrl+S puts the draft aside and takes it back: a composer with
-                // anything in it is pushed onto the stash and cleared, an empty
-                // one pops the newest draft back. A stack, so several drafts can
-                // wait at once (last stashed is first back).
+                // anything in it goes onto the stash, an empty one pops the
+                // newest draft back. A stack, so several drafts can wait at once
+                // (last stashed is first back).
                 //
-                // The whole composer travels, text and attachments together —
-                // and a box holding only a pasted image counts as a draft here
-                // for the same reason it does for Ctrl+C
-                // ([`Self::composer_is_empty`]). Popping onto it would have to
-                // either merge the image into an unrelated draft or discard it.
+                // A box holding only a pasted image counts as a draft here for
+                // the same reason it does for Ctrl+C ([`Self::composer_is_empty`]).
+                // Popping onto it would have to either merge the image into an
+                // unrelated draft or discard it.
                 KeyCode::Char('s') => {
                     if self.composer_is_empty() {
                         if let Some(stashed) = self.stash.pop() {
@@ -212,11 +211,7 @@ impl App {
                             self.pending_attachments = stashed.attachments;
                         }
                     } else {
-                        self.stash.push(StashedDraft {
-                            text: self.editor.content(),
-                            attachments: std::mem::take(&mut self.pending_attachments),
-                        });
-                        self.editor.set_content("");
+                        self.stash_draft();
                     }
                     return Action::None;
                 }
@@ -376,6 +371,18 @@ impl App {
     pub(super) fn disarm(&mut self) {
         self.quit_armed = false;
         self.cancel_armed = false;
+    }
+
+    /// Put the composer aside on the draft stack: the whole composer travels,
+    /// text and attachments together, and the box comes back empty. `Ctrl+S`
+    /// pushes with it and pops with an empty box, `Ctrl+C` pushes with it too —
+    /// one stack, so an interrupted draft waits where `Ctrl+S` hands it back.
+    fn stash_draft(&mut self) {
+        self.stash.push(StashedDraft {
+            text: self.editor.content(),
+            attachments: std::mem::take(&mut self.pending_attachments),
+        });
+        self.editor.set_content("");
     }
 
     /// The from-top row the viewport's first visible row sits on, from the last
