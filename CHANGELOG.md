@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- The hub wire protocol is now **v6** (`HUB_PROTOCOL_VERSION = 6`, prologue
+  `hrdr-hub-v6`, command domain `hrdr-hub-command-v6`): a node and a hub of
+  different protocol versions refuse each other at the handshake instead of
+  dropping the link on an unknown field. Both ends must be updated together
+  (`crates/hrdr-agent`).
 - Session folders are keyed on a capped cwd slug: a cwd whose flattened path
   runs past `CWD_SLUG_MAX_BYTES` (120 bytes on top of the hash suffix) now gets
   a truncated prefix beside the same full-path hash suffix, where before the
@@ -23,6 +28,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Queued prompts on the hub page:** a prompt queued behind a running turn is
+  drawn at the transcript's tail labelled per origin (`Queued`, `Queued peer`,
+  `Queued tool result`) and cleared when its turn starts or a cancel discards
+  it; the node reports the whole queue in its `status_update` (bounded to
+  `HUB_EVENT_QUEUED_PROMPTS_MAX` prompts of
+  `HUB_EVENT_QUEUED_PROMPT_MAX_BYTES`), re-states its status when the link
+  returns, and a prompt this page sent is drawn once — as its queued item while
+  queued, as its own row once its echo arrives (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
 - **Memory nudges:** the model is reminded to save durable facts before a
   proactive compaction summarizes the history, and again on an interval while a
   turn runs (`memory_nudge_timeout_secs`, default 1800 seconds, `0` disables the
