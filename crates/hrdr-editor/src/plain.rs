@@ -273,7 +273,9 @@ impl crate::TuiRender for PlainEngine {
             .collect();
         frame.render_widget(Paragraph::new(visible), area);
 
-        let sx = (ccol as u16).min(area.width.saturating_sub(1));
+        // The layout never reports a column outside its row: a cursor past a
+        // full row's last cell is at column 0 of the row below.
+        let sx = ccol as u16;
         let sy = (crow - top) as u16;
         frame.set_cursor_position((area.x + sx, area.y + sy));
     }
@@ -440,6 +442,136 @@ mod tests {
         );
         assert_eq!(e.desired_rows(9, 10), 3);
         assert!(e.layout_cache.is_some(), "recomputed for the new content");
+    }
+
+    /// A cursor at the end of a row that fills the box exactly is drawn at
+    /// column 0 of the row below — the cell the next character would take —
+    /// never over the full row's last character.
+    #[test]
+    fn the_cursor_after_a_full_row_is_drawn_on_the_row_below() {
+        use crate::TuiRender;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
+
+        // At the end of the text: ten chars fill width 10 exactly.
+        let mut e = PlainEngine::new();
+        type_str(&mut e, "abcdefghij");
+        assert_eq!(e.desired_rows(10, 5), 2, "the row the cursor stands on");
+
+        let area = Rect::new(0, 0, 10, 2);
+        let mut term = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        term.draw(|f| e.render(f, area)).unwrap();
+        assert_eq!(
+            term.get_cursor_position().unwrap(),
+            Position::new(0, 1),
+            "the cursor is at column 0 of the row below the full one"
+        );
+        let row0: String = (0..10)
+            .map(|x| term.backend().buffer()[(x, 0)].symbol().to_string())
+            .collect();
+        assert_eq!(row0, "abcdefghij", "and the whole text is still drawn");
+
+        // Mid-text: the space that crosses the edge of a full row.
+        let mut e = PlainEngine::new();
+        type_str(&mut e, "abcdefghij klm");
+        for _ in 0..4 {
+            e.feed_key(key(EditorKeyCode::Left));
+        }
+        assert_eq!(e.chars_after_cursor(), 4, "the cursor sits on the space");
+        let mut term = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        term.draw(|f| e.render(f, area)).unwrap();
+        assert_eq!(
+            term.get_cursor_position().unwrap(),
+            Position::new(0, 1),
+            "a cursor at the wrap boundary is on the wrapped row too"
+        );
+    }
+
+    /// A text that stops short of the box's width keeps its cursor on its own
+    /// row, with no row below it.
+    #[test]
+    fn a_text_short_of_the_box_keeps_its_cursor_on_its_own_row() {
+        use crate::TuiRender;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
+
+        let mut e = PlainEngine::new();
+        type_str(&mut e, "abcdefghi");
+        assert_eq!(e.desired_rows(10, 5), 1);
+        let mut term = Terminal::new(TestBackend::new(10, 1)).unwrap();
+        term.draw(|f| e.render(f, Rect::new(0, 0, 10, 1))).unwrap();
+        assert_eq!(
+            term.get_cursor_position().unwrap(),
+            Position::new(9, 0),
+            "nine chars leave the cursor on the row, one cell past them"
+        );
+    }
+
+    /// A wide glyph ending exactly at the right edge ends its row like a narrow
+    /// one: the cursor after it is at column 0 of the row below.
+    #[test]
+    fn a_wide_glyph_filling_the_row_leaves_the_cursor_on_the_row_below() {
+        use crate::TuiRender;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
+
+        let mut e = PlainEngine::new();
+        type_str(&mut e, "国国国国国");
+        assert_eq!(e.desired_rows(10, 5), 2, "five glyphs fill the first row");
+        let mut term = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        term.draw(|f| e.render(f, Rect::new(0, 0, 10, 2))).unwrap();
+        assert_eq!(
+            term.get_cursor_position().unwrap(),
+            Position::new(0, 1),
+            "the cursor after the full row is on the row below"
+        );
+    }
+
+    /// When the box is capped shorter than the text, the row the cursor stands
+    /// on scrolls into view like any other row.
+    #[test]
+    fn the_cursor_row_scrolls_into_a_capped_box() {
+        use crate::TuiRender;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
+
+        let mut e = PlainEngine::new();
+        // Twenty chars fill two rows of ten; the cursor's row is the third.
+        type_str(&mut e, "abcdefghijklmnopqrst");
+        assert_eq!(e.desired_rows(10, 5), 3);
+        assert_eq!(
+            e.desired_rows(10, 2),
+            2,
+            "a box shorter than the content is capped at what it is given"
+        );
+
+        let mut term = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        term.draw(|f| e.render(f, Rect::new(0, 0, 10, 2))).unwrap();
+        let row0: String = (0..10)
+            .map(|x| term.backend().buffer()[(x, 0)].symbol().to_string())
+            .collect();
+        assert_eq!(row0, "klmnopqrst", "the box scrolled to the cursor's row");
+        assert_eq!(
+            term.get_cursor_position().unwrap(),
+            Position::new(0, 1),
+            "and the cursor sits on the row below it"
+        );
     }
 
     #[test]

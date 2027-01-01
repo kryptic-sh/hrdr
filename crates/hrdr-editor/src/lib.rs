@@ -293,12 +293,15 @@ pub(crate) struct VisualLine {
 pub(crate) struct WrappedLayout {
     pub(crate) lines: Vec<VisualLine>,
     /// `positions[i]` = (visual_row, visual_col) where char index `i` sits.
-    /// `positions[text.chars().count()]` = position after the last char.
+    /// `positions[text.chars().count()]` = position after the last char. Both
+    /// are cells of rows in `lines`: a position past the last cell of a full
+    /// row is at column 0 of the row below, never on the full row's last cell.
     positions: Vec<(usize, usize)>,
 }
 
 impl WrappedLayout {
-    /// Total visual lines — at least 1 for an empty buffer.
+    /// Total visual rows — at least 1 for an empty buffer, and one more for a
+    /// cursor standing past the last cell of a full last row.
     pub(crate) fn row_count(&self) -> usize {
         self.lines.len().max(1)
     }
@@ -354,6 +357,10 @@ fn place_run(
 ///
 /// 4. **Unicode width** — wide glyphs (CJK, emoji, width 2) and zero-width
 ///    combining marks are accounted for identically to `char_width`.
+///
+/// 5. **The cursor row** — a position past the last cell of a row that fills
+///    `width` is at column 0 of the row below (the row the layout adds when
+///    the text ends there), so the box can grow for it and scroll it in.
 pub(crate) fn compute_wrapped_layout(text: &str, width: usize) -> WrappedLayout {
     let w = width.max(1);
     let src: Vec<char> = text.chars().collect();
@@ -426,8 +433,31 @@ pub(crate) fn compute_wrapped_layout(text: &str, width: usize) -> WrappedLayout 
         }
     }
 
-    // Position after the very last char.
-    positions[n] = (lines.len() - 1, lines[lines.len() - 1].width);
+    // Position after the very last char. A text ending on a row it fills
+    // exactly has no cell left in that row for the cursor: the layout gives it
+    // one below, so the box can grow for it and scroll it into view.
+    let last = lines.len() - 1;
+    if lines[last].width >= w {
+        positions[n] = (push_empty_line(&mut lines), 0);
+    } else {
+        positions[n] = (last, lines[last].width);
+    }
+
+    // A position on the last column of a full row is at column 0 of the row
+    // below, not in the row: what the wrap dropped there (the whitespace that
+    // crossed the edge, an explicit newline ending a full row) sits past the
+    // row's last cell. A zero-width mark is the exception — it rides on the
+    // cell before it rather than taking one of its own.
+    for (i, pos) in positions.iter_mut().enumerate().take(n) {
+        if pos.1 < w {
+            continue;
+        }
+        if src[i] != '\n' && char_width(src[i]) == 0 {
+            pos.1 = w - 1;
+        } else {
+            *pos = (pos.0 + 1, 0);
+        }
+    }
 
     WrappedLayout { lines, positions }
 }
@@ -676,7 +706,8 @@ impl TuiRender for VimEngine {
             // In Insert mode the cursor stands one cell past the last character.
             // When the cursor's wrapped segment exactly fills the text width,
             // that cell lies outside the pane; keep the cursor on the pane's
-            // last cell instead of dropping it, as the plain editor does.
+            // last cell instead of dropping it. (The plain editor instead lays
+            // out a row of its own for the cursor.)
             let dx = (visual(cur_col) - visual(start))
                 .min(usize::from(viewport.text_width.saturating_sub(1)));
             (dx, dy)
@@ -797,11 +828,24 @@ mod wrap_tests {
     // Basic wrapping (applies to both hard-wrap and word-wrap)
     // ------------------------------------------------------------------
 
-    /// Plain ASCII: one row exactly at the boundary, two rows one char past.
+    /// Plain ASCII: ten chars fill a row exactly, eleven wrap to a second. A
+    /// text that fills its last row exactly also gets the row the cursor stands
+    /// on below it.
     #[test]
     fn ascii_wraps_at_the_column_boundary() {
-        assert_eq!(rows("0123456789", 10), 1);
-        assert_eq!(rows("01234567890", 10), 2);
+        let layout = compute_wrapped_layout("01234567890", 10);
+        assert_eq!(layout.row_count(), 2, "the eleventh char wraps");
+        assert_eq!(
+            layout.lines[0].chars.iter().collect::<String>(),
+            "0123456789"
+        );
+        assert_eq!(layout.lines[1].chars.iter().collect::<String>(), "0");
+        assert_eq!(rows("012345678", 10), 1, "nine chars and the cursor fit");
+        assert_eq!(
+            rows("0123456789", 10),
+            2,
+            "the cursor's row follows a full one"
+        );
     }
 
     /// Wide glyphs (CJK, width 2) count as 2 columns each.
@@ -821,8 +865,14 @@ mod wrap_tests {
     /// Zero-width combining marks ride on the previous cell.
     #[test]
     fn zero_width_combining_marks_are_free() {
-        let line: String = std::iter::repeat_n("e\u{0301}", 10).collect();
+        // Eighteen chars in nine columns: no mark takes a cell of its own.
+        let line: String = std::iter::repeat_n("e\u{0301}", 9).collect();
         assert_eq!(rows(&line, 10), 1);
+        // Twenty chars in ten columns fit width 11, and fill width 10 exactly —
+        // which ends the row, so the cursor takes the row below.
+        let line: String = std::iter::repeat_n("e\u{0301}", 10).collect();
+        assert_eq!(rows(&line, 11), 1);
+        assert_eq!(rows(&line, 10), 2);
     }
 
     // ------------------------------------------------------------------
@@ -836,8 +886,10 @@ mod wrap_tests {
         // "world" (5) would make 11 > 7.  Word-wrap puts "world" on row 2.
         assert_eq!(rows("hello world", 7), 2);
 
-        // At width 11 everything fits on one row.
-        assert_eq!(rows("hello world", 11), 1);
+        // At width 11 everything fits on one row. At exactly 11 the text fills
+        // the row, so the cursor after it takes the row below.
+        assert_eq!(rows("hello world", 12), 1);
+        assert_eq!(rows("hello world", 11), 2);
     }
 
     /// A word longer than width is still hard-wrapped.
@@ -891,6 +943,82 @@ mod wrap_tests {
         assert_eq!(layout.cursor_pos(7), (1, 3)); // EOF
     }
 
+    /// The cursor at the end of a row that fills the width sits at column 0 of
+    /// the row below — over nothing, not over the full row's last cell. Mid-text
+    /// at a soft-wrap boundary and at the end of the text alike.
+    #[test]
+    fn a_full_row_puts_the_cursor_on_the_row_below() {
+        // Ten chars fill width 10 exactly; the cursor after them is on row 1.
+        let layout = compute_wrapped_layout("abcdefghij", 10);
+        assert_eq!(layout.cursor_pos(9), (0, 9), "the last char is in the row");
+        assert_eq!(
+            layout.cursor_pos(10),
+            (1, 0),
+            "the cursor after it is on the row below"
+        );
+        assert_eq!(layout.row_count(), 2, "and the layout owns that row");
+
+        // Mid-text: the space that crosses the edge of a full row is the soft
+        // wrap boundary, and the cursor on it is on the row below too.
+        let layout = compute_wrapped_layout("abcdefghij klm", 10);
+        assert_eq!(
+            layout.cursor_pos(10),
+            (1, 0),
+            "the dropped space is the wrap boundary"
+        );
+        assert_eq!(layout.cursor_pos(11), (1, 0), "as is the word after it");
+
+        // A newline ending a full row leaves the cursor on the row below (the
+        // one the newline starts), not on the full row's last cell.
+        let layout = compute_wrapped_layout("abcdefghij\nx", 10);
+        assert_eq!(layout.cursor_pos(10), (1, 0), "the newline ends row 0");
+        assert_eq!(layout.cursor_pos(11), (1, 0), "'x' opens row 1");
+    }
+
+    /// A text that stops short of filling its last row ends there: no row is
+    /// added below it.
+    #[test]
+    fn a_text_short_of_a_full_row_takes_no_row_of_its_own() {
+        for (text, width) in [("012345678", 10), ("国国国国", 10), ("hello", 10)] {
+            let layout = compute_wrapped_layout(text, width);
+            assert_eq!(layout.row_count(), 1, "{text:?} at {width}");
+            let (row, col) = layout.cursor_pos(text.chars().count());
+            assert_eq!(row, 0, "{text:?} at {width}");
+            assert!(col < width, "{text:?} at {width}: col {col}");
+        }
+    }
+
+    /// Every position the layout reports is a cell of a row it owns: the
+    /// renderer indexes rows and cells with what this hands it, and a zero-width
+    /// mark riding on a full row's last cell stays on that cell.
+    #[test]
+    fn every_cursor_position_is_a_cell_of_a_row_the_layout_owns() {
+        let combining: String = std::iter::repeat_n("e\u{0301}", 10).collect();
+        for (text, width) in [
+            ("", 10),
+            ("0123456789", 10),
+            ("abcdefghij klm", 10),
+            ("abcdefghij\nx", 10),
+            ("hello   world  ", 5),
+            ("superlongword", 6),
+            ("国国国国国国", 10),
+            (&combining, 10),
+            ("abcdefghij\u{0301}k", 10),
+            ("a\n\nb", 1),
+        ] {
+            let layout = compute_wrapped_layout(text, width);
+            for i in 0..=text.chars().count() {
+                let (row, col) = layout.cursor_pos(i);
+                assert!(
+                    row < layout.row_count() && col < width,
+                    "{text:?} at {width}, index {i}: ({row}, {col}) is outside \
+                     {} rows of {width} cells",
+                    layout.row_count()
+                );
+            }
+        }
+    }
+
     /// desired_rows computed by PlainEngine matches the rendered layout.
     #[test]
     fn desired_rows_matches_rendered_rows() {
@@ -928,7 +1056,9 @@ mod wrap_tests {
     #[test]
     fn content_is_unchanged_by_wrapping() {
         let text = "hello   world  ";
-        let layout = compute_wrapped_layout(text, 5);
+        // At width 6 neither row of text fills the width, so the cursor takes
+        // no row of its own below them.
+        let layout = compute_wrapped_layout(text, 6);
         // Two visual rows: "hello" and "world"; the spaces between are dropped
         // from display but the source string is never touched.
         assert_eq!(layout.row_count(), 2);
