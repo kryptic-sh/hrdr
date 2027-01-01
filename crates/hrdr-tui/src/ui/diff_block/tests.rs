@@ -115,7 +115,16 @@ fn the_cap_cache_recomputes_when_the_viewport_changes() {
             .map(|i| Line::raw(format!("row {i}")))
             .collect::<Vec<_>>(),
     );
-    let key: BlockKey = ((0, 80, false, false, false), 7);
+    let key: BlockKey = (
+        (0, 80, false, false, false),
+        crate::ui::assembly::chrome_key(
+            BlockKind::User,
+            BlockRole::Other,
+            &[],
+            VerticalPad::FULL,
+            LayoutStyle::Comfy,
+        ),
+    );
     let marker = |hidden: usize| Line::raw(marker_text(hidden));
 
     let small = cap_block_rows(1, 3, key, Rc::clone(&full), 9, marker);

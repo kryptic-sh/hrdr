@@ -41,15 +41,19 @@ mod cache_tests {
         TranscriptAssembly,
         VerticalPad,
         assembly_entry_visits,
+        block_cache_ptr,
+        block_clones,
         cached_assembly,
         cached_block,
         cached_body,
-        chrome_hash,
+        chrome_key,
         clear_transcript_cache,
         entry_content_hash,
         flush,
         materialize_transcript,
         reset_assembly_entry_visits,
+        reset_block_clones,
+        summary_body_slot,
         transcript_chunks,
     };
     use crate::app::{
@@ -202,6 +206,101 @@ mod cache_tests {
             "unchanged frame must not scan transcript entries"
         );
         assert_eq!(second, first);
+    }
+
+    /// The materialise walk reads every assembled block on every frame, but a
+    /// block it lays out from the cache is borrowed, not copied: the rows come
+    /// back as an `Rc`. Only a block whose rows the frame has to rebuild on
+    /// demand (the animated header, an open thought) owns a copy.
+    #[test]
+    fn an_unchanged_frame_clones_no_assembled_block() {
+        for with_section in [false, true] {
+            clear_transcript_cache();
+            let (_tmp, mut app) = test_app();
+            app.transcript_mut().clear();
+            for index in 0..10 {
+                app.transcript_mut()
+                    .push(Entry::user(format!("prompt {index}")));
+                app.transcript_mut()
+                    .push(Entry::assistant(format!("reply {index}")));
+                if with_section {
+                    app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+                        text: format!("thinking about {index}"),
+                        took_ms: Some(250),
+                    }));
+                    app.transcript_mut().push(Entry::now(EntryKind::Tool {
+                        id: format!("call_{index}"),
+                        name: "shell".to_string(),
+                        args: serde_json::json!({ "command": "cargo test" }).to_string(),
+                        result: "ok".to_string(),
+                        ok: true,
+                        done: true,
+                    }));
+                }
+            }
+            let _ = test_transcript_chunks!(&mut app, 80);
+
+            reset_block_clones();
+            let _ = test_transcript_chunks!(&mut app, 80);
+            assert_eq!(
+                block_clones(),
+                0,
+                "an unchanged frame must not copy the assembled blocks (section: {with_section})"
+            );
+        }
+    }
+
+    /// A section's summary line is cached like every other block. Nothing on
+    /// it moves between frames, so an unchanged frame reuses both the body and
+    /// the laid-out rows; it used to be the one dynamic block, rebuilding its
+    /// rows and a fresh boxed lazy builder on every frame.
+    #[test]
+    fn an_unchanged_frame_reuses_the_section_summary_rows() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::user("run the tests"));
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: "running the tests first".to_string(),
+            took_ms: Some(250),
+        }));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "call_1".to_string(),
+            name: "shell".to_string(),
+            args: serde_json::json!({ "command": "cargo test" }).to_string(),
+            result: "ok".to_string(),
+            ok: true,
+            done: true,
+        }));
+        let head = 1;
+        let cache_id = app.render_cache_id;
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+        assert!(
+            chunks
+                .iter()
+                .any(|c| matches!(c.hit_target, Some(super::ChunkTarget::SectionSummary(_)))),
+            "the section renders its summary block"
+        );
+        drop(chunks);
+        assert!(
+            BODY_CACHE.with(|c| c
+                .borrow()
+                .contains_key(&(cache_id, summary_body_slot(head)))),
+            "the summary's body is cached under its own slot"
+        );
+        let first = block_cache_ptr(cache_id, head);
+        assert!(
+            first.is_some(),
+            "the summary's block is laid out once, into the block cache"
+        );
+
+        let _ = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(
+            block_cache_ptr(cache_id, head),
+            first,
+            "an idle frame hands back the same summary rows"
+        );
     }
 
     #[test]
@@ -836,7 +935,7 @@ mod cache_tests {
             flush(
                 &mut chunks,
                 &mut Vec::new(),
-                Some(block()),
+                Some(&block()),
                 Neighbours {
                     prev_gap_row: false,
                     next_list_gap: false,
@@ -865,7 +964,7 @@ mod cache_tests {
             flush(
                 &mut stale,
                 &mut Vec::new(),
-                Some(block()),
+                Some(&block()),
                 Neighbours {
                     prev_gap_row: false,
                     next_list_gap: false,
@@ -1105,7 +1204,7 @@ mod cache_tests {
     /// change while the body does not: the block after it turns out to be
     /// untinted so the bottom pad is dropped, or the block kind picks a
     /// different background. All of that is invisible to the body key, so
-    /// `chrome_hash` carries it — and a block whose chrome changed must be
+    /// `chrome_key` carries it — and a block whose chrome changed must be
     /// re-rendered.
     #[test]
     fn cached_block_keys_on_the_chrome_around_the_body() {
@@ -1115,10 +1214,10 @@ mod cache_tests {
         let none: &[Lent] = &[];
         let full = VerticalPad::FULL;
         let comfy = LayoutStyle::Comfy;
-        let h = chrome_hash(BlockKind::User, BlockRole::Other, none, full, comfy);
+        let k = chrome_key(BlockKind::User, BlockRole::Other, none, full, comfy);
         assert_ne!(
-            h,
-            chrome_hash(
+            k,
+            chrome_key(
                 BlockKind::User,
                 BlockRole::Other,
                 none,
@@ -1128,11 +1227,11 @@ mod cache_tests {
                 },
                 comfy
             ),
-            "dropping the bottom pad must change the hash"
+            "dropping the bottom pad must change the key"
         );
         assert_ne!(
-            h,
-            chrome_hash(
+            k,
+            chrome_key(
                 BlockKind::User,
                 BlockRole::Other,
                 none,
@@ -1142,27 +1241,27 @@ mod cache_tests {
                 },
                 comfy
             ),
-            "dropping the top pad must change the hash"
+            "dropping the top pad must change the key"
         );
         assert_ne!(
-            h,
-            chrome_hash(BlockKind::Assistant, BlockRole::Other, none, full, comfy),
-            "the block kind picks the background — it must change the hash"
+            k,
+            chrome_key(BlockKind::Assistant, BlockRole::Other, none, full, comfy),
+            "the block kind picks the background — it must change the key"
         );
         assert_ne!(
-            h,
-            chrome_hash(BlockKind::User, BlockRole::Summary, none, full, comfy),
-            "the role changes the vertical pad rule — it must change the hash"
+            k,
+            chrome_key(BlockKind::User, BlockRole::Summary, none, full, comfy),
+            "the role changes the vertical pad rule — it must change the key"
         );
         assert_ne!(
-            chrome_hash(
+            chrome_key(
                 BlockKind::User,
                 BlockRole::Other,
                 none,
                 VerticalPad::NONE,
                 LayoutStyle::Comfy
             ),
-            chrome_hash(
+            chrome_key(
                 BlockKind::User,
                 BlockRole::Other,
                 none,
@@ -1175,9 +1274,9 @@ mod cache_tests {
 
         let stale = vec![Line::from(Span::raw("with 1m ago"))];
         let fresh = vec![Line::from(Span::raw("with 2m ago"))];
-        let first = cached_block(0, 5, (body_key, h), || Rc::new(stale.clone()));
+        let first = cached_block(0, 5, (body_key, k), || Rc::new(stale.clone()));
         assert_eq!(*first, stale);
-        let second = cached_block(0, 5, (body_key, h), || Rc::new(fresh.clone()));
+        let second = cached_block(0, 5, (body_key, k), || Rc::new(fresh.clone()));
         assert_eq!(
             *second, stale,
             "same body, same chrome → the block is reused"
@@ -2557,7 +2656,7 @@ mod block_tests {
             flush(
                 &mut chunks,
                 &mut starts,
-                Some(test_block_with_role(first.0, first.1)),
+                Some(&test_block_with_role(first.0, first.1)),
                 Neighbours {
                     prev_gap_row: false,
                     next_list_gap: false,
@@ -2580,7 +2679,7 @@ mod block_tests {
                 flush(
                     &mut chunks,
                     &mut starts,
-                    Some(test_block_with_role(kind, role)),
+                    Some(&test_block_with_role(kind, role)),
                     Neighbours {
                         prev_gap_row: prev_summary,
                         next_list_gap: false,
@@ -2678,7 +2777,7 @@ mod block_tests {
             flush(
                 &mut chunks,
                 &mut starts,
-                Some(test_block(kind)),
+                Some(&test_block(kind)),
                 Neighbours {
                     prev_gap_row: false,
                     next_list_gap: false,
@@ -2746,7 +2845,7 @@ mod block_tests {
         flush(
             &mut chunks,
             &mut starts,
-            Some(block),
+            Some(&block),
             Neighbours {
                 prev_gap_row: prev_summary,
                 next_list_gap: false,
@@ -2909,7 +3008,7 @@ mod block_tests {
         flush(
             &mut chunks,
             &mut starts,
-            Some(block),
+            Some(&block),
             Neighbours {
                 prev_gap_row: false,
                 next_list_gap: false,

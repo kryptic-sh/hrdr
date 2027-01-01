@@ -12,9 +12,7 @@ use hrdr_agent::{
 
 use hrdr_app::error_display_text;
 use hrdr_transcript::{
-    ActivityMark,
     ActivitySectionState,
-    ActivitySummary,
     activity_section_at,
     activity_section_head,
     is_activity_member,
@@ -46,7 +44,7 @@ pub(super) type BodyKey = (u64, u16, bool, bool, bool);
 /// which the body key can't see: the block kind, the role that pairs a summary
 /// line with the model text below it, the timestamp/stats rows lent to it by a
 /// following entry, and which vertical pad rows it keeps around the body.
-pub(super) type BlockKey = (BodyKey, u64);
+pub(super) type BlockKey = (BodyKey, ChromeKey);
 
 /// Render-cache slots reserved for a listed activity section's decoration: the
 /// high bits no transcript index reaches name a member row and the blank
@@ -55,10 +53,19 @@ pub(super) type BlockKey = (BodyKey, u64);
 /// other's cached rows every frame.
 const LIST_ROW_SLOT_BIT: usize = 1 << (usize::BITS - 2);
 const LIST_SEPARATOR_SLOT_BIT: usize = 1 << (usize::BITS - 1);
+const SUMMARY_BODY_SLOT_BIT: usize = 1 << (usize::BITS - 3);
 
 /// The cache slot of a listed activity member's row (see [`LIST_ROW_SLOT_BIT`]).
 pub(super) fn list_row_slot(idx: usize) -> usize {
     idx | LIST_ROW_SLOT_BIT
+}
+
+/// The render-cache slot of an activity section summary's body. The summary is
+/// keyed by its section's head entry, whose own body takes that entry's slot:
+/// without a slot of its own the two would evict each other's cached rows on
+/// every frame a head member's body is open.
+pub(super) fn summary_body_slot(idx: usize) -> usize {
+    idx | SUMMARY_BODY_SLOT_BIT
 }
 
 /// The cache slot a block's rendered rows live in: its transcript index, except
@@ -101,6 +108,10 @@ thread_local! {
     // scan, including entries it then skips because a recognized tool group owns
     // them. It measures entry-scan work, not rendered blocks.
     static ASSEMBLY_ENTRY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Counts `PendingBlock` clones: the materialise walk reads every assembled
+    // block on every frame, and a block it only lays out from the cache needs
+    // no copy of its own.
+    static BLOCK_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -111,6 +122,16 @@ fn reset_assembly_entry_visits() {
 #[cfg(test)]
 fn assembly_entry_visits() -> usize {
     ASSEMBLY_ENTRY_VISITS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn reset_block_clones() {
+    BLOCK_CLONES.with(|clones| clones.set(0));
+}
+
+#[cfg(test)]
+fn block_clones() -> usize {
+    BLOCK_CLONES.with(std::cell::Cell::get)
 }
 
 /// Compute a stable fingerprint for the content-dependent parts of a transcript
@@ -224,35 +245,59 @@ pub(crate) fn block_cache_ptr(cache_id: u64, idx: usize) -> Option<usize> {
     })
 }
 
-/// Fingerprint the parts of a block that its body key can't see: the kind (which
+/// The parts of a block's chrome that its body key can't see: the kind (which
 /// picks the background and border), the role (which pairs a summary line with
 /// the model text below it), the rows lent to it by a following entry (a stats
-/// line), which vertical pad rows it keeps, and the layout style that decided
-/// them — a style change rebuilds the block even where the pad rows happen to
-/// match.
-fn chrome_hash(
+/// line), and which vertical pad rows it keeps.
+///
+/// Compared field by field rather than fingerprinted: it is built for every
+/// block on every frame and only ever compared, never used as a map key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) struct ChromeKey {
+    kind: BlockKind,
+    role: BlockRole,
+    pad: VerticalPad,
+    /// The layout style decides the pad rows and the separators; the compact
+    /// style is the only one that differs, and it must rebuild a block even
+    /// where the pad rows happen to match.
+    compact: bool,
+    /// How many rows a following entry lent, and a fingerprint of their body
+    /// keys. A block with nothing lent — every block but the one closing a
+    /// turn with its stats line — carries none and is fingerprinted by nothing.
+    lent_len: usize,
+    lent: u64,
+}
+
+/// The chrome key of a block: its kind, role, pad rows, layout style and
+/// whatever a following entry lent it.
+pub(super) fn chrome_key(
     kind: BlockKind,
     role: BlockRole,
     lent: &[Lent],
     pad: VerticalPad,
     style: LayoutStyle,
-) -> u64 {
-    let mut h = DefaultHasher::new();
-    (kind as u8).hash(&mut h);
-    (role as u8).hash(&mut h);
-    pad.top.hash(&mut h);
-    pad.bottom.hash(&mut h);
-    (style as u8).hash(&mut h);
-    lent.len().hash(&mut h);
-    for l in lent {
-        // Scalars only — never the rendered text. This runs for every entry on
-        // every frame, and hashing the rows would put the transcript's *bytes* back
-        // in the frame's path, which is the cost this design exists to avoid.
-        match l {
-            Lent::Stats(key, _) => (0u8, key).hash(&mut h),
+) -> ChromeKey {
+    // Scalars only — never the rendered text. This runs for every block on
+    // every frame, and hashing the rows would put the transcript's *bytes* back
+    // in the frame's path, which is the cost this design exists to avoid.
+    let lent_hash = if lent.is_empty() {
+        0
+    } else {
+        let mut h = DefaultHasher::new();
+        for l in lent {
+            let Lent::Stats(key, _) = l;
+            key.hash(&mut h);
         }
+        h.finish()
+    };
+    ChromeKey {
+        kind,
+        role,
+        pad,
+        compact: style == LayoutStyle::Compact,
+        lent_len: lent.len(),
+        lent: lent_hash,
     }
-    h.finish()
 }
 
 /// Rows a *following* entry lends to the block above it, because it has no block
@@ -267,7 +312,6 @@ pub(super) enum Lent {
 /// A block whose parts are gathered but which is not yet rendered. Held for one
 /// iteration so the block after it can say whether the two need a separator
 /// between them.
-#[derive(Clone)]
 pub(super) struct PendingBlock {
     /// Transcript index — the cache slot this block owns.
     pub(super) idx: usize,
@@ -310,11 +354,6 @@ pub(super) enum DynamicBody {
         /// than the page.
         section: bool,
     },
-    Activity {
-        entry_idx: usize,
-        entry_id: EntryId,
-        summary: Rc<ActivitySummary>,
-    },
 }
 
 impl DynamicBody {
@@ -339,14 +378,6 @@ impl DynamicBody {
                     if entry.id() == *entry_id
                         && matches!(entry.kind, EntryKind::Reasoning { .. })
             ),
-            Self::Activity {
-                entry_idx,
-                entry_id,
-                ..
-            } => matches!(
-                transcript.get(*entry_idx),
-                Some(entry) if entry.id() == *entry_id && is_activity_member(entry)
-            ),
         }
     }
 }
@@ -367,6 +398,26 @@ impl PendingBlock {
     /// Take what a following entry lends.
     fn lend(&mut self, rows: Lent) {
         self.lent.push(rows);
+    }
+}
+
+/// A copy of the block, for the frames that need to own one: the on-demand
+/// builder of an animated block. Counted in tests, where an unchanged frame
+/// that copies a block it only reads from the cache is a regression.
+impl Clone for PendingBlock {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        BLOCK_CLONES.with(|clones| clones.set(clones.get() + 1));
+        Self {
+            idx: self.idx,
+            kind: self.kind,
+            role: self.role,
+            body: self.body.clone(),
+            lent: self.lent.clone(),
+            body_key: self.body_key,
+            hit_target: self.hit_target,
+            msgs: self.msgs,
+        }
     }
 }
 
@@ -472,48 +523,7 @@ fn materialize_dynamic_body(
                 thinking_summary_lines(entry, took_ms, streaming, now, frame, &app.theme, inner)
             }
         }
-        DynamicBody::Activity {
-            entry_idx,
-            entry_id,
-            summary,
-        } if matches!(transcript.get(*entry_idx), Some(entry) if entry.id() == *entry_id && is_activity_member(entry)) =>
-        {
-            // The summary line reports only what has finished: its mark is the
-            // settled outcome (never the spinner — a running member shows its
-            // own spinner in its row, and the working row says what the turn is
-            // doing now) and its text counts the settled members alone.
-            let (mark, color) = match summary.mark() {
-                ActivityMark::Ok => ("✓", app.theme.success),
-                ActivityMark::Failed => ("✗", app.theme.error),
-                ActivityMark::NothingSettled => ("·", app.theme.muted),
-            };
-            let muted = Style::default().fg(app.theme.muted);
-            let mut packed = pack_loader_segments(&summary.sections(), usize::from(inner));
-            if packed.is_empty() {
-                // Nothing settled yet: the row stays — it stands for the
-                // section and carries the click that lists its members —
-                // wearing only its neutral mark.
-                packed.push(String::new());
-            }
-            packed
-                .into_iter()
-                .enumerate()
-                .map(|(i, text)| {
-                    let mut spans = Vec::new();
-                    if i == 0 {
-                        let label = if text.is_empty() {
-                            mark.to_string()
-                        } else {
-                            format!("{mark} ")
-                        };
-                        spans.push(Span::styled(label, Style::default().fg(color)));
-                    }
-                    spans.push(Span::styled(text, muted));
-                    Line::from(spans)
-                })
-                .collect()
-        }
-        DynamicBody::Header { .. } | DynamicBody::Activity { .. } => Vec::new(),
+        DynamicBody::Header { .. } => Vec::new(),
     }
 }
 
@@ -548,6 +558,48 @@ struct Neighbours {
     /// bottom pad for it and gets no separator row of its own.
     next_list_gap: bool,
     next_bg: Option<Color>,
+}
+
+/// Lay a block out: the body, then whatever a following entry lent it — all
+/// through the one `render_block_padded` call, so no entry paints its own
+/// chrome.
+fn block_rows(
+    block: &PendingBlock,
+    width: usize,
+    bg: Color,
+    border: Option<Color>,
+    pad: VerticalPad,
+    compact: bool,
+    frame_context: DynamicFrame<'_>,
+) -> Rows {
+    let mut body: Vec<Line<'static>> = Vec::with_capacity(8);
+    match &block.body {
+        BodySource::Cached(rows) | BodySource::CachedAnimated { rows, .. } => {
+            body.extend(rows.iter().cloned())
+        }
+        BodySource::Dynamic(dynamic) => {
+            if let Some(app) = frame_context.app {
+                body.extend(materialize_dynamic_body(
+                    dynamic,
+                    app,
+                    width as u16,
+                    inner_width(width),
+                    frame_context.now,
+                    frame_context.spinner,
+                ));
+            }
+        }
+    }
+    for lent in &block.lent {
+        // The stats line sits a blank row below the turn it closes — the
+        // compact style closes the gap, like every other blank pad row.
+        let Lent::Stats(_, rows) = lent;
+        if !compact {
+            body.push(Line::raw(""));
+        }
+        body.extend(rows.iter().cloned());
+    }
+    Rc::new(render_block_padded(body, width, bg, border, pad))
 }
 
 /// Paint a held block, recording where its messages start and (for a tool call)
@@ -585,7 +637,7 @@ struct Neighbours {
 fn flush<'a>(
     chunks: &mut Vec<Chunk<'a>>,
     msg_at: &mut Vec<usize>,
-    pending: Option<PendingBlock>,
+    pending: Option<&PendingBlock>,
     neighbours: Neighbours,
     width: usize,
     chrome: BlockChrome,
@@ -602,8 +654,8 @@ fn flush<'a>(
         viewport_rows,
     } = chrome;
     let Some(block) = pending else { return false };
-    let (msgs, mut hit_target, slot) = (block.msgs, block.hit_target, block_slot(&block));
-    let animated = matches!(block.body, BodySource::Dynamic(_));
+    let (msgs, mut hit_target, slot) = (block.msgs, block.hit_target, block_slot(block));
+    let animated = matches!(&block.body, BodySource::Dynamic(_));
     let dynamic_valid = match (&block.body, frame_context.app) {
         (BodySource::Dynamic(dynamic), Some(app)) => dynamic.matches(app),
         (BodySource::Dynamic(_), None) => false,
@@ -640,67 +692,51 @@ fn flush<'a>(
 
     let key = (
         block.body_key,
-        chrome_hash(block.kind, block.role, &block.lent, pad, style),
+        chrome_key(block.kind, block.role, &block.lent, pad, style),
     );
-    // Lay the block out: the body, then whatever a following entry lent it —
-    // all through the one `render_block_padded` call, so no entry paints its
-    // own chrome.
-    let render = move || -> Rows {
-        let mut body: Vec<Line<'static>> = Vec::with_capacity(8);
-        match &block.body {
-            BodySource::Cached(rows) | BodySource::CachedAnimated { rows, .. } => {
-                body.extend(rows.iter().cloned())
-            }
-            BodySource::Dynamic(dynamic) => {
-                if let Some(app) = frame_context.app {
-                    body.extend(materialize_dynamic_body(
-                        dynamic,
-                        app,
-                        width as u16,
-                        inner_width(width),
-                        frame_context.now,
-                        frame_context.spinner,
-                    ));
-                }
-            }
-        }
-        for lent in &block.lent {
-            // The stats line sits a blank row below the turn it closes — the
-            // compact style closes the gap, like every other blank pad row.
-            let Lent::Stats(_, rows) = lent;
-            if !compact {
-                body.push(Line::raw(""));
-            }
-            body.extend(rows.iter().cloned());
-        }
-        let rows = render_block_padded(body, width, bg, border, pad);
-        Rc::new(rows)
-    };
-
     let cache_id = frame_context.app.map_or(0, |app| app.render_cache_id);
     let rows = if animated {
-        // A stale descriptor cannot use the old measured height: its empty
-        // fail-safe rows must remain consistent with the height reported to
-        // viewport and hit-test calculations.
+        // The rows are rebuilt on demand and the closure that builds them
+        // outlives this call, so it owns the block it renders from.
         if !dynamic_valid {
-            ChunkRows::Ready(render())
+            // A stale descriptor cannot use the old measured height: its empty
+            // fail-safe rows must remain consistent with the height reported to
+            // viewport and hit-test calculations.
+            ChunkRows::Ready(block_rows(
+                block,
+                width,
+                bg,
+                border,
+                pad,
+                compact,
+                frame_context,
+            ))
         } else {
             // The header: its rows animate, its height does not. Once we know how
             // tall it is, a frame that doesn't show it doesn't build it.
             match lazy_height(cache_id, key) {
-                Some(height) => ChunkRows::Lazy {
-                    height,
-                    build: Box::new(render),
-                },
+                Some(height) => {
+                    let block = block.clone();
+                    ChunkRows::Lazy {
+                        height,
+                        build: Box::new(move || {
+                            block_rows(&block, width, bg, border, pad, compact, frame_context)
+                        }),
+                    }
+                }
                 None => {
-                    let rows = render();
+                    let rows = block_rows(block, width, bg, border, pad, compact, frame_context);
                     remember_lazy_height(cache_id, key, rows.len());
                     ChunkRows::Ready(rows)
                 }
             }
         }
     } else {
-        let rows = cached_block(cache_id, slot, key, render);
+        // A cached block's rows come out of the cache on every unchanged
+        // frame, so the closure only runs on a miss and borrows the block.
+        let rows = cached_block(cache_id, slot, key, || {
+            block_rows(block, width, bg, border, pad, compact, frame_context)
+        });
         let rows = diff_block::cap_hit_target(
             &mut hit_target,
             cache_id,
@@ -1219,8 +1255,8 @@ fn materialize_transcript<'a>(
         now,
         spinner: frame,
     };
-    let mut chunks = Vec::new();
-    let mut msg_at = Vec::new();
+    let mut chunks = Vec::with_capacity(assembly.blocks.len());
+    let mut msg_at = Vec::with_capacity(assembly.blocks.len());
     let mut leading = assembly.leading_msgs.iter().copied().peekable();
     let mut prev_gap_row = false;
     for (block_idx, finalized) in assembly.blocks.iter().enumerate() {
@@ -1230,7 +1266,7 @@ fn materialize_transcript<'a>(
             msg_at.extend(std::iter::repeat_n(chunks.len(), count));
             leading.next();
         }
-        let block = finalized.block.clone();
+        let block = &finalized.block;
         let owns_gap = block.role.owns_gap_row();
         let emitted = flush(
             &mut chunks,

@@ -2,7 +2,6 @@ use super::*;
 
 use super::assembly::{
     BodySource,
-    DynamicBody,
     PendingBlock,
     cached_body,
 };
@@ -11,9 +10,16 @@ use super::tool_render::{
     tool_lines_on,
 };
 
-use hrdr_transcript::ActivitySection;
+use hrdr_transcript::{
+    ActivityMark,
+    ActivitySection,
+    ActivitySummary,
+};
 
-use super::assembly::list_row_slot;
+use super::assembly::{
+    list_row_slot,
+    summary_body_slot,
+};
 
 /// The provider tool-call id of an entry, when it is a tool call (used by
 /// tests to locate an entry by its call id).
@@ -35,20 +41,20 @@ pub(crate) fn tool_call_id(kind: &EntryKind) -> Option<&str> {
 /// the settled outcome and its counts cover the finished members
 /// (`ActivitySummary`) — so a member still in flight changes nothing on it; the
 /// member's own row carries the live spinner, and the turn's working row says
-/// what is running now. Built through the same block path as every other entry;
-/// its body is dynamic because the mark and the counts change as members
-/// settle, and while a thought streams its wrapping is re-measured each frame
-/// instead of cached as a fixed height.
+/// what is running now. Built through the same block path as every other entry,
+/// and cached like one: nothing on the line moves between frames, and the
+/// summary, the member sequence and the width it wraps to are all in the body
+/// key, so a member settling or a resize re-renders it and every other frame
+/// reuses the rows.
 pub(super) fn activity_summary_block(
     app: &App,
     transcript: &[Entry],
     section: &ActivitySection,
     w: usize,
 ) -> PendingBlock {
-    // Hash the ordered member sequence and summary so a call joining, settling
-    // or changing timing re-measures the height; the rows themselves are
-    // rebuilt every frame the block is visible. The length keeps repeated equal
-    // hashes from cancelling out.
+    // Hash the ordered member sequence and summary, so a call joining, settling
+    // or changing timing re-renders the rows and re-measures the height. The
+    // length keeps repeated equal hashes from cancelling out.
     let mut hasher = DefaultHasher::new();
     section.members.len().hash(&mut hasher);
     for &member in &section.members {
@@ -59,19 +65,20 @@ pub(super) fn activity_summary_block(
     section.summary.hash(&mut hasher);
     let members_hash = hasher.finish();
     let body_key = (members_hash, w as u16, app.verbose, app.thinking, false);
-    let head = transcript
-        .get(section.head)
-        .expect("an activity section always has a head entry");
-    let body = BodySource::Dynamic(DynamicBody::Activity {
-        entry_idx: section.head,
-        entry_id: head.id(),
-        summary: Rc::new(section.summary.clone()),
-    });
+    let summary = section.summary.clone();
+    let inner = usize::from(inner_width(w));
+    let theme = &app.theme;
+    let body = cached_body(
+        app.render_cache_id,
+        summary_body_slot(section.head),
+        body_key,
+        || summary_lines(&summary, theme, inner),
+    );
     PendingBlock {
         idx: section.head,
         kind: BlockKind::Assistant,
         role: BlockRole::Summary,
-        body,
+        body: BodySource::Cached(body),
         lent: Vec::new(),
         body_key,
         // Under `/verbose` every section is already fully expanded and a click
@@ -79,6 +86,44 @@ pub(super) fn activity_summary_block(
         hit_target: (!app.verbose).then_some(ChunkTarget::SectionSummary(section.head)),
         msgs: 0,
     }
+}
+
+/// The summary line's rows: the settled mark, then the ` · `-joined segments of
+/// what the section has finished, packed to `inner` columns. The mark is the
+/// settled outcome (never the spinner — a running member shows its own spinner
+/// in its row, and the working row says what the turn is doing now) and the
+/// segments count the settled members alone.
+fn summary_lines(summary: &ActivitySummary, theme: &Theme, inner: usize) -> Vec<Line<'static>> {
+    let (mark, color) = match summary.mark() {
+        ActivityMark::Ok => ("✓", theme.success),
+        ActivityMark::Failed => ("✗", theme.error),
+        ActivityMark::NothingSettled => ("·", theme.muted),
+    };
+    let muted = Style::default().fg(theme.muted);
+    let mut packed = pack_loader_segments(&summary.sections(), inner);
+    if packed.is_empty() {
+        // Nothing settled yet: the row stays — it stands for the section and
+        // carries the click that lists its members — wearing only its neutral
+        // mark.
+        packed.push(String::new());
+    }
+    packed
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let mut spans = Vec::new();
+            if i == 0 {
+                let label = if text.is_empty() {
+                    mark.to_string()
+                } else {
+                    format!("{mark} ")
+                };
+                spans.push(Span::styled(label, Style::default().fg(color)));
+            }
+            spans.push(Span::styled(text, muted));
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// One tool call's block — the same path every tool block uses (cached body →

@@ -35,7 +35,7 @@ pub(crate) const BORDER_BAR: &str = "┃";
 
 /// The visual identity of a transcript block. `bg` and `border` decide the
 /// block's surface and left bar; text styling is decided by each body builder.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum BlockKind {
     /// The session banner: animated logo + session details.
     Header,
@@ -110,7 +110,7 @@ impl BlockKind {
 /// top pad. A listed section's separator row is the same gap row, underneath
 /// the section's own surface. The compact layout style has no gap rows at all,
 /// so the role changes nothing there: every block is its body alone.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum BlockRole {
     /// An activity section's summary line or a folded thought: it keeps its
     /// bottom pad row against an untinted follower.
@@ -156,7 +156,7 @@ pub(crate) fn inner_width(width: usize) -> u16 {
 /// the background fill are always there; only these rows vary, so a summary
 /// line can own the gap row below it while the block after it starts flush
 /// with its text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct VerticalPad {
     pub(crate) top: bool,
     pub(crate) bottom: bool,

@@ -81,9 +81,9 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   streaming thought's own block line keeps its spinner and ticking time too. The
   rule lives in the shared core (`ActivitySummary` and `ActivityMark` in
   `crates/hrdr-transcript/src/activity.rs`), so the hub renders the same
-  summary; the TUI's `DynamicBody::Activity` arm (`ui/assembly.rs`) only maps
-  the mark to a glyph and colour, and the row stands with its neutral mark while
-  nothing has settled because it is still the section's click target.
+  summary; the TUI's `summary_lines` (`ui/tool_group.rs`) only maps the mark to
+  a glyph and colour, and the row stands with its neutral mark while nothing has
+  settled because it is still the section's click target.
 - **A peer message folds to one summary line and opens on a click** (owner,
   2027-01-01). An agent-to-agent message — a received peer message
   (`PeerReceived`) or a sent or relayed one (`PeerRelayed`) — renders as a
@@ -195,7 +195,7 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   the horizontal padding, the wrap width (the same text wraps the same way), the
   tints and the left bars. With no pad row a summary line's hover rect hugs its
   text row, and the live panels' row hits are measured without a top pad row.
-  The style is part of `chrome_hash`, so a style change invalidates the cached
+  The style is part of `ChromeKey`, so a style change invalidates the cached
   block rows and the header's remembered height. `statusline_padded` stays its
   own setting, not tied to `layout`, and the input pane keeps its own padded
   chrome.

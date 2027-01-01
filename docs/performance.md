@@ -31,7 +31,11 @@ candidate is the node-side per-event upload path, named at the end of that
 section. The fifth, that node-side upload path, was measured the same day and is
 in Node upload path below: it named one double serialization, which is fixed,
 and one zeroed Noise buffer per frame, which the next slot fixed and measured
-there.
+there. The sixth, the per-frame full-transcript layout walk, was measured on
+2027-01-02 and is in Frame layout walk below: it named three per-frame wastes —
+a copy of every assembled block, a fingerprint hashed for every block to key the
+block cache, and the activity summary rebuilt every frame instead of cached —
+all three fixed, which halved the walk's per-block cost.
 
 ## Frame cost
 
@@ -115,11 +119,12 @@ streaming markdown entry below describes.
   the real tty write is still the coverage gap noted above.
 - **The one real cost is the active pane's own materialise walk**
   (`transcript_chunks` → `materialize_transcript` → `flush` per assembled block:
-  a `chrome_hash`, a `BLOCK_CACHE` hit and an `Rc` clone per cached block; a
-  `BodySource::Dynamic` block takes the `lazy_height`/`render()` path instead,
-  `ui/assembly.rs`). It is 77–93 % of the frame at 5000–20000 entries idle and
-  67–87 % under load, and linear in entries — about 0.07–0.09µs per entry idle
-  and 0.11–0.18µs per entry under load. `prune_scrollback` runs only on a push
+  a block-cache hit and an `Rc` clone per cached block; a `BodySource::Dynamic`
+  block takes the `lazy_height`/`render()` path instead, `ui/assembly.rs`; its
+  per-block cost is now about half the figure below — see Frame layout walk
+  below). It is 77–93 % of the frame at 5000–20000 entries idle and 67–87 %
+  under load, and linear in entries — about 0.07–0.09µs per entry idle and
+  0.11–0.18µs per entry under load. `prune_scrollback` runs only on a push
   (`App::push_entry`, `send.rs`), so a session in use sits at the `scrollback`
   cap (default 500 entries): 34µs of a 143µs frame idle, 88µs of 476µs under
   load. A resumed longer session is not pruned until its next push, so the
@@ -146,6 +151,117 @@ resumed session keeps paying until its next push), and frames are paced by
 Same answer as the 2026-10-15 decline of the materialised prefix: revisit on a
 felt-lag report or a transcript far past `scrollback`, and beat the walk's
 number in the table above.
+
+## Frame layout walk
+
+The performance slot's sixth candidate, named by Known per-frame costs below:
+the active pane's own per-frame layout walk — `transcript_chunks`
+(`ui/assembly.rs`: `cached_assembly` → `materialize_transcript` → `flush` for
+every assembled block) plus the chunk passes in `ui/mod.rs`'s `draw_chunks` (the
+`cum` running total, the logo scan and the tool hit map). Measured on 2027-01-02
+in `--release` on Linux x86_64 with a throwaway probe (deleted), each run under
+the `gatr perf` lock with no other job running (gatr drained the jobs ahead of
+each run; the disk reported idle, 0.00–0.50 ms a request, at the start of every
+run). The probe drove the real `App` and `ui::draw` in a `--release` test binary
+against a synthetic transcript — a repeating four-entry turn of a user prompt,
+an assistant markdown reply, a settled reasoning block and a finished shell
+call, three assembled blocks per four entries — at 100×40, 300 warm frames each.
+"walk" is `cached_assembly` + `transcript_chunks` at the width `draw_chunks`
+uses, "frame" the whole `ui::draw` into a `TestBackend`, "cold" one walk after
+`clear_transcript_cache`, and "per entry" the walk divided by transcript
+entries.
+
+Before the fix (this tree plus the probe):
+
+| entries | frame   | walk    | per entry | cold    |
+| ------- | ------- | ------- | --------- | ------- |
+| 500     | 143.6µs | 26.6µs  | 53ns      | 873.5µs |
+| 5000    | 427.5µs | 300.0µs | 59ns      | 7.00ms  |
+| 20000   | 1.429ms | 1.252ms | 62ns      | 31.36ms |
+
+After the fix below, in the same probe:
+
+| entries | frame   | walk    | per entry | cold    |
+| ------- | ------- | ------- | --------- | ------- |
+| 500     | 125.3µs | 11.0µs  | 21ns      | 790.2µs |
+| 5000    | 271.9µs | 138.2µs | 27ns      | 7.08ms  |
+| 20000   | 852.0µs | 688.7µs | 34ns      | 31.99ms |
+
+The walk is now 9 % of the frame at the 500-entry scrollback cap, 51 % at 5000
+entries and 81 % at 20000, against 19 %, 70 % and 88 % before; the one-off cold
+rebuild is unchanged (7.08ms at 5000 entries against 7.00ms, 31.99ms at 20000
+against 31.36ms), as it should be — nothing here caches the layout across
+frames.
+
+Per-block cost, 5000 entries, three transcript shapes (a chat-only transcript is
+every block cached; section-heavy folds an activity section behind its summary
+in every turn, so half the blocks are summaries):
+
+| shape         | blocks | per block before | per block after |
+| ------------- | ------ | ---------------- | --------------- |
+| mixed         | 3750   | 78ns             | 37ns            |
+| chat-only     | 5000   | 60ns             | 35ns            |
+| section-heavy | 3334   | 81ns             | 34ns            |
+
+Timed in the probe alongside the walk (5000 entries, mixed transcript): the
+chrome fingerprint 11ns per block; a copy of the assembled `PendingBlock` 13ns
+per block (49.8µs over the 3750 blocks); a block-cache hit 8ns per block, but
+only 2500 of the 3750 blocks ever entered that cache; and the `cum` pass over
+the chunks 2.2µs in all. The same probe after the fix: the chrome key 4ns, every
+one of the 3750 blocks in the block cache, a cache hit 15ns per block, the `cum`
+pass 2.1µs.
+
+- **Fixed: every assembled block was copied on every frame.**
+  `materialize_transcript` cloned the `PendingBlock` out of the cached assembly
+  before calling `flush`, which took it by value — so a cached block the frame
+  only reads was copied anyway (13ns a block, measured). `flush` now borrows the
+  block and clones one only where the build has to outlive the call (the boxed
+  on-demand builder of an animated block: the header, an open thought).
+  `materialize_transcript` also reserved its chunk and message vectors to the
+  assembled block count instead of growing them from empty every frame. Walk at
+  5000 entries 300.0µs → 251.8µs, frame 427.5µs → 383.3µs.
+- **Fixed: the chrome was hashed into a fingerprint for every block every
+  frame.** `chrome_hash` ran a `DefaultHasher` over the kind, role, pad, style
+  and lent rows of every block (11ns a block, measured) to produce a `u64` that
+  was only ever compared, never used as a map key (the block cache is keyed by
+  `(cache_id, slot)`). It is now a `ChromeKey` compared field by field, with the
+  lent rows' fingerprint taken only when a block has lent rows — the stats line
+  closing a turn, one block a turn. Walk at 5000 entries 251.8µs → 230.2µs,
+  frame 383.3µs → 360.1µs.
+- **Fixed: a section's activity summary was the one dynamic block, rebuilt every
+  frame.** `activity_summary_block` gave it a `BodySource::Dynamic`, so every
+  frame the walk checked it against the transcript, hashed its block key for the
+  lazy-height map and boxed a fresh lazy builder (42ns a block above the cached
+  cost, from the two shapes' measured per-block figures above), and every frame
+  its rows were on screen it re-packed them. It was made dynamic when the
+  summary line reported live thinking time; since 7edb945 the summary carries
+  settled work only (`ActivitySummary`), so nothing on the line moves between
+  frames — and the summary, the member sequence and the width are all in the
+  body key already, so a member settling or a resize re-renders it. The
+  summary's body is now built through `cached_body` like every other entry's, in
+  a cache slot of its own (`summary_body_slot`: the section head's index is also
+  its head member's slot, which would evict the summary every frame a head
+  member's body is open), and `DynamicBody::Activity` is gone. Walk at 5000
+  entries 230.2µs → 138.2µs, frame 360.1µs → 271.9µs.
+
+Red proofs (both seen failing before the fix):
+`an_unchanged_frame_clones_no_assembled_block` counts `PendingBlock` clones in a
+`#[cfg(test)]` thread-local (the form `ASSEMBLY_ENTRY_VISITS` and
+`tool_lines_renders` use) and read 20 for the 20 blocks of an unchanged 20-entry
+frame with the copy back, 0 after;
+`an_unchanged_frame_reuses_the_section_summary_rows` asserts the summary's body
+sits in the body cache under `summary_body_slot` and its `block_cache_ptr` is
+`Some` and unchanged across an idle frame, and read "the summary's block is laid
+out once, into the block cache" against a summary routed off the block cache.
+
+**Verdict: three per-frame wastes fixed, which halved the walk's per-block cost;
+the remainder is the floor of an uncached layout.** What is left per block is
+the block-cache hit itself (15ns measured), the `Chunk` push and the `cum`/hit
+map passes, and the same `O(entries)` walk the doc above declined to cache — the
+layout cache stays declined on the same reasoning (Frame cost under load), and
+this measured walk is the number to beat: 11.0µs at 500 entries, 138.2µs at
+5000, 688.7µs at 20000. Not measured here: a loaded machine, per-frame cost
+while streaming, and the `hrdr hub` node path (untouched).
 
 ## Hub cost under load
 
@@ -743,11 +859,12 @@ node older than the outbox cap.
 
 **Recorded items confirmed still present:** the per-frame full-transcript layout
 walk (`ui/assembly.rs` `transcript_chunks` + `ui/mod.rs` `draw_chunks`'s `cum`
-running total and tool hit map — O(entries) per frame, cached bodies make
-per-entry work cheap), re-measured on 2027-01-01 with the numbers in Frame cost
-under load above; and the per-frame pane sync, which stays free — quantified
-under Frame cost under load — with autosave turn-end, off-thread behind a
-coalescer.
+running total and tool hit map — O(entries) per frame, cached bodies making
+per-entry work cheap), re-measured on 2027-01-02 with the numbers in Frame
+layout walk above: 37ns a block against 78ns at 5000 entries, and 138.2µs
+against 300.0µs for the walk itself, its per-frame wastes now cleared; and the
+per-frame pane sync, which stays free — quantified under Frame cost under load —
+with autosave turn-end, off-thread behind a coalescer.
 
 ## Already optimized
 
