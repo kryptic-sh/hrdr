@@ -1,4 +1,5 @@
     :root {
+      color-scheme: dark;
       --bg: #0d1117;
       --bg-elevated: #161b22;
       --bg-card: #1c2128;
@@ -929,7 +930,8 @@
       color: var(--text);
       padding: 9px 11px;
       font-family: inherit;
-      font-size: 14px;
+      /* 16px is the smallest font iOS Safari does not zoom the viewport on focus. */
+      font-size: 16px;
       line-height: 1.45;
     }
 
@@ -1016,7 +1018,8 @@
       color: var(--text);
       padding: 9px 11px;
       font-family: var(--mono);
-      font-size: 13px;
+      /* 16px keeps iOS Safari from zooming the viewport when the token field is focused. */
+      font-size: 16px;
       margin-bottom: 10px;
     }
 

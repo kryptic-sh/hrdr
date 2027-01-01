@@ -47,6 +47,17 @@ harness.
   `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the versioned
   built shell, leaves API/SSE/auth/POST/cross-origin traffic and `/sw.js`
   unhandled, and clears old `hrdr-hub-shell-*` caches.
+- **Mobile viewport.** `src/app.css` keeps `.composer textarea` and
+  `.auth-input` at a 16px font floor, the size below which iOS Safari zooms the
+  visual viewport on focus, and declares `color-scheme: dark` on `:root` beside
+  the `index.html` `color-scheme` meta so the browser paints dark UA chrome.
+  `playwright.config.js` adds a `mobile-chromium` project on
+  `devices["Pixel 7"]` whose `testMatch` limits it to `tests/e2e/mobile.spec.js`
+  — the desktop specs drive the sidebar, which the ≤768px drawer hides, so they
+  cannot pass on a phone viewport, and a phone spec in another file needs that
+  regex widened. The spec asserts computed styles and rendered layout boxes at
+  390×844 and 360×800 in headless Chromium: it pins the CSS values and geometry,
+  not iOS behaviour itself.
 - **Markdown and streaming.** `src/lib/markdown.js` runs `marked` (GFM tables,
   strikethrough, fenced code) plus `DOMPurify` with a strict tag/attribute
   allowlist (only `language-*` classes survive on `code`/`pre` and only

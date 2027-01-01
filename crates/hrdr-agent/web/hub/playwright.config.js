@@ -20,6 +20,13 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
     },
+    {
+      name: "mobile-chromium",
+      // The desktop specs drive the sidebar, which the phone layout hides behind
+      // the drawer button, so only the phone-viewport spec runs on this project.
+      testMatch: /mobile\.spec\.js/,
+      use: { ...devices["Pixel 7"], browserName: "chromium" },
+    },
   ],
   webServer: {
     command: "node scripts/serve-dist.mjs",
