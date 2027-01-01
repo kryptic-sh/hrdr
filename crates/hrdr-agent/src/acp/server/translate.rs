@@ -183,7 +183,12 @@ fn tool_title(name: &str, args: &str, unix_style_paths: bool) -> String {
 }
 
 /// Absolute file locations a tool call names, for `tool_call.locations`.
-fn tool_locations(kind: &str, args: Option<&Value>, cwd: &Path) -> Vec<Value> {
+fn tool_locations(
+    kind: &str,
+    args: Option<&Value>,
+    cwd: &Path,
+    unix_style_paths: bool,
+) -> Vec<Value> {
     if !matches!(kind, "read" | "edit" | "search") {
         return Vec::new();
     }
@@ -204,7 +209,9 @@ fn tool_locations(kind: &str, args: Option<&Value>, cwd: &Path) -> Vec<Value> {
     } else {
         cwd.join(path)
     };
-    vec![json!({ "path": resolved.to_string_lossy() })]
+    // The client opens these as files, so they carry the same separator style
+    // as the tool title rather than the host's.
+    vec![json!({ "path": hrdr_tools::display_path(&resolved, unix_style_paths) })]
 }
 
 /// A `tool_call_update` content collection carrying one text block.
@@ -425,7 +432,8 @@ impl UpdateTranslator {
                 let raw_input = parsed
                     .clone()
                     .or_else(|| (!args.trim().is_empty()).then(|| Value::String(args.clone())));
-                let locations = tool_locations(kind, parsed.as_ref(), &self.cwd);
+                let locations =
+                    tool_locations(kind, parsed.as_ref(), &self.cwd, self.unix_style_paths);
                 updates.push(OutgoingUpdate::ToolCall(ToolCallStart {
                     tool_call_id: id.clone(),
                     title: tool_title(name, args, self.unix_style_paths),
@@ -922,6 +930,60 @@ mod tests {
             .as_str()
             .expect("text block")
             .to_string()
+    }
+
+    #[test]
+    fn a_tool_call_location_follows_the_requested_path_style() {
+        // Windows joins in native separators and converts them for a client
+        // that asked for unix-style paths; on Unix the join is already `/` and
+        // a backslash in a name is not a separator, so the label is unchanged.
+        let native = if cfg!(windows) {
+            r"\repo\src\lib.rs"
+        } else {
+            "/repo/src/lib.rs"
+        };
+        for (unix_style_paths, expected) in [(true, "/repo/src/lib.rs"), (false, native)] {
+            let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), unix_style_paths);
+            let start = translator.push_record(&tool_start_record(
+                1,
+                "call_1",
+                "read",
+                r#"{"path":"src/lib.rs"}"#,
+            ));
+            match start.first() {
+                Some(OutgoingUpdate::ToolCall(call)) => assert_eq!(
+                    call.locations,
+                    vec![json!({ "path": expected })],
+                    "unix_style_paths = {unix_style_paths}"
+                ),
+                other => panic!("expected a tool_call, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_absolute_windows_style_location_keeps_the_platform_form_when_asked() {
+        // `C:\repo\src\lib.rs` is absolute only on Windows; on Unix it is one
+        // relative component the cwd leads, and its backslash is part of the
+        // name.
+        let expected = if cfg!(windows) {
+            r"C:\repo\src\lib.rs"
+        } else {
+            r"/repo/C:\repo\src\lib.rs"
+        };
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), false);
+        let start = translator.push_record(&tool_start_record(
+            1,
+            "call_1",
+            "edit",
+            r#"{"path":"C:\\repo\\src\\lib.rs"}"#,
+        ));
+        match start.first() {
+            Some(OutgoingUpdate::ToolCall(call)) => {
+                assert_eq!(call.locations, vec![json!({ "path": expected })]);
+            }
+            other => panic!("expected a tool_call, got {other:?}"),
+        }
     }
 
     #[test]
