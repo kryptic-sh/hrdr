@@ -221,23 +221,25 @@ harness.
   are written by the page (`promptKeydownAction` + `handlePromptKeydown`),
   keeping the caret at the insertion point. `Ctrl+Enter` and `Cmd+Enter` send on
   every keyboard. In the TUI `Ctrl+Enter` is `interrupt_and_flush`
-  (`crates/hrdr-tui/src/app/interrupt.rs`): it sends the typed message, then —
-  when messages are queued — interrupts the running turn and relaunches it with
-  the whole queue so those messages run now. The hub has no flush or interrupt
-  route, so a prompt sent while a turn runs stays queued until that turn ends,
-  exactly as a plain send does. Enter while an IME is composing is left to the
-  IME, and no chord without Enter is intercepted, so browser-reserved keys
-  (`Ctrl/Cmd+C`, `Q`, `L`, `S`, `G`, `T`, `W`, `R`) keep working. A touch
-  keyboard keeps `Enter` as a newline and leaves `Shift+Enter` and `Alt+Enter`
-  to the browser. The pointer gate cannot tell a hybrid device from a plain one:
-  a touchscreen 2-in-1 with a trackpad reports a fine pointer, so its on-screen
-  keyboard's Enter sends, while a tablet with a hardware keyboard whose primary
-  pointer is coarse keeps Enter as a newline. The hub has no slash/`@`
-  completion popup, so there is no completion-first Enter, and no submission
-  history — only per-session drafts kept in memory — so `Up`/`Down` stay native
-  caret movement rather than TUI history/queue recall. The shortcut hint shows
-  the desktop bindings on a fine-pointer device and `Ctrl/Cmd+Enter to send`
-  elsewhere (the phone stylesheet hides it).
+  (`crates/hrdr-tui/src/app/interrupt.rs`): on the main pane, when a turn is
+  running and messages are queued, it sends the typed message and then
+  interrupts that turn and relaunches it with the whole queue so those messages
+  run now; a compaction ignores it and a live sub-agent pane only sends the
+  message. The hub has no flush route (only `/api/sessions/<id>/cancel`, which
+  interrupts the turn without delivering a queue), so a prompt sent while a turn
+  runs stays queued until that turn ends, exactly as a plain send does. Enter
+  while an IME is composing is left to the IME, and no chord without Enter is
+  intercepted, so browser-reserved keys (`Ctrl/Cmd+C`, `Q`, `L`, `S`, `G`, `T`,
+  `W`, `R`) keep working. A touch keyboard keeps `Enter` as a newline and leaves
+  `Shift+Enter` and `Alt+Enter` to the browser. The pointer gate cannot tell a
+  hybrid device from a plain one: a touchscreen 2-in-1 with a trackpad reports a
+  fine pointer, so its on-screen keyboard's Enter sends, while a tablet with a
+  hardware keyboard whose primary pointer is coarse keeps Enter as a newline.
+  The hub has no slash/`@` completion popup, so there is no completion-first
+  Enter, and no submission history — only per-session drafts kept in memory — so
+  `Up`/`Down` stay native caret movement rather than TUI history/queue recall.
+  The shortcut hint shows the desktop bindings on a fine-pointer device and
+  `Ctrl/Cmd+Enter to send` elsewhere (the phone stylesheet hides it).
 - **Markdown and streaming.** `src/lib/markdown.js` runs `marked` (GFM tables,
   strikethrough, fenced code) plus `DOMPurify` with a strict tag/attribute
   allowlist (only `language-*` classes survive on `code`/`pre` and only
