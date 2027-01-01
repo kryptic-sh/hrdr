@@ -33,6 +33,16 @@ core; whether the running summary replaces the working line entirely (also with
 `/verbose` and during compaction, which have their own loader rows) or only
 while tool activity is in progress.
 
+**Direction (owner, 2027-01-02, proposed):** not a separate running row — the
+activity summary block for the section in progress stays present while the turn
+runs, with its **last item always expanded** (highlighted, with the spinner and
+elapsed time) until that item finishes; once it finishes it folds into the main
+(collapsed) summary block. The summary block is then the one live element: its
+running member is the "what it is doing right now" view. Questions it leaves:
+what the block shows before the first member starts (`waiting for <model>…`,
+`thinking…`, `writing…` are phases, not members) and what happens to `/verbose`
+statistics and the compaction/retry rows that use `loader_line` today.
+
 **Evidence:** `crates/hrdr-tui/src/ui/panels.rs:530-640`,
 `crates/hrdr-tui/src/ui/working_line.rs:14-41`,
 `crates/hrdr-transcript/src/activity.rs:129-250`.
