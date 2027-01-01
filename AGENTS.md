@@ -491,6 +491,16 @@ batch: full CI is verified at release cuts. Batch the `CHANGELOG` `[Unreleased]`
 entries and the `docs/backlog/README.md` lines in the main session, and cut a
 release (`BCTP`) every 2 batches.
 
+### Release cuts happen on main while the batch runs
+
+A release (`BCTP`) is cut **on `main`** — its commits (the dependency update,
+`chore: bump version` with the audited changelog, the tag) land there, never on
+a release branch. While a cut is in progress the batch keeps working: open
+slices carry on in their worktrees and through review, but they **delay landing
+on `main`** — no rebase, fast-forward or `main` bookkeeping commits — until the
+tag is pushed and its release run is confirmed published. Only the cut's commits
+sit as the tip CI runs on. (Owner, 2027-01-01.)
+
 ### Worktrees
 
 - **Placement:** parallel writer worktrees live under `.worktrees/<name>` at the
