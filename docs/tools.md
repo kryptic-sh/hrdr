@@ -280,17 +280,18 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   an item leaves the open list by being marked `completed` (with `evidence`) or
   `cancelled`, and finished items age out (`age_completed_todos`). Every result
   echoes the whole list.
+- **Any number of items may be `in_progress`** (owner decision 2027-01-01).
+  Parallel slices and sub-agents leave several genuinely active at once, so
+  neither writer refuses a second `in_progress` item; the status simply marks
+  what is being worked on.
 - **Whole or nothing.** A call refuses, changing nothing, on an unknown id, an
   item named twice, an update that changes no field, a field of the wrong JSON
   type (the refusal names the field, the type it needs and the type it got), a
-  new completion without `evidence`, more than one `in_progress` item in the
-  list it would leave, a link on a finished item, a self-link, a waiting loop
-  (counted after finished items drop their links), a link to a live detached
-  tool call (the refusal names what the id is), and a link to an id the session
-  never handed out. `todo_create`'s refusal of a second `in_progress` item says
-  to add it as pending or move the current one with `todo_update` first. A
-  refusal for a new completion without `evidence` also carries a corrected JSON
-  call for the first offending item.
+  new completion without `evidence`, a link on a finished item, a self-link, a
+  waiting loop (counted after finished items drop their links), a link to a live
+  detached tool call (the refusal names what the id is), and a link to an id the
+  session never handed out. A refusal for a new completion without `evidence`
+  also carries a corrected JSON call for the first offending item.
 - **`waits_on` takes any session id** (another todo, a running background
   command or watch, or a sub-agent): ids are unique across kinds, so `TodoItem`
   has one link field, and the removed `waits_on_todo` is refused with an error

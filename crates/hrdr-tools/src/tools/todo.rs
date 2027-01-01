@@ -53,8 +53,9 @@ const WAITS_ON_UPDATE_DESCRIPTION: &str = concat!(
 );
 
 /// The `status` description shared by `todo_create` and `todo_update`.
-const STATUS_DESCRIPTION: &str = "pending: not started. in_progress: at most one item in the \
-     list at a time. completed: done (needs `evidence`). cancelled: abandoned.";
+const STATUS_DESCRIPTION: &str = "pending: not started. in_progress: being worked on; any number \
+     of items may be in_progress at a time. completed: done (needs `evidence`). cancelled: \
+     abandoned.";
 
 /// The `evidence` description shared by `todo_create` and `todo_update`.
 const EVIDENCE_DESCRIPTION: &str = "How you verified this item: the command you ran and what it \
@@ -104,7 +105,8 @@ impl Tool for TodoCreateTool {
     fn description(&self) -> &'static str {
         "Add items to the task list for the current work — always a list, one item or many. \
          Use it to plan and track multi-step coding tasks. Appends; never touches existing \
-         items. Returns the new ids and the whole list. Keep at most one item `in_progress`."
+         items. Returns the new ids and the whole list. Any number of items may be `in_progress` \
+         at once — one per parallel slice or sub-agent."
     }
     fn parameters(&self) -> Value {
         json!({
@@ -352,8 +354,8 @@ impl LinkTargets {
 ///
 /// Refuses — leaving the stored list as it was — a new completion without
 /// evidence, a link on a finished item, a self-link, a link to a live detached
-/// tool call, a link to an id the session never handed out, a waiting loop
-/// between open todos, and more than one `in_progress` item. A link to an id
+/// tool call, a link to an id the session never handed out, and a waiting loop
+/// between open todos. A link to an id
 /// that is gone — a finished task, a todo aged out or cleared, a run from
 /// before a restart — is dropped from `next`, and the note returned says so.
 /// A finished item keeps no link.
@@ -423,42 +425,6 @@ fn settle(
              background `shell` command or `agent` sub-agent that is still running — never to \
              itself and never in a loop — or leave `waits_on` out.",
             problems.join("; ")
-        );
-    }
-    let in_progress: Vec<String> = next
-        .iter()
-        .filter(|t| t.status == "in_progress")
-        .map(|t| format!("#{} `{}`", t.id, t.content))
-        .collect();
-    if in_progress.len() > 1 {
-        let fix = match call {
-            Call::Create => {
-                let current: Vec<String> = prior
-                    .iter()
-                    .filter(|t| t.status == "in_progress")
-                    .map(|t| format!("#{}", t.id))
-                    .collect();
-                let added = in_progress.len() - current.len();
-                match (current.is_empty(), added) {
-                    (true, _) => "add all but one of them as pending".to_string(),
-                    (false, 1) => format!(
-                        "add it as pending, or move {} to pending with `todo_update` first",
-                        current.join(", ")
-                    ),
-                    (false, _) => format!(
-                        "add them as pending, or add all but one as pending and move {} to \
-                         pending with `todo_update` first",
-                        current.join(", ")
-                    ),
-                }
-            }
-            Call::Update => {
-                "keep one in_progress and move the others to pending in the same call".to_string()
-            }
-        };
-        bail!(
-            "more than one item would be in_progress: {} — {fix}",
-            in_progress.join(", ")
         );
     }
     Ok(dropped
@@ -1030,11 +996,6 @@ mod tests {
                 "without `evidence`",
             ),
             (
-                json!([{"id": 2, "status": "in_progress"}]),
-                "a second in_progress item",
-                "more than one item would be in_progress",
-            ),
-            (
                 json!([{"id": 2, "content": "renamed"}, {"id": 2, "status": "cancelled"}]),
                 "an item named twice",
                 "named twice",
@@ -1078,7 +1039,6 @@ mod tests {
         let ctx = ctx_with(vec![item(1, "kept", "in_progress")]);
         for items in [
             json!([{"content": "fine"}, {"content": "done", "status": "completed"}]),
-            json!([{"content": "fine"}, {"content": "also active", "status": "in_progress"}]),
             json!([{"content": "fine"}, {"status": "pending"}]),
         ] {
             assert!(create(&ctx, items.clone()).await.is_err(), "{items}");
@@ -1707,58 +1667,111 @@ mod tests {
         assert_eq!((todos[0].waits_on, todos[1].waits_on), (None, Some(2)));
     }
 
-    /// `todo_create` cannot move another item, so its refusal of a second
-    /// `in_progress` item says what it can do instead.
+    /// Parallel slices and sub-agents leave several todo items genuinely active
+    /// at once (owner, 2027-01-01), so `todo_create` adds as many `in_progress`
+    /// items as the call gives, beside any already in progress.
     #[tokio::test]
-    async fn a_second_in_progress_item_on_create_points_at_todo_update() {
+    async fn create_accepts_several_in_progress_items() {
         let ctx = ctx_with(vec![item(3, "current", "in_progress")]);
-        let err = format!(
-            "{:#}",
-            create(&ctx, json!([{"content": "next", "status": "in_progress"}]))
-                .await
-                .unwrap_err()
-        );
+        let out = create(
+            &ctx,
+            json!([
+                {"content": "next", "status": "in_progress"},
+                {"content": "after", "status": "in_progress"}
+            ]),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("Created #4, #5."), "{out}");
         assert!(
-            err.contains("add it as pending, or move #3 to pending with `todo_update` first"),
-            "{err}"
+            out.contains("#3 ⠋ current") && out.contains("#4 ⠋ next") && out.contains("#5 ⠋ after"),
+            "every in_progress item is kept and echoed: {out}"
         );
-        assert!(!err.contains("in the same call"), "{err}");
+        assert_eq!(
+            stored(&ctx)
+                .iter()
+                .map(|t| t.status.clone())
+                .collect::<Vec<_>>(),
+            ["in_progress", "in_progress", "in_progress"]
+        );
 
-        // Two added beside the current one: the advice is about both.
-        let err = format!(
-            "{:#}",
-            create(
-                &ctx,
-                json!([
-                    {"content": "next", "status": "in_progress"},
-                    {"content": "after", "status": "in_progress"}
-                ])
-            )
-            .await
-            .unwrap_err()
-        );
-        assert!(
-            err.contains(
-                "add them as pending, or add all but one as pending and move #3 to pending with \
-                 `todo_update` first"
-            ),
-            "{err}"
-        );
-        // Two added to a list with none in progress: keep one.
+        // Two added to an empty list both stay in progress.
         let ctx = ctx_with(vec![]);
-        let err = format!(
-            "{:#}",
-            create(
-                &ctx,
-                json!([
-                    {"content": "next", "status": "in_progress"},
-                    {"content": "after", "status": "in_progress"}
-                ])
-            )
-            .await
-            .unwrap_err()
+        create(
+            &ctx,
+            json!([
+                {"content": "next", "status": "in_progress"},
+                {"content": "after", "status": "in_progress"}
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stored(&ctx)
+                .iter()
+                .map(|t| t.status.clone())
+                .collect::<Vec<_>>(),
+            ["in_progress", "in_progress"]
         );
-        assert!(err.contains("add all but one of them as pending"), "{err}");
+    }
+
+    /// `todo_update` leaves the prior `in_progress` item alone and marks a
+    /// second one, and marks two more in one call.
+    #[tokio::test]
+    async fn update_accepts_several_in_progress_items() {
+        let ctx = ctx_with(vec![
+            item(1, "prior", "in_progress"),
+            item(2, "second", "pending"),
+            item(3, "third", "pending"),
+            item(4, "fourth", "pending"),
+        ]);
+        let before = stored(&ctx)[0].clone();
+        update(&ctx, json!([{"id": 2, "status": "in_progress"}]))
+            .await
+            .unwrap();
+        let todos = stored(&ctx);
+        assert_eq!(
+            todos.iter().map(|t| t.status.as_str()).collect::<Vec<_>>(),
+            ["in_progress", "in_progress", "pending", "pending"]
+        );
+        assert_eq!(
+            (
+                &todos[0].content,
+                &todos[0].status,
+                &todos[0].evidence,
+                todos[0].waits_on
+            ),
+            (
+                &before.content,
+                &before.status,
+                &before.evidence,
+                before.waits_on
+            ),
+            "the prior in_progress item is left alone"
+        );
+
+        // Two pending items marked in one call beside the two already active.
+        let out = update(
+            &ctx,
+            json!([
+                {"id": 1, "content": "prior, reworded"},
+                {"id": 3, "status": "in_progress"},
+                {"id": 4, "status": "in_progress"}
+            ]),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("#1 ⠋ prior, reworded"), "{out}");
+        assert!(out.contains("#2 ⠋ second"), "{out}");
+        assert!(out.contains("#3 ⠋ third"), "{out}");
+        assert!(out.contains("#4 ⠋ fourth"), "{out}");
+        assert_eq!(
+            stored(&ctx)
+                .iter()
+                .map(|t| t.status.clone())
+                .collect::<Vec<_>>(),
+            ["in_progress", "in_progress", "in_progress", "in_progress"]
+        );
     }
 
     /// A field sent with the wrong JSON type is refused, naming the field, the

@@ -1,7 +1,8 @@
 Task list:
 
 - Track work for almost every task. Any task with two or more steps, edits, or
-  checks starts with `todo_create`, keeping one item in_progress. Move items on
+  checks starts with `todo_create`, marking the active item in_progress —
+  several at once when parallel slices or sub-agents are running. Move items on
   with `todo_update`, which changes only the items it names; `todo_list` shows
   the whole list. Skip the list only for a truly trivial single-read or
   single-line answer.

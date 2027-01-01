@@ -14,7 +14,7 @@ fn subagent_scroll(items: usize, height: u16) -> u16 {
     (items as u16).saturating_sub(height)
 }
 
-/// TODO-panel sort order by status: the one in progress on top, the not-yet-
+/// TODO-panel sort order by status: in-progress items on top, the not-yet-
 /// started (pending) ones next, then completed ones, and the cancelled ones
 /// last. An unknown status is treated as pending.
 fn todo_sort_key(status: &str) -> u8 {
@@ -145,9 +145,9 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     if goal_row.is_none() && todos.is_empty() {
         return None;
     }
-    // The one being worked on (in_progress) at the top, then the not-yet-started
-    // (pending) ones, then completed, then cancelled. Stable, so items keep
-    // their relative order within each group.
+    // In-progress items at the top, then the not-yet-started (pending) ones,
+    // then completed, then cancelled. Stable, so items keep their relative
+    // order within each group.
     todos.sort_by_key(|t| todo_sort_key(&t.status));
     let finished: Vec<&hrdr_tools::TodoItem> = todos
         .iter()
