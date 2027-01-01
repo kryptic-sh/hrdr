@@ -420,7 +420,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         .or_default()
         .insert(thought_id);
 
-    for i in 0..=h.app.scrollback {
+    for i in 0..=h.app.panes.scrollback() {
         h.app
             .push_entry(Entry::assistant(format!("main filler {i}")));
     }
@@ -521,7 +521,7 @@ async fn prune_scrollback_clears_hits_only_when_main_is_active() {
     let click_col = h.app.transcript_rect.x;
 
     // Force `"oldest"` out so surviving indices shift down.
-    h.app.scrollback = 3;
+    h.app.panes.set_scrollback(3);
     h.app.push_entry(Entry::assistant("newest"));
     assert!(h.app.tool_hits.is_empty());
     assert!(h.app.row_hits.is_empty());
@@ -545,7 +545,7 @@ async fn prune_scrollback_clears_hits_only_when_main_is_active() {
         .collect();
     assert!(!sub_hits.is_empty());
 
-    h.app.scrollback = 1;
+    h.app.panes.set_scrollback(1);
     h.app.push_entry(Entry::assistant("main overflow"));
     let after_hits: Vec<_> = h
         .app

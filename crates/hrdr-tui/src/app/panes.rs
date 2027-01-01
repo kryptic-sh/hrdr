@@ -81,10 +81,18 @@ impl App {
                     let fallback_transcript = self.panes.active_pane().transcript().clone();
                     let fallback_usage = self.panes.active_pane().state().usage.clone();
                     let session_dir = self.sessions.cwd_dir(&self.session_file_cwd());
-                    let (history, usage) = match run.load(&session_dir, self.unix_style_paths()) {
+                    let (mut history, usage) = match run.load(&session_dir, self.unix_style_paths())
+                    {
                         Ok(Some(saved)) => (saved.state.transcript, saved.state.usage),
                         _ => (fallback_transcript, fallback_usage),
                     };
+                    // Only the newest entries are ever shown; cap the restored
+                    // history once so its registry copy stays bounded.
+                    if let Some(range) =
+                        hrdr_agent::scrollback_eviction(&history, self.panes.scrollback())
+                    {
+                        history.drain(range);
+                    }
                     self.registry
                         .register_restored_run(run, history, usage, &session_dir)
                 });

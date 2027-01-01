@@ -228,6 +228,7 @@ impl App {
             active_subagent_identity: None,
             panes: {
                 let mut panes = hrdr_app::PaneSet::new();
+                panes.set_scrollback(scrollback);
                 *panes.main_mut().state_mut() = state;
                 panes
             },
@@ -343,7 +344,6 @@ impl App {
             skip_scroll_growth_pin: false,
             home_button: None,
             transcript_height: 24,
-            scrollback,
             max_scroll: 0,
             todos,
             goal,

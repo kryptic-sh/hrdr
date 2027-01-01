@@ -798,7 +798,7 @@ fn pruning_main_does_not_clear_sub_agent_tool_expansion() {
         })
     };
     let sub = call().id();
-    app.scrollback = 1;
+    app.panes.set_scrollback(1);
     app.active_tool_groups_mut().insert(sub);
     app.panes.main_mut().append_transcript(call());
 
@@ -810,7 +810,7 @@ fn pruning_main_does_not_clear_sub_agent_tool_expansion() {
 #[test]
 fn prune_and_clear_remove_evicted_tool_expansion_state() {
     let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
-    app.scrollback = 1;
+    app.panes.set_scrollback(1);
     let evicted = Entry::now(EntryKind::Tool {
         id: "evicted-tool".to_string(),
         name: "shell".to_string(),
@@ -2335,4 +2335,138 @@ fn the_welcome_text_names_login_and_model() {
             );
         }
     }
+}
+
+// ---- transcript scrollback caps after backfill and on restored runs ----
+
+/// Backfilling older history re-applies the scrollback cap: the prepended
+/// entries cannot hold the whole durable transcript in memory. The newest
+/// entries survive, in order: the newest backfill entries ahead of the tail
+/// that was already there.
+#[test]
+fn backfilling_older_history_keeps_the_transcript_bounded_and_newest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = AgentConfig {
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        scrollback: 10,
+        ..Default::default()
+    };
+    let mut app = App::new(config, ui, "logo").unwrap();
+    app.state_mut().id = Some("sess".to_string());
+    let tail: Vec<Entry> = (0..4)
+        .map(|i| Entry::assistant(format!("tail {i:02}")))
+        .collect();
+    app.panes.main_mut().replace_transcript(tail);
+    let older: Vec<Entry> = (0..30)
+        .map(|i| Entry::user(format!("older {i:02}")))
+        .collect();
+    let generation = app.transcript_backfill_generation;
+    app.on_turn_msg(super::TurnMsg::TranscriptBackfill {
+        generation,
+        session_id: "sess".to_string(),
+        older_entries: older,
+    });
+    let texts: Vec<String> = app
+        .transcript()
+        .iter()
+        .map(|e| match &e.kind {
+            EntryKind::User(s) | EntryKind::Assistant(s) => s.clone(),
+            other => panic!("unexpected entry {other:?}"),
+        })
+        .collect();
+    let mut expected: Vec<String> = (24..30).map(|i| format!("older {i:02}")).collect();
+    expected.extend((0..4).map(|i| format!("tail {i:02}")));
+    assert_eq!(texts, expected, "the cap keeps the newest entries in order");
+    assert!(
+        app.transcript().capacity() <= 64,
+        "the drained storage is released, not retained: capacity {}",
+        app.transcript().capacity()
+    );
+}
+
+/// A sub-agent run restored from a saved session has its saved history capped
+/// at the scrollback setting before it is retained, so neither the registry's
+/// restored copy nor the pane showing it holds the whole saved transcript.
+#[test]
+fn restored_sub_agent_history_is_capped_at_the_scrollback_setting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().display().to_string();
+    let config = AgentConfig {
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        model: "local://test-model".parse().unwrap(),
+        cwd: tmp.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let ui = hrdr_app::UiConfig {
+        auto_resume: false,
+        scrollback: 10,
+        ..Default::default()
+    };
+    let mut app = App::new(config, ui, "logo").unwrap();
+    app.state_mut().cwd = cwd.clone();
+    app.state_mut().id = Some("sess-restored".to_string());
+    let session_dir = app.sessions.cwd_dir(&app.session_file_cwd());
+    let dir = session_dir.join("subagents/restored");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut jsonl = String::new();
+    for i in 0..30 {
+        jsonl.push_str(&format!(
+            "{{\"t\":\"steered\",\"text\":\"prompt {i:02}\"}}\n\
+             {{\"t\":\"text\",\"chunk\":\"reply {i:02}\"}}\n"
+        ));
+    }
+    std::fs::write(dir.join("000-restored.jsonl"), jsonl).unwrap();
+    let run = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 1,
+        label: "restored".to_string(),
+        transcript_dir: hrdr_agent::SessionRelativePath::parse("subagents/restored").unwrap(),
+        transcript_stem: "000-restored".to_string(),
+        ..Default::default()
+    };
+    app.state_mut().subagent_runs = vec![run];
+    app.restore_subagent_rows();
+    let stored = app.registry.with(|entries| {
+        entries
+            .iter()
+            .find_map(|e| e.restored.as_ref().map(|r| r.history.len()))
+    });
+    assert_eq!(
+        stored,
+        Some(10),
+        "the registry's restored history is capped"
+    );
+    app.sync_panes();
+    let pane = app
+        .panes
+        .subs()
+        .iter()
+        .find(|p| !p.id.is_main())
+        .expect("a restored sub-agent pane");
+    let texts: Vec<String> = pane
+        .transcript()
+        .iter()
+        .map(|e| match &e.kind {
+            EntryKind::User(s) | EntryKind::Assistant(s) => s.clone(),
+            other => panic!("unexpected entry {other:?}"),
+        })
+        .collect();
+    let mut expected: Vec<String> = (0..5)
+        .flat_map(|i| {
+            [
+                format!("prompt {:02}", i + 25),
+                format!("reply {:02}", i + 25),
+            ]
+        })
+        .collect();
+    assert_eq!(texts.len(), 10, "the pane holds the newest window");
+    expected.truncate(10);
+    assert_eq!(texts, expected, "newest entries survive in order");
 }

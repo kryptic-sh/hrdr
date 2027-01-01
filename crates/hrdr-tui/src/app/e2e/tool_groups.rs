@@ -2448,7 +2448,7 @@ async fn pruning_a_section_head_closes_the_member_bodies_it_held_open() {
     h.app.open_entries.insert(opened);
 
     // Evict the section's head — the first of its three entries.
-    h.app.scrollback = 2;
+    h.app.panes.set_scrollback(2);
     h.app.prune_scrollback();
     assert_eq!(h.app.transcript().len(), 2, "only the head was evicted");
     assert!(

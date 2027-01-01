@@ -603,7 +603,7 @@ async fn both_banners_render_through_the_same_path() {
 #[tokio::test]
 async fn pruning_keeps_the_header_banner_not_a_leading_system_entry() {
     let mut h = Harness::new(vec![]).await;
-    h.app.scrollback = 5;
+    h.app.panes.set_scrollback(5);
     assert!(
         matches!(h.app.transcript()[0].kind, EntryKind::Header),
         "the header opens every session"

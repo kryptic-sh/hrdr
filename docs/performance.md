@@ -41,11 +41,15 @@ submit-time `@mention` attach reads on the UI thread, was measured on 2027-01-02
 and is in Attach reads on the UI thread below: text, directory and `:command`
 expansion is 9µs–0.9ms, and the only stall over 1ms — a 20 MB media attachment
 at 12–17ms — is `Attachment::new`'s SHA-256 and pdf payload walk rather than the
-read, so the async move and the read-path copies were declined. The two
-remaining open items were measured the same day and declined too: the Windows
-memory cache, whose loss on a coarse-mtime root is 0.27ms a turn (297.55µs cold
-against 30.32µs cached over 40 files), and the grep backlog item's whole-file
-read, at most ~1.1ms of a 5.2–5.6ms 20 MB scan.
+read, so the async move and the read-path copies were declined. The remaining
+open items were measured the same day and declined too: the Windows memory
+cache, whose loss on a coarse-mtime root is 0.27ms a turn (297.55µs cold against
+30.32µs cached over 40 files), and the grep backlog item's whole-file read, at
+most ~1.1ms of a 5.2–5.6ms 20 MB scan. The eighth, long-running session memory
+growth (`docs/backlog/session-memory-growth.md`), was measured on 2027-01-02 and
+is in Pane transcript memory below: it named unbounded sub-agent pane and
+backfilled transcripts, both now capped, and left the model-message, cache and
+per-pane-state candidates on the backlog.
 
 ## Frame cost
 
@@ -1304,3 +1308,101 @@ the pdf's extra ~4.5ms is its payload walk for the token estimate.
   hits). The cache-off state therefore costs 0.27ms a turn's recall; the only
   key that survives a coarse clock is a content hash, which reads every file on
   every call, so the cheap stat stays and a coarse-mtime root reloads.
+
+## Pane transcript memory
+
+The performance slot's eighth candidate: the long-running session memory growth
+item (`docs/backlog/session-memory-growth.md`). Measured on 2027-01-02 in
+`--release` on Linux x86_64 (32 cores, AMD Ryzen 9 9950X3D) with throwaway
+probes (deleted), each probe run three times under the `gatr perf` lock: the
+before run waited for other sessions' jobs to drain and reported the working
+directory's disk busy at the start; the after runs reported no disk requests. An
+`hrdr-agent` example probe drove the real `PaneSet::sync` and `Pane` API —
+100,000 `Steered` events recorded on a live sub-agent entry and synced into its
+pane, a restored run registered with 50,000 entries and synced, and 50,000 older
+entries (`"z"` × 80 bytes each) prepended; a `hrdr-tui` probe delivered
+`TurnMsg::TranscriptBackfill` with 50,000 older entries to the real `App`
+holding a 16-entry tail (`spawn_transcript_backfill`'s path exactly). Each row
+reports the transcript's entries, the sum of its entry content bytes, the
+`/proc/self/status` VmRSS delta around the call, and the call's time; rows are
+the three-run range.
+
+Before:
+
+| operation                                    | entries | content bytes | RSS delta       | time          |
+| -------------------------------------------- | ------- | ------------- | --------------- | ------------- |
+| sub-agent replay, 100,000 events             | 100,000 | 9,300,000     | 49,960–50,004kB | 15.21–15.99ms |
+| restored run, 50,000 entries (pane copy)     | 50,000  | 4,800,000     | 2,340–2,344kB   | 1.27–2.34ms   |
+| backfill prepend, 50,000 older (TUI handler) | 50,016  | 4,650,176     | +8kB            | not timed     |
+
+After:
+
+| operation                                    | entries | content bytes | RSS delta         | time          |
+| -------------------------------------------- | ------- | ------------- | ----------------- | ------------- |
+| sub-agent replay, 100,000 events             | 500     | 46,500        | 11,320–11,328kB   | 13.50–13.69ms |
+| restored run, 50,000 entries (pane copy)     | 500     | 48,000        | 0kB               | 0.017–0.020ms |
+| backfill prepend, 50,000 older (TUI handler) | 500     | 45,188        | −12,568–−12,616kB | not timed     |
+
+- **Fixed: sub-agent pane transcripts grew without a cap.**
+  `Pane::append_transcript`, `apply`, `replace_transcript`, `prepend_transcript`
+  and `PaneSet::sync`'s replay now evict through
+  `hrdr_agent::scrollback_eviction` — the same window rule
+  `App::prune_scrollback` uses (keep the leading `Header`/`Notice` intro, keep
+  the newest `scrollback` entries) — so the cap is the existing UI `scrollback`
+  setting, defaulting to `hrdr_agent::DEFAULT_SCROLLBACK` (500) and handed to
+  `PaneSet::set_scrollback`. `App::scrollback` delegates to the pane set, so
+  there is one knob. The main pane still caps itself in `App::prune_scrollback`
+  because the frontend owns its intro block, the expansion state keyed to the
+  evicted entries and the render cache; a sub-agent pane has no intro and its
+  frontend view state is keyed by process-unique entry ids, so `Pane` enforces
+  its own cap. During a long replay the pane trims once it is past twice the
+  cap, so it never holds the whole backlog, and a drained transcript releases
+  its storage when its capacity is well past the entries it keeps: the
+  50,000-entry prepend paid +13.3–14.2MB RSS with the drained capacity kept,
+  against −13.1MB once the storage is released. The restored row's probe
+  registered its history directly, so its registry copy stayed 50,000 there; the
+  TUI caps the saved transcript before registering it (red proof below) and its
+  own backfill probe shows the storage released.
+- **Fixed: backfill prepended without re-applying the cap.**
+  `TurnMsg::TranscriptBackfill` now calls `App::prune_scrollback()` after
+  `prepend_transcript`, and shifts `pending_scroll_entry` by the prepended
+  entries that survived the cap. The e2e test that backfills twelve turns into a
+  default 500-entry session still keeps every turn, and the TUI probe's
+  50,000-entry backfill now keeps the newest 500 and releases the rest.
+- **Fixed: a restored run's saved history was installed whole.** `PaneSet::sync`
+  clones only the kept window out of `RestoredRun::history`, and the TUI caps
+  the saved transcript before registering it (`restore_subagent_rows`, and the
+  released-pane fallback in `sync_panes`), so the registry's restored copy is
+  bounded as well as the pane.
+- **A sub-agent pane's own prepend is capped too.** Probed in isolation after
+  the fix: 50,000 older entries into a sub-agent pane left 500 entries / 45,188
+  bytes with VmRSS 13,144–13,148kB lower, in 0.464–0.506ms against 0.484–0.524ms
+  before.
+- **The replay's residual RSS is allocator retention, not live entries.** The
+  live transcript is 500 entries after the replay, but a single-batch replay of
+  100,000 recorded events still touches the allocator for every entry it folds
+  and drops (11.3MB resident after, against 50.0MB when the whole transcript was
+  kept). A pane synced as the events arrive never builds that backlog.
+
+Red proofs (each seen failing with the cap temporarily disabled, then green):
+`a_sub_agent_pane_transcript_stays_bounded_through_sync_replay` read 200 entries
+against 50; `a_sub_agent_pane_caps_many_appends_and_a_lowered_cap` read 100
+against 10; `a_restored_rows_history_is_capped_to_the_newest_entries` read 120
+against 20;
+`prepending_older_history_to_a_sub_agent_pane_keeps_the_newest_entries` kept all
+34 entries; `backfilling_older_history_keeps_the_transcript_bounded_and_newest`
+kept all 34 entries; and
+`restored_sub_agent_history_is_capped_at_the_scrollback_setting` read registry
+history `Some(60)` against `Some(10)`.
+
+**Verdict: the two unbounded transcript surfaces the item named are capped by
+the existing `scrollback` setting, and the measurement was the growth itself
+(50,000–100,000 entries held in memory). Not measured here: a real long-running
+session's RSS over time, any profiler, the hub/PWA (their replay ring is bounded
+separately, Hub cost under load above), and a resumed main pane's own
+`replace_transcript`, which still keeps the resumed transcript until its next
+push (the accepted behaviour recorded in Frame cost under load above).** Still
+open from the item, and untouched here: model/session messages
+(`Agent.messages`, `SessionState.messages`), the process-global
+`created_cache`/`meta_cache` maps, and per-pane state duplication — see
+`docs/backlog/session-memory-growth.md`.

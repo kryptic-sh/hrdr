@@ -248,7 +248,15 @@ impl super::App {
         let current_subagent_dir = self.subagent_dir.lock().ok().and_then(|g| g.clone());
         for run in runs {
             match run.load(&session_dir, unix_style_paths) {
-                Ok(Some(saved)) => {
+                Ok(Some(mut saved)) => {
+                    // Only the newest entries are ever shown; cap the saved
+                    // history once so the registry's restored copy stays bounded.
+                    if let Some(range) = hrdr_agent::scrollback_eviction(
+                        &saved.state.transcript,
+                        self.panes.scrollback(),
+                    ) {
+                        saved.state.transcript.drain(range);
+                    }
                     let rebuild_error = match self.agent.try_lock() {
                         Some(parent) => match parent.restore_subagent_run(
                             &self.cfg,

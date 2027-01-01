@@ -26,6 +26,54 @@ use crate::{
     apply_event,
 };
 
+/// Default number of transcript entries a pane keeps before the oldest are
+/// evicted from the front. The UI's `scrollback` setting defaults to this and
+/// overrides it through [`PaneSet::set_scrollback`].
+pub const DEFAULT_SCROLLBACK: usize = 500;
+
+/// Release a drained transcript's excess capacity once it is well past the
+/// entries it keeps, so evicting a big transcript does not keep holding its
+/// storage. The slack keeps a pane at the cap from reallocating on every
+/// append.
+fn shrink_transcript_storage(transcript: &mut Vec<Entry>, kept: usize) {
+    if transcript.capacity() > kept.saturating_mul(4).max(64) {
+        transcript.shrink_to(kept);
+    }
+}
+
+/// The range of `transcript` entries to evict from the front so that at most
+/// `scrollback` entries remain, keeping the leading intro block
+/// (`Header`/`Notice`) so a session's banner and welcome notices survive.
+///
+/// `None` when the transcript is already within the cap. Every transcript cap
+/// goes through this rule: a sub-agent pane applies it itself
+/// ([`Pane::set_scrollback`]), and the main pane's frontend applies it together
+/// with the view state keyed to the evicted entries (`App::prune_scrollback`).
+pub fn scrollback_eviction(
+    transcript: &[Entry],
+    scrollback: usize,
+) -> Option<std::ops::Range<usize>> {
+    let len = transcript.len();
+    if len <= scrollback {
+        return None;
+    }
+    let head = transcript
+        .iter()
+        .take_while(|e| {
+            matches!(
+                e.kind,
+                crate::EntryKind::Header | crate::EntryKind::Notice(_)
+            )
+        })
+        .count();
+    let remove = (len - scrollback).min(len.saturating_sub(head));
+    if remove == 0 {
+        return None;
+    }
+    let keep_start = head.saturating_add(remove).min(len);
+    Some(head..keep_start)
+}
+
 /// Which conversation a pane is: the [`crate::AgentEntry::key`] of the agent it
 /// shows. The session's own agent is [`PaneId::MAIN`] and is a key like any
 /// other — a pane identifies an *agent*, and there is only one kind of those.
@@ -89,6 +137,11 @@ pub struct Pane {
     /// to describe *the agent you are looking at* rather than always describing the
     /// main one, and what a sub-agent's own state file will serialize.
     state: SessionState,
+    /// Max transcript entries this pane keeps before the oldest are evicted
+    /// from the front — the UI's `scrollback` setting. The main pane is capped
+    /// by its frontend instead, which owns the intro block, the expansion state
+    /// keyed to evicted entries and the render cache ([`scrollback_eviction`]).
+    scrollback: usize,
     /// How many of this agent's recorded events have been folded into the
     /// transcript above. [`PaneSet::sync`] replays the rest.
     ///
@@ -172,6 +225,10 @@ impl Pane {
     /// counters — the two things an event says about the agent it came from.
     pub fn apply(&mut self, ev: &StampedEvent) {
         let mutation = apply_event(&mut self.state.transcript, ev);
+        let mutation = match self.evict_scrollback() {
+            true => TranscriptMutation::changed(0),
+            false => mutation,
+        };
         self.record_mutation(mutation);
         self.state.usage.record_event(ev.event());
     }
@@ -224,11 +281,17 @@ impl Pane {
         }
     }
 
-    /// Append one entry, invalidating only the new tail entry.
+    /// Append one entry, invalidating only the new tail entry. Past the pane's
+    /// scrollback cap the oldest entry is evicted and every index shifts, so
+    /// the whole transcript is invalidated instead.
     pub fn append_transcript(&mut self, entry: Entry) {
         let index = self.state.transcript.len();
         self.state.transcript.push(entry);
-        self.record_mutation(TranscriptMutation::changed(index));
+        let mutation = match self.evict_scrollback() {
+            true => TranscriptMutation::changed(0),
+            false => TranscriptMutation::changed(index),
+        };
+        self.record_mutation(mutation);
     }
 
     /// Clear the transcript. Reordering/removing entries is full invalidation.
@@ -244,6 +307,8 @@ impl Pane {
         let end = range.end.min(self.state.transcript.len());
         if range.start < end {
             self.state.transcript.drain(range.start..end);
+            let kept = self.state.transcript.len();
+            shrink_transcript_storage(&mut self.state.transcript, kept);
             self.record_mutation(TranscriptMutation::changed(0));
         }
     }
@@ -251,6 +316,7 @@ impl Pane {
     /// Replace the transcript wholesale. Restores and reorderings are full invalidations.
     pub fn replace_transcript(&mut self, entries: Vec<Entry>) {
         self.state.transcript = entries;
+        self.evict_scrollback();
         self.record_mutation(TranscriptMutation::changed(0));
     }
 
@@ -261,9 +327,58 @@ impl Pane {
         if older.is_empty() {
             return;
         }
+        // Reserve exactly what the joined transcript needs: an amortized
+        // `append` would double a large backfilled Vec's capacity and hold it.
+        older.reserve_exact(self.state.transcript.len());
         older.append(&mut self.state.transcript);
         self.state.transcript = older;
+        self.evict_scrollback();
         self.record_mutation(TranscriptMutation::changed(0));
+    }
+
+    /// Cap this pane's transcript at `scrollback` entries, evicting any excess
+    /// from the front now.
+    pub fn set_scrollback(&mut self, scrollback: usize) {
+        self.scrollback = scrollback;
+        if self.evict_scrollback() {
+            self.record_mutation(TranscriptMutation::changed(0));
+        }
+    }
+
+    /// The scrollback cap this pane keeps.
+    pub fn scrollback(&self) -> usize {
+        self.scrollback
+    }
+
+    /// Drop the oldest entries past this pane's scrollback cap, returning
+    /// whether anything was evicted. A no-op on the main pane: its frontend
+    /// applies the same cap together with the view state keyed to the evicted
+    /// entries (intro block, expansion state, render cache).
+    fn evict_scrollback(&mut self) -> bool {
+        if self.id.is_main() {
+            return false;
+        }
+        let Some(range) = scrollback_eviction(&self.state.transcript, self.scrollback) else {
+            return false;
+        };
+        self.state.transcript.drain(range);
+        // A drain leaves the Vec's capacity at the peak it reached, so a large
+        // replay or prepend would keep holding the evicted entries' storage.
+        let kept = self.scrollback.max(self.state.transcript.len());
+        shrink_transcript_storage(&mut self.state.transcript, kept);
+        true
+    }
+
+    /// Evict when a long replay has grown the transcript past twice the cap,
+    /// so replaying a big backlog never holds the whole run before the final
+    /// trim. Returns whether anything was evicted.
+    fn evict_replay_backlog(&mut self) -> bool {
+        if self.id.is_main()
+            || self.state.transcript.len() <= self.scrollback.saturating_mul(2).max(1)
+        {
+            return false;
+        }
+        self.evict_scrollback()
     }
 
     /// This pane's state.
@@ -333,6 +448,10 @@ pub struct PaneSet {
     /// every other pane.
     panes: Vec<Pane>,
     active: PaneId,
+    /// Scrollback cap every pane keeps — given to each pane as it is adopted
+    /// and to [`PaneSet::set_scrollback`]'s panes. The UI's `scrollback`
+    /// setting, defaulting to [`DEFAULT_SCROLLBACK`].
+    scrollback: usize,
 }
 
 impl Default for PaneSet {
@@ -343,6 +462,7 @@ impl Default for PaneSet {
                 status: PaneStatus::Idle,
                 profile: None,
                 state: SessionState::default(),
+                scrollback: DEFAULT_SCROLLBACK,
                 turn: crate::TurnStats::default(),
                 compacting: false,
                 pending: Vec::new(),
@@ -362,6 +482,7 @@ impl Default for PaneSet {
                 view: PaneView::default(),
             }],
             active: PaneId::MAIN,
+            scrollback: DEFAULT_SCROLLBACK,
         }
     }
 }
@@ -369,6 +490,22 @@ impl Default for PaneSet {
 impl PaneSet {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Cap every pane's transcript — and every pane `sync` adopts later — at
+    /// `scrollback` entries, evicting any excess from the sub-agent panes now.
+    /// The main pane's cap is applied by its frontend (`App::prune_scrollback`),
+    /// which owns the view state keyed to the evicted entries.
+    pub fn set_scrollback(&mut self, scrollback: usize) {
+        self.scrollback = scrollback;
+        for pane in &mut self.panes {
+            pane.set_scrollback(scrollback);
+        }
+    }
+
+    /// The scrollback cap panes in this set keep.
+    pub fn scrollback(&self) -> usize {
+        self.scrollback
     }
 
     pub fn active(&self) -> PaneId {
@@ -472,6 +609,7 @@ impl PaneSet {
         mut observe: impl FnMut(PaneId, &AgentEvent, std::time::Instant),
     ) {
         let active = self.active;
+        let scrollback = self.scrollback;
         // Diff against the panes: an entry is snapshotted only when its pane no
         // longer holds its data. An unchanged entry costs one `pane_holds` pass
         // instead of a full snapshot build and the re-clones into the pane.
@@ -521,6 +659,7 @@ impl PaneSet {
                         status,
                         profile: None,
                         state: SessionState::default(),
+                        scrollback,
                         turn: crate::TurnStats::default(),
                         compacting: false,
                         pending: Vec::new(),
@@ -547,7 +686,18 @@ impl PaneSet {
                     // its history afterwards, so no per-frame diff has to watch
                     // for it, and no later sync can append it twice.
                     if let Some(restored) = &s.restored {
-                        pane.replace_transcript(restored.history.clone());
+                        // Clone only the window this pane keeps: installing a
+                        // huge restored history must not copy what the cap drops.
+                        let history = restored.history.as_slice();
+                        let installed = match scrollback_eviction(history, scrollback) {
+                            Some(range) => history[..range.start]
+                                .iter()
+                                .chain(&history[range.end..])
+                                .cloned()
+                                .collect(),
+                            None => history.to_vec(),
+                        };
+                        pane.replace_transcript(installed);
                     }
                     pane
                 }
@@ -599,11 +749,17 @@ impl PaneSet {
             let pane = self.pane_for(key).expect("every live key has a pane");
             let from = pane.consumed;
             if let Some((events, next)) = live.timed_events_since(key, from) {
+                let mut evicted = false;
                 for (ev, recorded_at) in &events {
                     let mutation = apply_replayed(&mut pane.state.transcript, ev, &delegations);
                     pane.record_mutation(mutation);
                     observe(PaneId(key), ev.event(), *recorded_at);
                     pane.note_retry(ev.event(), *recorded_at);
+                    evicted |= pane.evict_replay_backlog();
+                }
+                evicted |= pane.evict_scrollback();
+                if evicted {
+                    pane.record_mutation(TranscriptMutation::changed(0));
                 }
                 pane.consumed = next;
                 // Folded in — the agent may release them.
@@ -1858,5 +2014,183 @@ mod tests {
             "the wait went with the turn: {:?}",
             panes.active_pane().retry
         );
+    }
+
+    /// The shared window rule: the intro block is never evicted, everything
+    /// else past the cap evicts from the front, and a transcript within the cap
+    /// (or made only of intro entries) is left alone.
+    #[test]
+    fn scrollback_eviction_keeps_the_intro_and_the_newest_entries() {
+        let mut transcript = vec![Entry::header(), Entry::notice("welcome")];
+        for i in 0..8 {
+            transcript.push(Entry::assistant(format!("entry {i}")));
+        }
+        let range =
+            scrollback_eviction(&transcript, 5).expect("8 non-intro entries exceed a cap of 5");
+        assert_eq!(
+            range,
+            2..7,
+            "the intro block is kept and the 5 oldest non-intro entries evict"
+        );
+        transcript.drain(range);
+        let texts: Vec<String> = transcript
+            .iter()
+            .map(|e| match &e.kind {
+                EntryKind::Header => "header".to_string(),
+                EntryKind::Notice(s) | EntryKind::Assistant(s) => s.clone(),
+                other => panic!("unexpected entry {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["header", "welcome", "entry 5", "entry 6", "entry 7"]
+        );
+        assert_eq!(
+            scrollback_eviction(&transcript, 5),
+            None,
+            "a transcript at the cap never evicts"
+        );
+        let intro = vec![Entry::header(), Entry::notice("welcome")];
+        assert_eq!(
+            scrollback_eviction(&intro, 1),
+            None,
+            "the intro block survives even past the cap"
+        );
+    }
+
+    /// A sub-agent's transcript is replayed from its record every sync; the
+    /// pane caps it at the scrollback setting, keeping the newest entries and
+    /// their order as new work arrives.
+    #[test]
+    fn a_sub_agent_pane_transcript_stays_bounded_through_sync_replay() {
+        let live = live_with(&[1]);
+        for i in 0..200 {
+            live.record(1, AgentEvent::Steered(format!("message {i:03}")));
+        }
+        let mut panes = PaneSet::new();
+        panes.set_scrollback(50);
+        panes.sync(&live);
+        let t = panes.subs()[0].transcript();
+        assert_eq!(
+            t.len(),
+            50,
+            "the replay is capped at the scrollback setting"
+        );
+        assert!(
+            matches!(&t[0].kind, EntryKind::User(s) if s == "message 150"),
+            "the oldest surviving entry is the newest window's first: {:?}",
+            t[0].kind
+        );
+        assert!(matches!(&t[49].kind, EntryKind::User(s) if s == "message 199"));
+
+        live.record(1, AgentEvent::Steered("message 200".into()));
+        panes.sync(&live);
+        let t = panes.subs()[0].transcript();
+        assert_eq!(
+            t.len(),
+            50,
+            "appending past the cap evicts instead of growing"
+        );
+        assert!(matches!(&t[0].kind, EntryKind::User(s) if s == "message 151"));
+        assert!(matches!(&t[49].kind, EntryKind::User(s) if s == "message 200"));
+    }
+
+    /// A sub-agent pane caps its own transcript on append and when its cap is
+    /// lowered.
+    #[test]
+    fn a_sub_agent_pane_caps_many_appends_and_a_lowered_cap() {
+        let live = live_with(&[1]);
+        let mut panes = PaneSet::new();
+        panes.set_scrollback(10);
+        panes.sync(&live);
+        let pane = panes.pane_mut(PaneId(1)).expect("sub-agent pane");
+        for i in 0..100 {
+            pane.append_transcript(Entry::assistant(format!("entry {i:03}")));
+        }
+        assert_eq!(pane.transcript().len(), 10);
+        assert!(matches!(&pane.transcript()[0].kind, EntryKind::Assistant(s) if s == "entry 090"));
+        assert!(matches!(&pane.transcript()[9].kind, EntryKind::Assistant(s) if s == "entry 099"));
+
+        pane.set_scrollback(3);
+        assert_eq!(pane.transcript().len(), 3, "lowering the cap trims now");
+        assert!(matches!(&pane.transcript()[0].kind, EntryKind::Assistant(s) if s == "entry 097"));
+        assert!(matches!(&pane.transcript()[2].kind, EntryKind::Assistant(s) if s == "entry 099"));
+    }
+
+    /// A restored run's saved history is installed once into its pane; the pane
+    /// caps it to the newest entries, in order.
+    #[test]
+    fn a_restored_rows_history_is_capped_to_the_newest_entries() {
+        let live = AgentRegistry::new();
+        let key = live
+            .register_restored_run(
+                crate::PersistedSubagentRun {
+                    label: "explorer".to_string(),
+                    ..Default::default()
+                },
+                (0..120)
+                    .map(|i| Entry::assistant(format!("restored {i:03}")))
+                    .collect(),
+                crate::AgentUsage::default(),
+                std::path::Path::new("/tmp"),
+            )
+            .expect("a run this process never spawned registers");
+        let mut panes = PaneSet::new();
+        panes.set_scrollback(20);
+        panes.sync(&live);
+        panes.focus(PaneId(key));
+        let t = panes.active_transcript();
+        assert_eq!(t.len(), 20, "installing restored history respects the cap");
+        assert!(
+            matches!(&t[0].kind, EntryKind::Assistant(s) if s == "restored 100"),
+            "the newest window starts the surviving history: {:?}",
+            t[0].kind
+        );
+        assert!(matches!(&t[19].kind, EntryKind::Assistant(s) if s == "restored 119"));
+    }
+
+    /// Prepending older history into a sub-agent pane keeps the total capped
+    /// and the newest entries in order (the newest older entries ahead of the
+    /// tail that was already there).
+    #[test]
+    fn prepending_older_history_to_a_sub_agent_pane_keeps_the_newest_entries() {
+        let live = live_with(&[1]);
+        let mut panes = PaneSet::new();
+        panes.set_scrollback(12);
+        panes.sync(&live);
+        let pane = panes.pane_mut(PaneId(1)).expect("sub-agent pane");
+        for i in 0..4 {
+            pane.append_transcript(Entry::assistant(format!("tail {i:02}")));
+        }
+        let older: Vec<Entry> = (0..30)
+            .map(|i| Entry::assistant(format!("older {i:02}")))
+            .collect();
+        pane.prepend_transcript(older);
+        let texts: Vec<String> = pane
+            .transcript()
+            .iter()
+            .map(|e| match &e.kind {
+                EntryKind::Assistant(s) => s.clone(),
+                other => panic!("unexpected entry {other:?}"),
+            })
+            .collect();
+        let mut expected: Vec<String> = (22..30).map(|i| format!("older {i:02}")).collect();
+        expected.extend((0..4).map(|i| format!("tail {i:02}")));
+        assert_eq!(texts, expected);
+
+        // A bulk prepend drops to the cap and releases the overshoot storage
+        // instead of retaining the whole batch's capacity.
+        let bulk: Vec<Entry> = (0..1_000)
+            .map(|i| Entry::assistant(format!("bulk {i:04}")))
+            .collect();
+        pane.prepend_transcript(bulk);
+        assert_eq!(pane.transcript().len(), 12);
+        assert!(
+            pane.transcript().capacity() <= 64,
+            "the drained storage is released, not retained: capacity {}",
+            pane.transcript().capacity()
+        );
+        assert!(matches!(&pane.transcript()[0].kind, EntryKind::Assistant(s) if s == "older 22"));
+        assert!(matches!(&pane.transcript()[11].kind, EntryKind::Assistant(s) if s == "tail 03"));
     }
 }

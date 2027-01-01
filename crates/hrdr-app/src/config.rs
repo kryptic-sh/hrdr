@@ -119,7 +119,8 @@ pub struct UiConfig {
     /// its `more` row. Minimum 1; default [`DEFAULT_TODO_PANEL_MAX_ITEMS`].
     pub todo_panel_max_items: u16,
     /// Max transcript entries kept in the scrollback buffer. Older entries are
-    /// evicted from the front to keep render performance stable. Default 500.
+    /// evicted from the front to keep render performance stable. Default
+    /// [`hrdr_agent::DEFAULT_SCROLLBACK`].
     pub scrollback: usize,
 }
 
@@ -145,7 +146,7 @@ impl Default for UiConfig {
             auto_resume: true,
             todo_ttl: DEFAULT_TODO_TTL_TURNS,
             todo_panel_max_items: DEFAULT_TODO_PANEL_MAX_ITEMS,
-            scrollback: 500,
+            scrollback: hrdr_agent::DEFAULT_SCROLLBACK,
         }
     }
 }

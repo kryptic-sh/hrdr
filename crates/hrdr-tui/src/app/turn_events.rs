@@ -340,12 +340,25 @@ impl App {
                 for entry in &mut older_entries {
                     entry.refresh_hash();
                 }
-                let prepended_len = older_entries.len();
+                let tail_len = self.panes.main().transcript().len();
                 self.panes.main_mut().prepend_transcript(older_entries);
+                // Re-apply the scrollback cap: prepending the whole durable
+                // history would otherwise hold every entry in memory. This
+                // keeps the newest entries — the tail and the newest backfill
+                // ahead of it — and the intro block.
+                self.prune_scrollback();
+                let prepended_len = self
+                    .panes
+                    .main()
+                    .transcript()
+                    .len()
+                    .saturating_sub(tail_len);
                 // `scroll_offset` is measured from the bottom, so prepending older
                 // history above the viewport keeps the exact same visible lines
                 // in view with zero jump. Only entry-index click/jump targets on
-                // the main pane shift by `prepended_len`.
+                // the main pane shift by `prepended_len` — the prepended entries
+                // that survived the cap. A prune that evicted old tail entries
+                // cleared them already.
                 if self.panes.active().is_main() {
                     self.tool_hits.clear();
                     self.row_hits.clear();

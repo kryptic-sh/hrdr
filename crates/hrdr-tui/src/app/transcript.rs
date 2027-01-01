@@ -29,42 +29,19 @@ impl App {
     }
 
     /// Evict oldest entries from the transcript front when the scrollback cap
-    /// is exceeded. The window of intro entries (the header banner + the
-    /// welcome/config/project-docs notices — see `App::new`) is always kept
-    /// so the user never loses the intro banner.
+    /// is exceeded. The window rule — and the intro block of `Header`/`Notice`
+    /// entries always kept so the user never loses the intro banner — is
+    /// [`hrdr_agent::scrollback_eviction`], shared with the sub-agent panes.
     pub(super) fn prune_scrollback(&mut self) {
-        if self.panes.main().transcript().len() <= self.scrollback {
+        let Some(range) = hrdr_agent::scrollback_eviction(
+            self.panes.main().transcript(),
+            self.panes.scrollback(),
+        ) else {
             return;
-        }
-        // Count leading `Header`/`Notice` entries: they form the intro block
-        // (`Entry::header()` + one or more `Entry::notice(...)`s) and should
-        // never be evicted. Everything else past them is fair game.
-        //
-        // Regression: this counted leading `EntryKind::System` entries, but
-        // the intro is Header + Notice — so `head` was always 0 and the
-        // welcome banner was the very first thing evicted.
-        let head = self
-            .panes
-            .main()
-            .transcript()
-            .iter()
-            .take_while(|e| matches!(e.kind, EntryKind::Header | EntryKind::Notice(_)))
-            .count();
-        let excess = self
-            .panes
-            .main()
-            .transcript()
-            .len()
-            .saturating_sub(self.scrollback);
-        // Ensure we always keep at least `head` entries.
-        let remove = excess.min(self.panes.main().transcript().len().saturating_sub(head));
-        if remove == 0 {
-            return;
-        }
-        // Drop the oldest non-head entries.
-        let keep_start = head
-            .saturating_add(remove)
-            .min(self.panes.main().transcript().len());
+        };
+        // `head` is the intro block's length, `keep_start` where the survivors
+        // begin: `head..keep_start` is the range evicted from the front.
+        let (head, keep_start) = (range.start, range.end);
         // Stable IDs keep surviving thoughts associated with their own rows.
         // Remove only expansion state for main-pane entries actually evicted;
         // another pane's open thought must survive main scrollback pruning.

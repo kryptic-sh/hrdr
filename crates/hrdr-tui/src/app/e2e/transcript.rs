@@ -1074,7 +1074,7 @@ async fn a_transcript_taller_than_u16_max_rows_does_not_wrap_the_scroll_math() {
     let mut h = Harness::new(vec![]).await;
     // A high cap so the transcript really does grow past 65535 rows instead
     // of being pruned back down.
-    h.app.scrollback = 1_000_000;
+    h.app.panes.set_scrollback(1_000_000);
     for i in 0..40_000 {
         h.app.push_entry(Entry::system(format!("line {i}")));
     }

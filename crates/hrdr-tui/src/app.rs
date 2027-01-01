@@ -583,9 +583,6 @@ pub(crate) struct App {
     /// Height of the transcript area as measured during the last draw; used
     /// by key handlers to compute half-page scroll amounts.
     pub(crate) transcript_height: u16,
-    /// Max entries kept in the display transcript before oldest are evicted
-    /// from the front (keeping welcome heads). Default 500.
-    scrollback: usize,
     /// Max scroll offset (rows from bottom to the very top) from the last draw;
     /// lets `Home` jump to the top and bound scrolling.
     pub(crate) max_scroll: usize,
