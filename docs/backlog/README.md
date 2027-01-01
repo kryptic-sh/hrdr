@@ -200,7 +200,6 @@ TUI front-end/UI polish mixed in.
 - [The CI gate command is cut at a `|` inside quotes](gate-command-split-at-quoted-pipe.md)
 - [gatr: say which hrdr session a job belongs to, and name job sizes](gatr-session-and-sizes.md)
 - [Goal re-set cadence: avoid full-text re-sets to bump a counter](goal-reset-cadence-minor.md)
-- [`grep` still reads each file under the cap whole](grep-reads-under-cap-files-whole.md)
 - [Image and document input: pasted file paths become `@path` mentions and `read` supports media](image-document-input.md)
 - [LSP `auto` recovery and a `/lsp restart` command](lsp-restart-command.md)
 - [Profile tool checks at load: alias other harnesses' names, refuse no-search-tool profiles](profile-tool-checks.md)
