@@ -450,6 +450,22 @@ the topic.
 **Only when hrdr runs the reviews** (`hrdr run --agent reviewer`): every change
 needs two independent ones. With any other reviewer, one is enough.
 
+### Work in batches of five slices
+
+Work the backlog and plans in batches of **5 slices at a time**, in parallel,
+and repeat until they are exhausted — not one slice at a time. Each slice gets
+its own worktree (`.worktrees/<name>`, branch `wt/<name>`) and its own coder →
+reviewer loop that reaches 0 blockers and 0 nits. Each slice runs only a **light
+gate** (formatter, scoped clippy, filtered tests for what it touched — never a
+workspace-wide command) and lands on `main` by rebase + fast-forward.
+
+At the batch boundary, on the combined `main` tree: the **full local gate**,
+then `cargo clean`, the crusty hub update for any user-facing slice, and a local
+`cargo install --locked --path apps/hrdr --force` + rebirth. Do not wait on
+GitHub CI per batch: full CI is verified at release cuts. Batch the `CHANGELOG`
+`[Unreleased]` entries and the `docs/backlog/README.md` lines in the main
+session so parallel slices do not collide on them.
+
 ### Worktrees
 
 - **Placement:** parallel writer worktrees live under `.worktrees/<name>` at the

@@ -92,6 +92,7 @@ goes into the work queue or its area section at the right priority position.
 - [Delegating prompt tells a main agent to message without the messaging tools](delegate-prompt-when-messaging-is-disabled.md)
 - [Compaction: summarize only what would be lost, and nudge afterwards](compaction-summary-and-nudge.md)
 - [Memory: flag what may be out of date](memory-drift-detection.md)
+- [Standing `feedback` memories are injected as a one-line index only](memory-feedback-bodies-not-injected.md)
 - [Prompt introspection is missing](prompt-introspection-missing.md)
 - [Four prompt rules that would have caught review findings](prompt-rules-from-reviews.md)
 - [Saving facts: stated facts land half the time, and machine facts are forgotten between runs](saving-stated-and-machine-facts.md)
