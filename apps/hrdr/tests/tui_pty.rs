@@ -1621,10 +1621,25 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
     sender.wait_for("mock-model", BOOT);
     sender.send("say hello to the other session\r");
     sender.wait_for("SENDER_DONE", EXIT);
-    let answered = sender_server.chat_bodies()[1].to_string();
+    // The tool's own result, not the whole request: the request also carries
+    // the `session_message` schema, whose description mentions "accepted", so a
+    // substring check on it would pass whatever the tool answered.
+    let sender_requests = sender_server.chat_bodies();
     assert!(
-        answered.contains("accepted"),
-        "message_session answered: {answered}"
+        sender_requests.len() >= 2,
+        "expected a second sender request carrying the tool result: {sender_requests:?}"
+    );
+    let answered = sender_requests[1]["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == "call-a1")
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_else(|| panic!("no tool result for call-a1: {}", sender_requests[1]))
+        .to_string();
+    assert!(
+        answered.contains("\"status\":\"accepted\""),
+        "session_message answered: {answered}"
     );
 
     // The receiver's first model request is the wake, carrying the message.
@@ -1640,7 +1655,8 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
                 Err(error) => format!("<unavailable: {error}>"),
             };
             panic!(
-                "the message never woke the receiver (receiver now: {}).\nWake trace:\n{wake_trace}\nScreen:\n{}",
+                "the message never woke the receiver (sender's session_message answered: \
+                 {answered}; receiver now: {}).\nWake trace:\n{wake_trace}\nScreen:\n{}",
                 rt.block_on(observer.discover_detailed()).map_or_else(
                     |error| format!("discovery failed: {error}"),
                     |found| format!(
