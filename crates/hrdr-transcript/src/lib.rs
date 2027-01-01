@@ -58,6 +58,7 @@ pub use harness::{
 };
 pub use label::{
     DISPLAY_LABEL_MAX_CHARS,
+    first_content_line,
     sanitize_display_label,
 };
 pub use peer::PeerIdentity;
