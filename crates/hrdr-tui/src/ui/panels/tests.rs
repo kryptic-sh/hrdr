@@ -105,6 +105,8 @@ mod todo_panel_tests {
 #[cfg(test)]
 mod subagent_tests {
     use super::{
+        SUBAGENT_PANEL_MAX_ROWS,
+        agent_panel_rows,
         agent_row_line,
         agent_sort_key,
         subagent_scroll,
@@ -549,6 +551,202 @@ gutter = "$comment"
                 PaneId(1), // done
                 PaneId(4),
             ]
+        );
+    }
+
+    /// An agent row for the ordering tests: the type is what grouping reads,
+    /// and the id is what a click on the row switches to.
+    fn agent_row(id: PaneId, kind: &str, status: PaneStatus) -> PaneRow {
+        PaneRow {
+            id,
+            kind: kind.to_string(),
+            title: String::new(),
+            status,
+            active: false,
+        }
+    }
+
+    /// The ordered rows as `(id, type)` pairs, so a test names both which agent
+    /// sits on each row and which group that row belongs to.
+    fn ordered_agents(rows: Vec<PaneRow>) -> Vec<(PaneId, String)> {
+        agent_panel_rows(rows)
+            .into_iter()
+            .map(|row| (row.id, row.kind))
+            .collect()
+    }
+
+    /// The agent panel groups by type in first-appearance order: a type's block
+    /// sits where its oldest agent was spawned, main pinned on top.
+    #[test]
+    fn agent_groups_appear_in_first_appearance_order() {
+        let ordered = ordered_agents(vec![
+            agent_row(PaneId::MAIN, "main", PaneStatus::Idle),
+            agent_row(PaneId(1), "coder", PaneStatus::Running),
+            agent_row(PaneId(2), "reviewer", PaneStatus::Running),
+            agent_row(PaneId(3), "coder", PaneStatus::Running),
+        ]);
+        let expected: Vec<(PaneId, String)> = vec![
+            (PaneId::MAIN, "main".to_string()),
+            (PaneId(1), "coder".to_string()),
+            (PaneId(3), "coder".to_string()),
+            (PaneId(2), "reviewer".to_string()),
+        ];
+        assert_eq!(ordered, expected);
+    }
+
+    /// A group whose oldest agent has finished (Done) keeps its place in the
+    /// list while that agent sorts to the end of its own group.
+    #[test]
+    fn a_finished_oldest_agent_keeps_its_group_in_place() {
+        let ordered = ordered_agents(vec![
+            agent_row(PaneId::MAIN, "main", PaneStatus::Idle),
+            agent_row(PaneId(1), "coder", PaneStatus::Done),
+            agent_row(PaneId(2), "reviewer", PaneStatus::Running),
+            agent_row(PaneId(3), "coder", PaneStatus::Running),
+        ]);
+        let expected: Vec<(PaneId, String)> = vec![
+            (PaneId::MAIN, "main".to_string()),
+            (PaneId(3), "coder".to_string()),
+            (PaneId(1), "coder".to_string()),
+            (PaneId(2), "reviewer".to_string()),
+        ];
+        assert_eq!(ordered, expected);
+    }
+
+    /// A type not seen before is appended below the groups already listed, even
+    /// when its first agent spawned before a later agent of an older group.
+    #[test]
+    fn a_new_type_appends_below_the_groups_already_listed() {
+        let ordered = ordered_agents(vec![
+            agent_row(PaneId::MAIN, "main", PaneStatus::Idle),
+            agent_row(PaneId(1), "coder", PaneStatus::Running),
+            agent_row(PaneId(2), "reviewer", PaneStatus::Running),
+            agent_row(PaneId(3), "explorer", PaneStatus::Running),
+            agent_row(PaneId(4), "coder", PaneStatus::Running),
+        ]);
+        let expected: Vec<(PaneId, String)> = vec![
+            (PaneId::MAIN, "main".to_string()),
+            (PaneId(1), "coder".to_string()),
+            (PaneId(4), "coder".to_string()),
+            (PaneId(2), "reviewer".to_string()),
+            (PaneId(3), "explorer".to_string()),
+        ];
+        assert_eq!(ordered, expected);
+    }
+
+    /// Inside a group the rule is the panel's usual one: running and idle
+    /// before Done, stable by spawn order (an idle agent is not finished).
+    #[test]
+    fn a_group_runs_running_and_idle_before_done_in_spawn_order() {
+        let ordered = ordered_agents(vec![
+            agent_row(PaneId::MAIN, "main", PaneStatus::Idle),
+            agent_row(PaneId(1), "coder", PaneStatus::Done),
+            agent_row(PaneId(2), "coder", PaneStatus::Running),
+            agent_row(PaneId(3), "coder", PaneStatus::Idle),
+            agent_row(PaneId(4), "coder", PaneStatus::Done),
+            agent_row(PaneId(5), "coder", PaneStatus::Running),
+        ]);
+        let expected: Vec<(PaneId, String)> = vec![
+            (PaneId::MAIN, "main".to_string()),
+            (PaneId(2), "coder".to_string()),
+            (PaneId(3), "coder".to_string()),
+            (PaneId(5), "coder".to_string()),
+            (PaneId(1), "coder".to_string()),
+            (PaneId(4), "coder".to_string()),
+        ];
+        assert_eq!(ordered, expected);
+    }
+
+    /// Main is pinned first whatever type it runs as, and its own type never
+    /// takes a group rank from the sub-agents: a sub-agent sharing main's
+    /// profile still groups by where its own oldest agent spawned.
+    #[test]
+    fn main_is_pinned_first_and_its_kind_never_claims_a_group() {
+        let ordered = ordered_agents(vec![
+            agent_row(PaneId::MAIN, "reviewer", PaneStatus::Running),
+            agent_row(PaneId(1), "coder", PaneStatus::Running),
+            agent_row(PaneId(2), "reviewer", PaneStatus::Running),
+            agent_row(PaneId(3), "reviewer", PaneStatus::Running),
+        ]);
+        let expected: Vec<(PaneId, String)> = vec![
+            (PaneId::MAIN, "reviewer".to_string()),
+            (PaneId(1), "coder".to_string()),
+            (PaneId(2), "reviewer".to_string()),
+            (PaneId(3), "reviewer".to_string()),
+        ];
+        assert_eq!(ordered, expected);
+    }
+
+    /// Past the panel's row budget the oldest rows of the grouped list drop off
+    /// the top, and each drawn row's id still names the agent on that row — the
+    /// click-target mapping is the drawn order, one for one.
+    #[test]
+    fn the_window_drops_the_oldest_grouped_rows_and_keeps_the_row_ids_aligned() {
+        let mut rows = vec![agent_row(PaneId::MAIN, "main", PaneStatus::Idle)];
+        for n in 1..=19 {
+            let kind = match n % 2 {
+                1 => "coder",
+                _ => "reviewer",
+            };
+            rows.push(agent_row(PaneId(n), kind, PaneStatus::Running));
+        }
+        let ordered = agent_panel_rows(rows);
+        let grouped: Vec<PaneId> = ordered.iter().map(|row| row.id).collect();
+        assert_eq!(
+            grouped,
+            vec![
+                PaneId::MAIN,
+                PaneId(1),
+                PaneId(3),
+                PaneId(5),
+                PaneId(7),
+                PaneId(9),
+                PaneId(11),
+                PaneId(13),
+                PaneId(15),
+                PaneId(17),
+                PaneId(19),
+                PaneId(2),
+                PaneId(4),
+                PaneId(6),
+                PaneId(8),
+                PaneId(10),
+                PaneId(12),
+                PaneId(14),
+                PaneId(16),
+                PaneId(18),
+            ],
+            "the grouped order before the window"
+        );
+
+        let scroll = subagent_scroll(ordered.len(), SUBAGENT_PANEL_MAX_ROWS) as usize;
+        assert_eq!(scroll, 2, "two oldest rows of the grouped list drop off");
+        let drawn: Vec<PaneId> = ordered.iter().skip(scroll).map(|row| row.id).collect();
+        assert_eq!(drawn.len(), SUBAGENT_PANEL_MAX_ROWS as usize);
+        assert_eq!(
+            drawn,
+            vec![
+                PaneId(3),
+                PaneId(5),
+                PaneId(7),
+                PaneId(9),
+                PaneId(11),
+                PaneId(13),
+                PaneId(15),
+                PaneId(17),
+                PaneId(19),
+                PaneId(2),
+                PaneId(4),
+                PaneId(6),
+                PaneId(8),
+                PaneId(10),
+                PaneId(12),
+                PaneId(14),
+                PaneId(16),
+                PaneId(18),
+            ],
+            "the drawn rows: the coders keep their order and the reviewers \
+             follow, with main and the first coder scrolled off the top"
         );
     }
 

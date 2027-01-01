@@ -21,6 +21,21 @@ anchored above the token being completed. After a command name + space the popup
 completes the **argument** too — enum values (`/thinking on`, `/verbose on`),
 theme names, session ids for `/resume`, and a command's declared `args:` values.
 
+## Agent list
+
+Once a sub-agent is delegated, the panel below the last message lists the
+session's agents. The main agent is pinned first; below it the sub-agents are
+grouped by type — the profile each runs as, or `subagent` when its `task` call
+named none — with no header rows, since every row prints its type beside its
+name (`kind · title`). Each group sits where its oldest listed agent spawned, so
+a row stays the same click target as other agents start and finish; a type seen
+for the first time joins at the bottom. A group can drop lower only when its
+oldest listed agent's row drops out while a later agent of that type is still
+listed (a released finished sub-agent) — it then drops to the next-oldest listed
+agent of its type, and the groups below it move up. Inside a group, running and
+idle agents come before finished (`✓`) ones, in spawn order. Clicking a row
+switches the view to that agent.
+
 ## Keybindings
 
 | Key                       | Action                                                                                                                                                                                                                                                                                                                                |

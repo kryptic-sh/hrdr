@@ -33,8 +33,10 @@ pub(crate) fn todo_is_finished(status: &str) -> bool {
     matches!(status, "completed" | "cancelled")
 }
 
-/// Agent-panel sort order: the main agent on top, the still-running (or idle)
-/// sub-agents in the middle, the finished (Done) ones at the bottom.
+/// The agent panel's status leg within a group: running and idle rows before
+/// the finished (Done) ones. Main's 0 here keeps a sort by this key alone
+/// leading with main; in the panel its top row comes from its own rank in
+/// [`agent_panel_rows`].
 fn agent_sort_key(row: &hrdr_app::PaneRow) -> u8 {
     if row.id.is_main() {
         0
@@ -43,6 +45,47 @@ fn agent_sort_key(row: &hrdr_app::PaneRow) -> u8 {
     } else {
         1
     }
+}
+
+/// The agent panel's rows in the order they are drawn: the main agent on top,
+/// then one contiguous block per agent type (`PaneRow.kind`).
+///
+/// A type's group sits where its oldest **listed** agent spawned — the first
+/// index of that `kind` among the sub-agent rows of `rows`, which `pane_rows`
+/// returns in spawn order — and a type first seen later appends below the
+/// groups already there. The rank is read from the rows passed in, nothing is
+/// carried between calls: a group can drop lower only when its oldest listed
+/// agent's row drops out of `rows` while a later agent of that type is still
+/// listed (a released finished sub-agent) — the next-oldest listed agent then
+/// anchors it, and the groups below it move up. While a group's oldest agent is
+/// listed, the panel is a stable column of click targets (row N means agent N)
+/// as agents start and finish. Inside a group the order is the panel's usual
+/// one ([`agent_sort_key`], then spawn order): running/idle before Done, so a
+/// finished oldest agent keeps its group's place and sorts below its siblings.
+fn agent_panel_rows(rows: Vec<hrdr_app::PaneRow>) -> Vec<hrdr_app::PaneRow> {
+    // Group rank per row: 0 for main (pinned first), then the type's
+    // first-appearance index + 1. Main's own kind never claims a rank, so a
+    // profile main runs as still gives its sub-agents a group of their own.
+    let mut kinds: Vec<String> = Vec::new();
+    let mut keyed: Vec<(usize, u8, usize, hrdr_app::PaneRow)> = Vec::with_capacity(rows.len());
+    for (spawn, row) in rows.into_iter().enumerate() {
+        let rank = if row.id.is_main() {
+            0
+        } else {
+            let group = kinds.iter().position(|kind| *kind == row.kind);
+            let group = match group {
+                Some(group) => group,
+                None => {
+                    kinds.push(row.kind.clone());
+                    kinds.len() - 1
+                }
+            };
+            group + 1
+        };
+        keyed.push((rank, agent_sort_key(&row), spawn, row));
+    }
+    keyed.sort_by_key(|(rank, status, spawn, _)| (*rank, *status, *spawn));
+    keyed.into_iter().map(|(_, _, _, row)| row).collect()
 }
 
 /// One TODO panel row: `mark #id content`. The `#N` is the same stable
@@ -263,20 +306,21 @@ fn agent_row_line(
 /// when clicked. `None` while the main agent is the only one: a one-row list of
 /// the thing you are already looking at is noise.
 ///
-/// Beyond `SUBAGENT_PANEL_MAX_ROWS` agents the oldest rows drop off the top, so
-/// the newest stay visible.
+/// The rows are grouped by agent type in first-appearance order, main pinned
+/// first, and each group runs running/idle before Done ([`agent_panel_rows`]).
+/// No header separates the groups: every row already prints its type beside
+/// its name, and a header would spend a row that is not a click target.
+///
+/// Beyond `SUBAGENT_PANEL_MAX_ROWS` agents the oldest rows of the grouped list
+/// drop off the top, so the bottom of the grouped order is what shows.
 fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hrdr_app::PaneId>)> {
     if !app.panes.show_switcher() {
         return None;
     }
-    let mut items = hrdr_app::pane_rows(&app.panes);
+    let items = agent_panel_rows(hrdr_app::pane_rows(&app.panes));
     if items.is_empty() {
         return None;
     }
-    // The main agent on top (always the way back), then the still-running
-    // sub-agents, then the finished (Done) ones at the bottom. Stable, so agents
-    // keep their spawn order within each group.
-    items.sort_by_key(agent_sort_key);
     let scroll = subagent_scroll(items.len(), SUBAGENT_PANEL_MAX_ROWS) as usize;
 
     // A running row leads with the same animated spinner as the inference loader

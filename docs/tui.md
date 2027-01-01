@@ -243,6 +243,24 @@ The interactive TUI is the frontend that owns the graceful half of a `rebirth`
   newline and strips the backslash (Alt/Shift+Enter also insert newlines);
   deliberate escape design, noted for users who type Windows paths or LaTeX.
 
+- **The agent list groups by type, in first-appearance order** (owner,
+  2027-01-01). The main agent stays pinned on top; each sub-agent type
+  (`PaneRow.kind` — the profile it runs as, else `subagent`) forms one
+  contiguous block whose place is the spawn order of its oldest listed agent, so
+  a type first seen later appends below the groups already there. The rank is
+  read from the current `pane_rows`, nothing is carried between calls: a group
+  can drop lower only when its oldest listed agent's row drops out while a later
+  agent of that type is still listed — the next-oldest listed agent then anchors
+  it, and the groups below it move up. The panel is a column of click targets —
+  a click on row N switches to agent N — so running-group-first or newest-first
+  ordering was declined: those reshuffle the rows whenever an agent starts or
+  finishes. Inside a group the running and idle rows come before Done, stable by
+  spawn order, so a finished oldest agent keeps its group's place while it is
+  listed and sorts to the bottom of it. No group header rows: every row prints
+  its type (`kind · title`), and a header would spend a row that is not a click
+  target. Past `SUBAGENT_PANEL_MAX_ROWS` the oldest rows of the grouped list
+  drop off the top, as before.
+
 ## Mid-stream retry partials
 
 `drain_stream` forwards `AgentEvent::Text` to the frontend as it arrives, so a
