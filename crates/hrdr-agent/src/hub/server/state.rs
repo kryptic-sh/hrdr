@@ -121,6 +121,9 @@ pub struct HubServerMetrics {
     pub registrations_rejected: u64,
     pub command_queue_rejections: u64,
     pub pending_ack_rejections: u64,
+    /// Durable-store writes dropped: a queue at its cap, or a writer that is
+    /// gone.
+    pub durable_writes_dropped: u64,
 }
 
 #[derive(Debug, Default)]
@@ -136,6 +139,7 @@ pub(super) struct HubServerMetricCounters {
     pub(super) registrations_rejected: AtomicU64,
     pub(super) command_queue_rejections: AtomicU64,
     pub(super) pending_ack_rejections: AtomicU64,
+    pub(super) durable_writes_dropped: AtomicU64,
 }
 
 impl HubServerMetricCounters {
@@ -152,6 +156,7 @@ impl HubServerMetricCounters {
             registrations_rejected: self.registrations_rejected.load(Ordering::Relaxed),
             command_queue_rejections: self.command_queue_rejections.load(Ordering::Relaxed),
             pending_ack_rejections: self.pending_ack_rejections.load(Ordering::Relaxed),
+            durable_writes_dropped: self.durable_writes_dropped.load(Ordering::Relaxed),
         }
     }
 }
@@ -420,8 +425,11 @@ impl HubServerState {
         // reaches the store with the registration that brought it.
         if let Some(durable) = self.durable.as_ref()
             && let Some(record) = sessions.get(&hub_session_id)
+            && !durable.record_session(node_fingerprint, &hub_session_id, &record.registration)
         {
-            durable.record_session(node_fingerprint, &hub_session_id, &record.registration);
+            self.metrics
+                .durable_writes_dropped
+                .fetch_add(1, Ordering::Relaxed);
         }
         Ok(hub_session_id)
     }
@@ -615,10 +623,17 @@ impl HubServerState {
             }
             self.metrics.events_accepted.fetch_add(1, Ordering::Relaxed);
             if let Some(durable) = durable {
-                if let Some(record) = durable_record {
-                    durable.record_transcript(&target_hub_session_id, seq, ts, record);
-                } else if turn_ended {
-                    durable.flush_session(&target_hub_session_id);
+                let queued = match durable_record {
+                    Some(record) => {
+                        durable.record_transcript(&target_hub_session_id, seq, ts, record)
+                    }
+                    None if turn_ended => durable.flush_session(&target_hub_session_id),
+                    None => true,
+                };
+                if !queued {
+                    self.metrics
+                        .durable_writes_dropped
+                        .fetch_add(1, Ordering::Relaxed);
                 }
             }
         }

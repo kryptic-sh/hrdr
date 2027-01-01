@@ -164,10 +164,9 @@ fn a_node_session_and_its_transcript_are_written_in_the_node_partition() {
     );
 }
 
-/// A buffered delta line lands when the session is flushed, and a session that
-/// moved working directory writes where it moved to.
+/// A delta line the writer holds buffered lands when the session is flushed.
 #[test]
-fn a_buffered_delta_line_lands_on_a_flush_and_a_moved_cwd_writes_to_the_new_directory() {
+fn a_buffered_delta_line_lands_when_the_session_is_flushed() {
     let state_dir = tempfile::tempdir().expect("create state dir");
     let fp = node_fingerprint(&InstallKey::generate());
     let registration = sample_registration("sess-delta");
@@ -176,7 +175,8 @@ fn a_buffered_delta_line_lands_on_a_flush_and_a_moved_cwd_writes_to_the_new_dire
 
     let store = HubDurableStore::open(state_dir.path()).expect("open durable store");
     store.record_session(&fp, &hub_session_id, &registration);
-    // A small delta is buffered by the transcript writer, not yet on disk.
+    // A small delta opens the transcript writer's buffered line instead of
+    // writing a line of its own.
     store.record_transcript(
         &hub_session_id,
         1,
@@ -195,14 +195,34 @@ fn a_buffered_delta_line_lands_on_a_flush_and_a_moved_cwd_writes_to_the_new_dire
             chunk: "hi".to_string(),
         }]
     );
+}
 
-    // A re-registration naming another cwd writes the snapshot and the next
-    // record under that cwd's folder.
+/// A session that moved working directory writes where it moved to, and the
+/// snapshot under the cwd it left goes, so a listing over the partition names
+/// the session once.
+#[test]
+fn a_moved_cwd_writes_to_the_new_directory_and_drops_the_old_record() {
+    let state_dir = tempfile::tempdir().expect("create state dir");
+    let fp = node_fingerprint(&InstallKey::generate());
+    let registration = sample_registration("sess-moved");
+    let hub_session_id = durable_hub_session_id(&fp, &registration.session_id);
+    let node_store = SessionStore::for_node(state_dir.path(), &fp).expect("node partition");
     let moved = HubSessionRegistration {
         cwd: "/tmp/moved".to_string(),
-        ..sample_registration("sess-delta")
+        ..sample_registration("sess-moved")
     };
-    let store = HubDurableStore::open(state_dir.path()).expect("reopen durable store");
+
+    // One store handle sees both registrations, as a running hub does.
+    let store = HubDurableStore::open(state_dir.path()).expect("open durable store");
+    store.record_session(&fp, &hub_session_id, &registration);
+    store.record_transcript(
+        &hub_session_id,
+        1,
+        1_700_000_001,
+        Record::Text {
+            chunk: "hi".to_string(),
+        },
+    );
     store.record_session(&fp, &hub_session_id, &moved);
     store.record_transcript(
         &hub_session_id,
@@ -214,10 +234,28 @@ fn a_buffered_delta_line_lands_on_a_flush_and_a_moved_cwd_writes_to_the_new_dire
     );
     drop(store);
 
-    let moved_json =
-        Session::load_path(&node_store.session_json(&moved.cwd, &hub_session_id), false)
-            .expect("the moved snapshot is readable");
-    assert_eq!(moved_json.state.cwd, "/tmp/moved");
+    let moved_json = node_store.session_json(&moved.cwd, &hub_session_id);
+    let snapshot = Session::load_path(&moved_json, false).expect("the moved snapshot is readable");
+    assert_eq!(snapshot.state.cwd, "/tmp/moved");
+    assert_eq!(
+        snapshot.state.hub_id.as_deref(),
+        Some(hub_session_id.as_str())
+    );
+    let old_json = node_store.session_json(&registration.cwd, &hub_session_id);
+    assert!(
+        !old_json.exists(),
+        "the snapshot of the cwd the session left is gone: {}",
+        old_json.display()
+    );
+    let listed = crate::list_sessions_in(&node_store, false);
+    assert_eq!(
+        listed
+            .iter()
+            .filter(|meta| meta.name == registration.session_name)
+            .count(),
+        1,
+        "{listed:?}"
+    );
     assert_eq!(
         crate::transcript_log::read_records(&node_store.session_jsonl(&moved.cwd, &hub_session_id))
             .expect("read moved transcript"),
@@ -226,11 +264,86 @@ fn a_buffered_delta_line_lands_on_a_flush_and_a_moved_cwd_writes_to_the_new_dire
         }]
     );
     assert_eq!(
-        crate::transcript_log::read_records(&jsonl).expect("read the earlier transcript"),
+        crate::transcript_log::read_records(
+            &node_store.session_jsonl(&registration.cwd, &hub_session_id)
+        )
+        .expect("read the earlier transcript"),
         vec![Record::Text {
             chunk: "hi".to_string(),
         }],
         "the transcript written before the move stays where it was written"
+    );
+}
+
+/// A restarted hub's own stream counts from 1 again, so the transcript's line
+/// stamps continue above what the same `.jsonl` already holds: one file never
+/// repeats a canonical sequence.
+#[test]
+fn a_restart_continues_the_transcript_sequence_above_the_persisted_one() {
+    let state_dir = tempfile::tempdir().expect("create state dir");
+    let fp = node_fingerprint(&InstallKey::generate());
+    let registration = sample_registration("sess-restart");
+    let hub_session_id = durable_hub_session_id(&fp, &registration.session_id);
+    let node_store = SessionStore::for_node(state_dir.path(), &fp).expect("node partition");
+    let jsonl = node_store.session_jsonl(&registration.cwd, &hub_session_id);
+
+    // First hub process: two events, hub sequences 1 and 2.
+    let store = HubDurableStore::open(state_dir.path()).expect("open durable store");
+    store.record_session(&fp, &hub_session_id, &registration);
+    record_events(
+        &store,
+        &hub_session_id,
+        [
+            HubEvent::Notice {
+                message: "before".to_string(),
+            },
+            HubEvent::Notice {
+                message: "still before".to_string(),
+            },
+        ],
+    );
+    drop(store);
+
+    // Second hub process: a fresh store and its own sequence from 1 again.
+    let store = HubDurableStore::open(state_dir.path()).expect("reopen durable store");
+    store.record_session(&fp, &hub_session_id, &registration);
+    record_events(
+        &store,
+        &hub_session_id,
+        [
+            HubEvent::Notice {
+                message: "after".to_string(),
+            },
+            HubEvent::Notice {
+                message: "still after".to_string(),
+            },
+        ],
+    );
+    drop(store);
+
+    let raw = std::fs::read_to_string(&jsonl).expect("read raw transcript");
+    let seqs: Vec<u64> = raw
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("record line json"))
+        .map(|line| line["seq"].as_u64().expect("record line carries seq"))
+        .collect();
+    assert_eq!(seqs, vec![1, 2, 3, 4], "no sequence repeats in one file");
+    assert_eq!(
+        crate::transcript_log::read_records(&jsonl).expect("read hub transcript"),
+        vec![
+            Record::Notice {
+                msg: "before".to_string(),
+            },
+            Record::Notice {
+                msg: "still before".to_string(),
+            },
+            Record::Notice {
+                msg: "after".to_string(),
+            },
+            Record::Notice {
+                msg: "still after".to_string(),
+            },
+        ]
     );
 }
 
@@ -369,9 +482,9 @@ fn a_read_only_state_dir_is_refused() {
         .expect("restore the state dir permissions");
 }
 
-/// The hub refuses an invalid state dir before it binds a listener.
+/// The hub refuses an invalid state dir before it accepts a connection.
 #[tokio::test]
-async fn the_hub_refuses_an_invalid_state_dir_before_it_listens() {
+async fn the_hub_refuses_an_invalid_state_dir_before_it_accepts_connections() {
     let mut config = config_allowing_nodes(
         HubHttpAuth::Bearer("tok".to_string()),
         [node_fingerprint(&InstallKey::generate())],
@@ -385,8 +498,47 @@ async fn the_hub_refuses_an_invalid_state_dir_before_it_listens() {
     assert!(err.to_string().contains("absolute path"), "{err}");
 }
 
-/// The state directory and every file the hub writes in it are owner-only on
-/// unix.
+/// A state dir another local user could write to, or a symlink standing in for
+/// one, is refused: the records and transcripts under it are owner-only.
+#[cfg(unix)]
+#[test]
+fn a_writable_or_linked_state_dir_is_refused() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().expect("create root");
+    let shared = root.path().join("shared");
+    std::fs::create_dir(&shared).expect("create shared dir");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770))
+        .expect("make the dir group-writable");
+    let err = HubDurableStore::open(&shared)
+        .err()
+        .expect("a group-writable state dir is refused");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+    assert!(
+        err.to_string().contains("group- or world-writable"),
+        "{err}"
+    );
+    assert!(err.to_string().contains("chmod 700"), "{err}");
+
+    // A plain `mkdir` at the umask default is not writable by others, so it is
+    // accepted as the operator left it.
+    let owner = root.path().join("owner");
+    std::fs::create_dir(&owner).expect("create owner dir");
+    std::fs::set_permissions(&owner, std::fs::Permissions::from_mode(0o755))
+        .expect("make the dir owner-writable only");
+    drop(HubDurableStore::open(&owner).expect("a 0755 state dir is usable"));
+
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&owner, &link).expect("link the state dir");
+    let err = HubDurableStore::open(&link)
+        .err()
+        .expect("a symlinked state dir is refused");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
+    assert!(err.to_string().contains("symlink"), "{err}");
+}
+
+/// The state directory, the session's own folder and the files in it are
+/// owner-only on unix.
 #[cfg(unix)]
 #[test]
 fn the_state_dir_and_its_files_are_owner_only_on_unix() {
@@ -419,6 +571,11 @@ fn the_state_dir_and_its_files_are_owner_only_on_unix() {
     };
     assert_eq!(mode(&state_dir), 0o700, "the state dir is owner-only");
     let node_store = SessionStore::for_node(&state_dir, &fp).expect("node partition");
+    assert_eq!(
+        mode(&node_store.cwd_dir(&registration.cwd)),
+        0o700,
+        "the session's own folder is owner-only"
+    );
     assert_eq!(
         mode(&node_store.session_json(&registration.cwd, &hub_session_id)),
         0o600,
@@ -539,4 +696,160 @@ async fn a_connected_node_writes_its_session_and_transcript_into_the_state_dir()
     assert_eq!(session.state.name, "demo-session");
     drop(node);
     server.shutdown(Duration::from_secs(5)).await;
+}
+
+/// One upload for the state-level tests, naming its own session and child.
+fn event_upload(
+    epoch: &str,
+    seq: u64,
+    session_id: &str,
+    child_id: Option<&str>,
+    event: HubEvent,
+) -> HubEventUpload {
+    HubEventUpload {
+        seq,
+        ts: unix_now_secs(),
+        session_id: session_id.to_string(),
+        producer_epoch: epoch.to_string(),
+        event,
+        child_id: child_id.map(str::to_string),
+        truncated: false,
+    }
+}
+
+/// A child session's events reach its replay ring but write nothing: child
+/// transcripts are not persisted yet, so only the parent's files appear.
+#[test]
+fn a_child_event_writes_no_durable_files() {
+    let state_dir = tempfile::tempdir().expect("create state dir");
+    let mut state = test_hub_state();
+    state.durable = Some(Arc::new(
+        HubDurableStore::open(state_dir.path()).expect("open durable store"),
+    ));
+    let fp = node_fingerprint(&state.install_key);
+    let (tx, _rx) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+    let parent_id = state
+        .register_session(sample_registration("sess-child"), &fp, 1, tx)
+        .expect("register parent");
+    state.register_child(
+        &parent_id,
+        1,
+        HubChildRegistration {
+            child_id: "child-1".to_string(),
+            label: "Explore".to_string(),
+            provider: "anthropic".to_string(),
+            model: "claude-x".to_string(),
+            run_state: HubRunState::Running,
+        },
+    );
+    let child_id = derive_child_hub_session_id(&fp, "sess-child", "child-1");
+
+    state.record_event(
+        event_upload(
+            "client-1",
+            1,
+            "sess-child",
+            Some("child-1"),
+            HubEvent::Notice {
+                message: "from the child".to_string(),
+            },
+        ),
+        &parent_id,
+        1,
+    );
+    state.record_event(
+        event_upload(
+            "client-1",
+            2,
+            "sess-child",
+            None,
+            HubEvent::Notice {
+                message: "from the parent".to_string(),
+            },
+        ),
+        &parent_id,
+        1,
+    );
+    let (child_replay, parent_replay, child_replay_index) = {
+        let sessions = state.sessions.lock().unwrap();
+        let child = sessions.get(&child_id).expect("child record");
+        let parent = sessions.get(&parent_id).expect("parent record");
+        (
+            child.replay.len(),
+            parent.replay.len(),
+            child
+                .replay
+                .iter()
+                .map(|stored| stored.envelope.event.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(child_replay, 1, "the child event reached its ring");
+    assert_eq!(
+        child_replay_index,
+        vec![HubEvent::Notice {
+            message: "from the child".to_string(),
+        }]
+    );
+    assert_eq!(parent_replay, 1, "the parent event reached its ring");
+
+    drop(state);
+    let node_store = SessionStore::for_node(state_dir.path(), &fp).expect("node partition");
+    let parent_json = node_store.session_json("/tmp/demo", &parent_id);
+    let parent_jsonl = node_store.session_jsonl("/tmp/demo", &parent_id);
+    assert_eq!(
+        files_under(state_dir.path()),
+        {
+            let mut expected = vec![
+                parent_json.display().to_string(),
+                parent_jsonl.display().to_string(),
+            ];
+            expected.sort();
+            expected
+        },
+        "only the parent session's record and transcript are written"
+    );
+    assert_eq!(
+        crate::transcript_log::read_records(&parent_jsonl).expect("read parent transcript"),
+        vec![Record::Notice {
+            msg: "from the parent".to_string(),
+        }],
+        "the child's event is not appended to the parent's transcript"
+    );
+}
+
+/// A write the store drops is counted, and the live stream goes on without it:
+/// the event still reaches the session's replay ring.
+#[test]
+fn a_dropped_durable_write_is_counted() {
+    let mut state = test_hub_state();
+    state.durable = Some(Arc::new(HubDurableStore::closed_for_test()));
+    let fp = node_fingerprint(&state.install_key);
+    let (tx, _rx) = mpsc::channel(HUB_NODE_COMMAND_QUEUE_CAPACITY);
+    let parent_id = state
+        .register_session(sample_registration("sess-drop"), &fp, 1, tx)
+        .expect("register session");
+    state.record_event(
+        event_upload(
+            "client-1",
+            1,
+            "sess-drop",
+            None,
+            HubEvent::Notice {
+                message: "dropped".to_string(),
+            },
+        ),
+        &parent_id,
+        1,
+    );
+
+    let metrics = state.metrics.snapshot();
+    assert_eq!(
+        metrics.durable_writes_dropped, 2,
+        "the session record and the transcript record were both dropped"
+    );
+    assert_eq!(metrics.events_accepted, 1, "the event was still accepted");
+    let sessions = state.sessions.lock().unwrap();
+    let parent = sessions.get(&parent_id).expect("session record");
+    assert_eq!(parent.replay.len(), 1, "the live ring still holds it");
 }

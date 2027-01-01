@@ -59,11 +59,13 @@ enum DurableWrite {
         hub_session_id: String,
         registration: HubSessionRegistration,
     },
-    /// One transcript record the hub accepted, with the hub's own stream stamp.
+    /// One transcript record the hub accepted, with the hub's own stream
+    /// sequence and time (unix milliseconds).
     Record {
         hub_session_id: String,
         record: Record,
-        stamp: EventStamp,
+        seq: u64,
+        at_ms: i64,
     },
     /// A turn boundary: the session's buffered delta line lands now.
     Flush { hub_session_id: String },
@@ -121,60 +123,74 @@ impl HubDurableStore {
         })
     }
 
-    /// Queue a node session's snapshot under that node's partition.
+    /// Queue a node session's snapshot under that node's partition. Returns
+    /// whether the write was queued; a `false` is a write the store dropped.
     pub(super) fn record_session(
         &self,
         node_fingerprint: &str,
         hub_session_id: &str,
         registration: &HubSessionRegistration,
-    ) {
+    ) -> bool {
         self.send(DurableWrite::Session {
             node_fingerprint: node_fingerprint.to_string(),
             hub_session_id: hub_session_id.to_string(),
             registration: registration.clone(),
-        });
+        })
     }
 
     /// Queue one accepted transcript record, stamped with the hub's own stream
-    /// sequence and time.
+    /// sequence and time. Returns whether the write was queued.
     pub(super) fn record_transcript(
         &self,
         hub_session_id: &str,
         seq: u64,
         ts_secs: u64,
         record: Record,
-    ) {
+    ) -> bool {
         self.send(DurableWrite::Record {
             hub_session_id: hub_session_id.to_string(),
             record,
-            stamp: EventStamp {
-                seq,
-                at_ms: stamp_at_ms(ts_secs),
-            },
-        });
+            seq,
+            at_ms: stamp_at_ms(ts_secs),
+        })
     }
 
     /// Queue a turn boundary: the session's buffered delta line lands now.
-    pub(super) fn flush_session(&self, hub_session_id: &str) {
+    /// Returns whether the write was queued.
+    pub(super) fn flush_session(&self, hub_session_id: &str) -> bool {
         self.send(DurableWrite::Flush {
             hub_session_id: hub_session_id.to_string(),
-        });
+        })
     }
 
-    fn send(&self, write: DurableWrite) {
+    /// A store whose writer is already gone, so every write is dropped — the
+    /// shape a hub whose storage side failed runs in. Test-only.
+    #[cfg(test)]
+    pub(super) fn closed_for_test() -> Self {
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        Self {
+            tx: Some(tx),
+            writer: None,
+        }
+    }
+
+    fn send(&self, write: DurableWrite) -> bool {
         let Some(tx) = self.tx.as_ref() else {
-            return;
+            return false;
         };
         match tx.try_send(write) {
-            Ok(()) => {}
+            Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(write)) => {
                 tracing::warn!(
                     "hub durable store is {HUB_DURABLE_QUEUE_CAPACITY} writes behind; dropping {}",
                     write.kind()
                 );
+                false
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
                 tracing::warn!("hub durable store writer is gone; the write is dropped");
+                false
             }
         }
     }
@@ -211,15 +227,7 @@ fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
         ));
     }
     if state_dir.exists() {
-        // An existing directory keeps the mode its owner gave it: tightening it
-        // here would also silently undo a deliberately read-only one, which is
-        // a state dir the hub must refuse rather than "fix".
-        if !state_dir.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("hub state_dir {} is not a directory", state_dir.display()),
-            ));
-        }
+        check_existing_state_dir(state_dir)?;
     } else {
         crate::auth::create_dir_owner_only(state_dir)?;
     }
@@ -237,12 +245,51 @@ fn prepare_state_dir(state_dir: &Path) -> io::Result<()> {
         })
 }
 
-/// One node session the writer has open: where its files live and the
-/// transcript log it appends to.
+/// Refuse an existing state directory another local user could write to, or a
+/// link standing in for one: every session record and transcript the hub keeps
+/// under it is owner-only, and a writable ancestor would let anyone rename
+/// them away or plant ones of their own.
+fn check_existing_state_dir(state_dir: &Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(state_dir)?;
+    if !metadata.is_dir() {
+        // `symlink_metadata` reports a symlink as the link itself, so this
+        // catches both a file and a link to a directory.
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "hub state_dir {} must be a real directory, not a file or a symlink",
+                state_dir.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "hub state_dir {} is group- or world-writable (mode {mode:04o}); restrict it to its owner (chmod 700)",
+                    state_dir.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// One node session the writer has open: where its files live, the transcript
+/// log it appends to, and the sequence that log already holds.
 struct OpenSession {
     store: SessionStore,
     cwd: String,
     log: Option<TranscriptLog>,
+    /// The highest canonical sequence the log held when it was opened. A
+    /// restarted hub's own stream counts from 1 again while the same `.jsonl`
+    /// is appended to, so every line's stamp is this plus the hub's sequence —
+    /// a transcript's ids never repeat within one file.
+    seq_offset: u64,
 }
 
 /// The writer thread's loop body: one queued write.
@@ -275,12 +322,25 @@ fn apply_write(state_dir: &Path, sessions: &mut HashMap<String, OpenSession>, wr
                 Some(open) if open.cwd == registration.cwd => {}
                 Some(open) => {
                     // A session that moved working directory writes where it
-                    // moved to; the transcript already written stays beside the
+                    // moved to. The snapshot under the old cwd goes, so a
+                    // listing over the partition does not name the session
+                    // twice; the transcript already written stays beside the
                     // cwd it was written in.
+                    let stale = open.store.session_json(&open.cwd, &hub_session_id);
+                    if let Err(err) = std::fs::remove_file(&stale)
+                        && err.kind() != io::ErrorKind::NotFound
+                    {
+                        tracing::warn!(
+                            hub_session_id = %hub_session_id,
+                            error = %err,
+                            "hub durable store could not remove the session record of the cwd the session left"
+                        );
+                    }
                     *open = OpenSession {
                         store,
                         cwd: registration.cwd,
                         log: None,
+                        seq_offset: 0,
                     };
                 }
                 None => {
@@ -290,6 +350,7 @@ fn apply_write(state_dir: &Path, sessions: &mut HashMap<String, OpenSession>, wr
                             store,
                             cwd: registration.cwd,
                             log: None,
+                            seq_offset: 0,
                         },
                     );
                 }
@@ -298,7 +359,8 @@ fn apply_write(state_dir: &Path, sessions: &mut HashMap<String, OpenSession>, wr
         DurableWrite::Record {
             hub_session_id,
             record,
-            stamp,
+            seq,
+            at_ms,
         } => {
             let Some(open) = sessions.get_mut(&hub_session_id) else {
                 tracing::warn!(
@@ -310,7 +372,10 @@ fn apply_write(state_dir: &Path, sessions: &mut HashMap<String, OpenSession>, wr
             let path = open.store.session_jsonl(&open.cwd, &hub_session_id);
             if open.log.is_none() {
                 match TranscriptLog::append(&path) {
-                    Ok(log) => open.log = Some(log),
+                    Ok(log) => {
+                        open.seq_offset = log.highest_seq().unwrap_or(0);
+                        open.log = Some(log);
+                    }
                     Err(err) => {
                         tracing::warn!(
                             hub_session_id = %hub_session_id,
@@ -322,7 +387,13 @@ fn apply_write(state_dir: &Path, sessions: &mut HashMap<String, OpenSession>, wr
                 }
             }
             if let Some(log) = open.log.as_mut() {
-                log.write_stamped(&record, stamp);
+                log.write_stamped(
+                    &record,
+                    EventStamp {
+                        seq: open.seq_offset.saturating_add(seq),
+                        at_ms,
+                    },
+                );
             }
         }
         DurableWrite::Flush { hub_session_id } => {
@@ -417,6 +488,7 @@ pub(super) fn hub_event_record(event: &HubEvent) -> Option<Record> {
         }),
         HubEvent::StatusUpdate { .. }
         | HubEvent::AskPrompt { .. }
+        | HubEvent::AskQueue { .. }
         | HubEvent::TurnStart
         | HubEvent::TurnEnd { .. }
         | HubEvent::Usage { .. } => None,
@@ -449,6 +521,7 @@ mod tests {
                 question: "?".to_string(),
                 options: vec!["yes".to_string()],
             },
+            HubEvent::AskQueue { asks: Vec::new() },
             HubEvent::TurnStart,
             HubEvent::TurnEnd { error: None },
             HubEvent::Usage {
