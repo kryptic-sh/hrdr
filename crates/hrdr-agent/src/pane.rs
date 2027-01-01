@@ -119,6 +119,12 @@ pub struct Pane {
     pub pending: Vec<PendingMessage>,
     /// Reasoning effort this agent is running at.
     pub effort: Option<String>,
+    /// The retry this agent is waiting out, or `None` — what a frontend with a
+    /// ticking row counts down. Derived from the agent's own event record like
+    /// everything else here: a `Retry` event sets it, and the next event from
+    /// this agent clears it — the attempt that landed (its first delta or
+    /// report) or the failure that spent the budget.
+    pub retry: Option<crate::RetryWait>,
     /// Whether this agent auto-compacts, and the buffer it keeps below its window —
     /// which is where its context gauge turns red. Per agent: a sub-agent on a
     /// 64k local model has a different threshold from a main agent on 200k.
@@ -184,6 +190,20 @@ impl Pane {
     /// Current visible-transcript revision.
     pub fn transcript_revision(&self) -> u64 {
         self.transcript_revision
+    }
+
+    /// Fold the retry state one of this pane's events carries in at `at`: a
+    /// `Retry` event starts a wait of its own, and every other event ends the
+    /// one in flight — the attempt that landed, or the failure that spent the
+    /// budget.
+    fn note_retry(&mut self, ev: &AgentEvent, at: std::time::Instant) {
+        self.retry = match ev {
+            AgentEvent::Retry(notice) => Some(crate::RetryWait {
+                notice: notice.clone(),
+                started: at,
+            }),
+            _ => None,
+        };
     }
 
     /// Earliest invalidated entry since `observed_revision`, with the current
@@ -324,6 +344,7 @@ impl Default for PaneSet {
                 compacting: false,
                 pending: Vec::new(),
                 effort: None,
+                retry: None,
                 auto_compact: true,
                 compaction_reserved: 0,
                 auto_compact_at: None,
@@ -501,6 +522,7 @@ impl PaneSet {
                         compacting: false,
                         pending: Vec::new(),
                         effort: None,
+                        retry: None,
                         auto_compact: true,
                         compaction_reserved: 0,
                         auto_compact_at: None,
@@ -571,6 +593,7 @@ impl PaneSet {
                     let mutation = apply_replayed(&mut pane.state.transcript, ev, &delegations);
                     pane.record_mutation(mutation);
                     observe(PaneId(key), ev.event(), *recorded_at);
+                    pane.note_retry(ev.event(), *recorded_at);
                 }
                 pane.consumed = next;
                 // Folded in — the agent may release them.
@@ -1737,6 +1760,59 @@ mod tests {
         assert_eq!(
             panes.subs()[0].pending,
             vec![pending_message(crate::Origin::Tool(7), "same text")]
+        );
+    }
+
+    /// A retry is a wait the pane holds, not a transcript row: the `Retry` event
+    /// starts it on the pane of the agent that announced it, the agent's next
+    /// event ends it, and no row of its own is added either way.
+    #[test]
+    fn a_panes_retry_wait_starts_at_the_retry_event_and_ends_at_the_next_one() {
+        let live = live_with(&[1]);
+        let notice = crate::RetryNotice::new(
+            "rate limited (HTTP 429)",
+            crate::RetryAttempt {
+                delay: std::time::Duration::from_secs(31),
+                attempt: 2,
+                max_attempts: 10,
+            },
+        );
+        live.record(1, AgentEvent::Retry(notice.clone()));
+        let mut panes = PaneSet::new();
+        panes.sync(&live);
+        panes.focus(PaneId(1));
+
+        let wait = panes
+            .active_pane()
+            .retry
+            .clone()
+            .expect("the announced wait is the pane's");
+        assert_eq!(wait.notice, notice);
+        assert_eq!(
+            wait.remaining(wait.started + std::time::Duration::from_secs(19)),
+            std::time::Duration::from_secs(12),
+            "the wait reads as what is left of it"
+        );
+        assert!(
+            panes.main().retry.is_none(),
+            "the main agent is not the one waiting"
+        );
+        assert!(
+            panes.active_pane().transcript().is_empty(),
+            "the retry added no row of its own"
+        );
+
+        // The attempt's own reply ends the wait, and is still the whole reply.
+        live.record(1, AgentEvent::Text("the answer".into()));
+        panes.sync(&live);
+        assert!(
+            panes.active_pane().retry.is_none(),
+            "the reply ends the wait"
+        );
+        assert!(
+            matches!(&panes.active_pane().transcript()[0].kind, EntryKind::Assistant(s) if s == "the answer"),
+            "{:?}",
+            panes.active_pane().transcript()
         );
     }
 }

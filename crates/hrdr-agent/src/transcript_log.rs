@@ -132,6 +132,7 @@ pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
         | AgentEvent::Quota(_)
         | AgentEvent::History(_)
         | AgentEvent::TodoUpdated(_)
+        | AgentEvent::Retry(_)
         | AgentEvent::TurnDone => return None,
     };
     Some(record_from_body(&body))

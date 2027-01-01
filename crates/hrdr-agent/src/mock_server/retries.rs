@@ -27,12 +27,13 @@ async fn agent_run_429_then_200_retry() {
         .await
         .unwrap();
 
-    // A Notice about the retry must have fired.
+    // A Retry event for the wait must have fired.
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("retrying"))),
-        "Notice about retry must fire"
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Retry(n) if n.message().contains("retrying in")
+        )),
+        "a Retry event must fire"
     );
     let text: String = events
         .iter()
@@ -46,9 +47,10 @@ async fn agent_run_429_then_200_retry() {
 
 /// A stream that dies after some text is retried from the start, and the
 /// retry re-streams the whole reply. The frontend has no event to take
-/// back what it showed, so what keeps the two apart is the retry notice:
-/// it lands between them, and the reducer starts the restreamed reply as
-/// an entry of its own instead of appending it to the cut-off one.
+/// back what it showed, so what keeps the two apart is the retry: it is a
+/// live wait rather than a row, and it closes the cut-off block, so the
+/// reducer starts the restreamed reply as an entry of its own instead of
+/// appending it to the partial one.
 #[tokio::test]
 async fn a_mid_stream_retry_keeps_the_partial_and_the_reply_apart() {
     let server = MockServer::start(vec![
@@ -65,31 +67,29 @@ async fn a_mid_stream_retry_keeps_the_partial_and_the_reply_apart() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut entries: Vec<crate::Entry> = Vec::new();
+    let mut retried = 0usize;
     agent
         .run_input("hello", |ev| {
+            if matches!(ev.event(), AgentEvent::Retry(_)) {
+                retried += 1;
+            }
             crate::transcript::apply_event(&mut entries, &ev);
         })
         .await
         .unwrap();
 
+    assert_eq!(retried, 1, "one retry was announced as a wait");
     let shown: Vec<String> = entries
         .iter()
         .filter_map(|e| match &e.kind {
             crate::EntryKind::Assistant(s) => Some(format!("assistant: {s}")),
-            crate::EntryKind::System(s) if s.starts_with("stream interrupted") => {
-                Some("retry notice".to_string())
-            }
             _ => None,
         })
         .collect();
     assert_eq!(
         shown,
-        [
-            "assistant: Half an ans",
-            "retry notice",
-            "assistant: The whole answer"
-        ],
-        "{entries:#?}"
+        ["assistant: Half an ans", "assistant: The whole answer"],
+        "the retry left no row of its own: {entries:#?}"
     );
     // The cut-off text never reaches the conversation the model sees.
     assert!(
@@ -211,11 +211,11 @@ async fn connect_and_drain_share_one_retry_budget() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    let mut notices: Vec<String> = Vec::new();
+    let mut retries: Vec<crate::RetryNotice> = Vec::new();
     let err = agent
         .run_input("hello", |ev| {
-            if let AgentEvent::Notice(n) = ev.into_event() {
-                notices.push(n);
+            if let AgentEvent::Retry(n) = ev.into_event() {
+                retries.push(n);
             }
         })
         .await
@@ -224,31 +224,27 @@ async fn connect_and_drain_share_one_retry_budget() {
     assert_eq!(
         requests.load(Ordering::SeqCst),
         10,
-        "one round = ten requests; got these notices: {notices:#?} (error: {err})"
+        "one round = ten requests; got these retries: {retries:#?} (error: {err})"
     );
     // Both loops drew on the same budget — and said so with the same
     // numbers, counting up through a single sequence rather than each
     // restarting at 1.
-    let attempts: Vec<&String> = notices
-        .iter()
-        .filter(|n| n.contains("retrying in"))
-        .collect();
-    assert_eq!(attempts.len(), 9, "ten attempts means nine retries");
+    assert_eq!(retries.len(), 9, "ten attempts means nine retries");
     assert!(
-        attempts
-            .iter()
-            .any(|n| n.starts_with("server error (HTTP 503)")),
-        "the connect failures are reported: {attempts:#?}"
+        retries.iter().any(|n| n.cause == "server error (HTTP 503)"),
+        "the connect failures are reported: {retries:#?}"
     );
     assert!(
-        attempts.iter().any(|n| n.starts_with("stream interrupted")),
-        "the drain failures are reported too: {attempts:#?}"
+        retries.iter().any(|n| n.cause == "stream interrupted"),
+        "the drain failures are reported too: {retries:#?}"
     );
-    for (i, n) in attempts.iter().enumerate() {
+    for (i, n) in retries.iter().enumerate() {
+        assert_eq!(n.attempt, i + 2, "attempt numbers run up one sequence");
+        assert_eq!(n.max_attempts, 10, "of the whole round's budget");
         assert!(
-            n.contains(&format!("(attempt {}/10)", i + 2)),
-            "attempt {} of the shared budget reads: {n}",
-            i + 2
+            n.message().contains(&format!("(attempt {}/10)", i + 2)),
+            "the line says which attempt: {}",
+            n.message()
         );
     }
 }
@@ -272,31 +268,31 @@ async fn the_retry_loop_honours_a_server_retry_after() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    let mut notices: Vec<String> = Vec::new();
+    let mut retries: Vec<crate::RetryNotice> = Vec::new();
     agent
         .run_input("hi", |ev| {
-            if let AgentEvent::Notice(n) = ev.into_event() {
-                notices.push(n);
+            if let AgentEvent::Retry(n) = ev.into_event() {
+                retries.push(n);
             }
         })
         .await
         .expect("the retry lands and the turn completes");
 
-    let attempts: Vec<&String> = notices
-        .iter()
-        .filter(|n| n.contains("retrying in"))
-        .collect();
-    assert_eq!(attempts.len(), 1, "one failure, one retry: {notices:#?}");
-    assert!(
-        attempts[0].starts_with("rate limited (HTTP 429)"),
-        "429 should be labelled as rate limited: {}",
-        attempts[0]
+    assert_eq!(retries.len(), 1, "one failure, one retry: {retries:#?}");
+    let retry = &retries[0];
+    assert_eq!(
+        retry.cause, "rate limited (HTTP 429)",
+        "429 should be labelled as rate limited"
+    );
+    assert_eq!(
+        retry.delay,
+        std::time::Duration::from_secs(1),
+        "the server's Retry-After is honoured, not the zeroed policy backoff"
     );
     assert!(
-        attempts[0].contains("retrying in 1s"),
-        "the server's Retry-After is honoured, not the zeroed policy \
-                 backoff: {}",
-        attempts[0]
+        retry.message().contains("retrying in 1s"),
+        "and the line says so: {}",
+        retry.message()
     );
 }
 
@@ -400,14 +396,11 @@ async fn agent_run_incomplete_stream_then_retry() {
         .unwrap();
 
     // The agent retried after the incomplete stream.
-    let has_retry_notice = events.iter().any(|e| match e {
-        AgentEvent::Notice(n) => n.contains("retrying") || n.contains("interrupted"),
+    let has_retry = events.iter().any(|e| match e {
+        AgentEvent::Retry(n) => n.cause == "stream interrupted",
         _ => false,
     });
-    assert!(
-        has_retry_notice,
-        "retry Notice must fire after truncated stream"
-    );
+    assert!(has_retry, "a Retry event must fire after truncated stream");
 
     let text: String = events
         .iter()

@@ -89,6 +89,13 @@ pub enum AgentEvent {
     /// An out-of-band notice from the agent (e.g. a retry or auto-compaction),
     /// surfaced to the user as a system line.
     Notice(String),
+    /// The agent is waiting out a retry and will try again when the wait ends.
+    ///
+    /// A live status rather than a transcript row: the wait is the thing the
+    /// reader wants to see move, so a frontend with a ticking line counts it
+    /// down and drops it when it runs out, and one that prints lines shows
+    /// [`RetryNotice::message`] once. See [`RetryNotice`].
+    Retry(RetryNotice),
     /// A steering message (submitted mid-turn) was just delivered into the
     /// conversation — the frontend shows it as a user message at this point, so
     /// display order matches the model's view.

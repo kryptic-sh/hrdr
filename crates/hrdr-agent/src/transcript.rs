@@ -39,8 +39,8 @@ pub(crate) fn event_at_ms(ev: &StampedEvent) -> i64 {
 
 impl AgentEvent {
     /// This event as the transcript sees it, or `None` for an event that adds
-    /// no row: usage and quota reports, history saves, TODO updates and the end
-    /// of a turn.
+    /// no row: usage and quota reports, history saves, TODO updates, a retry
+    /// being waited out (a live status, not a line) and the end of a turn.
     pub fn as_transcript(&self) -> Option<EventBody> {
         Some(match self {
             AgentEvent::Reasoning(t) => EventBody::Reasoning(t.clone()),
@@ -80,6 +80,7 @@ impl AgentEvent {
             | AgentEvent::Quota(_)
             | AgentEvent::History(_)
             | AgentEvent::TodoUpdated(_)
+            | AgentEvent::Retry(_)
             | AgentEvent::TurnDone => return None,
         })
     }
@@ -92,6 +93,11 @@ impl AgentEvent {
 /// unset while its wire `time` falls back to the current wall clock. A
 /// bookkeeping event adds no row and still settles an open reasoning block, at
 /// its own time when it carries one.
+///
+/// A retry additionally closes the reply block at the tail: it is the stream
+/// breaking off, so the reply the next attempt streams is a block of its own
+/// rather than an append to the partial one — the separation the retry's
+/// notice row used to make.
 pub fn apply_event(transcript: &mut Vec<Entry>, ev: &StampedEvent) -> TranscriptMutation {
     match (ev.event().as_transcript(), ev.stamp()) {
         (Some(body), Some(stamp)) => hrdr_transcript::apply_event(
@@ -105,7 +111,14 @@ pub fn apply_event(transcript: &mut Vec<Entry>, ev: &StampedEvent) -> Transcript
         (Some(body), None) => {
             hrdr_transcript::apply_unstamped_event(transcript, &body, jiff::Timestamp::now())
         }
-        (None, _) => TranscriptMutation::settle_open_reasoning(transcript, Some(event_at_ms(ev))),
+        (None, _) => {
+            if matches!(ev.event(), AgentEvent::Retry(_)) {
+                // Closing the block renders nothing differently, so it has no
+                // entry operation to report: the settle below is the mutation.
+                hrdr_transcript::close_open_text(transcript);
+            }
+            TranscriptMutation::settle_open_reasoning(transcript, Some(event_at_ms(ev)))
+        }
     }
 }
 

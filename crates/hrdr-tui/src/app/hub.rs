@@ -270,6 +270,12 @@ impl App {
             AgentEvent::Notice(message) => HubEvent::Notice {
                 message: message.clone(),
             },
+            // The hub page is a static feed of lines, so it keeps the whole
+            // announced wait as one notice — the same text, and the same wire
+            // event, a retry has always sent it.
+            AgentEvent::Retry(notice) => HubEvent::Notice {
+                message: notice.message(),
+            },
             // Every user turn reaches history through `Steered` — typed here,
             // sent from the hub, or queued mid-turn — and peer, tool and harness
             // messages never emit it, so this is the user's own prompt alone.

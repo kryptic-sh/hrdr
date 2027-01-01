@@ -52,9 +52,9 @@ async fn a_ttfb_timeout_is_retried_and_the_second_attempt_succeeds() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            AgentEvent::Notice(n) if n.contains("stream timeout") && n.contains("retrying in")
+            AgentEvent::Retry(n) if n.cause == "stream timeout"
         )),
-        "TTFB retry notice names the stream timeout cause: {events:#?}"
+        "the TTFB retry names the stream timeout cause: {events:#?}"
     );
     assert!(
         text_events(&events).contains("Answer after TTFB retry"),
@@ -83,10 +83,8 @@ async fn a_ttfb_timeout_exhausting_the_budget_surfaces_a_clear_error() {
         "error names the TTFB timeout and its knob: {msg}"
     );
     assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("retrying"))),
-        "max_attempts=1 means no retry notice: {events:#?}"
+        !events.iter().any(|e| matches!(e, AgentEvent::Retry(_))),
+        "max_attempts=1 means no retry announced: {events:#?}"
     );
 }
 
@@ -121,24 +119,18 @@ async fn a_mid_stream_idle_timeout_is_retried() {
     .unwrap();
 
     // Same separation as `a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`:
-    // the partial text is kept, the retry notice separates it from the reply.
+    // the partial text is kept, and the retry closes its block rather than
+    // adding a row, so the restreamed reply is a block of its own.
     let shown: Vec<String> = entries
         .iter()
         .filter_map(|e| match &e.kind {
             crate::EntryKind::Assistant(s) => Some(format!("assistant: {s}")),
-            crate::EntryKind::System(s) if s.starts_with("stream interrupted") => {
-                Some("retry notice".to_string())
-            }
             _ => None,
         })
         .collect();
     assert_eq!(
         shown,
-        [
-            "assistant: Half an ans",
-            "retry notice",
-            "assistant: The whole answer"
-        ],
+        ["assistant: Half an ans", "assistant: The whole answer"],
         "{entries:#?}"
     );
 }

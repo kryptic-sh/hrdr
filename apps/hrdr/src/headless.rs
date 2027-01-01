@@ -526,6 +526,16 @@ fn render_live(event: &AgentEvent, json: bool, quiet: bool) {
     if quiet {
         return;
     }
+    if let AgentEvent::Retry(notice) = event {
+        // One line for the whole wait: `hrdr run` prints lines, so it has no
+        // row to count down — the same text the retry notice always carried.
+        chrome_line(
+            crossterm::style::Color::DarkGrey,
+            &notice_chrome_text(&notice.message()),
+            "",
+        );
+        return;
+    }
     if let AgentEvent::Usage {
         prompt_tokens,
         completion_tokens,
@@ -610,6 +620,9 @@ fn live_json(event: &AgentEvent) -> Option<String> {
     let v = match event {
         AgentEvent::History(msgs) => json!({"type": "history", "messages": msgs.len()}),
         AgentEvent::TodoUpdated(todos) => json!({"type": "todo", "todos": todos}),
+        // The `notice` JSON line a retry has always printed, with the whole
+        // announced wait: a `--json` reader has no row to count down either.
+        AgentEvent::Retry(notice) => json!({"type": "notice", "text": notice.message()}),
         AgentEvent::Usage {
             prompt_tokens,
             completion_tokens,
@@ -834,6 +847,29 @@ fn stamped_notice_encodes_with_its_stamp() {
             "text": "hello",
             "seq": stamp.seq,
             "at_ms": stamp.at_ms
+        })
+    );
+}
+
+/// A retry is a live wait, not a transcript row: `hrdr run --json` prints it as
+/// the `notice` line a retry always printed, carrying the whole announced wait
+/// and no stamp.
+#[test]
+fn a_retry_encodes_as_the_notice_line_with_the_whole_wait() {
+    let retry = hrdr_agent::StampedEvent::from(AgentEvent::Retry(hrdr_agent::RetryNotice {
+        cause: "rate limited (HTTP 429)".to_string(),
+        delay: std::time::Duration::from_secs(31),
+        attempt: 2,
+        max_attempts: 10,
+    }));
+    assert!(retry.stamp().is_none(), "a retry adds no transcript row");
+    let value: serde_json::Value =
+        serde_json::from_str(&event_json(&retry, false).expect("the retry encodes")).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "type": "notice",
+            "text": "rate limited (HTTP 429) — retrying in 31s (attempt 2/10)"
         })
     );
 }

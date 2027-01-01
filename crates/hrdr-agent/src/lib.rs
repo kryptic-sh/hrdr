@@ -274,6 +274,11 @@ pub use agent_handle::{
 pub use agent_impl::SwitchOutcome;
 mod events;
 pub use events::*;
+mod retry_notice;
+pub use retry_notice::{
+    RetryNotice,
+    RetryWait,
+};
 pub mod acp;
 pub mod hub;
 pub mod messaging;

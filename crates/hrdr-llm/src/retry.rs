@@ -100,7 +100,7 @@ pub(crate) fn retry_jitter(seq: u64) -> f64 {
 
 /// One retry, as the caller is told about it: everything a message like
 /// `network error — retrying in 5s (attempt 2/10)` needs, and nothing about how
-/// the caller phrases it. hrdr-agent renders this as an `AgentEvent::Notice`,
+/// the caller phrases it. hrdr-agent renders this as an `AgentEvent::Retry`,
 /// which is an hrdr-agent type and must not leak down here.
 #[derive(Debug, Clone, Copy)]
 pub struct RetryAttempt {

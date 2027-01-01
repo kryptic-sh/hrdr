@@ -150,8 +150,9 @@ impl TurnStats {
             // A notice drops the round's streaming state: a stream that breaks
             // off mid-round retries behind one, and until the next delta the
             // reader is being waited on, not written to. A notice for any other
-            // reason costs nothing — the next delta sets this again.
-            AgentEvent::Notice(_) => self.round_streamed = false,
+            // reason costs nothing — the next delta sets this again. A retry is
+            // the same break announced as a wait rather than a line.
+            AgentEvent::Notice(_) | AgentEvent::Retry(_) => self.round_streamed = false,
             AgentEvent::TurnDone => self.end(),
             _ => {}
         }

@@ -72,6 +72,10 @@ fn forward(events: &HostEvents, agent: AgentRef, event: &StampedEvent) {
             | AgentEvent::Quota(_)
             | AgentEvent::History(_)
             | AgentEvent::TodoUpdated(_)
+            // A retry is a live status the agent is waiting out, not a line:
+            // the frontend counts it down (a TUI row) or prints it once
+            // (`hrdr run`), and it never reaches the durable transcript.
+            | AgentEvent::Retry(_)
     ) {
         events.push(SessionEventBody::Live {
             agent,

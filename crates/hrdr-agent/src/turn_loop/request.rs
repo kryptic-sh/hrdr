@@ -104,18 +104,6 @@ fn chunk_has_payload(chunk: &hrdr_llm::ChatChunk) -> bool {
     })
 }
 
-/// The wait a retry notice names: whole seconds, as the backoff schedule is
-/// written, or [`format_duration`]'s milliseconds below one second, so a
-/// server's sub-second hint (`250ms`, `0.4s`) does not read as `0s`. Shared by
-/// every retry notice so their wording cannot drift.
-fn retry_delay_label(delay: std::time::Duration) -> String {
-    if delay < std::time::Duration::from_secs(1) {
-        format_duration(delay)
-    } else {
-        format!("{:.0}s", delay.as_secs_f64())
-    }
-}
-
 impl Agent {
     /// Recover one context overflow per turn, regardless of whether the provider
     /// rejected the request while connecting or reported failure in the stream.
@@ -229,13 +217,7 @@ impl Agent {
                     }
                     let retried = budget
                         .retry(&e, &mut |a: RetryAttempt| {
-                            on_event(AgentEvent::Notice(format!(
-                                "stream interrupted — retrying in {} \
-                                 (attempt {}/{})",
-                                retry_delay_label(a.delay),
-                                a.attempt,
-                                a.max_attempts
-                            )));
+                            on_event(AgentEvent::Retry(RetryNotice::new("stream interrupted", a)));
                         })
                         .await;
                     if !retried {
@@ -329,12 +311,9 @@ impl Agent {
                     // may still need.
                     if budget
                         .retry(&e, &mut |a: RetryAttempt| {
-                            on_event(AgentEvent::Notice(format!(
-                                "{} — retrying in {} (attempt {}/{})",
+                            on_event(AgentEvent::Retry(RetryNotice::new(
                                 retry_cause_label(&e),
-                                retry_delay_label(a.delay),
-                                a.attempt,
-                                a.max_attempts
+                                a,
                             )));
                         })
                         .await
@@ -424,19 +403,6 @@ mod tests {
             message: "stream timed out: no data for 60s mid-response".to_string(),
         });
         assert_eq!(retry_cause_label(&timeout), "stream timeout");
-    }
-
-    /// A retry notice names a sub-second wait in milliseconds rather than
-    /// rounding it to `0s`, and keeps whole seconds from one second up.
-    #[test]
-    fn a_retry_notice_names_a_sub_second_wait_in_milliseconds() {
-        let ms = std::time::Duration::from_millis;
-        assert_eq!(retry_delay_label(ms(250)), "250ms");
-        assert_eq!(retry_delay_label(ms(400)), "400ms");
-        assert_eq!(retry_delay_label(ms(999)), "999ms");
-        assert_eq!(retry_delay_label(ms(1_000)), "1s");
-        assert_eq!(retry_delay_label(ms(5_312)), "5s");
-        assert_eq!(retry_delay_label(ms(60_000)), "60s");
     }
 
     fn chunk(content: Option<&str>, reasoning: Option<&str>) -> ChatChunk {
