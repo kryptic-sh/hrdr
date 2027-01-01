@@ -10,8 +10,10 @@ Today the `.jsonl` event trail already tolerates a bad line
 (`transcript_log::read_transcript` skips what does not decode), but the `.json`
 snapshot is one strict `serde` graph: `Session::parse_path` fails on the first
 bad value (`SessionRelativePath` refusing an absolute run path crashed every
-rebirth), and an unknown enum variant fails a whole run snapshot
-(`MessageOrigin::Steering`, `docs/backlog/legacy-origin-variant-aliases.md`).
+rebirth), and an unknown enum variant fails a whole run snapshot — a variant
+from a newer build, or a bare `"origin":"Summary"` written before
+`MessageOrigin::Summary` gained its payload (see
+`crates/hrdr-llm/src/types.rs`).
 
 ## What it would take
 

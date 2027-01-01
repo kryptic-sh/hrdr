@@ -134,7 +134,6 @@ goes into the work queue or its area section at the right priority position.
 
 ## Sessions and persistence
 
-- [Removed `MessageOrigin` variants break old session files on read](legacy-origin-variant-aliases.md)
 - [A session or run snapshot fails as a whole on one unreadable record](tolerant-session-reads-with-warnings.md)
 - [A unit `MessageOrigin::Summary` cannot load as the current newtype variant](legacy-summary-origin-shape.md)
 - [Long-running session memory growth](session-memory-growth.md)

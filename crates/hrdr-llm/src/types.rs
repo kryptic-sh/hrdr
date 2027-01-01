@@ -47,7 +47,11 @@ pub enum MessageOrigin {
     /// user talking either way, so both are real turns; and a steer arriving
     /// from a main agent to its sub-agent is no different, because the main
     /// agent acts on the user's behalf.
+    ///
+    /// The alias is the variant's old name before it folded in here, so a
+    /// session file written with it still loads.
     #[default]
+    #[serde(alias = "Steering")]
     User,
     /// A message from another session's agent, never a human turn.
     Peer,
@@ -66,6 +70,11 @@ pub enum MessageOrigin {
     /// The product of a tool call, delivered as a `Role::User` message because
     /// it arrives after the round that requested it closed — a detached
     /// sub-agent's report. Never a real user turn.
+    ///
+    /// The alias is the variant's old name, from when "background" described
+    /// how the task ran rather than what the message is; a session file written
+    /// with it still loads.
+    #[serde(alias = "BackgroundResult")]
     Tool,
     /// A compaction summary standing in for the history it replaced, carrying
     /// what triggered the compaction that produced it. Never a real user turn,
@@ -2305,6 +2314,43 @@ mod tests {
         assert!(
             json.contains("\"reasoning_effort\":\"high\""),
             "reasoning_effort should serialize: {json}"
+        );
+    }
+
+    /// Session files written before `MessageOrigin` settled on its current
+    /// variants carry names that no longer exist in the enum. Each one loads as
+    /// the variant that replaced it, and the current names round-trip unchanged.
+    #[test]
+    fn legacy_origin_names_load_as_the_variants_that_replaced_them() {
+        let steering: MessageOrigin = serde_json::from_str(r#""Steering""#).unwrap();
+        assert_eq!(steering, MessageOrigin::User);
+        let background: MessageOrigin = serde_json::from_str(r#""BackgroundResult""#).unwrap();
+        assert_eq!(background, MessageOrigin::Tool);
+
+        for origin in [
+            MessageOrigin::User,
+            MessageOrigin::Peer,
+            MessageOrigin::Note,
+            MessageOrigin::Nudge,
+            MessageOrigin::Tool,
+            MessageOrigin::Summary(CompactionReason::ContextOverflow),
+        ] {
+            let json = serde_json::to_string(&origin).unwrap();
+            assert_eq!(
+                serde_json::from_str::<MessageOrigin>(&json).unwrap(),
+                origin,
+                "{json} should round-trip"
+            );
+        }
+
+        // The aliases are read-only: the current spellings are what gets written.
+        assert_eq!(
+            serde_json::to_string(&MessageOrigin::User).unwrap(),
+            r#""User""#
+        );
+        assert_eq!(
+            serde_json::to_string(&MessageOrigin::Tool).unwrap(),
+            r#""Tool""#
         );
     }
 }

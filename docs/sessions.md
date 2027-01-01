@@ -90,6 +90,13 @@ session's last save is written, also when none is pending behind it.
   `transcript_dir`/`cwd` went from absolute `PathBuf` to session-relative and
   refused every existing session file at rebirth; a test that loads a file
   written in the previous shape is part of such a change.
+- A removed or renamed persisted enum VARIANT is a format change the same way:
+  carry the old spelling on the variant that replaced it with
+  `#[serde(alias = "…")]`, plus a test that loads a file written with the old
+  spelling and asserts the mapped variant (as `MessageOrigin`'s `Steering` and
+  `BackgroundResult` aliases do in `crates/hrdr-llm/src/types.rs`). An alias
+  cannot bridge a unit↔payload shape change — that needs a deserializer
+  accepting both shapes.
 - Owner direction (2027-01-01): a read should warn and load what it can instead
   of failing the whole file on one unreadable field, variant or record. The
   `.jsonl` trail already skips a bad line; the `.json` snapshot graph does not

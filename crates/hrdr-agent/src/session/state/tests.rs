@@ -1088,6 +1088,37 @@ mod roundtrip_audit {
             "a message without an origin field defaults to User"
         );
     }
+
+    /// Session files written before `MessageOrigin` settled on its current
+    /// variants spell the origin with a name that no longer exists, and a
+    /// resumed session still has to load them with the variant that replaced it.
+    #[test]
+    fn a_session_file_with_a_removed_origin_variant_loads_as_its_replacement() {
+        let saved = serde_json::json!({
+            "version": 2,
+            "created": 1_700_000_000u64,
+            "updated": 1_700_000_000u64,
+            "cwd": "/tmp",
+            "messages": [
+                {"role": "user", "content": "steered mid-turn", "origin": "Steering"},
+                {"role": "user", "content": "bg result", "origin": "BackgroundResult"},
+            ],
+        });
+
+        let parsed: Session = serde_json::from_value(saved).unwrap();
+
+        assert_eq!(parsed.state.messages.len(), 2);
+        assert_eq!(
+            parsed.state.messages[0].origin,
+            crate::MessageOrigin::User,
+            "a Steering message loads as User, the user talking"
+        );
+        assert_eq!(
+            parsed.state.messages[1].origin,
+            crate::MessageOrigin::Tool,
+            "a BackgroundResult message loads as Tool, the product of a tool call"
+        );
+    }
 }
 
 /// The on-disk migration: an old session file is DATA, and opens without a word.
