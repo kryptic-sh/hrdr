@@ -6,6 +6,59 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`AttachmentRef` moved to `hrdr_transcript`:**
+  `hrdr_agent::attachment_store::AttachmentRef::of` is gone, replaced by the
+  free function `hrdr_agent::attachment_ref`; the type is re-exported as
+  `hrdr_agent::AttachmentRef` (`crates/hrdr-transcript`, `crates/hrdr-agent`).
+
+### Added
+
+- **Hub desktop composer matches the TUI's Enter bindings:** `Enter` sends,
+  `Shift+Enter`, `Alt+Enter` and a trailing `\`+`Enter` insert a newline
+  (`Shift+Enter` falls through to the browser), `Ctrl`/`Cmd+Enter` send on every
+  keyboard, and a touch keyboard keeps `Enter` as a newline
+  (`crates/hrdr-agent/web/hub`).
+- **Hub child-session view:** sub-agent sessions nest under their parent in the
+  sidebar, a selector bar switches between the main transcript and each child,
+  and a child transcript is read-only (`crates/hrdr-agent/web/hub`).
+- **`hrdr acp` persisted sessions:** `session/load`, `session/resume`,
+  `session/list` and `session/close` with derived session ids, history replay,
+  and restored sessions that await delegated sub-agent report turns
+  (`ResumeOptions.wait_for_subagents`) (`crates/hrdr-agent`, `apps/hrdr`).
+- **Built-in `grok-acp` preset and the ACP `authenticate` handshake:** a
+  `ProviderConfig.auth_methods` allowlist, `authenticate` with the headless
+  `_meta`, and a fallback across the allowlisted methods an agent advertises
+  (`crates/hrdr-agent`).
+- **Transcript core:** attachment references on a message record
+  (`Record::Steered`/`Record::Start.attachments`), continuation records for
+  large tool payloads (written at a 32 KiB line cap and rejoined on read), the
+  node-partitioned hub session layout (`SessionStore::for_node`) and golden
+  session files pinning the durable format (`crates/hrdr-transcript`,
+  `crates/hrdr-agent`).
+- **Open `ask` questions persist with the session:** a queued question is saved
+  in `SessionState.pending_asks` and restored at resume, for the main agent's
+  non-blocking questions only (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **TUI:** `Ctrl+C` on a non-empty composer stashes the draft like `Ctrl+S`, and
+  `/help` leads with an ordered key list (`crates/hrdr-tui`, `crates/hrdr-app`).
+
+### Changed
+
+- **Per-frame transcript layout walk cut in half:** the materialise walk borrows
+  the assembled block instead of cloning it, the chrome comparison is field by
+  field, and a section's activity summary keeps its body rows and block rows in
+  cache slots of their own — 300.0µs → 138.2µs at 5000 entries
+  (`crates/hrdr-tui`, `docs/performance.md`).
+
+### Fixed
+
+- **Windows paths:** `display_path` drops the verbatim `\\?\` prefix when it has
+  a plain spelling, and ACP tool locations honour `unix_style_paths`
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+- The TUI e2e `await_body` helper pumps while idle so a prompt queued behind an
+  ended turn starts (`crates/hrdr-tui`).
+
 ## [0.41.0] - 2027-01-02
 
 ### Breaking
