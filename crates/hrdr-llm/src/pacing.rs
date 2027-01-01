@@ -132,11 +132,6 @@ impl ProviderKey {
                 .unwrap_or_default(),
         }
     }
-
-    /// The provider name this key was built for.
-    pub fn provider(&self) -> &str {
-        &self.provider
-    }
 }
 
 /// The admission policy of one provider: a concurrency cap, a minimum spacing
@@ -211,9 +206,11 @@ struct GateState {
     /// Instant no request may start before: a 429 cool-down or a window the
     /// provider reported exhausted.
     blocked_until: Option<Instant>,
-    /// Earliest instant the next request may start, reserved by the last
-    /// admission's spacing.
-    next_start: Option<Instant>,
+    /// When the last request was admitted. Spacing is measured from here, so
+    /// a window that resets (or a cool-down that invalidates one) shrinks the
+    /// wait to the policy's spacing or none at all on its own — there is no
+    /// separate reservation that can outlive what asked for it.
+    last_start: Option<Instant>,
     /// Window-reset instant the header-derived spacing runs until.
     pacing_reset_at: Option<Instant>,
     /// Gap between request starts derived from the provider's remaining/reset
@@ -248,9 +245,7 @@ impl GateState {
 
     /// Drop what has expired as of `now`: a cool-down that has run out (so a
     /// provider that was blocked is not treated as limited for the rest of the
-    /// process), and a header-derived pacing window that has reset — with the
-    /// reservation that window made, so a stale far-future `next_start` cannot
-    /// outlive it.
+    /// process), and a header-derived pacing window that has reset.
     fn expire(&mut self, now: Instant) {
         if self.blocked_until.is_some_and(|until| until <= now) {
             self.blocked_until = None;
@@ -258,7 +253,6 @@ impl GateState {
         if self.pacing_reset_at.is_some_and(|reset| reset <= now) {
             self.header_spacing = None;
             self.pacing_reset_at = None;
-            self.next_start = None;
         }
     }
 
@@ -271,6 +265,14 @@ impl GateState {
             (a, b) => a.or(b),
         }
     }
+
+    /// The earliest instant the spacing currently in force lets the next
+    /// request start, or `None` when nothing is spaced.
+    fn spaced_until(&mut self, now: Instant) -> Option<Instant> {
+        let spacing = self.effective_spacing(now)?;
+        let last = self.last_start?;
+        Some(last + spacing).filter(|at| *at > now)
+    }
 }
 
 impl ProviderGate {
@@ -281,7 +283,7 @@ impl ProviderGate {
                 policy,
                 in_flight: 0,
                 blocked_until: None,
-                next_start: None,
+                last_start: None,
                 pacing_reset_at: None,
                 header_spacing: None,
                 headers_seen: false,
@@ -379,11 +381,9 @@ impl ProviderGate {
                 if blocked_wait.is_some() {
                     blocked_wait
                 } else {
-                    let spacing = state.effective_spacing(now);
-                    let paced_until = state.next_start.filter(|at| *at > now);
-                    match paced_until {
-                        Some(at) if spacing.is_some() => Some(at),
-                        _ => {
+                    match state.spaced_until(now) {
+                        Some(at) => Some(at),
+                        None => {
                             let at_capacity = state
                                 .policy
                                 .max_concurrent_requests
@@ -393,9 +393,7 @@ impl ProviderGate {
                                 None
                             } else {
                                 state.in_flight += 1;
-                                if let Some(spacing) = spacing {
-                                    state.next_start = Some(now + spacing);
-                                }
+                                state.last_start = Some(now);
                                 return AdmissionGuard {
                                     gate: Arc::clone(self),
                                 };
@@ -424,8 +422,8 @@ impl ProviderGate {
     ///   left, so the burst queues rather than walks into a 429.
     ///
     /// Both waits are bounded by [`HEADER_MAX_WAIT`]: a reset header far in the
-    /// future (a date years off, or a provider that lies) can delay a request
-    /// by minutes, never wedge the provider for the process lifetime.
+    /// future (a date years off, or a provider that lies) delays a request by
+    /// at most that long, never wedges the provider for the process lifetime.
     pub fn record_response_headers(&self, headers: &HeaderMap) {
         let remaining_requests = header_u64(headers, "x-ratelimit-remaining-requests")
             .or_else(|| header_u64(headers, "anthropic-ratelimit-requests-remaining"));
@@ -996,9 +994,8 @@ mod tests {
         drop(guard);
     }
 
-    /// A header window that resets leaves none of its reservation behind: the
-    /// stale `next_start` from an earlier long window must not keep governing
-    /// after a fresh window has expired.
+    /// A header window that resets leaves none of its spacing behind: the next
+    /// request is admitted on the policy's spacing alone.
     #[tokio::test(start_paused = true)]
     async fn an_expired_header_window_does_not_leave_its_reservation_behind() {
         let gate = Arc::new(ProviderGate::new(GatePolicy {
@@ -1006,8 +1003,8 @@ mod tests {
             min_request_interval: Some(Duration::from_millis(100)),
             requests_per_minute: None,
         }));
-        // One request in a ten-second window: the admission reserves a start
-        // ten seconds away.
+        // One request in a ten-second window: the admission spaces the next
+        // one ten seconds out.
         gate.record_response_headers(&headers(&[
             ("x-ratelimit-remaining-requests", "1"),
             ("x-ratelimit-reset-requests", "10s"),
@@ -1025,9 +1022,78 @@ mod tests {
         let waited = start.elapsed();
         assert!(
             waited <= Duration::from_millis(100),
-            "the stale 10s reservation still held the gate for {waited:?}"
+            "the stale 10s spacing still held the gate for {waited:?}"
         );
         drop(guard);
+    }
+
+    /// A 429 invalidates the window whose spacing it interrupted: once the
+    /// shared cool-down ends, the next request is admitted on the policy's
+    /// spacing, not on the dead window's far-away reservation.
+    #[tokio::test(start_paused = true)]
+    async fn a_429_after_a_header_window_drops_the_windows_spacing() {
+        let gate = Arc::new(ProviderGate::new(GatePolicy {
+            max_concurrent_requests: None,
+            min_request_interval: Some(Duration::from_millis(100)),
+            requests_per_minute: None,
+        }));
+        gate.record_response_headers(&headers(&[
+            ("x-ratelimit-remaining-requests", "1"),
+            ("x-ratelimit-reset-requests", "30s"),
+        ]));
+        let start = Instant::now();
+        let first = gate.acquire().await;
+        drop(first);
+        assert!(Instant::now() == start, "the first request starts at once");
+        // That request got a 429: the 30 s window spacing is gone with it.
+        let cooldown = Duration::from_secs(5);
+        gate.record_rate_limit(Some(cooldown));
+        let second = gate.acquire().await;
+        let admitted = Instant::now() - start;
+        drop(second);
+        assert!(
+            admitted >= cooldown,
+            "the request waits out the cool-down: admitted {admitted:?} after the first"
+        );
+        assert!(
+            admitted <= cooldown + Duration::from_millis(100) + RELEASE_SPREAD,
+            "the 429 invalidated the window's spacing, but the gate held the \
+             request past the cool-down: admitted {admitted:?} after the first"
+        );
+    }
+
+    /// A window reset keeps the policy's spacing: the next request is admitted
+    /// one policy interval after the previous one, not one window-reset after
+    /// it.
+    #[tokio::test(start_paused = true)]
+    async fn a_window_reset_keeps_the_policy_spacing() {
+        let gate = Arc::new(ProviderGate::new(GatePolicy {
+            max_concurrent_requests: None,
+            min_request_interval: Some(Duration::from_secs(5)),
+            requests_per_minute: None,
+        }));
+        gate.record_response_headers(&headers(&[
+            ("x-ratelimit-remaining-requests", "1"),
+            ("x-ratelimit-reset-requests", "10s"),
+        ]));
+        let start = Instant::now();
+        let first = gate.acquire().await;
+        drop(first);
+        // A fresh window that resets in one second replaces the ten-second one.
+        gate.record_response_headers(&headers(&[
+            ("x-ratelimit-remaining-requests", "10"),
+            ("x-ratelimit-reset-requests", "1s"),
+        ]));
+        // The request arrives after that window has reset.
+        tokio::time::advance(Duration::from_secs(1) + Duration::from_millis(1)).await;
+        let second = gate.acquire().await;
+        let admitted = Instant::now() - start;
+        drop(second);
+        assert!(
+            admitted >= Duration::from_secs(5),
+            "the policy's 5s spacing still applies after the window reset: \
+             admitted {admitted:?} after the previous request"
+        );
     }
 
     /// A zero cap, zero requests-per-minute or a zero interval is no limit: it
