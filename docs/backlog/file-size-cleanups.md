@@ -12,10 +12,12 @@ Raised 2026-12-23.
   split; `crates/hrdr-agent/web/hub/src/App.svelte` 2305 (the hub PWA's single
   component — extract its panels/menus into child components);
   `hrdr-tools/src/memory.rs` 1474; `hrdr-agent/src/hub/client.rs` 1437;
-  `hrdr-tui/src/ui/mod.rs` 1490 (one commit from the limit as of 2027-01-01).
-  Read each for a second seam; split any that has one.
-  `apps/hrdr/tests/headless.rs` is 4014 lines, past the 3,000-line test-file
-  limit: split it by feature area, with the shared harness in its own module.
+  `hrdr-tui/src/ui/mod.rs` 1490 and `hrdr-tui/src/ui/assembly.rs` 1478 (one
+  commit from the limit as of 2027-01-01; `assembly.rs` carries both the block
+  scan/cache and the `MemberPlan` section walk). Read each for a second seam;
+  split any that has one. `apps/hrdr/tests/headless.rs` is 4014 lines, past the
+  3,000-line test-file limit: split it by feature area, with the shared harness
+  in its own module.
 - `handle_connection` in `crates/hrdr-agent/src/messaging/network/listener.rs`
   is 367 lines (re-measured 2027-01-01); the eviction logic (`evict_expired`
   plus the capacity loop) is duplicated between `TokenStoreInner`

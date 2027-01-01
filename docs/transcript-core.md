@@ -244,8 +244,9 @@ stays with each renderer. "Hub-only" is network-stack state.
   `tool_call_block` (chunk descriptors and dynamic summary materialization),
   `entry_block_kind`, `lighten_block_bg`, the assembly walk and incremental
   suffix restart (with distinct summary/member-row/gap/body chunk targets for
-  clicks and scroll pins), the expansion state (`activity_list.rs`:
-  `tool_groups`, `open_entries`, the keyboard cursor, `/verbose`, `/thinking`),
+  clicks and scroll pins), the expansion state (`activity_list.rs`: the
+  section/member transitions and the keyboard cursor; `App::tool_groups`/
+  `open_entries` hold the state; `/verbose`, `/thinking`),
   `App::prune_scrollback` (which keeps the leading `Header`/`Notice` intro), and
   every `App::push_entry` chrome entry.
 - **Replaced:** `App::forward_agent_event_to_hub` (`app/hub.rs`), which drops

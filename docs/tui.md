@@ -50,16 +50,17 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   separator row stands between member rows: clicking it folds the list
   (`ChunkTarget::ActivityListGap`), while blank rows inside an open member body
   never do. Clicking the summary again folds the list and closes the bodies it
-  held open, pinning the summary row where it was. Once a list holds the
-  keyboard cursor (a click on the summary or a member row sets it), `Up`/`Down`
-  — or `j`/`k` with the editor idle in vim's Normal mode; a plain editor takes
-  `j`/`k` as text — walk the summary row and the member rows, `Enter`/`Space`
-  toggles the row under the cursor (the summary row folds the list), and `Esc`
-  folds the list; the cursor wears the hover highlight, and any other key drops
-  it and reaches the editor. `/verbose` still shows every tool body in full and
-  `/thinking on` every thought body, and the state is transient, never
-  persisted. A tool row carries no duration: the transcript records no per-call
-  timing — only a thought's `took_ms`.
+  held open, pinning the summary row where it was. Any click in a listed
+  section, or a toggle from the keyboard, sets the keyboard cursor; once it is
+  armed, `Up`/`Down` — or `j`/`k` with the editor idle in vim's Normal mode; a
+  plain editor takes `j`/`k` as text — walk the summary row and the member rows,
+  `Enter`/`Space` toggles the row under the cursor (the summary row folds the
+  list), and `Esc` folds the list when the editor is idle and no turn is in
+  flight; the cursor wears the hover highlight, and any other key, or its row
+  scrolling out of view, drops it and reaches the editor. `/verbose` still shows
+  every tool body in full and `/thinking on` every thought body, and the state
+  is transient, never persisted. A tool row carries no duration: the transcript
+  records no per-call timing — only a thought's `took_ms`.
 - **The transcript belongs to the conversation; frontend chrome is toast or
   popup, never an entry.** A slash command's status line toasts and its data
   output opens a dismissible popup, so nothing a command prints can split a
