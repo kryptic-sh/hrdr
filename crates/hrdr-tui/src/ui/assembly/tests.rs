@@ -2201,6 +2201,53 @@ mod cache_tests {
         }
     }
 
+    /// An open thought body inside a listed section renders its inline code
+    /// span on the surface the renderer lifts the section's background to, not
+    /// on the page's: the span follows the body it sits in.
+    #[test]
+    fn an_open_thoughts_code_span_lifts_the_section_surface() {
+        use ratatui::style::Color;
+
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.thinking = false;
+        let thought = Entry::now(EntryKind::Reasoning {
+            text: "a `SPAN` in the thought".into(),
+            took_ms: Some(1_000),
+        });
+        let thought_id = thought.id();
+        app.transcript_mut().push(thought);
+        let head = app.transcript()[0].id();
+        app.active_tool_groups_mut().insert(head);
+        app.open_entries.insert(thought_id);
+        app.invalidate_transcript_view();
+
+        let section_bg = app.theme.activity_bg;
+        assert_ne!(section_bg, Color::Reset, "the section names a surface");
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+        let mut code_bg = None;
+        for chunk in &chunks {
+            for row in chunk.rows.rows().iter() {
+                for span in &row.spans {
+                    if span.content.trim() == "SPAN" {
+                        code_bg = span.style.bg;
+                    }
+                }
+            }
+        }
+        let code_bg = code_bg.unwrap_or_else(|| panic!("the thought's code span renders"));
+        assert_eq!(
+            code_bg,
+            crate::theme::lighten_block_bg(section_bg),
+            "the code span lifts the section's surface"
+        );
+        assert_ne!(
+            code_bg,
+            crate::theme::lighten_block_bg(Color::Reset),
+            "not the page's lifted surface"
+        );
+    }
+
     /// A block that renders no rows (a stale descriptor) is transparent to the
     /// gap-row ownership: the page blocks on either side keep exactly one blank
     /// row between them, as they did before, whichever of them is the summary.
