@@ -412,9 +412,9 @@ pub fn resolve_alias(cmd: &str) -> String {
 /// The grouped, aligned `/help` body: a `Commands` header followed by each
 /// `HELP_GROUPS` section with its commands and descriptions, only listing
 /// commands `show` accepts — so a frontend's `/help` advertises exactly what
-/// it supports (via [`CommandHost::supports_command`]). Groups
-/// left empty are omitted. Frontends append their own keybinding "Tips:" tail
-/// (those keys differ per frontend).
+/// it supports (via [`CommandHost::supports_command`]). Groups left empty are
+/// omitted. A frontend's own keybinding tips go ahead of it (those keys differ
+/// per frontend).
 pub fn help_body_for(show: impl Fn(&str) -> bool) -> String {
     let desc = |name: &str| {
         SLASH_COMMANDS

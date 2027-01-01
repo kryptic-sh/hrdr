@@ -99,7 +99,7 @@ fn popup_bar(theme: &Theme, height: u16) -> Vec<Line<'static>> {
 
 /// Split a notice popup's text into the page title and the scrolling body.
 ///
-/// A popup that opens with a heading line (`/help`'s "Commands", the goal's
+/// A popup that opens with a heading line (`/help`'s "Keys:", the goal's
 /// status, a background command's label) shows that line in the title row and
 /// scrolls the rest. A single-line popup (`/cost`, `/status`) has no heading —
 /// it is one line of data — so it keeps the whole line in the body under a

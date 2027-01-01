@@ -953,9 +953,9 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
     app.editor.render(f, inner);
 
     // The pane's top padding row doubles as a status line: while drafts are
-    // stashed (Ctrl+S) or history is being browsed (Up/Down), it says so here
-    // instead of staying blank, and the session name sits on the right of the
-    // same row. Nothing to report — the row carries only the name.
+    // stashed (Ctrl+S, Ctrl+C) or history is being browsed (Up/Down), it says
+    // so here instead of staying blank, and the session name sits on the right
+    // of the same row. Nothing to report — the row carries only the name.
     let mut bits: Vec<String> = Vec::new();
     // What the message is carrying beside its text — the only place a pasted
     // image is visible before it is sent, since it has no path in the box.
