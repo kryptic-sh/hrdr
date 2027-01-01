@@ -195,13 +195,16 @@ impl Pane {
     /// Fold the retry state one of this pane's events carries in at `at`: a
     /// `Retry` event starts a wait of its own, and every other event ends the
     /// one in flight — the attempt that landed, or the failure that spent the
-    /// budget.
+    /// budget. A wait only exists inside a running turn, so an agent that is no
+    /// longer running has none however its record ends.
     fn note_retry(&mut self, ev: &AgentEvent, at: std::time::Instant) {
         self.retry = match ev {
-            AgentEvent::Retry(notice) => Some(crate::RetryWait {
-                notice: notice.clone(),
-                started: at,
-            }),
+            AgentEvent::Retry(notice) if self.status == PaneStatus::Running => {
+                Some(crate::RetryWait {
+                    notice: notice.clone(),
+                    started: at,
+                })
+            }
             _ => None,
         };
     }
@@ -550,6 +553,13 @@ impl PaneSet {
                 }
             };
             pane.status = status;
+            // A retry lives no longer than the turn that announced it: a turn
+            // that is stopped or cancelled records no event to end the wait, so
+            // the pane clears it with the turn rather than carrying a stale
+            // countdown into the next one.
+            if status != PaneStatus::Running {
+                pane.retry = None;
+            }
             pane.turn = s.turn;
             pane.compacting = s.compacting;
             pane.pending = s.pending;
@@ -1769,6 +1779,7 @@ mod tests {
     #[test]
     fn a_panes_retry_wait_starts_at_the_retry_event_and_ends_at_the_next_one() {
         let live = live_with(&[1]);
+        live.update(1, |e| e.running = true);
         let notice = crate::RetryNotice::new(
             "rate limited (HTTP 429)",
             crate::RetryAttempt {
@@ -1813,6 +1824,39 @@ mod tests {
             matches!(&panes.active_pane().transcript()[0].kind, EntryKind::Assistant(s) if s == "the answer"),
             "{:?}",
             panes.active_pane().transcript()
+        );
+    }
+
+    /// A wait belongs to the running turn that announced it. A turn that is
+    /// stopped or cancelled records no event to end the wait, so the pane drops
+    /// it with the turn rather than counting down from the last one.
+    #[test]
+    fn a_wait_ends_with_the_turn_that_announced_it() {
+        let live = live_with(&[1]);
+        live.update(1, |e| e.running = true);
+        live.record(
+            1,
+            AgentEvent::Retry(crate::RetryNotice::new(
+                "rate limited (HTTP 429)",
+                crate::RetryAttempt {
+                    delay: std::time::Duration::from_secs(31),
+                    attempt: 2,
+                    max_attempts: 10,
+                },
+            )),
+        );
+        let mut panes = PaneSet::new();
+        panes.sync(&live);
+        panes.focus(PaneId(1));
+        assert!(panes.active_pane().retry.is_some(), "the wait is live");
+
+        // The turn is cancelled: nothing is recorded, the agent just stops.
+        live.update(1, |e| e.running = false);
+        panes.sync(&live);
+        assert!(
+            panes.active_pane().retry.is_none(),
+            "the wait went with the turn: {:?}",
+            panes.active_pane().retry
         );
     }
 }
