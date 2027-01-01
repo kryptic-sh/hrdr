@@ -1681,7 +1681,9 @@ mod cache_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            listed.contains(&format!("▸ {} shell: ls", SPINNER[0])),
+            SPINNER
+                .iter()
+                .any(|mark| listed.contains(&format!("▸ {mark} shell: ls"))),
             "the running member's row keeps its spinner: {listed}"
         );
         assert!(

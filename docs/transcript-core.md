@@ -129,8 +129,8 @@ stays with each renderer. "Hub-only" is network-stack state.
   with `sections`/`text` in the past tense and `mark` returning `ActivityMark`
   (`NothingSettled`, `Ok`, `Failed`). A member still in flight contributes
   nothing and the summary takes no wall-clock input, so neither renderer
-  animates or ticks the summary line; live state lives on each member's own row
-  and on the TUI's running-turn working row.
+  animates or ticks the summary line; in the TUI, live state lives on each
+  member's own row and on the running-turn working row.
 - **Built (2027-01-01):** `ActivitySectionState` — the three-state expansion
   model (`Collapsed`, `Listed`, `MemberOpen`) with its transitions (`of`,
   `is_listed`, `has_open_member`, `summary_toggled`, `member_toggled`), which

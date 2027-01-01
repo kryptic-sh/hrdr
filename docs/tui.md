@@ -69,8 +69,9 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   (`Thought for 1m 32s · ran 2 commands · read 1 file`): a member still in
   flight contributes nothing and no label ticks. What is happening right now is
   the running-turn working row's line (below), and, listed, the member's own row
-  keeps its live spinner and its open body its live tail. The rule lives in the
-  shared core (`ActivitySummary` and `ActivityMark` in
+  keeps its live spinner and its open body its live tail; under `/verbose` a
+  streaming thought's own block line keeps its spinner and ticking time too. The
+  rule lives in the shared core (`ActivitySummary` and `ActivityMark` in
   `crates/hrdr-transcript/src/activity.rs`), so the hub renders the same
   summary; the TUI's `DynamicBody::Activity` arm (`ui/assembly.rs`) only maps
   the mark to a glyph and colour, and the row stands with its neutral mark while
