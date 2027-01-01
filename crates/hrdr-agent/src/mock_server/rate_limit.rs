@@ -109,3 +109,29 @@ async fn a_local_provider_is_never_throttled() {
     assert!(!gate.has_limit());
     assert!(gate.blocked_for().is_none());
 }
+
+/// A hosted provider gets the default concurrency cap and a rising fan-out
+/// stagger from construction, through the same client gate every request
+/// reads. No request is made: `Agent::new` is network-free.
+#[tokio::test]
+async fn a_hosted_provider_gets_the_default_cap_and_a_fan_out_stagger() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_cfg("https://opencode.ai/zen/v1".to_string(), dir.path());
+    cfg.model = "zen://test-model".parse().unwrap();
+    let agent = Agent::new(cfg).unwrap();
+    let gate = agent.client.provider_gate();
+    assert_eq!(
+        gate.policy().max_concurrent_requests,
+        Some(hrdr_llm::DEFAULT_MAX_CONCURRENT_REQUESTS)
+    );
+    assert!(gate.has_limit());
+    assert_eq!(
+        gate.spawn_stagger(),
+        Duration::ZERO,
+        "the first spawn of a batch starts immediately"
+    );
+    assert!(
+        gate.spawn_stagger() >= Duration::from_millis(500),
+        "the next spawn in the same batch is staggered"
+    );
+}
