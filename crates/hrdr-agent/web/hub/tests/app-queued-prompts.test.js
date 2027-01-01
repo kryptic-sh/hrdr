@@ -36,6 +36,13 @@ function queuedItems() {
   });
 }
 
+// The user prompts on the page.
+function userMessages() {
+  return Array.from(document.querySelectorAll(".msg-user")).map((el) =>
+    el.textContent.trim(),
+  );
+}
+
 async function ready() {
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
@@ -191,6 +198,55 @@ describe("hub queued prompts", () => {
       }),
     );
     await waitFor(() => expect(queuedItems()).toEqual([]));
+  });
+
+  it("draws one row when the same text is sent again after a cancel discarded its queue", async () => {
+    const stream = controllableSse();
+    installPage(stream);
+    render(App);
+    await ready();
+
+    // (1) A prompt sent into the running turn is queued behind it: its queued
+    // item is the one row the page shows.
+    stream.push(sseFrame(1, "turn_start"));
+    stream.push(sseFrame(2, "status_update", { run_state: "running", queued: [] }));
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "fix the tests" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    stream.push(
+      sseFrame(3, "status_update", {
+        run_state: "running",
+        queued: [{ text: "fix the tests", origin: "user" }],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems()).toEqual([
+        { text: "fix the tests", badge: "Queued", user: true },
+      ]),
+    );
+    expect(userMessages()).toEqual([]);
+
+    // (2) A cancel discards the queue before any echo: the queued item goes, and
+    // the send's claim on a `user` item goes with it.
+    stream.push(
+      sseFrame(4, "status_update", {
+        run_state: "idle",
+        detail: "cancelled active model turn; discarded 1 queued message(s)",
+        queued: [],
+      }),
+    );
+    await waitFor(() => expect(queuedItems()).toEqual([]));
+
+    // (3) The same text sent again is a prompt of its own: its echo draws no
+    // second row.
+    await fireEvent.input(input, { target: { value: "fix the tests" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(userMessages()).toEqual(["fix the tests"]));
+    stream.push(sseFrame(5, "user_message", { text: "fix the tests" }));
+    stream.push(sseFrame(6, "text_delta", { text: "on it" }));
+    await waitFor(() => expect(screen.getByText("on it")).toBeInTheDocument());
+    expect(userMessages()).toEqual(["fix the tests"]);
+    expect(queuedItems()).toEqual([]);
   });
 
   it("shows no queued item for a status that carries no queue at all", async () => {

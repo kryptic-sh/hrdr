@@ -1117,13 +1117,21 @@
   }
 
   // Take a queued item off the page, releasing the send whose row it stood in
-  // for: that send's own `user` item waits for its echo again.
+  // for: that send's own `user` item waits for its echo again. A send whose
+  // prompt the queue lost without an echo — a cancel discarded it — is no
+  // prompt of the page's any more, so its claim goes too: the same text sent
+  // later is a prompt of its own. An echoed send's `user` item is the one its
+  // claim drew, and `addUserEntryItem` marks the echo before it lands here, so
+  // that claim stays to bind the item.
   function dropQueuedEntry(index) {
     const entry = queuedItems[index];
     queuedItems.splice(index, 1);
     dropItem(entry.item);
     if (entry.sent && entry.sent.queuedItemId === entry.item.id) {
       entry.sent.queuedItemId = undefined;
+      if (!entry.sent.echoed) {
+        sentPrompts = sentPrompts.filter((sent) => sent !== entry.sent);
+      }
     }
   }
 
