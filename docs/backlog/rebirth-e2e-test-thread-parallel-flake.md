@@ -1,6 +1,6 @@
 # Rebirth e2e test fails under thread-parallel `cargo test`
 
-2027-01-01.
+2027-01-01, raised to high priority by the owner 2027-01-02.
 
 **Open:** `cargo test -p hrdr-tui --lib` (plain `cargo test`, tests in threads)
 intermittently fails
@@ -12,6 +12,13 @@ it returned `Err` instead (2027-01-01, on the slice-3 branch). The rest of the
 suite passes (1092 passed, 1 failed). It passes isolated, serially
 (`--test-threads=1`), and under `cargo nextest` (what CI runs); reproduced on
 base commit `6cd7a4c`, so it predates the rebirth relaunch.
+
+On 2027-01-02 it is the dominant local-gate flake: nearly every reviewer's plain
+`cargo test -p hrdr-tui --lib` on an unrelated slice failed only on this test
+(1293, 1296 and 1297 passed with this single failure, on different branches and
+on `main`), and the armed `HRDR_LEAK_GUARD=1` workspace run failed the guard's
+suite on it three times. Each time it passes alone. It makes every full local
+`hrdr-tui` run a retry, and it hides real failures in the summary.
 
 **What it takes:** find why the resumed session loses its `continuation` marker
 (or fails to open) when this test runs alongside the other hrdr-tui e2e tests in

@@ -16,6 +16,7 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [Rebirth e2e test fails under thread-parallel `cargo test`](rebirth-e2e-test-thread-parallel-flake.md)
 - [The TUI screenshots should come from VHS, not an HTML renderer](screenshots-vhs-capture.md)
 - [One layout setting: fold the status line's padding into `layout`](tui-layout-includes-statusline-padding.md)
 - [Live panels: what is left after the bounded window landed](tui-panels-scrollable.md)
@@ -185,7 +186,6 @@ TUI front-end/UI polish mixed in.
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
 - [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
-- [Rebirth e2e test fails under thread-parallel `cargo test`](rebirth-e2e-test-thread-parallel-flake.md)
 - [Tests that a slow machine can turn red, or green for nothing](short-limits-in-tests.md)
 - [One shared env lock for tests](test-env-locks.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
