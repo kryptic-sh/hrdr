@@ -510,14 +510,22 @@ after it. The overflow and the dropped parameter add a `Notice` row (the
 compaction notice, the queued notice); the budget's retry adds none — it is the
 live wait the working row counts down — and instead
 `hrdr_transcript::close_open_text` closes the partial's reply block, which is
-the same boundary without a row. So the user sees the partial, then the whole
-reply; the history the model sees holds only the reply. Pinned for the drain
-retry by
+the same boundary without a row. The boundary reaches the disk too: the log
+keeps a `Record::Retry` line for it, written without a canonical stamp, and
+`fold_lines` calls `close_open_text` for that line, so a resumed session and the
+hub PWA's fold — both read through `fold_lines` — split the two blocks exactly
+as the live transcript did ([sessions.md](sessions.md#persistence-format) for
+how an older build reads that line). So the user sees the partial, then the
+whole reply, on the screen and after a resume; the history the model sees holds
+only the reply. Pinned for the drain retry by
 `mock_server::retries::a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
 (mutation-checked 2026-10-19 without a boundary: the two run together as "Half
 an ansThe whole answer"; mutation-checked 2027-01-01 for the close: dropping
 `!entry.closed` in the reducer's text arm makes them run together again), and
-for the overflow by
+across the disk by
+`transcript_log::tests::a_retry_in_the_log_keeps_the_partial_and_the_restreamed_reply_apart`
+(2027-01-01: dropping the `Record::Retry` write, or the fold's
+`close_open_text`, glues them the same way), and for the overflow by
 `a_mid_stream_overflow_keeps_the_partial_and_the_reply_apart` (2026-10-20:
 without its two notices the same run-together). The dropped parameter's path is
 by reading — a parameter is refused at connect, before any text. Hiding the

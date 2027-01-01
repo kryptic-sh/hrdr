@@ -70,18 +70,30 @@ stays with each renderer. "Hub-only" is network-stack state.
 
 - **Core:** `Entry` and `EntryKind` (every variant, and the
   `{"kind","data","time"}` serde shape); `apply_event` and `TranscriptMutation`
-  (text and reasoning coalescing onto the open tail entry, empty deltas opening
-  nothing, any non-reasoning event closing an open thought,
-  `ToolOutput`/`ToolEnd` landing on the newest open call with that id through
-  `open_tool`, unknown ids ignored, `Notice` as `System`, `PeerDelivered` as a
-  received peer entry, `PeerRelayed` as a sent peer entry, `Steered` as `User`,
-  `Usage`/`Quota`/`History`/`TurnDone`/`TodoUpdated` folding to nothing);
-  `finish_open_reasoning(_at)` (thinking time); `settle_restored_entries`,
+  (text and reasoning coalescing onto the open tail entry — text not into a
+  block `close_open_text` has closed, which is how a retry keeps a restreamed
+  reply a block of its own — empty deltas opening nothing, any non-reasoning
+  event closing an open thought, `ToolOutput`/`ToolEnd` landing on the newest
+  open call with that id through `open_tool`, unknown ids ignored, `Notice` as
+  `System`, `PeerDelivered` as a received peer entry, `PeerRelayed` as a sent
+  peer entry, `Steered` as `User`, `Usage`/`Quota`/`History`/`TurnDone`/
+  `TodoUpdated` folding to nothing); `finish_open_reasoning(_at)` (thinking
+  time); `close_open_text` (see below); `settle_restored_entries`,
   `settle_restored_entries_with_reason`, `settle_interrupted_entries` and
   `settle_open_entries`; the queries `message_text`, `find_hits` and
   `transcript_to_text`; tool classification `tool_display`, `ToolDisplay`,
   `ToolBody`, `extract_shell_command`, `arg_details`, `detail_value` and
   `read_args_summary`.
+- **A reply block can be closed (2027-01-01):** `Entry::closed` is a
+  process-local, never-persisted flag (like `id`), and `close_open_text` closes
+  the assistant block at the transcript's tail so the next text delta opens one
+  of its own. Nothing renders differently; the flag only decides where the next
+  delta lands. The retry boundary is the one live case — `AgentEvent::Retry`
+  folds to no row and closes the block, so the reply the next attempt streams is
+  not glued onto the partial — and the same behaviour is asked of a transcript
+  _read back_: `Record::Retry` is a line that folds to nothing but calls
+  `close_open_text` in `fold_lines`, which is what makes the boundary survive
+  the resume and the hub PWA's fold (both go through `fold_lines`).
 - **Changes on the way in:** the reducer built in `hrdr-transcript` no longer
   reads the wall clock — `apply_event` stamps from the event's own `seq` and
   `at_ms`, and `finish_open_reasoning_at` measures thinking time from the
@@ -444,8 +456,11 @@ S4-A: 254,317 bytes wasm (83,887 bytes gzip -9) and 12,517 bytes JS glue (3,061
 bytes gzip -9). The S4-B part 1 rebuild (incremental `apply` patch) measures
 1,813,897 bytes wasm against the 1,809,858 bytes of the artifact at the parent
 commit, with the JS glue unchanged at 14,456 bytes — within the 2 MiB / 16 KiB
-budgets, and `check:wasm` reports it fresh and reproducible. The module embeds
-no machine-specific paths: the Cargo registry is remapped to `/cargo-home`, the
+budgets, and `check:wasm` reports it fresh and reproducible. The retry-boundary
+rebuild (2027-01-01: `Record::Retry` and the closed reply block in the reducer)
+measures 1,822,505 bytes wasm with the glue unchanged at 14,456 bytes — both
+inside the budgets, and `check:wasm` reports it fresh. The module embeds no
+machine-specific paths: the Cargo registry is remapped to `/cargo-home`, the
 workspace is relative, and the precompiled `std` contributes `/cargo/registry/…`
 (dlmalloc) and `/rustc/<commit>/…` paths fixed by the pinned rustc. Node 24.8.0
 fold sanity on a synthetic log (two reasoning chunks, a tool call with two

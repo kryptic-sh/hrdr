@@ -66,6 +66,23 @@ pub enum Record {
     Notice {
         msg: String,
     },
+    /// A retry the agent waited out after the stream broke off, before
+    /// re-streaming the reply it had already started. Folds to no entry of its
+    /// own: it marks where the reply block before it ended
+    /// ([`crate::close_open_text`]), so a transcript read back keeps the
+    /// partial and the restreamed reply apart the way the live one did.
+    ///
+    /// A reader that predates it counts the line as skipped (an unknown `t`).
+    Retry {
+        /// What failed, as the live wait named it: `rate limited (HTTP 429)`.
+        cause: String,
+        /// The wait the agent announced, in milliseconds.
+        delay_ms: u64,
+        /// 1-based number of the attempt the retry was about to make.
+        attempt: usize,
+        /// The whole attempt budget.
+        max_attempts: usize,
+    },
     PeerDelivered {
         sender: crate::PeerIdentity,
         text: String,
@@ -239,8 +256,26 @@ impl Record {
             // put on where the record folds into a notice, so replay draws it
             // as an error exactly like the live one. The caller (`fold_lines`)
             // folds this case through `error_notice`.
-            Record::Error { .. } | Record::End { .. } | Record::Cost(_) => None,
+            // A `Retry` is a boundary rather than a row: `fold_lines` closes the
+            // reply block before it instead of pushing an entry.
+            Record::Error { .. } | Record::End { .. } | Record::Cost(_) | Record::Retry { .. } => {
+                None
+            }
         }
+    }
+
+    /// Whether this line carries no canonical stamp of its own — the framing
+    /// records and the boundary ones, which a reader folds without `seq` or
+    /// `at_ms`.
+    pub fn is_framing(&self) -> bool {
+        matches!(
+            self,
+            Record::Start { .. }
+                | Record::Error { .. }
+                | Record::End { .. }
+                | Record::Cost(_)
+                | Record::Retry { .. }
+        )
     }
 
     /// Unix timestamp (seconds) of this interaction record, if recorded (`ts > 0`).
@@ -391,6 +426,14 @@ pub fn fold_lines(
             cost = Some(c);
             continue;
         }
+        // A retry is a boundary, not a row: the reply block before it ends
+        // there, so the reply it re-streams is a block of its own — the close
+        // the live fold makes, kept so a transcript read back from disk looks
+        // like the one the user watched.
+        if matches!(rec, Record::Retry { .. }) {
+            crate::close_open_text(&mut entries);
+            continue;
+        }
         // Each record folds through the shared event reducer. `Record::Error`
         // stores bare text that the marker is added to here.
         let body = match &rec {
@@ -451,6 +494,20 @@ mod tests {
             "got {s}"
         );
         assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
+
+        // A retry line is a boundary record: no stamp of its own, and an older
+        // reader counts it as a skipped line rather than failing the file.
+        let retry = Record::Retry {
+            cause: "rate limited (HTTP 429)".into(),
+            delay_ms: 10_000,
+            attempt: 2,
+            max_attempts: 10,
+        };
+        let s = serde_json::to_string(&retry).unwrap();
+        assert!(s.contains(r#""t":"retry""#), "got {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), retry);
+        assert!(retry.is_framing(), "it takes no canonical stamp");
+        assert!(retry.as_transcript().is_none(), "and adds no row");
     }
 
     #[test]
@@ -664,6 +721,29 @@ mod tests {
                 "error record folds to its marked notice: {msg}"
             );
         }
+    }
+
+    /// A retry line folds to no entry of its own, and closes the reply block
+    /// before it, so the reply the next attempt streamed is a block of its own
+    /// rather than an append to the partial one.
+    #[test]
+    fn a_retry_line_closes_the_reply_block_before_it() {
+        let lines = [
+            r#"{"t":"text","chunk":"Half an ans","seq":1,"at_ms":1000}"#,
+            r#"{"t":"retry","cause":"stream interrupted","delay_ms":10000,"attempt":2,"max_attempts":10}"#,
+            r#"{"t":"text","chunk":"The whole answer","seq":2,"at_ms":12000}"#,
+        ];
+        let (entries, skipped, _) =
+            fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
+        assert_eq!(skipped, 0, "the retry line is a record, not a skipped line");
+        let replies: Vec<&str> = entries
+            .iter()
+            .map(|e| match &e.kind {
+                crate::EntryKind::Assistant(text) => text.as_str(),
+                other => panic!("not a reply block: {other:?}"),
+            })
+            .collect();
+        assert_eq!(replies, ["Half an ans", "The whole answer"]);
     }
 
     /// Stamped lines fill `seq`, `first_at_ms` and the wire time; coalescing

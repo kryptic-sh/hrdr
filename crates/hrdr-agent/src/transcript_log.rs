@@ -88,12 +88,26 @@ pub fn apply_to(cost: TranscriptCost, usage: &mut crate::AgentUsage) {
 /// Project a live agent event onto the transcript record to persist, if any.
 /// The write side of the sub-agent transcript: keeps tool args and results
 /// intact. Bulky bookkeeping (`Usage`, `History`) and non-transcript signals
-/// (`TurnDone`, `TodoUpdated`) are dropped.
+/// (`TurnDone`, `TodoUpdated`) are dropped. A retry is kept as
+/// [`Record::Retry`]: no entry of its own, but the boundary the reply block it
+/// broke off ended at.
 ///
 /// A free function rather than a `Record` method because it names
 /// [`crate::AgentEvent`], which stays in `hrdr-agent`.
 pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
     use crate::AgentEvent;
+    // A retry keeps a line of its own in the log — the marker the reply block
+    // it broke off ended at — though it folds to no entry: a transcript read
+    // back closes the block exactly as the live one did. No canonical stamp, so
+    // it takes no sequence number.
+    if let AgentEvent::Retry(notice) = ev {
+        return Some(Record::Retry {
+            cause: notice.cause.clone(),
+            delay_ms: u64::try_from(notice.delay.as_millis()).unwrap_or(u64::MAX),
+            attempt: notice.attempt,
+            max_attempts: notice.max_attempts,
+        });
+    }
     let body = match ev {
         AgentEvent::Reasoning(t) => hrdr_transcript::EventBody::Reasoning(t.clone()),
         AgentEvent::Text(t) => hrdr_transcript::EventBody::Text(t.clone()),
@@ -373,8 +387,8 @@ impl TranscriptLog {
         self.write_timed(rec, Some(stamp), Instant::now());
     }
 
-    /// Record a framing record (`Start`, `Error`, `End`, `Cost`) with no
-    /// canonical stamp: the line carries neither `seq` nor `at_ms`, and the
+    /// Record a framing record (`Start`, `Error`, `End`, `Cost`, `Retry`) with
+    /// no canonical stamp: the line carries neither `seq` nor `at_ms`, and the
     /// record's own `ts` says when the agent acted.
     pub fn write_framing(&mut self, rec: &Record) {
         #[cfg(any(debug_assertions, test))]
@@ -496,15 +510,13 @@ impl TranscriptLog {
     }
 }
 
-/// Whether `rec` is a framing record (`Start`, `Error`, `End`, `Cost`) rather
-/// than a canonical transcript event. `Start` folds to the opening prompt on
-/// read, but it is written by the framing path beside `End`.
+/// Whether `rec` is a framing or boundary record (`Start`, `Error`, `End`,
+/// `Cost`, `Retry`) rather than a canonical transcript event. `Start` folds to
+/// the opening prompt on read, but it is written by the framing path beside
+/// `End`; a `Retry` folds to the close of the reply block before it.
 #[cfg(any(debug_assertions, test))]
 fn is_framing_record(rec: &Record) -> bool {
-    matches!(
-        rec,
-        Record::Start { .. } | Record::Error { .. } | Record::End { .. } | Record::Cost(_)
-    )
+    rec.is_framing()
 }
 
 /// A writer that goes away mid-stream still owes its buffered deltas to the
@@ -1216,6 +1228,59 @@ mod tests {
                 ] if u == "audit the config"
             ),
             "reconstructed in log order: {kinds:?}"
+        );
+    }
+
+    /// A retry keeps the reply it broke off apart from the reply the next
+    /// attempt streams, across the disk: the log holds the partial, the retry
+    /// and the restreamed reply, and reading it back folds two reply blocks —
+    /// not the one glued block a missing boundary leaves, with the `closed`
+    /// flag being process-local.
+    #[test]
+    fn a_retry_in_the_log_keeps_the_partial_and_the_restreamed_reply_apart() {
+        use crate::{
+            AgentEvent,
+            EntryKind,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(std::sync::Mutex::new(
+            TranscriptLog::create(dir.path(), "004-retry").unwrap(),
+        ));
+        let source = crate::StampSource::new();
+        let events = [
+            source.stamp(AgentEvent::Steered("hello".into())),
+            source.stamp(AgentEvent::Text("Half an ans".into())),
+            source.stamp(AgentEvent::Retry(crate::RetryNotice {
+                cause: "stream interrupted".to_string(),
+                delay: std::time::Duration::from_secs(10),
+                attempt: 2,
+                max_attempts: 10,
+            })),
+            source.stamp(AgentEvent::Text("The whole answer".into())),
+        ];
+        // The route the registry writes a turn's events through.
+        crate::registry::flush_transcript_events(&writer, &events);
+        writer.lock().unwrap().flush();
+        drop(writer);
+
+        let entries = read_transcript(&dir.path().join("004-retry.jsonl"));
+        let replies: Vec<String> = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntryKind::Assistant(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            ["Half an ans", "The whole answer"],
+            "read back as two blocks: {entries:#?}"
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| matches!(&e.kind, EntryKind::System(_))),
+            "the retry left no row of its own: {entries:#?}"
         );
     }
 

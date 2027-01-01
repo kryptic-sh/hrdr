@@ -158,6 +158,9 @@ pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[Stamped
         match crate::transcript_log::from_event(ev.event()) {
             Some(rec) => match ev.stamp() {
                 Some(stamp) => w.write_stamped(&rec, stamp),
+                // A boundary record takes no canonical stamp: a retry is written
+                // like the framing lines, with neither `seq` nor `at_ms`.
+                None if rec.is_framing() => w.write_framing(&rec),
                 None => {
                     debug_assert!(false, "canonical event reached the log unstamped");
                     w.write_unstamped_fallback(&rec);

@@ -49,17 +49,23 @@ vendor-doc facts.
   wait, and the attempt number, all from `hrdr_agent::retry_notice`. One wording
   every frontend reads: the TUI counts the wait down on the pane's working row
   (its working-row notes in [tui.md](tui.md)), while `hrdr run` and the hub
-  print the same line once with the whole wait (`RetryNotice::message`, which
-  the hub's `Notice` wire event still carries unchanged). It adds no transcript
-  row, so nothing on screen shows a stale number, and a retry the budget refuses
-  (non-transient, or spent) ends the turn with its failure as before.
+  print the same text once with the whole wait (`RetryNotice::message`). The
+  hub's `Notice` wire event is unchanged; `hrdr run --json` prints it as the
+  live `notice` line — the same `type` and `text`, and no `seq`/`at_ms`, because
+  a retry adds no transcript row and so has nothing to stamp. Nothing on screen
+  shows a stale number, and a retry the budget refuses (non-transient, or spent)
+  ends the turn with its failure as before.
 - **Mid-stream retries after visible text stay.** A timeout (or drop) after
   partial text or reasoning was emitted still retries within the shared round
   budget, and the retry's own event closes the cut-off reply block
   (`hrdr_transcript::close_open_text`), so the restreamed reply is a block of
   its own (pinned by `a_mid_stream_retry_keeps_the_partial_and_the_reply_apart`
-  and `a_mid_stream_idle_timeout_is_retried`). A "never retry after visible
-  output" rule was deliberately not folded in here.
+  and `a_mid_stream_idle_timeout_is_retried`). The boundary is persisted as a
+  `Record::Retry` line that folds to nothing but closes the block on read, so a
+  resumed transcript and the hub PWA's fold split the two blocks as the live
+  transcript did (pinned by
+  `a_retry_in_the_log_keeps_the_partial_and_the_restreamed_reply_apart`). A
+  "never retry after visible output" rule was deliberately not folded in here.
 
 ## Wrap-up round wire shape (`--max-steps`)
 
