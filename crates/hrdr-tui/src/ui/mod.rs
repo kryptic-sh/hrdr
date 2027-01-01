@@ -61,6 +61,7 @@ mod block;
 mod modals;
 mod panels;
 mod peer;
+mod section;
 mod status;
 mod sticky;
 mod tool_group;

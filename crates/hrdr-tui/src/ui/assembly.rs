@@ -20,11 +20,15 @@ use hrdr_transcript::{
     is_activity_member,
 };
 
+use super::section::{
+    FinalizedBlock,
+    finalize_block,
+    member_body_block,
+};
 use super::tool_group::{
     activity_list_separator_block,
     activity_member_row_block,
     activity_summary_block,
-    tool_call_block,
 };
 use super::tool_render::{
     ToolState,
@@ -365,18 +369,6 @@ impl PendingBlock {
     }
 }
 
-/// An owned block plus the already-decided relationship to its follower.
-/// Assembly never builds frame-borrowed chunks or lazy closures.
-#[derive(Clone)]
-struct FinalizedBlock {
-    block: PendingBlock,
-    next_bg: Option<Color>,
-    /// The block below is a listed section's gap row, which is its own blank
-    /// separation: this block drops its bottom pad for it and gets no separator
-    /// row of its own.
-    next_list_gap: bool,
-}
-
 /// The owned result of scanning transcript entries before frame-local rendering.
 pub(super) struct TranscriptAssembly {
     blocks: Vec<FinalizedBlock>,
@@ -425,21 +417,6 @@ struct AssemblyKey {
     verbose: bool,
     thinking: bool,
     queued: bool,
-}
-
-fn finalize_block(
-    blocks: &mut Vec<FinalizedBlock>,
-    pending: Option<PendingBlock>,
-    next_bg: Option<Color>,
-    next_list_gap: bool,
-) {
-    if let Some(block) = pending {
-        blocks.push(FinalizedBlock {
-            block,
-            next_bg,
-            next_list_gap,
-        });
-    }
 }
 
 /// Resolve an owned dynamic descriptor against the current transcript. An index
@@ -749,78 +726,6 @@ pub(super) fn separator<'a>() -> Chunk<'a> {
     Chunk::plain(ChunkRows::Ready(SEP.with(Rc::clone)), None)
 }
 
-/// The block for one thinking member of an activity section: with `/thinking`
-/// on, the thought's full text; otherwise a folded `✓ Thought for …` summary
-/// line that opens its text on click (`open_entries`), or the open text once
-/// the reader has opened it. `section_bg` is the surface an open body wears
-/// when it sits under a listed section's row ([`Theme::activity_bg`]);
-/// `None` for the block as the entry itself renders it.
-fn reasoning_block(
-    app: &App,
-    entry: &Entry,
-    idx: usize,
-    width: u16,
-    inner: u16,
-    section_bg: Option<Color>,
-) -> PendingBlock {
-    let entry_open = app.open_entries.contains(&entry.id());
-    let full = app.thinking || entry_open;
-    let open = !app.thinking && full;
-    let theme = &app.theme;
-    let kind = match section_bg {
-        Some(_) => BlockKind::ActivityBody,
-        None => BlockKind::Reasoning,
-    };
-    let bg = section_bg.unwrap_or_else(|| BlockKind::Reasoning.bg(theme));
-    // An open thought's markdown carries the background its code and inline
-    // code spans sit on, so the surface is part of the body's cache key.
-    let mut hasher = DefaultHasher::new();
-    entry.content_hash.hash(&mut hasher);
-    section_bg.is_some().hash(&mut hasher);
-    let ck: BodyKey = (hasher.finish(), width, app.verbose, full, entry_open);
-    if app.thinking {
-        let body = cached_body(app.render_cache_id, idx, ck, || {
-            let DisplayEntry::Reasoning { text, .. } = entry.display() else {
-                unreachable!("only reasoning members render as reasoning blocks");
-            };
-            markdown_lines(&text, &theme.reasoning_md, bg, inner)
-        });
-        PendingBlock {
-            idx,
-            kind,
-            role: BlockRole::ModelText,
-            body: BodySource::Cached(body),
-            lent: Vec::new(),
-            body_key: ck,
-            hit_target: None,
-            msgs: 0,
-        }
-    } else {
-        // A folded thought is a summary line; one opened in full is the
-        // model's text.
-        let role = if open {
-            BlockRole::ModelText
-        } else {
-            BlockRole::Summary
-        };
-        PendingBlock {
-            idx,
-            kind,
-            role,
-            body: BodySource::Dynamic(DynamicBody::Reasoning {
-                entry_idx: idx,
-                entry_id: entry.id(),
-                open,
-                section: section_bg.is_some(),
-            }),
-            lent: Vec::new(),
-            body_key: ck,
-            hit_target: Some(ChunkTarget::Entry(idx)),
-            msgs: 0,
-        }
-    }
-}
-
 /// What an activity section draws for one member this frame.
 enum MemberPlan {
     /// Folded away behind the section summary.
@@ -831,27 +736,6 @@ enum MemberPlan {
     /// The member's own block — `/verbose`'s fan-out, or a thought `/thinking`
     /// holds open in a folded section.
     Block,
-}
-
-/// The block for an activity member whose body is shown: a tool call's block,
-/// or a thought's (its full text, or the folded `✓ Thought for …` line when it
-/// is not open). `section_bg` is the surface a body opened under a listed
-/// section's row wears ([`Theme::activity_bg`]); `None` for a member block the
-/// section does not list (`/verbose`, a folded section's `/thinking` thought),
-/// which keeps its own block background.
-fn member_body_block(
-    app: &App,
-    member: &Entry,
-    idx: usize,
-    width: u16,
-    inner: u16,
-    section_bg: Option<Color>,
-) -> PendingBlock {
-    if matches!(member.kind, EntryKind::Tool { .. }) {
-        tool_call_block(app, member, idx, width as usize, section_bg)
-    } else {
-        reasoning_block(app, member, idx, width, inner, section_bg)
-    }
 }
 
 /// Returns the transcript as a list of rendered blocks, plus the chunk each
