@@ -11,8 +11,8 @@ goes into the work queue or its area section at the right priority position.
 
 ## Next
 
-- [A `--yolo` session shows nothing about its sandbox on the hudr-style bar](statusline-yolo-badge-missing.md)
 - [The turn-end TODO nudge fires while background commands are still running](todo-nudge-ignores-background-work.md)
+- [A `--yolo` session shows nothing about its sandbox on the hudr-style bar](statusline-yolo-badge-missing.md)
 - [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
