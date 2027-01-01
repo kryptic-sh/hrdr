@@ -35,7 +35,16 @@ there. The sixth, the per-frame full-transcript layout walk, was measured on
 2027-01-02 and is in Frame layout walk below: it named three per-frame wastes —
 a copy of every assembled block, a fingerprint hashed for every block to key the
 block cache, and the activity summary rebuilt every frame instead of cached —
-all three fixed, which halved the walk's per-block cost.
+all three fixed, which halved the walk's per-block cost. The seventh, the
+submit-time `@mention` attach reads on the UI thread, was measured on 2027-01-02
+and is in Attach reads on the UI thread below: text, directory and `:command`
+expansion is 9µs–0.9ms, and the only stall over 1ms — a 20 MB media attachment
+at 12–17ms — is `Attachment::new`'s SHA-256 and pdf payload walk rather than the
+read, so the async move and the read-path copies were declined. The two
+remaining open items were measured the same day and declined too: the Windows
+memory cache, whose loss on a coarse-mtime root is 0.27ms a turn (297.55µs cold
+against 30.32µs cached over 40 files), and the grep backlog item's whole-file
+read, a fraction of a millisecond of a 5.2–5.6ms 20 MB scan.
 
 ## Frame cost
 
@@ -943,6 +952,39 @@ weighed then.
 
 ## Declined and disproved optimizations
 
+- **Declined 2027-01-02 — moving the submit-time `@mention` expansion off the UI
+  thread, or shaving the attach read's copies (measured).** The expansion is
+  9µs–0.9ms for text, directory and `:command` submits; only a large media
+  attachment reaches over 1ms (12.24ms for a 20 MB image, 16.76ms for a 20 MB
+  pdf), and ~12ms of that is `Attachment::new`'s SHA-256 digest and pdf payload
+  walk, which the message needs before it can be sent. A single reserved buffer
+  (1.87ms against 457.68µs) and no `Vec`→`Arc` copy would each shave a
+  millisecond or two of the 20 MB case, nothing observable at ordinary
+  attachment sizes. Method and numbers: Attach reads on the UI thread above.
+
+- **Declined 2027-01-02 — streaming the single-line grep walk over under-cap
+  files (measured).** The backlog item `grep-reads-under-cap-files-whole` asked
+  for a streaming walk if large-but-under-cap files matter. Measured in
+  `--release` on Linux x86_64 with a throwaway example probe (deleted) calling
+  `GrepTool` through `ToolContext` under the `gatr perf` lock on an idle disk,
+  over 20 MB files of 80-byte lines: one file with an absent pattern is
+  5.16–5.59ms, of which the regex scan per line is 3.84ms, `lines().count()`
+  1.51ms, the whole-file read, UTF-8 validation and line scan together 2.60ms
+  and `fs::read` alone 455.85µs; three files take 15.47ms. A streaming walk
+  still reads every byte, still validates UTF-8 line by line and still
+  regex-scans every line, so it can drop only the whole-file buffer and the
+  up-front validation pass — part of that 2.60ms — while adding an up-front
+  binary check and a ring buffer for context windows. The walk already runs in
+  `spawn_blocking` off the UI thread, on one file at a time, never above
+  `MAX_READ_BYTES`. The backlog item can be closed.
+
+- **Declined 2027-01-02 — changing the memory cache's mtime-only key to survive
+  a coarse-mtime root (measured).** On the fine-mtime Linux host the cache saves
+  0.27ms a turn's recall over 40 memory files (297.55µs cold against 30.32µs
+  cached); a content hash or size-plus-mtime key would give up the cheap stat to
+  recover a fraction of a millisecond on a Windows box whose mtime probe
+  declines the cache. Method and numbers: Memory cache on Windows above.
+
 - **Declined 2027-01-01 — indexing the page's item ids (`findItem`) instead of
   scanning `transcriptItems` (measured).** The linear id scan is what made the
   page's `syncSectionItems` sweep quadratic; with the sweep bounded to the
@@ -1115,13 +1157,58 @@ weighed then.
 
 ## Attach reads on the UI thread
 
-**Attach reads still run on the UI thread.** The `@file` reads are bounded (~100
-KB per file) and one-shot at submit, while the change would convert the whole
-input path (`on_key` → `submit_input` → `send_main`/`send_to_subagent`) to async
-— a disproportionate ripple for a stall that is imperceptible next to the
-per-round save that the threading work removed. If the submit-time stall ever
-shows up, the reads in `crates/hrdr-app/src/util.rs`
-(`read_attach_file`/`read_attach_dir`/`discover_commands`) are the site.
+**Measured 2027-01-02 and declined.** The `@mention` expansion runs
+synchronously on the UI thread at submit (`prepare_main_steer` in
+`hrdr-tui/src/app/send.rs` → `hrdr_app::prepare_outgoing_via` →
+`prepare_outgoing_tracked` → `expand_mentions_tracked` in
+`hrdr-app/src/util.rs`), and its reads are `read_attach_file`, `read_attach_dir`
+and `read_attach_media` in `hrdr-tools/src/attach.rs`. Measured in `--release`
+on Linux x86_64 (32 cores, AMD Ryzen 9 9950X3D) with a throwaway example probe
+(deleted) calling `prepare_outgoing_tracked` over a fixture tree under
+`~/.cache`, under the `gatr perf` lock with the working directory's disk idle
+(`gatr` reported no requests at the start and end of the run); each row is the
+median of 20–2,000 iterations:
+
+| submit input                                 | median   |
+| -------------------------------------------- | -------- |
+| bare input, no mentions                      | 0.09µs   |
+| `@small.txt` (10 lines)                      | 9.58µs   |
+| `@cap.txt` (100 KB, `MAX_ATTACH_BYTES`)      | 51.30µs  |
+| `@big10.txt` (10 MB, cut at the 100 KB cap)  | 52.63µs  |
+| `@dir5k/` (5,000 entries)                    | 879.37µs |
+| `@shot.png` (1 MB image)                     | 430.69µs |
+| `@huge.png` (20 MB image)                    | 12.24ms  |
+| `@huge.pdf` (20 MB pdf)                      | 16.76ms  |
+| `:build` (command discovery, project `Load`) | 782.18µs |
+
+Text and directory attaches are imperceptible; a large media file is the only
+stall a person could see, and the read is not where it goes. A second probe on
+the 20 MB fixtures measured `fs::read` at 284.64µs; the current two-buffer read
+(`tail` Vec then `extend_from_slice` in `read_attach_media`) at 1.87ms against
+457.68µs for the same read into one reserved buffer; a `Vec` clone plus the
+`Arc<[u8]>` conversion at 2.24ms together; `sha256_hex` over the payload at
+7.56ms; and `Attachment::new` at 12.05ms for the pdf and 7.55ms for the png —
+the pdf's extra ~4.5ms is its payload walk for the token estimate.
+
+- **Declined: moving the expansion off the UI thread.** At ordinary sizes the
+  stall is sub-millisecond (`MAX_ATTACH_BYTES` caps a text attach at 51.30µs; a
+  1 MB image is 430.69µs; a 5,000-entry directory is 879.37µs; a `:command`'s
+  discovery is 782.18µs), and the 12–17ms of a 20 MB image or pdf is
+  `Attachment::new`'s SHA-256 digest and payload walk, which must still happen
+  before the message can carry the attachment. Converting `on_key` →
+  `submit_input` → `send_main`/`send_to_subagent` to async would move at most
+  the measured read (284.64µs `fs::read`, 1.87ms through the current two-buffer
+  read) and turn a rare one-frame hitch into a reply that takes seconds to
+  arrive.
+- **Declined: the read-path copies.** A single reserved buffer (1.87ms against
+  457.68µs on 20 MB) and no `Vec`→`Arc` copy (2.24ms together with the clone)
+  would each shave a millisecond or two of that 16.8ms, with a fraction of it at
+  a few megabytes and nothing observable outside a benchmark to test it by.
+- **Revisit if** a felt-lag report names attaching a large pdf. Then the two
+  dominant costs could move to where they are already needed off the UI thread:
+  the digest to `attachment_store::attachment_refs` at the session's off-thread
+  autosave, and the pdf payload walk to `estimated_tokens` in the turn's
+  compaction estimate (its only caller).
 
 ## Memory cache on Windows
 
@@ -1133,3 +1220,12 @@ shows up, the reads in `crates/hrdr-app/src/util.rs`
   cached memory until the test forced the verdict
   (`a_cache_hit_shares_the_cached_memory`). Correct by design (a stale hit is
   worse than a re-read); it only means the cache's win is platform-dependent.
+- **Measured 2027-01-02 on the fine-mtime Linux host and declined to change the
+  key.** A throwaway example probe (deleted) called `hrdr_tools::memory::recall`
+  under the `gatr perf` lock over eight roots of 40 memory files each: the
+  first, cold load of a root — what a root whose probe declines the cache pays
+  on every call, plus the once-per-process probe on that root — measured
+  297.55µs (median of 8), and the cached reloads 30.32µs (median of 160, mtime
+  hits). The cache-off state therefore costs 0.27ms a turn's recall, and a key
+  that also survived a coarse clock (content hash, size plus mtime) would give
+  up the cheap stat to save a fraction of a millisecond.
