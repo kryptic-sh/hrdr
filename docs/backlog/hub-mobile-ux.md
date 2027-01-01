@@ -6,7 +6,11 @@ Owner request (2027-01-01): look at how hrdr hub works on mobile and improve its
 UX/UI. Read-only audit of the PWA (`crates/hrdr-agent/web/hub`) at phone widths.
 The first slice landed the 16px input floor, `color-scheme: dark` and a Chromium
 mobile Playwright project (`mobile-chromium`, `tests/e2e/mobile.spec.js`,
-recorded in `docs/hub.md`'s "Mobile viewport." bullet); the rest is open.
+recorded in `docs/hub.md`'s "Mobile viewport." bullet); a second slice closed F5
+(Sessions toggles the drawer, with focus and Escape), F6
+(`overscroll-behavior: contain`), F7 (12px phone text floor, including the
+10–11px peers) and F8 (composer autosize, with resize refit and `resize: none`).
+The rest is open.
 
 **Open — findings, by value** (lettered as in the audit):
 
@@ -18,16 +22,6 @@ recorded in `docs/hub.md`'s "Mobile viewport." bullet); the rest is open.
   no `visualViewport` handling; add `interactive-widget=resizes-content` and a
   `--vvh` from `visualViewport` feeding `handleViewportResize` (device check
   needed).
-- **F5 Sessions button never closes the drawer** (`openDrawer` does not toggle;
-  only the ~54px backdrop or a session pick closes it). Toggle with
-  `aria-expanded` plus a close control in the drawer header.
-- **F8 Composer does not autosize** (fixed 58–180px textarea with an inner
-  scrollbar): grow from `scrollHeight` capped at the existing max.
-- **F6 `overscroll-behavior: contain`** on `.transcript` and `.session-list` so
-  over-scroll does not chain to the document.
-- **F7 10–11px text** on a phone (machine header/badge, session meta, tool
-  label/badge, usage/stream pills, failed-turn): 12px floor under
-  `@media (max-width: 768px)`.
 - **F11 PWA install polish:** a full-bleed icon marked `"any maskable"` in
   `public/manifest.webmanifest` (circle-cropped on Android), no
   `id`/`orientation`/`shortcuts`, and `apple-touch-icon` is the 192px icon (iOS

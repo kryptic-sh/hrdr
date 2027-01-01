@@ -83,6 +83,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first column instead of on the row's last cell, and the input box grows by the
   cursor's row when the text ends exactly at the right edge
   (`crates/hrdr-editor`).
+- The hub PWA on a phone gained four fixes: the Sessions button toggles the
+  drawer (with `aria-expanded`, a drawer-header Close control, focus moved into
+  the drawer on open and Escape to close, and the drawer measured below the
+  topbar so the update banner cannot cover it), the transcript and session list
+  contain over-scroll, secondary text on phones has a 12px floor, and the
+  composer grows with its draft up to the stylesheet's max (and refits on
+  resize, `resize: none`) (`crates/hrdr-agent`).
 - Theme following now re-applies as soon as the focused agent's
   `provider://model` changes — a `/model` switch or an auto-resume adoption
   re-themes on the spot — instead of waiting for the next focus change
