@@ -96,10 +96,10 @@ harness.
   member finishes and never animates.
 - **What stays bespoke.** Markdown parsing, sanitization and cache, scroll
   windowing and retention, scroll anchoring, the turn dividers, usage pills, ask
-  cards, the `transcript-notice` item, the sent-prompt echo claim and command
-  note, the error-card memory, auth and offline UI, and every transcript item
-  component: `TranscriptItem.svelte` draws one entry from the fields the core's
-  entry kind gives it.
+  cards, the `transcript-notice` item, the queued-prompt marker, the sent-prompt
+  echo claim and command note, the error-card memory, auth and offline UI, and
+  every transcript item component: `TranscriptItem.svelte` draws one entry from
+  the fields the core's entry kind gives it.
 - **Folding a batch.** `CoreTranscript.foldHubEvents` folds a batch of hub
   events into a full view (each event as the durable record line it stands for)
   for a history page or an offline cache. The hub still has neither — no
@@ -234,6 +234,24 @@ harness.
   shows once live and still appears from the replay after a reload or a session
   switch. A replayed opener lands ahead of the `turn_start` divider, which the
   session uploads before it.
+- **Queued prompts.** A prompt sent while a turn runs — typed in the TUI, sent
+  from this page, or a peer message, tool report or harness note waiting on the
+  session — is drawn under the transcript with its badge until its turn drains
+  it, the way the TUI draws its pending block. The queue is session state, not
+  transcript history: the node reports the main pane's pending list on every
+  `StatusUpdate` (`HubEvent::StatusUpdate.queued`, at most
+  `HUB_EVENT_QUEUED_PROMPTS_MAX` prompts of `HUB_EVENT_QUEUED_PROMPT_MAX_BYTES`
+  each, carrying the origin kind rather than a label), so one status states the
+  whole queue and an empty one — omitted from the JSON — clears what the last
+  put up, whether a turn started the prompt or a cancel discarded it. The hub
+  keeps that status in the session's live stream like any other event, so a page
+  that connects later, or reconnects after a hub restart, replays the queue as
+  it stands. `src/lib/queued-prompts.js` words the badge per origin (`Queued`,
+  `Queued peer`, `Queued tool result`), and only the user's own prompt takes the
+  prompt look: a peer's message or a tool's report draws as a notice, so a
+  delivery the user did not write never reads as their own words. A prompt past
+  its byte cap shows the truncation marker, and a queue past the cap shows its
+  head — the prompts past it still run on the node.
 - **Ask cards and composer drafts.** A question is open only while it is the
   session's latest ask and the run state is `waiting_ask` — a status the TUI
   sends before the next `ask_prompt` and also when something else changes while

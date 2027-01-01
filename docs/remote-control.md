@@ -145,6 +145,18 @@ and random 32-hex `stream_epoch`. The hub keeps bounded producer epoch cursors
 per session so a reconnecting node reusing an old epoch/seq cannot reset the
 stream.
 
+`HubEvent::StatusUpdate` also states what is queued behind the session's running
+turn (`queued: Vec<HubQueuedPrompt>`): each prompt's display `text`, bounded by
+`HUB_EVENT_QUEUED_PROMPT_MAX_BYTES`, and its `origin` — `user`, `orchestrator`,
+`peer`, `tool` or `system` — with at most `HUB_EVENT_QUEUED_PROMPTS_MAX` of
+them, bounded like every other event field (`bound_hub_event`) so the widest
+status stays under `HUB_EVENT_MAX_BYTES`. It is a whole-queue snapshot carried
+beside `detail` and omitted from the JSON when empty, so it adds no frame and no
+per-prompt event: a node that never sends it is unaffected, and a peer build
+that predates the field refuses a status carrying it exactly as it refuses any
+field it does not know. What the page draws from it is
+[hub.md](hub.md#pwa-stack).
+
 Protocol v4 adds minimal view-only child (sub-agent) sessions. Nodes send
 `HubFrame::ChildRegister(HubChildRegistration)` (`child_id`, `label`,
 `provider`, `model`, `run_state`; a child whose run has finished reports
