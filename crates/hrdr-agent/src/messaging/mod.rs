@@ -74,6 +74,7 @@ pub use discovery::{
 };
 use hrdr_tools::local_ipc::{
     Connection,
+    EndpointId,
     Listener,
     Registration,
     SessionDescriptor,
@@ -1150,6 +1151,35 @@ async fn receive(
         .map_err(|error| at_step(kind, error))
 }
 
+/// The live registration of the connection's kernel-authenticated peer, matched
+/// by endpoint identity: the endpoint's pid must be the connection's
+/// kernel-authenticated peer pid, and its random generation names the
+/// registration.
+///
+/// The registration's `session_id` is mutable — a session renames in place when
+/// its first turn mints an id, while messages it signed under the old id are
+/// still in flight — and that rename can land between the sender signing and
+/// this check. The id a message was sent under is authenticated by its
+/// certificate ([`verify_envelope`]), so matching the endpoint is what ties the
+/// request to a live local process; comparing the mutable id here refused a
+/// live sender's in-flight message.
+fn registered_peer<'a>(
+    candidates: &'a [SessionDescriptor],
+    endpoint: &EndpointId,
+    peer_pid: u32,
+    role: &str,
+) -> io::Result<&'a SessionDescriptor> {
+    candidates
+        .iter()
+        .find(|candidate| &candidate.endpoint == endpoint && candidate.endpoint.pid() == peer_pid)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("unregistered peer {role}"),
+            )
+        })
+}
+
 /// Act on `request` and send its reply, returning the status sent.
 async fn answer(
     connection: &mut Connection,
@@ -1158,6 +1188,7 @@ async fn answer(
     directory: &UserDirectory,
     shared: &Shared,
 ) -> io::Result<SendStatus> {
+    let peer_pid = connection.peer_pid();
     let status = if !request.receiver.matches(descriptor) {
         SendStatus::SessionChanged
     } else {
@@ -1224,19 +1255,12 @@ async fn answer(
                     }
                 };
                 let candidates = retry(|| directory.list_candidates()).await?;
-                let registered_sender = candidates
-                    .into_iter()
-                    .find(|candidate| {
-                        sender.matches(candidate)
-                            && candidate.endpoint.pid() == connection.peer_pid()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::PermissionDenied, "unregistered peer sender")
-                    })?;
+                let registered_sender =
+                    registered_peer(&candidates, &sender.endpoint, peer_pid, "sender")?;
                 let peer_identity = PeerIdentity {
                     session_id: verified.session_id.clone(),
-                    session_name: registered_sender.session_name,
-                    cwd: registered_sender.working_directory,
+                    session_name: registered_sender.session_name.clone(),
+                    cwd: registered_sender.working_directory.clone(),
                     agent: verified.agent.clone(),
                     machine: verified.machine.clone(),
                     fingerprint: Some(verified.fingerprint.clone()),
@@ -1252,15 +1276,8 @@ async fn answer(
                     }
                 };
                 let candidates = retry(|| directory.list_candidates()).await?;
-                let _registered_sender = candidates
-                    .into_iter()
-                    .find(|candidate| {
-                        sender.matches(candidate)
-                            && candidate.endpoint.pid() == connection.peer_pid()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::PermissionDenied, "unregistered peer sender")
-                    })?;
+                let _registered_sender =
+                    registered_peer(&candidates, &sender.endpoint, peer_pid, "sender")?;
                 admit_chunk(shared, &chunk, &verified)
             }
             Payload::ForwardedRemote {
@@ -1282,18 +1299,8 @@ async fn answer(
                 // Verify the local forwarder is a live, kernel-authenticated
                 // same-OS-user process before admitting the forwarded envelope.
                 let candidates = retry(|| directory.list_candidates()).await?;
-                let _registered_forwarder = candidates
-                    .into_iter()
-                    .find(|candidate| {
-                        forwarder.matches(candidate)
-                            && candidate.endpoint.pid() == connection.peer_pid()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "unregistered peer forwarder",
-                        )
-                    })?;
+                let _registered_forwarder =
+                    registered_peer(&candidates, &forwarder.endpoint, peer_pid, "forwarder")?;
                 // Independently verify the remote peer's Ed25519 signature and
                 // certificate chain with clock skew tolerance so even the local
                 // leader cannot forge a remote peer's signature.
@@ -1326,18 +1333,8 @@ async fn answer(
             }
             Payload::ForwardedRemoteChunk { forwarder, chunk } => {
                 let candidates = retry(|| directory.list_candidates()).await?;
-                let _registered_forwarder = candidates
-                    .into_iter()
-                    .find(|candidate| {
-                        forwarder.matches(candidate)
-                            && candidate.endpoint.pid() == connection.peer_pid()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "unregistered peer forwarder",
-                        )
-                    })?;
+                let _registered_forwarder =
+                    registered_peer(&candidates, &forwarder.endpoint, peer_pid, "forwarder")?;
                 let verified = match verify_attachment_chunk_with_skew(
                     &chunk,
                     unix_now_secs(),

@@ -341,6 +341,57 @@ async fn native_refresh_close_and_new_generation() {
     assert!(replacement.next().is_none());
 }
 
+/// A message signed under the id a session was published with is still
+/// admitted when the session renames in place before the receiver checks its
+/// registration — the rename a session's first turn performs while its own
+/// model may already be messaging another session. The endpoint ties the
+/// request to the live process; the id it signed under is what the receiver
+/// reports.
+#[tokio::test]
+async fn a_sender_renamed_after_signing_is_still_admitted() {
+    let root = hrdr_test_support::ipc_tempdir();
+    let a = runtime(root.path(), "a", "/one").await;
+    let b = runtime(root.path(), "b", "/two").await;
+    let old = a.descriptor();
+    let envelope = a
+        .shared
+        .state
+        .lock()
+        .unwrap()
+        .session_key
+        .sign_envelope(
+            b.descriptor().session_id,
+            "main",
+            DEFAULT_CONTENT_TYPE,
+            "sent before the rename",
+        )
+        .unwrap();
+    let request = Request {
+        version: VERSION,
+        receiver: SessionRef::from(&b.descriptor()),
+        payload: Payload::Message {
+            sender: SessionRef::from(&old),
+            envelope: Box::new(envelope),
+        },
+    };
+    a.refresh("a-saved".into(), "renamed".into(), "/one".into())
+        .await
+        .unwrap();
+    assert_eq!(a.descriptor().session_id, "a-saved");
+    assert_eq!(
+        raw(&b, serde_json::to_value(request).unwrap())
+            .await
+            .unwrap()
+            .status,
+        SendStatus::Accepted
+    );
+    let message = b.next().unwrap();
+    assert_eq!(message.body.sent, "sent before the rename");
+    let peer = sender(&message);
+    assert_eq!(peer.session_id, "a", "the id it signed under");
+    assert_eq!(peer.session_name, "renamed");
+}
+
 /// Every connection leaves its accept and its ending behind — answered or
 /// dropped, with why — so a session that is open while a peer's probes fail
 /// can say what it saw of them.
@@ -1689,10 +1740,14 @@ async fn sibling_rejects_tampered_forwarded_remote_signature_and_unregistered_fo
     assert_eq!(status, SendStatus::Unauthorized);
     assert!(target.next().is_none());
 
-    // 2. A raw ForwardedRemote claiming an unregistered forwarder is rejected
-    //    at the local_ipc boundary without admitting the message.
+    // 2. A raw ForwardedRemote claiming an unregistered forwarder — an endpoint
+    //    with no live registration behind it — is rejected at the local_ipc
+    //    boundary without admitting the message.
+    let gone = runtime(root.path(), "gone-1", "/tmp/gone").await;
+    let gone_endpoint = gone.descriptor().endpoint;
+    assert_eq!(gone.close().await, 0);
     let bogus_forwarder = SessionRef {
-        endpoint: forwarder.descriptor().endpoint.clone(),
+        endpoint: gone_endpoint,
         session_id: "unregistered-forwarder-id".into(),
     };
     let bogus_req = serde_json::to_value(Request {

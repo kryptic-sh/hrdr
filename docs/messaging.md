@@ -651,11 +651,16 @@ every route, then:
   (`session_tools::resolve_target`); a closed runtime answers `Unavailable`. The
   receiver (`admit_envelope`) refuses an over-limit body, an unparseable or
   non-main recipient (`Unauthorized`), a failed signature or session mismatch
-  (`Unauthorized`) and a sender whose registration and process do not match; it
-  deduplicates by `request_id`, assembles attachments, queues `Envelope::peer`
-  (`MainToMain`) on the main mailbox and wakes the frontend through the
-  runtime's own arrival notify rather than `main_wake`. The receiver does not
-  check for an empty body; the sending router does.
+  (`Unauthorized`) and a sender whose live registration's endpoint and process
+  do not match; it deduplicates by `request_id`, assembles attachments, queues
+  `Envelope::peer` (`MainToMain`) on the main mailbox and wakes the frontend
+  through the runtime's own arrival notify rather than `main_wake`. The receiver
+  does not check for an empty body; the sending router does. A sender is matched
+  to its registration by endpoint identity (pid plus random generation), not by
+  the registration's mutable `session_id`: a session that renames in place while
+  a message it signed under the old id is in flight stays recognised, and the id
+  it signed under — carried by its session certificate — is what the receiver
+  reports as its `session_id`.
 - **Network peer:** the peer must be configured and paired
   (`router::paired_peer`). Text goes through the durable outbox
   (`router::send_via_outbox`, queued offline when the peer does not resolve);
