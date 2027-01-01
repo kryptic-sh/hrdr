@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- Session folders are keyed on a capped cwd slug: a cwd whose flattened path
+  runs past `CWD_SLUG_MAX_BYTES` (120 bytes on top of the hash suffix) now gets
+  a truncated prefix beside the same full-path hash suffix, where before the
+  folder was named after the whole path (and past the filesystem's name limit
+  the first autosave failed with `ENAMETOOLONG`). Sessions for cwds whose
+  previous slug sat between the cap and the limit stay in their old folder:
+  `/resume` will not list them. Start hrdr once in that project to create the
+  new folder, then move the old folder's files into it (`crates/hrdr-agent`).
+
 ### Added
 
 - **Memory nudges:** the model is reminded to save durable facts before a
@@ -83,6 +94,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sibling snapshot's `updated` time (falling back to their own mtime), so the
   retention sweep compresses and purges them like the rest instead of skipping
   them (`crates/hrdr-agent`).
+- A long cwd no longer breaks the session autosave: the per-cwd session folder
+  slug is capped at `CWD_SLUG_MAX_BYTES` with a character-boundary cut and the
+  same full-path hash suffix, so the first save no longer fails with
+  `ENAMETOOLONG` and the session is persisted (`crates/hrdr-agent`).
 - Vim mode's input cursor now wraps like the plain engine's: sitting just past a
   row that fills the text width draws it on the next row's first column (and
   grows the box by that row when the cursor is on the last line) instead of

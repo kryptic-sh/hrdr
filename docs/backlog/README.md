@@ -15,7 +15,6 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
-- [A long cwd breaks the session autosave with ENAMETOOLONG](session-file-name-derives-from-full-cwd.md)
 - [The input wrap model and the cursor column disagree about tabs](input-wrap-tab-width-mismatch.md)
 - [Make the hub PWA work well on a phone](hub-mobile-ux.md)
 - [Theme following does not re-apply on a `/model` switch or auto-resume](theme-following-on-model-switch.md)
