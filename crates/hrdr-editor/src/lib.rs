@@ -462,6 +462,20 @@ pub(crate) fn compute_wrapped_layout(text: &str, width: usize) -> WrappedLayout 
     WrappedLayout { lines, positions }
 }
 
+/// The cursor's column in display cells inside the wrapped segment it sits in
+/// — through the same tab-stop and wide-glyph accounting `BufferView` paints
+/// with.
+fn cursor_segment_dx(
+    line: &str,
+    segments: &[(usize, usize)],
+    col: usize,
+    tab_width: usize,
+) -> usize {
+    let start = segments[hjkl_buffer::wrap::segment_for_col(segments, col)].0;
+    let visual = |c| hjkl_buffer::char_col_to_visual_col(line, c, tab_width);
+    visual(col) - visual(start)
+}
+
 /// The default discipline: hjkl's vim FSM.
 pub struct VimEngine {
     editor: Editor<hjkl_buffer::View, HrdrHost>,
@@ -501,6 +515,26 @@ impl VimEngine {
         v.width = width;
         v.text_width = width.saturating_sub(gutter_width);
         gutter_width
+    }
+
+    /// The cursor's column inside its wrapped segment, in display cells
+    /// through the same tab-stop and wide-glyph accounting `BufferView` paints
+    /// with, and whether that column lies past the row's last cell. Such a
+    /// cell — an Insert-mode cursor just after a row that fills the text
+    /// width, or a tab whose expansion outruns the one cell `wrap_segments`
+    /// counts — has no place in the row, so the cursor is drawn at column 0
+    /// of the row below, as the plain engine's layout gives it one there.
+    /// `None` while the cursor is not on a wrapped row (wrap off, or no text
+    /// width yet).
+    fn cursor_cell(&self, viewport: &hjkl_engine::types::Viewport) -> Option<(usize, bool)> {
+        if matches!(viewport.wrap, hjkl_buffer::Wrap::None) || viewport.text_width == 0 {
+            return None;
+        }
+        let (row, col) = self.editor.cursor();
+        let line = self.editor.line(row).unwrap_or_default();
+        let segments = hjkl_buffer::wrap_segments(&line, viewport.text_width, viewport.wrap);
+        let dx = cursor_segment_dx(&line, &segments, col, viewport.effective_tab_width());
+        Some((dx, dx >= usize::from(viewport.text_width)))
     }
 
     /// Leave Visual mode or drop a half-typed chord, before the text it was begun
@@ -651,11 +685,17 @@ impl EditorEngine for VimEngine {
     fn desired_rows(&mut self, width: u16, max: u16) -> u16 {
         self.publish_width(width);
         let last = self.editor.row_count().saturating_sub(1);
-        let rows = self
-            .editor
-            .buffer()
-            .screen_rows_between(self.editor.host().viewport(), 0, last);
-        let lines = rows.max(1) + usize::from(self.editor.search_prompt_state().is_some());
+        let viewport = *self.editor.host().viewport();
+        let rows = self.editor.buffer().screen_rows_between(&viewport, 0, last);
+        // A cursor past the last cell of a full row is drawn on the row below;
+        // when it stands on the last line, no buffer row is there for it, so
+        // the box asks for one.
+        let (cur_row, _) = self.editor.cursor();
+        let virtual_row = usize::from(
+            cur_row >= last && self.cursor_cell(&viewport).is_some_and(|(_, past)| past),
+        );
+        let lines =
+            rows.max(1) + usize::from(self.editor.search_prompt_state().is_some()) + virtual_row;
         lines.clamp(1, max as usize) as u16
     }
 }
@@ -663,6 +703,10 @@ impl EditorEngine for VimEngine {
 impl TuiRender for VimEngine {
     fn render(&mut self, frame: &mut Frame, area: Rect) {
         let gutter_width = self.publish_width(area.width);
+        // The cursor's wrapped-segment cell, worked out before the mutable
+        // render borrow; a column past the row's last cell is drawn at column
+        // 0 of the row below (see `cursor_cell`).
+        let segment_cell = self.cursor_cell(self.editor.host().viewport());
         let editor = &mut self.editor;
 
         // An open `/` or `?` prompt takes the bottom row, as vim's command line
@@ -692,26 +736,15 @@ impl TuiRender for VimEngine {
         editor.host_mut().viewport_mut().height = area.height;
 
         // The cursor's cell, worked out before the immutable render borrows:
-        // the screen row from the engine (wrap-aware), the column within the
-        // wrapped segment it sits on, in display cells — through the same
-        // tab-stop and wide-glyph accounting `BufferView` paints with.
-        let (cur_row, cur_col) = editor.cursor();
+        // the screen row from the engine (wrap-aware) and the column within
+        // its wrapped segment, on the row below when it lies past the row's
+        // last cell.
         let viewport = *editor.host().viewport();
-        let cursor_cell = editor.buffer().cursor_screen_row(&viewport).map(|dy| {
-            let line = editor.line(cur_row).unwrap_or_default();
-            let segments = hjkl_buffer::wrap_segments(&line, viewport.text_width, viewport.wrap);
-            let start = segments[hjkl_buffer::wrap::segment_for_col(&segments, cur_col)].0;
-            let tab_width = viewport.effective_tab_width();
-            let visual = |col| hjkl_buffer::char_col_to_visual_col(&line, col, tab_width);
-            // In Insert mode the cursor stands one cell past the last character.
-            // When the cursor's wrapped segment exactly fills the text width,
-            // that cell lies outside the pane; keep the cursor on the pane's
-            // last cell instead of dropping it. (The plain editor instead lays
-            // out a row of its own for the cursor.)
-            let dx = (visual(cur_col) - visual(start))
-                .min(usize::from(viewport.text_width.saturating_sub(1)));
-            (dx, dy)
-        });
+        let cursor_cell = editor
+            .buffer()
+            .cursor_screen_row(&viewport)
+            .zip(segment_cell)
+            .map(|(dy, (dx, past))| if past { (0, dy + 1) } else { (dx, dy) });
 
         // No syntax integration: spans are empty, so the resolver is never
         // exercised — return a default style.
@@ -1292,11 +1325,11 @@ mod vim_tests {
     }
 
     /// In Insert mode the cursor stands behind the last character. A line that
-    /// exactly fills the text width puts that cell outside the pane, so the
-    /// cursor stays visible on the pane's last cell instead of vanishing until
-    /// the next character wraps the line.
+    /// fills the text width exactly leaves no cell for it on its last row, so
+    /// the cursor is drawn on the row below — the shape the plain engine lays
+    /// out — and the box asks for that row.
     #[test]
-    fn a_line_exactly_filling_the_text_width_keeps_the_cursor_visible() {
+    fn a_line_filling_the_text_width_puts_the_cursor_on_the_row_below() {
         use ratatui::{
             Terminal,
             backend::TestBackend,
@@ -1305,10 +1338,8 @@ mod vim_tests {
 
         // Gutter "1 " leaves 8 text cells at width 10.
         for (typed, rows, cursor) in [
-            ("1234567", 1, Position::new(9, 0)),
-            ("12345678", 1, Position::new(9, 0)),
-            ("123456789", 2, Position::new(3, 1)),
-            ("1234567890123456", 2, Position::new(9, 1)),
+            ("12345678", 2, Position::new(2, 1)),
+            ("1234567890123456", 3, Position::new(2, 2)),
         ] {
             let mut e = test_engine();
             type_keys(&mut e, &format!("i{typed}"));
@@ -1323,9 +1354,123 @@ mod vim_tests {
             assert_eq!(
                 terminal.get_cursor_position().unwrap(),
                 cursor,
-                "{typed} must keep its cursor inside the pane"
+                "{typed}: the cursor stands below the full row"
             );
         }
+    }
+
+    /// A line that stops short of the text width keeps the cursor on its own
+    /// row, one cell past the last character.
+    #[test]
+    fn a_line_short_of_the_text_width_keeps_the_cursor_on_its_row() {
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+            layout::Position,
+        };
+
+        // Gutter "1 " leaves 8 text cells at width 10.
+        for (typed, rows, cursor) in [
+            ("1234567", 1, Position::new(9, 0)),
+            ("123456789012345", 2, Position::new(9, 1)),
+        ] {
+            let mut e = test_engine();
+            type_keys(&mut e, &format!("i{typed}"));
+            assert!(e.is_insert());
+            assert_eq!(e.desired_rows(10, 9), rows, "{typed}");
+            let mut terminal = Terminal::new(TestBackend::new(10, rows)).unwrap();
+            terminal.draw(|f| e.render(f, f.area())).unwrap();
+            assert!(
+                terminal.backend().cursor_visible(),
+                "{typed}: the cursor must be shown"
+            );
+            assert_eq!(
+                terminal.get_cursor_position().unwrap(),
+                cursor,
+                "{typed} must keep its cursor on the row"
+            );
+        }
+    }
+
+    /// Normal mode keeps its cursor on the character it sits on: a full line
+    /// pins it to the row's last cell, not the row below.
+    #[test]
+    fn the_normal_mode_cursor_stays_on_a_full_line() {
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+            layout::Position,
+        };
+
+        // Gutter "1 " leaves 8 text cells at width 10.
+        for (typed, rows, cursor) in [
+            ("12345678", 1, Position::new(9, 0)),
+            ("1234567890123456", 2, Position::new(9, 1)),
+        ] {
+            let mut e = test_engine();
+            type_keys(&mut e, &format!("i{typed}"));
+            e.feed_key(key(EditorKeyCode::Esc));
+            assert!(!e.is_insert());
+            assert_eq!(e.desired_rows(10, 9), rows, "{typed}");
+            let mut terminal = Terminal::new(TestBackend::new(10, rows)).unwrap();
+            terminal.draw(|f| e.render(f, f.area())).unwrap();
+            assert_eq!(
+                terminal.get_cursor_position().unwrap(),
+                cursor,
+                "{typed}: normal mode stays on the last character"
+            );
+        }
+    }
+
+    /// `desired_rows` counts the virtual row the cursor takes below a full
+    /// last line; below a full line that has another line after it, the next
+    /// line's row is already there.
+    #[test]
+    fn the_box_grows_only_for_a_cursor_row_below_the_last_line() {
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+        };
+
+        // Gutter "2 " leaves 8 text cells at width 10.
+        let mut e = test_engine();
+        type_keys(&mut e, "i12345678");
+        e.feed_key(key(EditorKeyCode::Enter));
+        type_keys(&mut e, "ab");
+        e.feed_key(key(EditorKeyCode::Esc));
+        type_keys(&mut e, "ggA");
+        assert!(e.is_insert());
+        assert_eq!(e.desired_rows(10, 9), 2, "the next line owns the row below");
+        let mut terminal = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        terminal.draw(|f| e.render(f, f.area())).unwrap();
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            (2, 1).into(),
+            "the cursor stands at the start of the next line's row"
+        );
+        let buffer = terminal.backend().buffer().clone();
+        assert_eq!(
+            buffer[(2, 1)].symbol(),
+            "a",
+            "the next line stays on its row"
+        );
+
+        // The same line with nothing below it: the box grows for the cursor's row.
+        let mut e = test_engine();
+        type_keys(&mut e, "i12345678");
+        assert_eq!(
+            e.desired_rows(10, 9),
+            2,
+            "one row of text, one for the cursor"
+        );
+        let mut terminal = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        terminal.draw(|f| e.render(f, f.area())).unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), (2, 1).into());
+        let buffer = terminal.backend().buffer().clone();
+        let row0: String = (0..10)
+            .map(|x| buffer[(x, 0)].symbol().to_string())
+            .collect();
+        assert!(row0.contains("12345678"), "{row0:?}");
     }
 
     /// A draft that wraps to more rows than the box shows scrolls so the
