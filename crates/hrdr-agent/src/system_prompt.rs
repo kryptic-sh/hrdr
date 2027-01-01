@@ -35,30 +35,32 @@ pub(super) fn memory_dirs(
 }
 
 /// Read a scope's memory index, bounded to the prompt budget. Returns the
-/// index's own file (when there is one on disk) plus its bounded text; `None`
-/// when there's no index or it's empty.
+/// index's own file when it is the file holding the text shown, plus that
+/// bounded text; `None` when there's no index or it's empty.
 ///
 /// The text is the index derived from the memory files at load (see
 /// `hrdr_tools::memory::load_index`), so a `MEMORY.md` that drifted from the
-/// files cannot reach the prompt; a store with no memory files beside its index
-/// — a hand-authored one — is read as written.
+/// files cannot reach the prompt, and its lines are not what is shown. Only the
+/// file that actually holds the text is named: an OKF store keeps its own
+/// `index.md` across a load, and a store an index write could not reach keeps
+/// whatever stale `MEMORY.md` it had — in both, the derived index the prompt
+/// shows lives in no file, so the file returned is `None` and the section goes
+/// unheaded.
 fn read_memory_index(
     root: &std::path::Path,
     unix_style_paths: bool,
 ) -> Option<(Option<PathBuf>, String)> {
     let derived = hrdr_tools::memory::load_index(root);
-    // Only a file that is really there is named: in a store that could not be
-    // written (read-only, no index file yet) the derived index is still worth
-    // injecting, but pointing the reader at a path that does not exist is not.
-    let file = hrdr_tools::memory::index_file(root);
     let text = match derived {
         Some(text) => text,
-        None => std::fs::read_to_string(file.as_ref()?).ok()?,
+        None => std::fs::read_to_string(hrdr_tools::memory::index_file(root)?).ok()?,
     };
     let text = text.trim();
     if text.is_empty() {
         return None;
     }
+    let file = hrdr_tools::memory::index_file(root)
+        .filter(|file| std::fs::read_to_string(file).is_ok_and(|on_disk| on_disk.trim() == text));
     if text.len() <= MEMORY_INDEX_MAX_BYTES && text.lines().count() <= MEMORY_INDEX_MAX_LINES {
         return Some((file, text.to_string()));
     }
@@ -607,6 +609,52 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
             }
         }
+    }
+
+    /// An OKF store (`index.md` + topic files, no `MEMORY.md`) keeps its own
+    /// index: the derived text the prompt shows is in no file, so the section is
+    /// unheaded rather than headed by an `index.md` that holds other lines — and
+    /// a truncated derived index points at no file either.
+    #[test]
+    fn an_okf_store_index_is_not_named_for_the_derived_text() {
+        use super::{
+            gather_memory,
+            read_memory_index,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("okf");
+        std::fs::create_dir_all(&root).unwrap();
+        let own_lines = "# Index\n\n- the author's own lines\n";
+        std::fs::write(root.join("index.md"), own_lines).unwrap();
+        std::fs::write(
+            root.join("tabs.md"),
+            "---\nname: tabs\ndescription: this project pins hjkl 0.33.6\ntype: project\n---\n\nbody\n",
+        )
+        .unwrap();
+
+        let (file, content) = read_memory_index(&root, true).unwrap();
+        assert_eq!(file, None, "no file holds the derived index: {content}");
+        assert!(
+            content.contains("- [tabs](tabs.md) — this project pins hjkl 0.33.6"),
+            "{content}"
+        );
+        assert!(!content.contains("the author's own lines"), "{content}");
+
+        let memory = gather_memory(&root, &root, true);
+        let section = memory.project.expect("the derived index is injected");
+        assert!(
+            !section.starts_with("## "),
+            "the section must be unheaded: {section}"
+        );
+        assert!(
+            section.contains("- [tabs](tabs.md) — this project pins hjkl 0.33.6"),
+            "{section}"
+        );
+        // The author's own index file is untouched by the load.
+        assert_eq!(
+            std::fs::read_to_string(root.join("index.md")).unwrap(),
+            own_lines
+        );
     }
 
     #[test]
