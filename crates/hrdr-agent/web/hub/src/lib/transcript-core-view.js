@@ -170,7 +170,10 @@ export class CoreTranscript {
     return JSON.parse(this.core.fold(lines.join("\n"), Date.now()));
   }
 
-  /** Drop the core's state and start a fresh one (another session's stream). */
+  /**
+   * Drop the core's state and start a fresh one: another session's stream, or
+   * the replay a stream `Reset` starts (`resetTranscriptState` in App.svelte).
+   */
   reset() {
     this.core.free();
     this.core = new this.Transcript();

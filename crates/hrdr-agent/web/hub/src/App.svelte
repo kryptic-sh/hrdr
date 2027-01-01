@@ -1182,13 +1182,16 @@
     }
   }
 
-  function resetTranscript() {
+  // The transcript boundary: the render items, the shared core's state and view
+  // and the page's maps over them go, so the stream that follows is folded into
+  // an empty transcript. The stream cursor is the caller's — a session switch
+  // clears it, a stream `Reset` keeps the epoch the control frame named.
+  function resetTranscriptState() {
     failedTurn = "";
     clearTranscriptNotice();
     transcriptItems = [];
     queuedItems = [];
     showPlaceholder = false;
-    clearStreamCursor(streamCursor);
     turnErrorShown = false;
     stickToBottom = true;
     newBelow.reset();
@@ -1201,8 +1204,9 @@
     scrollTop = 0;
     lastObservedScrollTop = 0;
     programmaticScrollTop = null;
-    // The core's state holds the session it was folding; another session's
-    // stream starts a fresh one, and an event that beats the core waits for it.
+    // The core's state holds the stream it was folding; another session's or
+    // another epoch's stream starts a fresh one, and an event that beats the
+    // core waits for it.
     if (coreTranscript) {
       coreTranscript.reset();
     }
@@ -1221,6 +1225,12 @@
     for (const sent of sentPrompts) {
       sent.queuedItemId = undefined;
     }
+  }
+
+  // The transcript and the cursor both: what a session switch starts from.
+  function resetTranscript() {
+    resetTranscriptState();
+    clearStreamCursor(streamCursor);
   }
 
   function browserOffline() {
@@ -1743,8 +1753,16 @@
       if (sse.event === "hrdr-control") {
         const control = applyStreamControl(sse.data, streamCursor);
         if (control) {
-          // A hub that starts anew is sent the last status again.
-          if (control.type === "reset") failedTurn = "";
+          if (control.type === "reset") {
+            // A `Reset` is a transcript boundary, the one a session switch draws
+            // (docs/hub.md#stream-replay): the cursor no longer applies and the
+            // hub replays its whole ring, so the transcript folded from the old
+            // stream goes and the replay is folded again from the core — a
+            // replayed question, answer or error card is then drawn once. The
+            // notices already on the page went with it, and the replayed status
+            // states the failed-turn note and the queue again.
+            resetTranscriptState();
+          }
           addItem({ type: "notice", text: control.message });
           scheduleStickToBottom();
           if (onData) {

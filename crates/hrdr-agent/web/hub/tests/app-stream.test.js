@@ -489,7 +489,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(document.querySelectorAll(".error-card").length).toBe(2);
   });
 
-  it("adds no second card when the turn_end replays after a reconnect", async () => {
+  it("draws the turn's one error card again when the turn_end replays after a reconnect", async () => {
     let streamCalls = 0;
     installFetch((path) => {
       if (path === "/api/auth") return authResponse("bearer");
@@ -526,16 +526,21 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       expect(document.querySelector(".error-card")).toHaveTextContent("Turn error: boom"),
     );
     expect(document.querySelectorAll(".error-card").length).toBe(1);
-    // The replayed stream is on the page: its reset notice names the range.
+    // The replayed stream is on the page: its reset notice names the range,
+    // and the transcript it started draws the turn's one card again — the
+    // replayed turn_end is the report, not a second card beside the old one.
     await waitFor(
       () => expect(screen.getByText("stream reset; replaying events 1-1")).toBeInTheDocument(),
       { timeout: 5000 },
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".error-card")).toHaveTextContent("Turn error: boom"),
     );
     expect(document.querySelectorAll(".error-card").length).toBe(1);
     expect(screen.queryByText("[error] boom")).not.toBeInTheDocument();
   });
 
-  it("renders gap and reset stream controls before applying the new epoch", async () => {
+  it("renders a gap control notice before applying the new epoch", async () => {
     installFetch((path) => {
       if (path === "/api/auth") return authResponse("bearer");
       if (path === "/api/sessions") return jsonResponse([makeSession()]);
@@ -549,24 +554,174 @@ describe("Svelte hub PWA stream rendering and actions", () => {
             oldest_seq: 10,
             latest_seq: 12,
           }),
-          controlFrame({
-            type: "reset",
-            stream_epoch: E2,
-            oldest_seq: 1,
-            latest_seq: 4,
-          }),
-          sseFrame(1, "text_delta", { text: "after reset" }, E2),
+          sseFrame(10, "text_delta", { text: "after gap" }),
         ]);
       }
       throw new Error("unexpected fetch " + path);
     });
 
     render(App);
-    await waitFor(() => expect(screen.getByText("after reset")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("after gap")).toBeInTheDocument());
     expect(screen.getByText("missed 5 events")).toBeInTheDocument();
+  });
+
+  it("clears the transcript a reset replaces, so the replay draws each event once", async () => {
+    capturePollTimer();
+    let askReplied = false;
+    let streamCalls = 0;
+    const stream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      if (path === "/api/sessions/hs_a/ask/req1") {
+        askReplied = true;
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    // The stream a hub held before it restarted: a prompt, its answer, the
+    // turn's error card and a question the reader answers on this page.
+    const streamEvents = [
+      ["turn_start", {}],
+      ["user_message", { text: "how do I fix it?" }],
+      ["text_delta", { text: "first answer" }],
+      ["notice", { message: "[error] boom" }],
+      [
+        "ask_prompt",
+        { request_id: "req1", question: "Which one?", options: ["A", "B"] },
+      ],
+      ["status_update", { run_state: "running" }],
+    ];
+    const frames = (epoch, from = 1) =>
+      streamEvents
+        .slice(from - 1)
+        .map(([kind, fields], index) => sseFrame(from + index, kind, fields, epoch))
+        .join("");
+    stream.push(frames(E1));
+    await waitFor(() => expect(screen.getByText("Which one?")).toBeInTheDocument());
+    expect(document.querySelectorAll(".msg-user")).toHaveLength(1);
+    expect(document.querySelectorAll(".msg-assistant")).toHaveLength(1);
+    expect(document.querySelectorAll(".error-card")).toHaveLength(1);
+    await fireEvent.click(screen.getByRole("button", { name: "1. A" }));
+    await waitFor(() =>
+      expect(document.querySelector(".interactive-status")).toHaveTextContent(
+        "Answered here: A",
+      ),
+    );
+    expect(askReplied).toBe(true);
+
+    // The hub restarts: a new epoch, a `Reset` and the whole ring again.
+    stream.push(
+      controlFrame({ type: "reset", stream_epoch: E2, oldest_seq: 1, latest_seq: 6 }) +
+        frames(E2),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByText("stream reset; replaying events 1-6"),
+      ).toBeInTheDocument(),
+    );
+    await waitFor(() => expect(screen.getByText("first answer")).toBeInTheDocument());
+
+    // One of each, and one reset notice ahead of the replay it announces.
+    expect(screen.getAllByText("stream reset; replaying events 1-6")).toHaveLength(1);
+    expect(document.querySelectorAll(".msg-user")).toHaveLength(1);
+    expect(screen.getAllByText("how do I fix it?")).toHaveLength(1);
+    expect(document.querySelectorAll(".msg-assistant")).toHaveLength(1);
+    expect(screen.getAllByText("first answer")).toHaveLength(1);
+    expect(document.querySelectorAll(".error-card")).toHaveLength(1);
+    expect(document.querySelectorAll(".interactive-card")).toHaveLength(1);
+    const notice = screen.getByText("stream reset; replaying events 1-6");
     expect(
-      screen.getByText("stream reset; replaying events 1-4"),
-    ).toBeInTheDocument();
+      notice.compareDocumentPosition(screen.getByText("how do I fix it?")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    stream.close();
+  });
+
+  it("replaces the reset notice when the hub resets the stream again", async () => {
+    capturePollTimer();
+    let streamCalls = 0;
+    const stream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    const reset = controlFrame({
+      type: "reset",
+      stream_epoch: E2,
+      oldest_seq: 1,
+      latest_seq: 1,
+    });
+    stream.push(reset + sseFrame(1, "text_delta", { text: "after reset" }, E2));
+    await waitFor(() =>
+      expect(
+        screen.getByText("stream reset; replaying events 1-1"),
+      ).toBeInTheDocument(),
+    );
+    // A second `Reset` under the same epoch: the page starts the transcript
+    // again, so it still shows one notice and one answer.
+    stream.push(reset + sseFrame(1, "text_delta", { text: "after reset" }, E2));
+    await waitFor(() =>
+      expect(screen.getByText("after reset")).toBeInTheDocument(),
+    );
+    expect(screen.getAllByText("stream reset; replaying events 1-1")).toHaveLength(1);
+    expect(document.querySelectorAll(".msg-assistant")).toHaveLength(1);
+    stream.close();
+  });
+
+  it("keeps the transcript a reconnect's cursor replay adds to", async () => {
+    const streamHeaders = [];
+    let streamCalls = 0;
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        streamHeaders.push(Object.assign({}, init.headers || {}));
+        if (streamCalls === 1) {
+          return sseResponse([
+            sseFrame(1, "user_message", { text: "how do I fix it?" }),
+            sseFrame(2, "text_delta", { text: "first answer" }),
+          ]);
+        }
+        if (streamCalls === 2) {
+          // The hub still has the cursor: it replays the tail after it alone.
+          return sseResponse([
+            sseFrame(3, "text_delta", { text: " and more" }),
+            sseFrame(4, "notice", { message: "still here" }),
+          ]);
+        }
+        return hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() => expect(screen.getByText("first answer")).toBeInTheDocument());
+    await waitFor(
+      () => expect(screen.getByText("first answer and more")).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    expect(streamHeaders[1]["Last-Event-ID"]).toBe(E1 + ":2");
+    expect(document.querySelectorAll(".msg-user")).toHaveLength(1);
+    expect(document.querySelectorAll(".msg-assistant")).toHaveLength(1);
+    expect(screen.getAllByText("still here")).toHaveLength(1);
+    expect(screen.queryByText(/stream reset/)).not.toBeInTheDocument();
   });
 
   it("renders tool cards from the hub's own replay frames around folded deltas", async () => {

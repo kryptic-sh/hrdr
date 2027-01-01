@@ -391,6 +391,28 @@ sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
 ([hub-tui-parity](plan/hub-tui-parity.md) Slices 7–10; see
 [hub-durable-history.md](backlog/hub-durable-history.md)).
 
+**A `Reset` is a transcript boundary.** A hub restart gives the session a new
+`stream_epoch`, and `plan_stream_catch_up`
+(`crates/hrdr-agent/src/hub/server/sse.rs`) answers a subscriber whose cursor
+does not apply — an epoch mismatch, or a cursor ahead of the log under the same
+epoch — with a `Reset` control followed by the new epoch's whole replay ring.
+The page treats that as the boundary a session switch draws
+(`resetTranscriptState` in `src/App.svelte`, with the cursor left as the control
+frame set it): the render items, the shared core's transcript and view, the
+entry and section maps, the pending core events, the queued prompts, the
+error-card memory, the failed-turn note and the sent-prompt claims already drawn
+all go, while a send still in flight keeps its claim. The replay then folds
+through the core into an empty transcript, so a question, an answer or an error
+card the restart repeats is drawn once — the core is the one rule, with no
+second deduplication map beside it. The page keeps one notice for the reset
+(`stream reset; replaying events …`), added after the clear, so a `Reset` that
+arrives again replaces it instead of adding to it, and a `Gap` notice belongs to
+the stream it was sent on and goes with it. What the ring no longer holds is
+gone from the page: until the durable store lands the ring is the only history
+the hub has. A reconnect the hub can serve from the cursor (`Last-Event-ID`
+inside the epoch) sends no control frame, so nothing is cleared and the tail is
+appended to the transcript already on the page.
+
 ## Hub identity, auth and commands
 
 - **Collision-free session identity.** The node's authenticated Noise

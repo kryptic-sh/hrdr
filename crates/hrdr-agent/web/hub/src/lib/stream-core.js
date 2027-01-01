@@ -385,6 +385,10 @@ export function applyStreamControl(raw, state) {
     return { type: "gap", missed: missed, message: "missed " + missed + " events" };
   }
   if (ctrl.type === "reset") {
+    // A reset is a transcript boundary: the page drops the transcript it folded
+    // from the stream the reset replaced and folds the replay in again
+    // (`resetTranscriptState` in App.svelte, docs/hub.md#stream-replay), so the
+    // cursor starts the new epoch at nothing.
     state.streamEpoch = ctrl.stream_epoch;
     state.lastSeq = 0;
     state.lastEventId = null;

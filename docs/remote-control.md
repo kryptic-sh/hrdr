@@ -308,7 +308,10 @@ with retained events, `Gap`, or `Reset`. The embedded PWA stores the per-session
 `streamEpoch`/`lastSeq`/`lastEventId` cursor, resets it on session switch or
 transcript reset, sends `Last-Event-ID` on reconnect, deduplicates on
 `(stream_epoch, seq)`, and renders visible gap/reset notices while continuing to
-consume replay.
+consume replay. A `Reset` is also a transcript boundary: the page drops the
+transcript it folded from the old stream and folds the hub's replay in again
+through the shared core, so the restart repeats nothing
+([hub](hub.md#stream-replay)).
 
 The PWA preserves the selected session across polling: an offline selected
 session stops its stream, shows an `Offline` badge with a persistent notice, and

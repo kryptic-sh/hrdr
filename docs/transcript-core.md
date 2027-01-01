@@ -318,7 +318,10 @@ stays with each renderer. "Hub-only" is network-stack state.
   bodies are the browser's `<details>` state).
 - **Transport, not transcript:** `stream-core.js` (`applyStreamEnvelope` epoch
   and sequence dedupe, handing the whole envelope to the renderer,
-  `applyStreamControl`, retry, auth), `presentation.js`.
+  `applyStreamControl`, retry, auth), `presentation.js`. A `Reset` control is a
+  transcript boundary rather than a second dedupe rule: `src/App.svelte` drops
+  the core's state and the page's items and folds the hub's replay in again
+  ([hub](hub.md#stream-replay)).
 
 ### Hub server and client (`crates/hrdr-agent/src/hub`)
 
