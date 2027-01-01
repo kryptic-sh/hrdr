@@ -312,6 +312,169 @@ test("the Sessions button toggles the drawer and the drawer header closes it", a
   await expect(sidebar).toBeVisible();
 });
 
+test("safe-area insets keep the topbar, transcript and composer clear of a notch", async ({
+  page,
+  context,
+}) => {
+  const INSET_PX = 20;
+  const version = { current: "0.39.0+aaaaaaa" };
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page, { version });
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await page.goto("/");
+  await expect(page.getByText("phone ready")).toBeVisible();
+
+  // The document asks for the full screen under the notch, and headless
+  // Chromium reports every safe-area inset as 0, so the checks below compare
+  // the base padding with the padding the same styles produce once the inset
+  // custom properties are non-zero.
+  await expect(page.locator('head meta[name="viewport"]')).toHaveAttribute(
+    "content",
+    /viewport-fit=cover/,
+  );
+  await expect(
+    page.locator('head meta[name="apple-mobile-web-app-status-bar-style"]'),
+  ).toHaveAttribute("content", "black-translucent");
+
+  const paddings = () =>
+    page.evaluate(() => {
+      const read = (selector) => {
+        const style = getComputedStyle(document.querySelector(selector));
+        return {
+          top: parseFloat(style.paddingTop),
+          right: parseFloat(style.paddingRight),
+          bottom: parseFloat(style.paddingBottom),
+          left: parseFloat(style.paddingLeft),
+        };
+      };
+      return {
+        topbar: read(".topbar"),
+        transcript: read(".transcript"),
+        composer: read(".composer-wrap"),
+        sidebarHeader: read(".sidebar-header"),
+        sessionList: read(".session-list"),
+        authOverlay: read(".auth-overlay"),
+      };
+    });
+  const base = await paddings();
+  expect(base).toEqual({
+    topbar: { top: 10, right: 14, bottom: 10, left: 14 },
+    transcript: { top: 0, right: 16, bottom: 0, left: 16 },
+    composer: { top: 10, right: 14, bottom: 10, left: 14 },
+    sidebarHeader: { top: 12, right: 14, bottom: 12, left: 14 },
+    sessionList: { top: 10, right: 8, bottom: 10, left: 8 },
+    authOverlay: { top: 16, right: 16, bottom: 16, left: 16 },
+  });
+
+  await page.evaluate((inset) => {
+    const style = document.documentElement.style;
+    for (const name of ["--safe-top", "--safe-right", "--safe-bottom", "--safe-left"]) {
+      style.setProperty(name, inset + "px");
+    }
+  }, INSET_PX);
+  expect(await paddings()).toEqual({
+    topbar: {
+      top: base.topbar.top + INSET_PX,
+      right: base.topbar.right + INSET_PX,
+      bottom: base.topbar.bottom,
+      left: base.topbar.left + INSET_PX,
+    },
+    transcript: {
+      top: base.transcript.top,
+      right: base.transcript.right + INSET_PX,
+      bottom: base.transcript.bottom,
+      left: base.transcript.left + INSET_PX,
+    },
+    composer: {
+      top: base.composer.top,
+      right: base.composer.right + INSET_PX,
+      bottom: base.composer.bottom + INSET_PX,
+      left: base.composer.left + INSET_PX,
+    },
+    sidebarHeader: {
+      top: base.sidebarHeader.top,
+      right: base.sidebarHeader.right,
+      bottom: base.sidebarHeader.bottom,
+      left: base.sidebarHeader.left + INSET_PX,
+    },
+    sessionList: {
+      top: base.sessionList.top,
+      right: base.sessionList.right,
+      bottom: base.sessionList.bottom + INSET_PX,
+      left: base.sessionList.left + INSET_PX,
+    },
+    authOverlay: {
+      top: base.authOverlay.top + INSET_PX,
+      right: base.authOverlay.right + INSET_PX,
+      bottom: base.authOverlay.bottom + INSET_PX,
+      left: base.authOverlay.left + INSET_PX,
+    },
+  });
+
+  // The drawer's measured top follows the inset-padded topbar.
+  const drawerAgainstTopbar = () =>
+    page.evaluate(() => {
+      const topbar = document.querySelector(".topbar").getBoundingClientRect();
+      const drawer = document.querySelector("#sidebar").getBoundingClientRect();
+      const drawerTop = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--drawer-top"),
+      );
+      return {
+        drawerVariableBelowTopbar: Math.abs(drawerTop - topbar.bottom),
+        drawerGap: drawer.top - topbar.bottom,
+      };
+    });
+  await page.locator("#menu-btn").click();
+  await expect(page.locator("#sidebar")).toHaveClass(/open/);
+  await expect
+    .poll(async () => Math.round((await drawerAgainstTopbar()).drawerGap * 10) / 10)
+    .toBe(0);
+  expect((await drawerAgainstTopbar()).drawerVariableBelowTopbar).toBeLessThanOrEqual(
+    BOX_TOLERANCE_PX,
+  );
+
+  // With the update banner above it, the banner carries the top inset and the
+  // topbar keeps its base padding.
+  version.current = "0.40.0+bbbbbbb";
+  await page.locator("#refresh-btn").click();
+  await expect(page.locator("#hub-update-banner")).toBeVisible();
+  const bannerPaddings = await page.evaluate(() => {
+    const banner = getComputedStyle(document.querySelector("#hub-update-banner"));
+    const topbar = getComputedStyle(document.querySelector(".topbar"));
+    return {
+      banner: {
+        top: parseFloat(banner.paddingTop),
+        right: parseFloat(banner.paddingRight),
+        bottom: parseFloat(banner.paddingBottom),
+        left: parseFloat(banner.paddingLeft),
+      },
+      topbarTop: parseFloat(topbar.paddingTop),
+    };
+  });
+  expect(bannerPaddings).toEqual({
+    banner: {
+      top: 9 + INSET_PX,
+      right: 14 + INSET_PX,
+      bottom: 9,
+      left: 14 + INSET_PX,
+    },
+    topbarTop: base.topbar.top,
+  });
+  await expect
+    .poll(async () => Math.round((await drawerAgainstTopbar()).drawerGap * 10) / 10)
+    .toBe(0);
+
+  // Above the phone breakpoint the sidebar is a column from the screen top, so
+  // its header carries the top inset there; in the phone drawer it does not.
+  await page.setViewportSize(DESKTOP_VIEWPORT);
+  expect(await paddings().then(({ sidebarHeader }) => sidebarHeader)).toEqual({
+    top: base.sidebarHeader.top + INSET_PX,
+    right: base.sidebarHeader.right,
+    bottom: base.sidebarHeader.bottom,
+    left: base.sidebarHeader.left + INSET_PX,
+  });
+});
+
 test("the transcript and session list contain their own over-scroll", async ({
   page,
   context,
