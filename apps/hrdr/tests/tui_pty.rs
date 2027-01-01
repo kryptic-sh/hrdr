@@ -1467,14 +1467,17 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
         other => panic!("the delivered message must carry its sender, got {other:?}"),
     };
     // Polled: under a loaded parallel run a live session's probe can miss its
-    // deadline. Other tests' sessions share the directory and can share an id;
-    // the id and cwd pair is what names one session, as `message_session` uses.
+    // deadline. Other tests' sessions share the directory and can share an id,
+    // so the cwd names the session here: the id the receiver reports is the
+    // one the message was signed under, which can be the id from before the
+    // sender's first turn renamed its registration.
     let start = Instant::now();
     let target = loop {
         let live = rt.block_on(peer.discover()).unwrap();
-        if let Some(target) = live.iter().find(|session| {
-            session.session_id == sender.session_id && session.working_directory == sender.cwd
-        }) {
+        if let Some(target) = live
+            .iter()
+            .find(|session| session.working_directory == sender.cwd)
+        {
             break target.clone();
         }
         assert!(
@@ -1514,9 +1517,12 @@ fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> 
     let status = s.wait_exit(EXIT);
     assert!(status.success(), "clean exit. Screen:\n{}", s.snapshot());
     let start = Instant::now();
-    while rt.block_on(peer.discover()).unwrap().iter().any(|session| {
-        session.session_id == sender.session_id && session.working_directory == sender.cwd
-    }) {
+    while rt
+        .block_on(peer.discover())
+        .unwrap()
+        .iter()
+        .any(|session| session.working_directory == sender.cwd)
+    {
         assert!(
             start.elapsed() < EXIT,
             "the exited session is still discoverable"
