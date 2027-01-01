@@ -66,6 +66,7 @@ pub use pacing::{
     DEFAULT_MAX_CONCURRENT_REQUESTS,
     DEFAULT_RATE_LIMIT_COOLDOWN,
     GatePolicy,
+    HEADER_MAX_WAIT,
     ProviderGate,
     ProviderKey,
     gate_for,

@@ -82,17 +82,41 @@ const RELEASE_SPREAD: Duration = Duration::from_millis(400);
 /// Number of release-jitter slots inside [`RELEASE_SPREAD`].
 const RELEASE_SLOTS: u64 = 8;
 
+/// Ceiling on any wait or spacing derived from a provider's rate-limit
+/// **headers**: the same ceiling [`crate::MAX_BACKOFF`] puts on a
+/// server-requested `Retry-After`, so a reset header far in the future (a date
+/// years off, or a provider that lies) can delay a request by minutes, never
+/// wedge the provider for the process lifetime.
+pub const HEADER_MAX_WAIT: Duration = crate::MAX_BACKOFF;
+
 /// The identity a gate is keyed by: the provider's name, its endpoint, and a
 /// digest of the credential it is called with.
 ///
 /// All three matter. Two providers at different endpoints are two limits; two
 /// accounts (keys) at one endpoint are two limits as well, and a key's digest
 /// rather than its text is stored so no credential sits in a map key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ProviderKey {
     provider: String,
     endpoint: String,
     key_fingerprint: String,
+}
+
+/// Redacted: the credential's digest is a fingerprint of a secret, so it never
+/// appears in a log line or a panic message — only whether a key is present.
+impl std::fmt::Debug for ProviderKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = if self.key_fingerprint.is_empty() {
+            "none"
+        } else {
+            "redacted"
+        };
+        f.debug_struct("ProviderKey")
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("key", &key)
+            .finish()
+    }
 }
 
 impl ProviderKey {
@@ -121,11 +145,12 @@ impl ProviderKey {
 /// never be throttled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GatePolicy {
-    /// Most requests to this provider in flight at once. `None` is no cap.
+    /// Most requests to this provider in flight at once. `None` (or `0`) is no
+    /// cap.
     pub max_concurrent_requests: Option<usize>,
-    /// Minimum gap between two request starts. `None` is no minimum.
+    /// Minimum gap between two request starts. `None` (or zero) is no minimum.
     pub min_request_interval: Option<Duration>,
-    /// Requests-per-minute ceiling. `None` is no ceiling.
+    /// Requests-per-minute ceiling. `None` (or `0`) is no ceiling.
     pub requests_per_minute: Option<u32>,
 }
 
@@ -137,13 +162,16 @@ impl GatePolicy {
         requests_per_minute: None,
     };
 
-    /// Whether this policy puts no limit on the provider. A provider that has
-    /// reported rate-limit headers is still paced by them (see
-    /// [`ProviderGate::has_limit`]).
+    /// Whether this policy puts no limit on the provider. A zero cap, zero
+    /// requests-per-minute or a zero minimum interval is no limit, not one that
+    /// admits nothing. A provider that has reported rate-limit headers is still
+    /// paced by them (see [`ProviderGate::has_limit`]).
     pub fn is_unlimited(&self) -> bool {
-        self.max_concurrent_requests.is_none()
-            && self.min_request_interval.is_none()
-            && self.requests_per_minute.is_none()
+        self.max_concurrent_requests.is_none_or(|cap| cap == 0)
+            && self
+                .min_request_interval
+                .is_none_or(|interval| interval.is_zero())
+            && self.requests_per_minute.is_none_or(|rpm| rpm == 0)
     }
 
     /// The gap between two admitted requests the policy asks for: the larger
@@ -154,7 +182,10 @@ impl GatePolicy {
             .requests_per_minute
             .filter(|&rpm| rpm > 0)
             .map(|rpm| Duration::from_secs_f64(60.0 / f64::from(rpm)));
-        match (self.min_request_interval, from_rpm) {
+        let explicit = self
+            .min_request_interval
+            .filter(|interval| !interval.is_zero());
+        match (explicit, from_rpm) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         }
@@ -215,13 +246,26 @@ impl GateState {
         }
     }
 
-    /// The spacing between request starts currently in force: the policy's,
-    /// or the header-derived one while its window lasts, whichever is longer.
-    fn effective_spacing(&mut self, now: Instant) -> Option<Duration> {
+    /// Drop what has expired as of `now`: a cool-down that has run out (so a
+    /// provider that was blocked is not treated as limited for the rest of the
+    /// process), and a header-derived pacing window that has reset — with the
+    /// reservation that window made, so a stale far-future `next_start` cannot
+    /// outlive it.
+    fn expire(&mut self, now: Instant) {
+        if self.blocked_until.is_some_and(|until| until <= now) {
+            self.blocked_until = None;
+        }
         if self.pacing_reset_at.is_some_and(|reset| reset <= now) {
             self.header_spacing = None;
             self.pacing_reset_at = None;
+            self.next_start = None;
         }
+    }
+
+    /// The spacing between request starts currently in force: the policy's,
+    /// or the header-derived one while its window lasts, whichever is longer.
+    fn effective_spacing(&mut self, now: Instant) -> Option<Duration> {
+        self.expire(now);
         match (self.policy.spacing(), self.header_spacing) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
@@ -276,7 +320,8 @@ impl ProviderGate {
     /// rate-limit headers it has reported. `false` is the local service that
     /// must not be throttled or staggered.
     pub fn has_limit(&self) -> bool {
-        let state = self.lock();
+        let mut state = self.lock();
+        state.expire(Instant::now());
         !state.policy.is_unlimited() || state.headers_seen || state.blocked_until.is_some()
     }
 
@@ -302,8 +347,8 @@ impl ProviderGate {
             let wait_until = {
                 let mut state = self.lock();
                 let blocked_until = state.blocked_until;
-                let blocked_wait = blocked_until.and_then(|until| {
-                    if until > now {
+                let blocked_wait = match blocked_until {
+                    Some(until) if until > now => {
                         // Waiting on the block: take one release slot for it,
                         // once per waiter, so the queue wakes spread.
                         let jitter = match release_jitter {
@@ -318,19 +363,19 @@ impl ProviderGate {
                             }
                         };
                         Some(until + jitter)
-                    } else {
-                        // The block just ended. A waiter that was already on it
-                        // keeps its own release deadline; one arriving after it
-                        // never had a slot, so it is not delayed.
-                        match release_jitter {
-                            Some((at, jitter)) if at == until => {
-                                let deadline = until + jitter;
-                                (deadline > now).then_some(deadline)
-                            }
-                            _ => None,
-                        }
                     }
-                });
+                    // The block just ended (or was expired and cleared). A
+                    // waiter that was already on it keeps its own release
+                    // deadline; one arriving after it never had a slot, so it
+                    // is not delayed.
+                    _ => match release_jitter {
+                        Some((at, jitter)) => {
+                            let deadline = at + jitter;
+                            (deadline > now).then_some(deadline)
+                        }
+                        None => None,
+                    },
+                };
                 if blocked_wait.is_some() {
                     blocked_wait
                 } else {
@@ -342,7 +387,7 @@ impl ProviderGate {
                             let at_capacity = state
                                 .policy
                                 .max_concurrent_requests
-                                .is_some_and(|cap| state.in_flight >= cap);
+                                .is_some_and(|cap| cap > 0 && state.in_flight >= cap);
                             if at_capacity {
                                 // Nothing to sleep on: a release wakes us.
                                 None
@@ -377,6 +422,10 @@ impl ProviderGate {
     /// - An exhausted requests or tokens window blocks until its reset.
     /// - A partly spent window spaces the requests that remain across the time
     ///   left, so the burst queues rather than walks into a 429.
+    ///
+    /// Both waits are bounded by [`HEADER_MAX_WAIT`]: a reset header far in the
+    /// future (a date years off, or a provider that lies) can delay a request
+    /// by minutes, never wedge the provider for the process lifetime.
     pub fn record_response_headers(&self, headers: &HeaderMap) {
         let remaining_requests = header_u64(headers, "x-ratelimit-remaining-requests")
             .or_else(|| header_u64(headers, "anthropic-ratelimit-requests-remaining"));
@@ -400,21 +449,22 @@ impl ProviderGate {
             state.headers_seen = true;
             if let Some(remaining) = remaining_requests {
                 if remaining == 0 {
-                    let until = reset_requests
-                        .map(|reset| now + reset)
-                        .unwrap_or(now + DEFAULT_RATE_LIMIT_COOLDOWN);
-                    wake |= state.block_until(until);
+                    let wait = reset_requests
+                        .unwrap_or(DEFAULT_RATE_LIMIT_COOLDOWN)
+                        .min(HEADER_MAX_WAIT);
+                    wake |= state.block_until(now + wait);
                 } else if let Some(reset) = reset_requests {
+                    let reset = reset.min(HEADER_MAX_WAIT);
                     let spacing = reset / u32::try_from(remaining).unwrap_or(u32::MAX);
                     state.header_spacing = Some(spacing);
                     state.pacing_reset_at = Some(now + reset);
                 }
             }
             if remaining_tokens == Some(0) {
-                let until = reset_tokens
-                    .map(|reset| now + reset)
-                    .unwrap_or(now + DEFAULT_RATE_LIMIT_COOLDOWN);
-                wake |= state.block_until(until);
+                let wait = reset_tokens
+                    .unwrap_or(DEFAULT_RATE_LIMIT_COOLDOWN)
+                    .min(HEADER_MAX_WAIT);
+                wake |= state.block_until(now + wait);
             }
         }
         if wake {
@@ -448,13 +498,13 @@ impl ProviderGate {
     }
 
     /// How much of a recorded cool-down is left, or `None` when the gate is
-    /// open.
+    /// open. An expired cool-down is cleared here, so a provider is not left
+    /// looking blocked after it has come back.
     pub fn blocked_for(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.lock()
-            .blocked_until
-            .filter(|until| *until > now)
-            .map(|until| until - now)
+        let mut state = self.lock();
+        state.expire(now);
+        state.blocked_until.map(|until| until - now)
     }
 
     /// Requests currently in flight through this gate.
@@ -473,6 +523,7 @@ impl ProviderGate {
     pub fn spawn_stagger(&self) -> Duration {
         let now = Instant::now();
         let mut state = self.lock();
+        state.expire(now);
         if state.policy.is_unlimited() && !state.headers_seen && state.blocked_until.is_none() {
             return Duration::ZERO;
         }
@@ -484,7 +535,7 @@ impl ProviderGate {
             // A fresh batch starts at slot zero, and gets no jitter: the
             // batch's spread is what the rising slots are for.
             _ => {
-                state.spawn_seq = 1;
+                state.spawn_seq = 0;
                 state.last_spawn = Some(now);
                 return Duration::ZERO;
             }
@@ -893,6 +944,140 @@ mod tests {
         assert!(nearly(DEFAULT_RATE_LIMIT_COOLDOWN)(Some(held)), "{held:?}");
     }
 
+    /// A far-future reset header with requests left — the shape Anthropic's
+    /// real headers can take, e.g. a reset in 2100 — is bounded by
+    /// [`HEADER_MAX_WAIT`]: the requests the gate paces keep going, instead of
+    /// the third one sleeping for years.
+    #[tokio::test(start_paused = true)]
+    async fn a_far_future_reset_header_with_requests_left_is_bounded() {
+        let gate = Arc::new(ProviderGate::new(GatePolicy::UNLIMITED));
+        gate.record_response_headers(&headers(&[
+            ("anthropic-ratelimit-requests-remaining", "49"),
+            ("anthropic-ratelimit-requests-reset", "2100-01-01T00:00:00Z"),
+        ]));
+        let start = Instant::now();
+        let mut instants = Vec::new();
+        for _ in 0..3 {
+            let guard = gate.acquire().await;
+            instants.push(Instant::now() - start);
+            drop(guard);
+        }
+        assert!(
+            instants.iter().all(|at| *at <= HEADER_MAX_WAIT),
+            "the far-future reset must be capped at {HEADER_MAX_WAIT:?}, got {instants:?}"
+        );
+        assert!(
+            instants[1] >= Duration::from_millis(1),
+            "the window still spaces the requests it has left: {instants:?}"
+        );
+    }
+
+    /// An exhausted window whose reset lies far in the future blocks for at
+    /// most [`HEADER_MAX_WAIT`], never for the process lifetime.
+    #[tokio::test(start_paused = true)]
+    async fn an_exhausted_window_with_a_far_future_reset_is_bounded() {
+        let gate = Arc::new(ProviderGate::new(GatePolicy::UNLIMITED));
+        gate.record_response_headers(&headers(&[
+            ("x-ratelimit-remaining-requests", "0"),
+            ("x-ratelimit-reset-requests", "999999999"),
+        ]));
+        let held = gate.blocked_for().expect("an exhausted window blocks");
+        assert!(
+            held <= HEADER_MAX_WAIT,
+            "the block must be capped at {HEADER_MAX_WAIT:?}, got {held:?}"
+        );
+        let start = Instant::now();
+        let guard = gate.acquire().await;
+        let waited = start.elapsed();
+        assert!(
+            waited <= HEADER_MAX_WAIT + RELEASE_SPREAD,
+            "the request must be admitted at the cap, waited {waited:?}"
+        );
+        drop(guard);
+    }
+
+    /// A header window that resets leaves none of its reservation behind: the
+    /// stale `next_start` from an earlier long window must not keep governing
+    /// after a fresh window has expired.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_header_window_does_not_leave_its_reservation_behind() {
+        let gate = Arc::new(ProviderGate::new(GatePolicy {
+            max_concurrent_requests: None,
+            min_request_interval: Some(Duration::from_millis(100)),
+            requests_per_minute: None,
+        }));
+        // One request in a ten-second window: the admission reserves a start
+        // ten seconds away.
+        gate.record_response_headers(&headers(&[
+            ("x-ratelimit-remaining-requests", "1"),
+            ("x-ratelimit-reset-requests", "10s"),
+        ]));
+        let first = gate.acquire().await;
+        drop(first);
+        // The provider then reports a fresh window that resets in one second.
+        gate.record_response_headers(&headers(&[
+            ("x-ratelimit-remaining-requests", "10"),
+            ("x-ratelimit-reset-requests", "1s"),
+        ]));
+        tokio::time::advance(Duration::from_secs(1) + Duration::from_millis(1)).await;
+        let start = Instant::now();
+        let guard = gate.acquire().await;
+        let waited = start.elapsed();
+        assert!(
+            waited <= Duration::from_millis(100),
+            "the stale 10s reservation still held the gate for {waited:?}"
+        );
+        drop(guard);
+    }
+
+    /// A zero cap, zero requests-per-minute or a zero interval is no limit: it
+    /// must not read as a limit and must not hold every request forever.
+    #[tokio::test(start_paused = true)]
+    async fn a_zero_cap_or_zero_rpm_is_no_limit() {
+        let policy = GatePolicy {
+            max_concurrent_requests: Some(0),
+            min_request_interval: Some(Duration::ZERO),
+            requests_per_minute: Some(0),
+        };
+        assert!(policy.is_unlimited(), "{policy:?}");
+        let gate = Arc::new(ProviderGate::new(policy));
+        assert!(!gate.has_limit());
+        let start = Instant::now();
+        let mut guards = Vec::new();
+        for i in 0..10 {
+            let guard = tokio::time::timeout(Duration::from_millis(10), gate.acquire())
+                .await
+                .unwrap_or_else(|_| panic!("a zero limit must not hold request {i}"));
+            guards.push(guard);
+        }
+        assert_eq!(gate.in_flight(), 10);
+        assert_eq!(Instant::now(), start);
+        drop(guards);
+    }
+
+    /// A cool-down that has expired is cleared: a provider that was once
+    /// blocked is not treated as limited — or staggered — for the rest of the
+    /// process.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_cool_down_leaves_the_gate_unlimited() {
+        let gate = Arc::new(ProviderGate::new(GatePolicy::UNLIMITED));
+        gate.record_rate_limit(Some(Duration::from_secs(1)));
+        assert!(gate.has_limit());
+        tokio::time::advance(Duration::from_millis(1_001)).await;
+        assert_eq!(gate.blocked_for(), None);
+        assert!(
+            !gate.has_limit(),
+            "an expired cool-down must not keep the provider limited"
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                gate.spawn_stagger(),
+                Duration::ZERO,
+                "a provider with no limit gets no fan-out stagger"
+            );
+        }
+    }
+
     /// The spawn stagger rises across a batch of spawns, is capped at about
     /// two seconds, resets after the batch is long gone, and is zero for a
     /// provider with no limit at all.
@@ -905,23 +1090,28 @@ mod tests {
             Duration::ZERO,
             "the first spawn of a batch starts immediately"
         );
-        for pair in delays.windows(2) {
+        let jitter = Duration::from_millis(SPAWN_STAGGER_JITTER_MAX_MS);
+        for (slot, delay) in delays.iter().enumerate().skip(1) {
+            let base = SPAWN_STAGGER_STEP * (slot as u32).min(SPAWN_STAGGER_MAX_SLOT);
             assert!(
-                pair[1] >= pair[0],
-                "slots must not go backwards: {delays:?}"
+                *delay >= base && *delay <= base + jitter,
+                "spawn {slot}: {delay:?} is not one {base:?} slot plus its jitter: {delays:?}"
             );
         }
+        // Spelled out: 0, then one step, two steps, three, and the cap.
+        assert!(delays[1] >= SPAWN_STAGGER_STEP && delays[1] <= SPAWN_STAGGER_STEP + jitter);
         assert!(
-            delays.windows(2).any(|pair| pair[1] > pair[0]),
-            "the slots must rise: {delays:?}"
+            delays[2] >= SPAWN_STAGGER_STEP * 2 && delays[2] <= SPAWN_STAGGER_STEP * 2 + jitter
         );
-        assert!(delays[1] >= SPAWN_STAGGER_STEP, "{delays:?}");
-        let ceiling = SPAWN_STAGGER_STEP * SPAWN_STAGGER_MAX_SLOT
-            + Duration::from_millis(SPAWN_STAGGER_JITTER_MAX_MS);
         assert!(
-            delays.iter().all(|delay| *delay <= ceiling),
-            "the stagger is capped: {delays:?}"
+            delays[3] >= SPAWN_STAGGER_STEP * 3 && delays[3] <= SPAWN_STAGGER_STEP * 3 + jitter
         );
+        let ceiling = SPAWN_STAGGER_STEP * SPAWN_STAGGER_MAX_SLOT + jitter;
+        assert!(
+            delays[4] >= SPAWN_STAGGER_STEP * SPAWN_STAGGER_MAX_SLOT && delays[4] <= ceiling,
+            "{delays:?}"
+        );
+        assert!(delays[5] <= ceiling, "the stagger is capped: {delays:?}");
 
         let unlimited = Arc::new(ProviderGate::new(GatePolicy::UNLIMITED));
         for _ in 0..5 {
@@ -942,14 +1132,26 @@ mod tests {
 
     /// One gate per provider identity: the same name, endpoint and key share
     /// one gate (trailing slash and all), a different key is a different
-    /// provider's limit, and the key's own text never appears in the key.
+    /// provider's limit, and neither the key's own text nor its digest ever
+    /// appears in its debug output.
     #[tokio::test]
     async fn one_gate_is_shared_by_every_request_of_a_provider() {
         let secret = "sk-very-secret-value";
         let key = ProviderKey::new("rate-gate-shared", "https://example.test/v1", Some(secret));
+        let digest = crate::media::sha256_hex(secret.as_bytes());
+        let debug = format!("{key:?}");
         assert!(
-            !format!("{key:?}").contains(secret),
-            "the key holds a digest, never the credential"
+            !debug.contains(secret) && !debug.contains(&digest),
+            "the key holds a digest, never the credential, and prints neither: {debug}"
+        );
+        assert!(debug.contains("redacted"), "{debug}");
+        assert!(
+            format!(
+                "{:?}",
+                ProviderKey::new("rate-gate-shared", "https://example.test/v1", None)
+            )
+            .contains("none"),
+            "a keyless provider prints none, not an empty digest"
         );
         let a = gate_for(key.clone(), capped(3));
         let b = gate_for(
