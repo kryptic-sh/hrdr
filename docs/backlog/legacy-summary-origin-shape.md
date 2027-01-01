@@ -14,10 +14,9 @@ file exists on this machine today (origins on disk: `Tool` ×230, `Nudge` ×53,
 `Peer` ×18, `Steering` ×7 — the `Steering` ones fixed by the alias slice), so
 this is a risk for older files on other machines.
 
-Found while doing the removed-variant aliases
-(`docs/backlog/legacy-origin-variant-aliases.md`, now closed). The broader sweep
-of every persisted enum for removed variants or changed shapes was out of scope
-then and is still open.
+Found while adding the removed-variant aliases; the `Steering` origin is fixed,
+the broader sweep of every persisted enum for removed variants or changed shapes
+is still open.
 
 ## What it would take
 
