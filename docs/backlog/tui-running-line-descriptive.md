@@ -17,13 +17,19 @@ truncates as the width shrinks.
 
 ## What it would take
 
-- **Say what the tool is doing.** When tools run, name them: the current call's
-  one-line summary (reuse the tool-line renderer: `shell: cargo test -p hrdr`,
-  `edit src/lib.rs`, `grep "pattern" in crates/`) and the count when several run
-  (`running tools (2): shell: cargo nextest…`), instead of the generic phrase.
-- **Show the model's phase honestly**: `waiting for <model>` before the first
-  token, `writing` while streaming; `thinking` when reasoning is streaming if
-  distinguishable from the model metadata.
+- **Use the tool call's own description.** A `shell` call carries a required
+  `description` ("a few words saying what the command does"); show that text as
+  what is running (`running "run the session tests"`, or its short phrase)
+  rather than the raw command; tools without a description argument (`edit`,
+  `read`, `grep`, …) fall back to the tool-line renderer's one-line summary
+  (`editing src/lib.rs`, `reading src/main.rs`, `grepping "pattern"`). With
+  several running, name the newest and count them
+  (`running 2 tools: "run the session tests"`).
+- **Better English for the phases** than the bare words: e.g.
+  `waiting for <model>…` before the first token, `writing…` while streaming,
+  `thinking…` when reasoning is streaming (if distinguishable from the model
+  metadata), `running <description>` when a tool runs — short, sentence-like, no
+  terse fragments.
 - Keep the row one line and the existing width ladder: the descriptive part
   shortens first (name → kind → bare phrase) so the spinner, elapsed time and
   Esc hint survive, and nothing wraps or shifts the layout.
