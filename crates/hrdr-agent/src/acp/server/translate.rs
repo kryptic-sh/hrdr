@@ -641,6 +641,14 @@ impl UpdateTranslator {
             .collect()
     }
 
+    /// Emit what a settling turn still holds: any buffered text, then every
+    /// tool call still open, settled as failed.
+    pub(super) fn finish_turn(&mut self) -> Vec<OutgoingUpdate> {
+        let mut updates = self.flush();
+        updates.extend(self.settle_open_tools());
+        updates
+    }
+
     /// Emit any held remainder, with wrapper framing removed where complete.
     pub(super) fn flush(&mut self) -> Vec<OutgoingUpdate> {
         let Some(kind) = self.kind.take() else {
@@ -1255,6 +1263,42 @@ mod tests {
             other => panic!("expected a tool_call_update, got {other:?}"),
         }
         assert!(translator.settle_open_tools().is_empty());
+    }
+
+    #[test]
+    fn finishing_a_turn_flushes_held_text_before_it_settles_open_tool_calls() {
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true);
+        translator.push_record(&tool_start_record(
+            1,
+            "call_1",
+            "shell",
+            r#"{"command":"sleep 100"}"#,
+        ));
+        // A trailing line that opens with `<` is held in case it starts a
+        // wrapper block, and only flush emits it.
+        let pushed = translator.push_record(&text_record(2, "<div"));
+        assert!(
+            pushed.is_empty(),
+            "the `<`-opening line is held: {pushed:?}"
+        );
+
+        let updates = translator.finish_turn();
+        assert_eq!(updates.len(), 2, "{updates:?}");
+        match &updates[0] {
+            OutgoingUpdate::Message(text) => assert_eq!(text, "<div"),
+            other => panic!("expected the held text first, got {other:?}"),
+        }
+        match &updates[1] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch.tool_call_id, "call_1");
+                assert_eq!(patch.status, Some("failed"));
+            }
+            other => panic!("expected the settled tool call second, got {other:?}"),
+        }
+        assert!(
+            translator.finish_turn().is_empty(),
+            "a settled turn holds nothing more"
+        );
     }
 
     #[test]

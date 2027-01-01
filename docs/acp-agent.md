@@ -92,9 +92,10 @@ started by `hrdr mcp` loads here and replays its history.
   `session/update`s on the child session id: text, thoughts, tool calls, plans
   and notices. A child turn the host ends mid-tool (a refused launch or an
   abandoned run) has its open tool calls settled as `failed` and its held text
-  flushed, as a main turn's are. Updates stream while a `session/prompt` is in
-  flight: nothing reads the session's event log between prompt turns, so a
-  detached child's updates resume with the next prompt. Without the capability
+  flushed, as a main turn's are. Updates stream only while a `session/prompt` is
+  in flight: the prompt loop starts reading at the session's event head when it
+  begins, so a detached child's records stream only during a prompt that is in
+  flight, and what it emitted between prompts is skipped. Without the capability
   no child is announced and the parent's `task` tool call carries progress and
   result only.
 - No `compaction_update` is ever sent: hrdr's seam carries no typed compaction
@@ -130,10 +131,11 @@ A sub-agent's guardrail ask names itself (`Approve sub-agent shell command`) and
 uses its own ask id for `toolCallId`, never the parent's open tool call. An ask
 raised while no `session/prompt` is in flight — a detached sub-agent still
 running after its prompt was cancelled or failed — is answered cancelled with no
-permission request, so the tool never waits on a client that is not listening.
-An ask still pending when a `session/prompt` starts is answered cancelled the
-same way: it belongs to no turn of that prompt, and the prompt loop reads only
-the events that follow its start.
+permission request, so the tool never waits on a client that is not listening. A
+blocking ask still pending when a `session/prompt` starts is answered cancelled
+the same way: it belongs to no turn of that prompt, and the prompt loop reads
+only the events that follow its start. A queued question is left pending and
+stays answerable.
 
 The tool gate refuses detached background shell commands and recurring watches
 with a clear tool error, and cross-session messaging tools are not registered in

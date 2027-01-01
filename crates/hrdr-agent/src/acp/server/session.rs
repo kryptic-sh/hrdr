@@ -51,7 +51,6 @@ use crate::{
     AgentEvent,
     AgentRef,
     AskId,
-    AskKind,
     AskReply,
     CommandAck,
     FailureKind,
@@ -218,7 +217,7 @@ impl AcpSession {
             .snapshot()
             .pending_asks
             .into_iter()
-            .filter(needs_prompt_loop)
+            .filter(|ask| ask.kind.is_blocking())
             .collect();
         if pending.is_empty() {
             return;
@@ -231,15 +230,6 @@ impl AcpSession {
             answer_cancelled(&handle, &pending).await;
         });
     }
-}
-
-/// Whether an ask needs a `session/prompt` loop to bridge it to the client: a
-/// blocking ask (guardrail approval, provider permission) waits for the
-/// client's answer through the loop, while a queued question's answer arrives
-/// out-of-band and is delivered to the asking agent as a message, so it is
-/// answerable with no prompt in flight.
-fn needs_prompt_loop(ask: &PendingAsk) -> bool {
-    !matches!(ask.kind, AskKind::Question)
 }
 
 /// Answer every ask in `asks` as cancelled.
@@ -495,9 +485,9 @@ pub(super) async fn close_session(
 /// no prompt there is no client to ask, so the ask is answered cancelled.
 ///
 /// The watcher skips an ask while a prompt is active — the prompt loop bridges
-/// that one — and [`run_prompt`] in turn answers cancelled every ask already
-/// pending when it starts, so an ask the watcher skipped here can never be
-/// left unanswered by both.
+/// that one — and [`run_prompt`] in turn answers cancelled every blocking ask
+/// already pending when it starts, so a blocking ask the watcher skipped here
+/// can never be left unanswered by both.
 pub(super) fn spawn_ask_watcher(state: &Arc<ServerState>, session: &Arc<AcpSession>) {
     let handle = session.handle.clone();
     let session = Arc::clone(session);
@@ -555,7 +545,7 @@ pub(super) async fn run_prompt(
     let swept_asks: Vec<PendingAsk> = start
         .pending_asks
         .iter()
-        .filter(|ask| needs_prompt_loop(ask))
+        .filter(|ask| ask.kind.is_blocking())
         .cloned()
         .collect();
     answer_cancelled(handle, &swept_asks).await;
@@ -566,7 +556,13 @@ pub(super) async fn run_prompt(
     let cwd = start.cwd.clone();
     let mut translator =
         UpdateTranslator::new(cwd.clone(), state.unix_style_paths).with_notices(notices);
-    let mut children = ChildSessions::new(session, cwd, state.unix_style_paths, notices);
+    let mut children = ChildSessions::new(
+        &session.id,
+        &session.children,
+        cwd,
+        state.unix_style_paths,
+        notices,
+    );
     let steer = Steer::plain(text).with_labelled_attachments(attachments);
     match handle
         .command(SessionCommand::Submit {
@@ -683,8 +679,7 @@ pub(super) async fn run_prompt(
                 SessionEventBody::AskClosed { id } => permission::close_ask(state, id),
                 SessionEventBody::TurnEnded { agent, outcome, .. } => match &agent {
                     AgentRef::Main => {
-                        let mut updates = translator.flush();
-                        updates.extend(translator.settle_open_tools());
+                        let updates = translator.finish_turn();
                         for update in updates {
                             send_update(state, &session.id, &update).await?;
                         }
@@ -709,16 +704,15 @@ pub(super) async fn run_prompt(
                             }
                         }
                     }
-                    // A delegated run ends through the registry, not a host
-                    // turn; this is the host ending a child turn it refused or
-                    // abandoned mid-tool. Its held text and its open tool calls
-                    // are settled on the child's own session, as a main turn's
-                    // are on the parent.
+                    // The host ends a child turn it refuses or abandons mid-tool
+                    // (a normal delegated run ends through the registry and
+                    // reports through its own records). No ACP command reaches
+                    // this yet — cancel and submit both refuse a sub-agent — so
+                    // the child's held text and its open tool calls are settled
+                    // on the child's own session for the turn that ever does.
                     AgentRef::Sub(id) if caps.subagents => {
                         let child_id = child_session_id(&session.id, id);
-                        let translator = children.translator_for(state, id).await?;
-                        let mut updates = translator.flush();
-                        updates.extend(translator.settle_open_tools());
+                        let updates = children.translator_for(state, id).await?.finish_turn();
                         for update in &updates {
                             send_update(state, &child_id, update).await?;
                         }
@@ -756,12 +750,15 @@ fn live_update(
 /// [`SubagentId`], announced on the parent with a `subagent_update` before any
 /// update on the child.
 ///
-/// The children belong to the [`AcpSession`]: the set is taken out of it for
-/// the turn and handed back when the turn ends however it ends, so a child
-/// keeps one announcement and one set of open tool calls across prompt turns.
+/// The translators belong to the [`AcpSession`]'s `children`: the map is taken
+/// out of it for the turn and handed back when the turn ends however it ends,
+/// so a child keeps one announcement and one set of open tool calls across
+/// prompt turns.
 struct ChildSessions<'a> {
-    /// The ACP session the children are announced on; its id scopes them.
-    session: &'a AcpSession,
+    /// The ACP session id the children are announced on; it scopes them too.
+    parent_id: &'a str,
+    /// Where the children live between turns.
+    store: &'a Mutex<HashMap<SubagentId, UpdateTranslator>>,
     cwd: PathBuf,
     unix_style_paths: bool,
     notices: bool,
@@ -769,15 +766,17 @@ struct ChildSessions<'a> {
 }
 
 impl<'a> ChildSessions<'a> {
-    fn new(session: &'a AcpSession, cwd: PathBuf, unix_style_paths: bool, notices: bool) -> Self {
-        let children = std::mem::take(
-            &mut *session
-                .children
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+    fn new(
+        parent_id: &'a str,
+        store: &'a Mutex<HashMap<SubagentId, UpdateTranslator>>,
+        cwd: PathBuf,
+        unix_style_paths: bool,
+        notices: bool,
+    ) -> Self {
+        let children = std::mem::take(&mut *store.lock().unwrap_or_else(PoisonError::into_inner));
         Self {
-            session,
+            parent_id,
+            store,
             cwd,
             unix_style_paths,
             notices,
@@ -794,9 +793,13 @@ impl<'a> ChildSessions<'a> {
         id: &SubagentId,
     ) -> Result<&mut UpdateTranslator, RpcError> {
         if !self.children.contains_key(id) {
-            let parent_id = &self.session.id;
-            send_update(state, parent_id, &subagent_update(parent_id, id)).await?;
+            send_update(state, self.parent_id, &subagent_update(self.parent_id, id)).await?;
         }
+        Ok(self.translator_mut(id))
+    }
+
+    /// The translator for `id`, created on first use.
+    fn translator_mut(&mut self, id: &SubagentId) -> &mut UpdateTranslator {
         let Self {
             cwd,
             unix_style_paths,
@@ -804,19 +807,16 @@ impl<'a> ChildSessions<'a> {
             children,
             ..
         } = self;
-        Ok(children.entry(id.clone()).or_insert_with(|| {
+        children.entry(id.clone()).or_insert_with(|| {
             UpdateTranslator::new(cwd.clone(), *unix_style_paths).with_notices(*notices)
-        }))
+        })
     }
 }
 
 impl Drop for ChildSessions<'_> {
     fn drop(&mut self) {
-        *self
-            .session
-            .children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = std::mem::take(&mut self.children);
+        *self.store.lock().unwrap_or_else(PoisonError::into_inner) =
+            std::mem::take(&mut self.children);
     }
 }
 
@@ -1950,5 +1950,44 @@ mod tests {
             hrdr_tools::mcp::protocol::JSONRPC_INTERNAL_ERROR
         );
         assert_eq!(error.data, None);
+    }
+
+    /// A child's translator belongs to the ACP session, not the prompt turn: a
+    /// tool call left open when one turn ends is still open for the next turn
+    /// to settle, as a detached child's own call can be.
+    #[test]
+    fn a_child_translator_and_its_open_tool_call_outlive_the_prompt_turn() {
+        let store = Mutex::new(HashMap::new());
+        let id = SubagentId::new("001-probe");
+        {
+            let mut children =
+                ChildSessions::new("parent-1", &store, PathBuf::from("/repo"), true, false);
+            let updates = children.translator_mut(&id).push_record(&crate::Event {
+                seq: 1,
+                at_ms: 0,
+                body: crate::EventBody::ToolStart {
+                    id: "call_1".to_string(),
+                    name: "shell".to_string(),
+                    args: r#"{"command":"sleep 100"}"#.to_string(),
+                },
+            });
+            assert_eq!(updates.len(), 1, "{updates:?}");
+        }
+        assert_eq!(
+            store.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            1,
+            "the translator is handed back when the turn ends"
+        );
+
+        let mut next = ChildSessions::new("parent-1", &store, PathBuf::from("/repo"), true, false);
+        let settled = next.translator_mut(&id).settle_open_tools();
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        match &settled[0] {
+            OutgoingUpdate::ToolCallUpdate(patch) => {
+                assert_eq!(patch.tool_call_id, "call_1");
+                assert_eq!(patch.status, Some("failed"));
+            }
+            other => panic!("expected the tool call the first turn left open, got {other:?}"),
+        }
     }
 }
