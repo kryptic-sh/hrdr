@@ -528,7 +528,7 @@ fn render_live(event: &AgentEvent, json: bool, quiet: bool) {
     }
     if let AgentEvent::Retry(notice) = event {
         // One line for the whole wait: `hrdr run` prints lines, so it has no
-        // row to count down — the same text the retry notice always carried.
+        // row to count down — the same text a retry notice carried.
         chrome_line(
             crossterm::style::Color::DarkGrey,
             &notice_chrome_text(&notice.message()),
@@ -620,8 +620,10 @@ fn live_json(event: &AgentEvent) -> Option<String> {
     let v = match event {
         AgentEvent::History(msgs) => json!({"type": "history", "messages": msgs.len()}),
         AgentEvent::TodoUpdated(todos) => json!({"type": "todo", "todos": todos}),
-        // The `notice` JSON line a retry has always printed, with the whole
-        // announced wait: a `--json` reader has no row to count down either.
+        // The live `notice` line for a retry: the same `type` and `text` it
+        // carried as a record, and no `seq`/`at_ms` — a retry adds no
+        // transcript row, so there is nothing to stamp, and a `--json` reader
+        // has no row to count down either.
         AgentEvent::Retry(notice) => json!({"type": "notice", "text": notice.message()}),
         AgentEvent::Usage {
             prompt_tokens,
@@ -852,8 +854,8 @@ fn stamped_notice_encodes_with_its_stamp() {
 }
 
 /// A retry is a live wait, not a transcript row: `hrdr run --json` prints it as
-/// the `notice` line a retry always printed, carrying the whole announced wait
-/// and no stamp.
+/// the live `notice` line — the same `type` and `text` a retry carried as a
+/// record, and no `seq`/`at_ms`, since there is no row to stamp.
 #[test]
 fn a_retry_encodes_as_the_notice_line_with_the_whole_wait() {
     let retry = hrdr_agent::StampedEvent::from(AgentEvent::Retry(hrdr_agent::RetryNotice {
