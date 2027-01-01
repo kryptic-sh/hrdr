@@ -36,8 +36,15 @@ impl App {
             self.system(notice);
             return;
         }
+        // The queued command names its agent by durable identity. A pane whose
+        // agent has none — a non-main run that never got a transcript stem — is
+        // nothing the queue can hand back to a frontend later.
+        let Some(agent) = self.registry.agent_ref(pane.key()) else {
+            self.system("there is no agent to send to — that /compact was not queued".to_string());
+            return;
+        };
         let command = hrdr_agent::QueuedCommand::Compact {
-            agent: pane.key(),
+            agent,
             instructions,
         };
         let current = if self.turn_handle_is_compaction() {

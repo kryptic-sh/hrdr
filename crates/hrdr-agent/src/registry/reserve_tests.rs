@@ -86,7 +86,7 @@ fn a_submit_while_compacting_or_behind_a_command_queues_without_opening_a_turn()
     live.update(MAIN_KEY, |e| e.compacting = false);
     live.input_queue(MAIN_KEY)
         .queue_command(QueuedCommand::Compact {
-            agent: MAIN_KEY,
+            agent: crate::AgentRef::Main,
             instructions: None,
         })
         .unwrap();

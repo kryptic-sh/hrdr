@@ -1513,7 +1513,7 @@ mod tests {
         );
         assert_eq!(
             mailbox.hold_command(crate::QueuedCommand::Compact {
-                agent: 0,
+                agent: crate::AgentRef::Main,
                 instructions: None,
             }),
             SendStatus::Accepted

@@ -865,7 +865,7 @@ mod tests {
         registry
             .input_queue(crate::MAIN_KEY)
             .queue_command(crate::QueuedCommand::Compact {
-                agent: crate::MAIN_KEY,
+                agent: crate::AgentRef::Main,
                 instructions: None,
             })
             .expect("queue command");

@@ -85,6 +85,23 @@ impl App {
         Ok(())
     }
 
+    /// Run a `!command` that queued behind a busy agent, once the queue reaches
+    /// it ([`Self::run_due_input`]): the same run typing it to an idle agent gets.
+    /// A refusal is written into the transcript, since no caller is left to hand
+    /// it back to.
+    ///
+    /// Whether it started: a refused command registers nothing, so the queue has
+    /// nothing to wait for.
+    pub(super) fn run_queued_shell(&mut self, command: &str) -> bool {
+        match self.user_shell_command(command.to_string()) {
+            Ok(()) => true,
+            Err(message) => {
+                self.system(message);
+                false
+            }
+        }
+    }
+
     /// Deliver every finished, undelivered `!command` — the one place a user
     /// command's result lands. Only call it while no turn or compaction of the
     /// session's agent runs.

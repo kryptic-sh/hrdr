@@ -196,7 +196,16 @@ impl App {
                 hrdr_agent::Due::Command(hrdr_agent::QueuedCommand::Compact {
                     agent,
                     instructions,
-                }) => self.spawn_compaction_for(hrdr_app::PaneId(agent), instructions),
+                }) => match self.registry.key_for_agent_ref(&agent) {
+                    Some(key) => self.spawn_compaction_for(hrdr_app::PaneId(key), instructions),
+                    // The agent it named was released since it was queued: nothing
+                    // to summarize, and no `TurnMsg` will settle it — ask the queue
+                    // again (the loop below) for what it released.
+                    None => false,
+                },
+                hrdr_agent::Due::Command(hrdr_agent::QueuedCommand::Shell { command, .. }) => {
+                    self.run_queued_shell(&command)
+                }
             };
             if started {
                 return;

@@ -344,6 +344,18 @@ impl AgentRegistry {
         })
     }
 
+    /// The registry key of the live agent `agent` names — the reverse of
+    /// [`Self::agent_ref`], for a [`crate::QueuedCommand`] that names the agent
+    /// it is for by its durable identity. `None` once that agent is
+    /// unregistered.
+    pub fn key_for_agent_ref(&self, agent: &crate::AgentRef) -> Option<u64> {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.agent_ref().as_ref() == Some(agent))
+                .map(|e| e.key)
+        })
+    }
+
     /// Install or clear the question queue every agent attaching to this
     /// registry inherits ([`crate::Agent::attach_live`]).
     pub fn set_ask_queue(&self, queue: Option<hrdr_tools::AskQueue>) {

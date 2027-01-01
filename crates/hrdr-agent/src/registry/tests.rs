@@ -3301,6 +3301,33 @@ fn a_non_main_entry_without_a_stem_has_no_agent_ref() {
     );
 }
 
+/// A queued command names its agent by durable identity, so the key a frontend
+/// runs it against comes from the reverse lookup: `Main` for the session's own
+/// agent, the run's registry key for a sub-agent, and nothing once the run is
+/// released.
+#[test]
+fn key_for_agent_ref_maps_back_to_the_live_entrys_key() {
+    let live = AgentRegistry::new();
+    assert_eq!(live.key_for_agent_ref(&crate::AgentRef::Main), None);
+
+    live.register(entry(MAIN_KEY));
+    live.register(entry(9));
+    live.update(9, |e| {
+        e.transcript_stem = Some(crate::SubagentId::new("009-explore"));
+    });
+    assert_eq!(
+        live.key_for_agent_ref(&crate::AgentRef::Main),
+        Some(MAIN_KEY)
+    );
+    let sub = crate::AgentRef::Sub(crate::SubagentId::new("009-explore"));
+    assert_eq!(live.key_for_agent_ref(&sub), Some(9));
+    assert_eq!(
+        live.key_for_agent_ref(&crate::AgentRef::Sub(crate::SubagentId::new("010-gone"))),
+        None,
+        "a released run answers nothing"
+    );
+}
+
 /// Restoring a saved run gives it a fresh registry key while keeping its
 /// persisted transcript stem as the durable `SubagentId`.
 #[test]

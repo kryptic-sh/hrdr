@@ -828,7 +828,7 @@ async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
     let queue = h.app.registry.input_queue(hrdr_agent::MAIN_KEY);
     queue
         .queue_command(hrdr_agent::QueuedCommand::Compact {
-            agent: hrdr_agent::MAIN_KEY,
+            agent: hrdr_agent::AgentRef::Main,
             instructions: None,
         })
         .expect("queued");

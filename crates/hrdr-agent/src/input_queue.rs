@@ -17,6 +17,7 @@
 use crate::messaging::SendStatus;
 use crate::seam::MAX_INBOX_BYTES;
 use crate::{
+    AgentRef,
     AgentRegistry,
     Envelope,
     Steer,
@@ -67,19 +68,25 @@ pub enum InputRefused {
     TooLarge { bytes: usize },
 }
 
-/// A slash command queued on a busy agent, run in submission order against the
-/// messages around it ([`InputQueue::queue_command`]).
+/// A command queued on a busy agent, run in submission order against the
+/// messages around it ([`InputQueue::queue_command`]). Every variant names the
+/// agent it is for by its durable identity, [`AgentRef`]: the agent on screen
+/// when it was typed, which need not be the queue's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueuedCommand {
-    /// `/compact`: summarize agent `agent`'s context, the summary steered by
-    /// `instructions`. `agent` is the agent on screen when it was typed, which
-    /// need not be the queue's own: the TUI queues every busy `/compact` on the
-    /// session agent's queue, so a sub-agent's waits behind the session's turn,
-    /// and messages to the session sent after it wait for that compaction.
+    /// `/compact`: summarize `agent`'s context, the summary steered by
+    /// `instructions`. The TUI queues every busy `/compact` on the session
+    /// agent's queue, so a sub-agent's waits behind the session's turn, and
+    /// messages to the session sent after it wait for that compaction.
     Compact {
-        agent: u64,
+        agent: AgentRef,
         instructions: Option<String>,
     },
+    /// A `!command` / `:!command` shell escape typed while `agent` was busy: it
+    /// waits behind what was submitted before it instead of running detached at
+    /// once, and the frontend runs it when it comes due. `command` is the
+    /// command line with its escape prefix already stripped.
+    Shell { agent: AgentRef, command: String },
 }
 
 impl QueuedCommand {
@@ -87,10 +94,12 @@ impl QueuedCommand {
     /// between, is replaced by it ([`InputQueue::queue_command`]). Two
     /// `/compact`s of one agent in a row would summarize the same conversation
     /// twice, so only the later runs, with its own instructions — the last word
-    /// on what the summary should keep.
+    /// on what the summary should keep. Anything else queued twice is two
+    /// deliberate acts, so nothing else collapses.
     pub fn collapses_into(&self, later: &Self) -> bool {
         match (self, later) {
             (Self::Compact { agent, .. }, Self::Compact { agent: next, .. }) => agent == next,
+            (Self::Compact { .. } | Self::Shell { .. }, _) => false,
         }
     }
 }
@@ -438,7 +447,7 @@ mod tests {
 
     fn compact(instructions: &str) -> QueuedCommand {
         QueuedCommand::Compact {
-            agent: MAIN_KEY,
+            agent: AgentRef::Main,
             instructions: Some(instructions.to_string()),
         }
     }
@@ -575,7 +584,7 @@ mod tests {
         let queue = live.input_queue(MAIN_KEY);
         live.begin_turn(MAIN_KEY);
         let sub = QueuedCommand::Compact {
-            agent: 7,
+            agent: AgentRef::Sub(crate::SubagentId::new("007-explore")),
             instructions: None,
         };
         queue.queue_command(sub.clone()).unwrap();
@@ -583,6 +592,31 @@ mod tests {
         live.end_turn(MAIN_KEY);
         assert_eq!(queue.take_due(), Some(Due::Command(sub)));
         assert_eq!(queue.take_due(), Some(Due::Command(compact("main"))));
+    }
+
+    /// A shell escape queued twice runs twice: only two `/compact`s of one
+    /// agent collapse, because only they would do the same work twice.
+    #[test]
+    fn queued_shell_escapes_never_collapse_and_keep_their_place() {
+        let live = idle_main();
+        let queue = live.input_queue(MAIN_KEY);
+        live.begin_turn(MAIN_KEY);
+        let shell = |command: &str| QueuedCommand::Shell {
+            agent: AgentRef::Main,
+            command: command.to_string(),
+        };
+        queue.queue_command(shell("git status")).unwrap();
+        queue.queue_command(shell("git status")).unwrap();
+        assert_eq!(queue.queued_commands(), 2, "the second did not replace it");
+        queue.submit(Steer::plain("after the escapes")).unwrap();
+        live.end_turn(MAIN_KEY);
+        assert_eq!(queue.take_due(), Some(Due::Command(shell("git status"))));
+        assert_eq!(queue.take_due(), Some(Due::Command(shell("git status"))));
+        assert_eq!(
+            queue.take_due(),
+            Some(Due::Turn),
+            "the message held behind them follows"
+        );
     }
 
     /// Taking the newest message back reaches past the command, and a cancel's
