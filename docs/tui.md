@@ -353,8 +353,10 @@ queue:
   call. Cancelling the turn (`Ctrl+C`, `Ctrl+Enter` flush) settles only blocking
   asks — a queued question stays open and answerable.
 - **Hub parity.** `AskPrompt` carries the open page's request id, question and
-  options, and `HubCommand::AskReply` applies to the same page; the hub's own
-  queue view is not built yet (see the backlog item).
+  options, and `AskQueue` states the whole open queue, each entry answerable by
+  its own request id — `ask-<the ask's host id>` — which `HubCommand::AskReply`
+  applies to whether or not it is the page's front; the hub's PWA draws that
+  queue above its composer (see [hub.md](hub.md#pwa-stack)).
 
 ## Behaviour by design
 

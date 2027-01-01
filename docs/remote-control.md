@@ -241,24 +241,27 @@ Hub events are bounded and truncated client-side before enqueue and again by the
 hub: primary text fields (`text`, `args`, `chunk`, `result`, `message`,
 `question`, `detail`, `error`) cap at `16 KiB`, short fields (tool `id`/`name`,
 ask `request_id`) at `128 bytes`, ask `options` at `8` entries of `1 KiB` each,
-and a serialized event stays under `256 KiB` even with JSON control-character
-escaping. Truncated strings end with the visible marker `…[truncated]`, counted
-inside the field's byte cap, and the event carries `truncated: true`.
-Registration and upload metadata are also bounded and validated: `session_id`
-256 bytes, `session_name`/`machine` 1 KiB, `cwd` 4 KiB, `provider`/`model` 256
-bytes, `producer_epoch` a bounded token up to 128 bytes (generated as 32
-lowercase hex), and producer `seq` in `1..=HUB_PRODUCER_SEQ_MAX`. Invalid or
-over-cap registrations are rejected with a hub `RegisterRejected { reason }`
-frame (drained before closing the link) so the client reconnects with normal
-backoff and surfaces the reason in `Reconnecting` instead of overwriting a
-record; the initial successful registration receives `RegisterAccepted` under
-the session-registration lock before the session becomes command-dispatchable,
-and the client reports `Connected` and resets its reconnect attempt and backoff
-only after that acknowledgement (consecutive rejections keep growing the delay).
-The client reader runs before any retained outbox flush, so a rejection is still
-reported when the outbox is non-empty. Connected session records are never
-evicted to admit another session. Invalid uploads are ignored without touching
-producer cursors.
+an `AskQueue` at `8` open asks (`HUB_EVENT_OPEN_ASKS_MAX`) whose questions cap
+at `2 KiB` and options at `8` of `256 bytes` each so a full queue fits one
+event, and a serialized event stays under `256 KiB` even with JSON
+control-character escaping. Truncated strings end with the visible marker
+`…[truncated]`, counted inside the field's byte cap, and the event carries
+`truncated: true`. Registration and upload metadata are also bounded and
+validated: `session_id` 256 bytes, `session_name`/`machine` 1 KiB, `cwd` 4 KiB,
+`provider`/`model` 256 bytes, `producer_epoch` a bounded token up to 128 bytes
+(generated as 32 lowercase hex), and producer `seq` in
+`1..=HUB_PRODUCER_SEQ_MAX`. Invalid or over-cap registrations are rejected with
+a hub `RegisterRejected { reason }` frame (drained before closing the link) so
+the client reconnects with normal backoff and surfaces the reason in
+`Reconnecting` instead of overwriting a record; the initial successful
+registration receives `RegisterAccepted` under the session-registration lock
+before the session becomes command-dispatchable, and the client reports
+`Connected` and resets its reconnect attempt and backoff only after that
+acknowledgement (consecutive rejections keep growing the delay). The client
+reader runs before any retained outbox flush, so a rejection is still reported
+when the outbox is non-empty. Connected session records are never evicted to
+admit another session. Invalid uploads are ignored without touching producer
+cursors.
 
 Each node handle keeps a bounded outbox of recent uploads (up to `256` events
 and `4 MiB` of serialized events) that also serves as its reconnect replay
@@ -386,15 +389,16 @@ Remote command semantics:
   when nothing is active, queued, or awaiting delivery and no failed turn waits;
   a finished `!command` whose output was still undelivered is discarded and
   reported.
-- **`POST .../ask/:request_id`** answers an open `ask` prompt. Send
+- **`POST .../ask/:request_id`** answers an open `ask` prompt — any question in
+  the open queue, not only the one the TUI page shows. Send
   `{"option": <0-based index>}`, `{"chat_about_it": true}`, or neither to
   cancel; sending both `option` and `chat_about_it: true` returns `400`.
   Guardrail approvals arrive as ordinary ask prompts with options
   `["Deny", "Allow once"]`, or `["Deny", "Allow every run"]` for a repeating
   watch, and are answered through this same route, not a separate approval
-  endpoint. The TUI validates the open request id, option bounds, and the
-  not-both rule before changing state; invalid replies leave the ask untouched
-  and acknowledge failure.
+  endpoint. The TUI matches the request id against the open queue, checks option
+  bounds, and enforces the not-both rule before changing state; invalid replies
+  leave the queue untouched and acknowledge failure.
 - **Acknowledgements and capabilities:** a command acknowledgement means the
   session accepted and handled the command (or its local UI action, for
   recognized slash commands); a failed ack becomes `409` with the error message.
