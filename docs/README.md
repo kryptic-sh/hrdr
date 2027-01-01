@@ -15,6 +15,8 @@ plans and open work are linked at the end of this index.
 
 - [install.md](install.md): How to install hrdr, companion tools, and supported
   platforms.
+- [screenshots.md](screenshots.md): The terminal UI and the hub PWA, with their
+  screenshots in `docs/images`.
 - [status-line.md](status-line.md): Status bar modes, hudr overrides, and custom
   status-line commands.
 - [lsp.md](lsp.md): Post-edit language-server diagnostics, modes, and

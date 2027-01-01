@@ -1,46 +1,5 @@
 import { expect, test } from "@playwright/test";
-
-const E1 = "0123456789abcdef0123456789abcdef";
-
-function makeSession(overrides = {}) {
-  return {
-    hub_session_id: "hs_a",
-    session_id: "sess-a",
-    session_name: "alpha",
-    machine: "box",
-    node_fingerprint: "sha256:" + "a".repeat(64),
-    connected: true,
-    run_state: "idle",
-    provider: "provider",
-    model: "model",
-    cwd: "/tmp",
-    ...overrides,
-  };
-}
-
-function sseFrame(seq, kind, fields = {}) {
-  return (
-    "data: " +
-    JSON.stringify({
-      seq,
-      stream_epoch: E1,
-      ts: 1,
-      session_id: "sess-a",
-      event: { kind, ...fields },
-      truncated: false,
-    }) +
-    "\n\n"
-  );
-}
-
-async function respondJson(route, data, status = 200) {
-  await route.fulfill({
-    status,
-    contentType: "application/json",
-    headers: { "Cache-Control": "no-store" },
-    body: JSON.stringify(data),
-  });
-}
+import { makeSession, respondJson, sseFrame } from "../../scripts/hub-mock.mjs";
 
 function collectErrors(page) {
   const errors = [];

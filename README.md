@@ -14,7 +14,8 @@ native Anthropic Messages. It runs a terminal UI, headless runs, and `hrdr hub`
 
 ![hrdr's terminal UI explaining a failing test](docs/images/tui.png)
 
-A demo session with a scripted model.
+A demo session with a scripted model. More screenshots — the terminal UI and the
+hub PWA — are in [docs/screenshots.md](docs/screenshots.md).
 
 ## Quickstart
 
@@ -71,10 +72,6 @@ at `http://localhost:8080/v1` (for example
   signed session messaging across sessions, machines and harnesses
   ([`docs/remote-control.md`](docs/remote-control.md),
   [`docs/messaging.md`](docs/messaging.md)).
-
-![A to-do list and two sub-agents working in parallel](docs/images/sub-agents.png)
-
-Two sub-agents run in parallel while the main session tracks its to-do list.
 
 ## Providers
 
