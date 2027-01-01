@@ -14,10 +14,11 @@ with the command that reproduces it open in its tool card.
 Two sub-agents run in parallel while the main session tracks its to-do list.
 
 Run `hrdr` (see the [quickstart](../README.md#quickstart)) to open the terminal
-UI live. Both captures come from the current binary: the ignored `screenshots`
-tests in `crates/hrdr-tui` drive the real app against a scripted mock model at a
-fixed 120-column terminal and write the screen's rows with the theme's own
-colours, and `scripts/render-tui-screenshot.mjs` paints them into PNGs.
+UI live. Both captures above come from the current binary in a real terminal:
+the vhs tapes `scripts/tui.tape` and `scripts/sub-agents.tape` run `hrdr` in a
+scripted demo session against `scripts/demo-model-server.mjs` — a local
+OpenAI-compatible endpoint serving canned replies — and screenshot the terminal
+with vhs.
 
 ## Hub PWA
 
@@ -39,14 +40,17 @@ needs `npm ci` and `npx playwright install chromium` there.
 ## Refreshing all three
 
 Run `scripts/screenshots.sh` from anywhere in the checkout: it checks first for
-cargo, node, npm, the hub's `node_modules` and Playwright's Chromium, and stops
-with a message naming the one that is missing. It then rebuilds the hub PWA's
-checked-in `dist/` when `npm run check:build` says it is stale (commit the
-rebuilt dist with the images), runs the hub capture, and re-captures and renders
-both terminal scenes.
+cargo, node, npm, vhs, ffmpeg, the hub's `node_modules` and Playwright's
+Chromium, and stops with a message naming the one that is missing; where
+fontconfig's `fc-list` is present it also checks Hack Nerd Font Mono, otherwise
+it warns. It then rebuilds the hub PWA's checked-in `dist/` when
+`npm run check:build` says it is stale (commit the rebuilt dist with the
+images), runs the hub capture, and re-captures both terminal scenes with vhs
+from the built `hrdr` binary, each against its own throwaway home and demo
+project so the real config and sessions are untouched.
 
 The terminal captures are not byte-stable: the scenes carry elapsed times
-(`13s`, `0.0s`) and spinner frames that follow the wall clock, so a recapture
-with no look change can still differ from the committed image in those
-characters. The hub capture is the repeatable one — its stream and layout are
-fixed, so it re-renders identically.
+(`1.2s`, `0.0s`), live spinner frames and streaming text that follow the wall
+clock, so a recapture with no look change can still differ from the committed
+image in those characters. The hub capture is the repeatable one — its stream
+and layout are fixed, so it re-renders identically.

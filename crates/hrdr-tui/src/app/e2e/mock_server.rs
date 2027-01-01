@@ -34,15 +34,6 @@ pub(super) enum MockReply {
     /// A reasoning delta arrives first, then a content delta. Exercises the
     /// `AgentEvent::Reasoning` → `EntryKind::Reasoning` path.
     TextWithReasoning { reasoning: String, text: String },
-    /// A thought, then a text delta, then one tool call (`finish_reason:
-    /// "tool_calls"`) — a reply that says what it is about to do and then does
-    /// it, all in one round.
-    TextThenToolCall {
-        reasoning: String,
-        text: String,
-        name: String,
-        args: String,
-    },
     /// A non-2xx response with a JSON body: the turn fails with the provider's
     /// own error text instead of streaming a reply.
     Error { status: u16, body: String },
@@ -393,21 +384,6 @@ fn sse_body(reply: &MockReply) -> String {
                 "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
             )
         }
-        MockReply::TextThenToolCall {
-            reasoning,
-            text,
-            name,
-            args,
-        } => (
-            format!(
-                "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{}\"}}}}]}}\n\n\
-                 data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n{}",
-                esc(reasoning),
-                esc(text),
-                tool_calls_frame(&[(name.clone(), args.clone())]),
-            ),
-            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
-        ),
         // The server answers an error reply with its own non-2xx response
         // before an SSE body is ever built for it, and unwraps a delayed reply
         // before it gets here.

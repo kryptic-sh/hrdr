@@ -545,10 +545,12 @@ fast-forward `main` to it, and delete the temp branch. (Owner, 2027-01-01.)
   or visible in the demos"). Keep each image's alt text and the sentence around
   it true to what the screenshot shows too. (Owner, 2027-01-01, 2027-01-02.)
 - `scripts/screenshots.sh` refreshes all three in one command: it checks for
-  cargo, node and the hub's `node_modules` with Playwright Chromium, rebuilds
-  the hub PWA when its checked-in `dist/` is stale, runs the hub capture
-  (`crates/hrdr-agent/web/hub/scripts/screenshot.mjs`), and renders the two TUI
-  scenes from the ignored `screenshots` capture tests in `crates/hrdr-tui`. See
+  cargo, node, npm, vhs, ffmpeg, Hack Nerd Font Mono (for fontconfig), and the
+  hub's `node_modules` with Playwright Chromium, rebuilds the hub PWA when its
+  checked-in `dist/` is stale, runs the hub capture
+  (`crates/hrdr-agent/web/hub/scripts/screenshot.mjs`), and runs the vhs tapes
+  `scripts/tui.tape` and `scripts/sub-agents.tape` against the built `hrdr`
+  binary and the scripted demo model (`scripts/demo-model-server.mjs`). See
   [docs/screenshots.md](docs/screenshots.md).
 
 ### Read before you change
