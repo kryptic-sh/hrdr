@@ -172,48 +172,71 @@ The durable contract every writer of session files has to match
   state dir; [hub.md](hub.md#durable-store), "Stamps"). The snapshot's `hub_id`
   carries the full hub session id (`hs_<hex>`), because the file stem is
   `sanitize_name`'s of it and that caps at 48 characters.
-- **Per-cwd directory:** `SessionStore::cwd_dir(cwd)` =
-  `<root>/<cwd_slug(cwd)>`, where `cwd_slug` is the flattened path plus `-` and
-  the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256
-  (`hrdr_llm::sha256_hex`) of the normalized cwd (`normalize_cwd`). The slug is
-  capped at `CWD_SLUG_MAX_BYTES` (120 bytes, well under `NAME_MAX`): a longer
-  flattened path is cut to fit beside the hash suffix, on a character boundary
-  and without a trailing dash (`readable_prefix`), because the suffix already
-  hashes the full path, so two long cwds that share a readable prefix still key
-  to different folders. A cwd whose slug fits keeps its name byte for byte, so
-  existing folders still load; a long enough cwd used to overflow the component
-  limit and fail the first autosave (`ENAMETOOLONG`). A cwd whose uncapped slug
-  was over the cap yet still a legal folder name (between `CWD_SLUG_MAX_BYTES`
-  and `NAME_MAX` bytes) now keys to the capped slug, and its earlier folder is
-  left where it is like any old-scheme slug (no migration before 1.0). A slug is
-  computed in the style of the node it belongs to: `cwd_slug_with(cwd, windows)`
-  takes that style as a parameter, and a store built with
-  `SessionStore::with_windows_slugs` slugs its cwds through it, so a hub can lay
-  out another node's tree from any host. On Windows the whole path is lowercased
-  before hashing, not just the drive letter (owner's decision, 2026-12-21): NTFS
-  and FAT compare names case-insensitively by default, and a shell can start in
-  any spelling of any component. The accepted cost: in a case-sensitive
-  directory on Windows (per-directory case sensitivity, off by default),
-  siblings whose names differ only in case collide on one slug. Elsewhere the
-  path is hashed as is. Per-project memory (`<memory>/projects/<cwd_slug>`) uses
-  the same slug. The cwd is the machine's own path, so two machines with the
-  same path share a slug. SHA-256 replaced `DefaultHasher`, whose algorithm is
-  unspecified and free to change between Rust releases, so a toolchain bump
-  could have re-keyed every folder; the change left the folders made under the
-  old slug where they are (no migration before 1.0). A session outside the
-  folder its recorded cwd keys to (`in_its_session_dir`: an old slug, or the
-  flat layout directly under the root) is not listed by `list_sessions`, and
-  neither the picker, `/resume` (`resolve_session`) nor auto-resume reaches it:
-  `/resume <id>` answers `no session matching '<id>'`. As defence in depth,
-  `Session::open_path` / `open_path_tail_first` also refuse it with an error
-  naming its folder (`refuse_stale_folder`), since saving it would write to
-  `SessionStore::cwd_dir(cwd)` and split it across two folders. An unparseable
-  file has no cwd to check and is still listed as an error row. Not handled:
-  macOS paths are hashed as is although APFS is case-insensitive by default. The
-  Windows lowercasing is Rust's full Unicode `to_lowercase`, not NTFS's upcase
-  table, so a few characters fold differently (the Kelvin sign `K`, U+212A,
-  lowercases to ASCII `k`, which NTFS keeps distinct from it), and a verbatim
-  `\\?\` path is hashed as written rather than normalized to its plain form.
+- **Per-cwd directory:** `SessionStore::cwd_dir(cwd)` resolves
+  `paths::project_dir(root, cwd)` — the cwd itself with its path separators
+  (`/`, and `\` in the `windows` style) and the characters Windows rejects
+  (`< > : " | ? *`) replaced by `-`; `_`, `.` and case kept on Unix, the whole
+  path lowercased first in the `windows` style (`normalize_cwd`). So
+  `/home/me/Projects/foo` → `-home-me-Projects-foo`, and an empty cwd or root
+  `/` → `root`. No hash suffix in the ordinary case:
+  `cwd_slug_with(cwd, windows)` is that plain name (or the capped hash form for
+  a long cwd) and is pure. A plain slug longer than `CWD_SLUG_MAX_BYTES` (120
+  bytes, well under `NAME_MAX`) is cut on a character boundary, without a
+  trailing dash, and takes `-` plus the first `CWD_SLUG_HASH_HEX_CHARS` (16) hex
+  digits of the SHA-256 (`hrdr_llm::sha256_hex`) of the normalized path
+  (`hashed_slug_of`) — so a long cwd cannot overflow the component limit
+  (`ENAMETOOLONG`) and two long cwds sharing a prefix stay apart. Every project
+  folder also carries a small `.cwd` marker file whose content is the normalized
+  cwd; a plain folder whose marker names another cwd (two cwds can fold to one
+  slug: `/a/b-c` and `/a/b/c`) is not taken, and the cwd uses the hash-suffixed
+  name instead, whose own marker is checked the same way. The marker is a
+  dotfile with no data extension, so nothing that lists memory (`*.md`) or
+  session (`*.json`) files, or retention, reads it as data. On Windows the whole
+  path is lowercased before folding (owner's decision, 2026-12-21): NTFS and FAT
+  compare names case-insensitively by default, and a shell can start in any
+  spelling of any component. The accepted cost: in a case-sensitive directory on
+  Windows (per-directory case sensitivity, off by default), siblings whose names
+  differ only in case collide on one slug. Elsewhere the path is kept as is.
+  Per-project memory (`<memory>/projects/<slug>`) resolves through the same
+  `paths::project_dir` rule. A slug is computed in the style of the node it
+  belongs to: `cwd_slug_with(cwd, windows)` takes that style as a parameter, and
+  a store built with `SessionStore::with_windows_slugs` slugs its cwds through
+  it, so a hub can lay out another node's tree from any host. SHA-256 rather
+  than `std`'s `DefaultHasher`, whose algorithm is unspecified and free to
+  change between Rust releases: the suffix names folders on disk, so it has to
+  stay the same across toolchains.
+- **Old-scheme folders are adopted:** folders from before this rule are named
+  `<flattened>-<16 hex>` (lowercase, every non-alphanumeric folded to `-`, a
+  `DefaultHasher` or SHA-256 suffix). Resolution adopts them: a folder whose
+  hash suffix is the cwd's SHA-256 prefix is certainly its own; a lone candidate
+  for a cwd with no plain folder yet is taken as its own (the old
+  `DefaultHasher` suffix cannot be recomputed); several unverifiable candidates,
+  or candidates beside an existing plain folder, are ambiguous and left in place
+  (`ProjectDir::legacy`, which `memory_view` names). A lone folder is renamed
+  into the plain name, several are merged recursively with newer content winning
+  and the newer file never deleted, and the `cwd` marker is written. Startup
+  runs the same adoption as a one-time sweep (`migrate_legacy_project_dirs` in
+  `legacy_migration.rs`): under a non-blocking `.cwd-migration.lock` under the
+  data root (stale-reaped, released on drop), the first instance launched reads
+  each old `sessions/<old-slug>/` folder's cwd from its session files and moves
+  or merges it — and the `memory/projects/<old-slug>/` folder sharing its name —
+  into the new folder, reporting what moved and what was left; a memory folder
+  no session folder names a cwd for is left for on-demand adoption, and
+  new-format folders carry the marker so a second run does nothing. A session
+  outside the folder its recorded cwd resolves to (`in_its_session_dir`: an old
+  slug, or the flat layout directly under the root) is not listed by
+  `list_sessions`, and neither the picker, `/resume` (`resolve_session`) nor
+  auto-resume reaches it: `/resume <id>` answers `no session matching '<id>'`.
+  As defence in depth, `Session::open_path` / `open_path_tail_first` also refuse
+  it with an error naming its folder (`refuse_stale_folder`), since saving it
+  would write to `SessionStore::cwd_dir(cwd)` and split it across two folders.
+  An unparseable file has no cwd to check and is still listed as an error row.
+  Not handled: macOS paths are kept as is although APFS is case-insensitive by
+  default. The Windows lowercasing is Rust's full Unicode `to_lowercase`, not
+  NTFS's upcase table, so a few characters fold differently (the Kelvin sign
+  `K`, U+212A, lowercases to ASCII `k`, which NTFS keeps distinct from it), and
+  a verbatim `\\?\` path is used as written rather than normalized to its plain
+  form.
 - **Session snapshot:** `<sanitize_name(id)>.json` (`session_file_path`),
   written whole by `Session::save` through `write_atomic` (owner-only sibling
   temp, fsync, rename, then a directory fsync on Unix only). Body is

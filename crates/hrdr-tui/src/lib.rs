@@ -334,6 +334,9 @@ pub struct StartupInput {
     /// The exact session id a rebirth relaunch resumes; `None` for an ordinary
     /// launch.
     pub rebirth_target: Option<String>,
+    /// Notice lines to show in the transcript at startup (for example what the
+    /// one-time legacy-folder migration moved or left in place).
+    pub notices: Vec<String>,
 }
 
 /// A startup identity that was refused for access, and what the TUI should do
@@ -486,6 +489,9 @@ pub async fn run(
     let mut app = App::new_with_options(config, ui, logo, explicit_model, true, || {
         Clipboard::new().ok()
     })?;
+    for notice in &startup.notices {
+        app.push_startup_notice(notice.clone());
+    }
     // Spawned after the App so the pass can ask its registry which transcripts
     // this process still holds: a retained run's `End` frame is not final, and a
     // steered stretch appends after it. The worker re-reads the registry every

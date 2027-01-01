@@ -51,6 +51,19 @@ Reading is tolerant: a field missing at the top level is read from a nested
 Override the storage location with `memory_dir` in config, `--memory-dir`, or
 `$HRDR_MEMORY_DIR` — point hrdr at another tool's memory store (the
 `projects/<cwd>/` and `global/` scope subdirectories still apply beneath it).
+
+Project folders under `projects/` are named after the cwd itself: its path
+separators and the characters Windows rejects become `-`, `_`, `.` and case are
+kept (the whole path lowercased on Windows), and an empty cwd or `/` becomes
+`root`. A `-<16 hex of sha256(cwd)>` suffix is added only when that name is
+longer than the folder cap or when the plain folder already carries a `.cwd`
+marker naming a different cwd — two cwds can fold to one name (`/a/b-c` and
+`/a/b/c`). The `.cwd` marker lives beside the memory files and is never listed
+or indexed as a memory. Old `<flattened>-<16 hex>` folders are adopted: at
+startup the first hrdr instance moves or merges them (newer content wins), and
+on demand when a cwd resolves; `memory_view` on an empty project scope names
+`scope: "global"` and any older-key folders it did not merge.
+
 Disable entirely with `memory = false` in config or `$HRDR_MEMORY=0`. Memory is
 distinct from `AGENTS.md`, which carries instructions true for the project on
 any machine and which the agent may add to: a main agent that can edit files

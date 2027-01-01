@@ -468,6 +468,12 @@ impl App {
     /// the app is built, so the main row's type is set from them here, and a
     /// fresh session records the profile it runs as. A resume keeps the record
     /// its file already carries (see `adopt_state_inner`).
+    /// Append a startup notice line to the main pane's transcript (for
+    /// example a line from the startup legacy-folder migration).
+    pub(crate) fn push_startup_notice(&mut self, notice: String) {
+        self.push_entry(Entry::notice(notice));
+    }
+
     pub(crate) fn set_launch_overrides(&mut self, overrides: hrdr_app::LaunchOverrides) {
         self.panes.main_mut().profile = overrides.profile.clone();
         if let Some(profile) = &overrides.profile {

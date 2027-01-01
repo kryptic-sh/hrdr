@@ -714,6 +714,22 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
         launch_overrides.sandbox_flag = None;
     }
 
+    // One-time adoption of project folders keyed by an earlier cwd-slug scheme:
+    // the first instance launched moves old `sessions/<old-slug>/` and
+    // `memory/projects/<old-slug>/` folders into the new layout, under a disk
+    // lock so two simultaneous starts cannot race it. Idempotent, so later
+    // starts find nothing to do and stay quiet.
+    let migration_notices = hrdr_agent::migrate_legacy_project_dirs(
+        &hrdr_agent::SessionStore::default_root(),
+        hrdr_agent::memory_projects_root(config.memory_dir.as_deref()).as_deref(),
+    )
+    .notice_lines();
+    if cli.command.is_some() {
+        for line in &migration_notices {
+            eprintln!("hrdr: {line}");
+        }
+    }
+
     match cli.command {
         Some(Command::Run {
             json,
@@ -855,6 +871,7 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
                     hrdr_tui::StartupInput {
                         command,
                         rebirth_target,
+                        notices: migration_notices,
                     },
                     refused_startup,
                     launch_overrides,
