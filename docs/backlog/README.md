@@ -16,12 +16,15 @@ shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
 - [Make the hub PWA work well on a phone](hub-mobile-ux.md)
-- [The input cursor sits on the last column instead of wrapping to the next row](input-cursor-at-wrapped-line-end.md)
-- [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
+- [A summary line's hover highlight has no bottom pad row](summary-line-bottom-padding.md)
+- [TUI layout style: comfy and compact](tui-layout-style-comfy-compact.md)
+- [Colour schemes modelled on the big AI harnesses, and following the focused model](harness-themes.md)
+- [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [Show the session name on the right of the input box](session-name-in-input-padding.md)
 - [The hub update banner prints full commit hashes](hub-update-banner-short-hashes.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [A screenshots doc showcasing the TUI and the hub](screenshots-doc.md)
+- [The statusline e2e row comparison fails when the cwd line wraps](statusline-e2e-row-differs-when-cwd-wraps.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
@@ -197,10 +200,10 @@ TUI front-end/UI polish mixed in.
 - [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
 - [Truncate large diffs to transcript height with click-to-open full diff window](tui-truncated-diff-popup.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
+- [Vim mode: the input cursor sits on the last column instead of wrapping](vim-mode-cursor-at-wrapped-line-end.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
-- [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 - [A TUI resume does not re-apply the persisted agent profile](tui-resume-does-not-reapply-agent-profile.md)
 
 ## Testing and flakes
@@ -218,6 +221,8 @@ TUI front-end/UI polish mixed in.
 ## Tools and capabilities
 
 - [A linked todo is not closed when the agent it waits on is released](agent-release-closes-linked-todo.md)
+- [A killed background command leaves its child running and its output lost](killed-background-command-orphans-its-child.md)
+- [The prompt promises shell guardrails that yolo mode turns off](prompt-promises-shell-guardrails-yolo-skips-them.md)
 - [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
 - [The CI gate command is cut at a `|` inside quotes](gate-command-split-at-quoted-pipe.md)

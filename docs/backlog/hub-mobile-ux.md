@@ -3,16 +3,13 @@
 2027-01-01
 
 Owner request (2027-01-01): look at how hrdr hub works on mobile and improve its
-UX/UI. Read-only audit of the PWA (`crates/hrdr-agent/web/hub`) at phone widths;
-nothing changed yet.
+UX/UI. Read-only audit of the PWA (`crates/hrdr-agent/web/hub`) at phone widths.
+The first slice landed the 16px input floor, `color-scheme: dark` and a Chromium
+mobile Playwright project (`mobile-chromium`, `tests/e2e/mobile.spec.js`,
+recorded in `docs/hub.md`'s "Mobile viewport." bullet); the rest is open.
 
 **Open — findings, by value** (lettered as in the audit):
 
-- **F1 iOS zooms on focusing the composer.** `.composer textarea` is 14px and
-  `.auth-input` 13px (`src/app.css`) — iOS Safari zooms the viewport on focus
-  below 16px, leaving the composer half offscreen. Fix: 16px on both.
-- **F9 No `color-scheme: dark`.** No meta or CSS declaration, so iOS/Android
-  paint light UA chrome (overscroll flash, caret, scrollbars, autofill).
 - **F2 Safe-area insets.** `viewport-fit=cover` and `black-translucent` are set,
   but only `env(safe-area-inset-bottom)` is honoured (composer). The topbar and
   drawer header sit under the status bar; a landscape notch clips the transcript
@@ -37,18 +34,11 @@ nothing changed yet.
   wants 180).
 - **F4 tap targets (18–34px)** and **F10 cramped header** are already covered by
   `hub-page-ux-points.md` and `hub-mobile-ux-parity.md` — land those there.
-- **F12 No mobile-viewport test project:** `playwright.config.js` has only
-  Desktop Chrome; nothing asserts input font size, no horizontal overflow at
-  360/390, drawer toggling, or composer reachability on a shrunken viewport. CI
-  installs Chromium only, so the mobile project must stay Chromium (e.g.
-  `devices["Pixel 7"]`).
 
-**What it takes:** slice F1+F9 first with a Chromium mobile project and
-`tests/e2e/mobile.spec.js` (font size ≥ 16px on `#prompt-input` and the bearer
-input, `scrollWidth <= innerWidth` at 390 and 360, `colorScheme` dark), then the
-rest in small CSS slices; rebuild `dist/` in each slice (`npm run check:build`).
-Device-only checks: real iOS zoom, keyboard/dvh, safe-area insets, maskable
-crop.
+**What it takes:** the rest in small CSS slices, each rebuilding `dist/`
+(`npm run check:build`) and extending `tests/e2e/mobile.spec.js` where the
+assertion is cheap; device-only checks: real iOS zoom, keyboard/dvh, safe-area
+insets, maskable crop.
 
 **Evidence:** the audit read `index.html`, `src/App.svelte`, `src/app.css`,
 `src/lib/*`, `public/manifest.webmanifest`, `playwright.config.js` and
