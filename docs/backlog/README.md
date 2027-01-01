@@ -66,6 +66,7 @@ goes into the work queue or its area section at the right priority position.
 ## Hub
 
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
+- [Hub code blocks have no syntax highlighting](hub-code-block-syntax-highlighting.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
 - [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
