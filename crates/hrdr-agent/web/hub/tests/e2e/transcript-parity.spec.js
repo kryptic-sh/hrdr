@@ -39,13 +39,17 @@ test("folds the shared golden parity fixtures on the served core", async ({
   await page.goto("/parity.html");
 
   // `foldCase` runs unchanged inside the page (its source is inlined), so the
-  // browser and Node folds cannot drift apart.
+  // browser and Node folds cannot drift apart. The glue takes the module as an
+  // initialiser input rather than the deprecated string path (the same shape
+  // the hub's own loader hands it in `src/lib/transcript-core.js`).
   const observed = await page.evaluate(`(async () => {
     const core = await import(${JSON.stringify(glue)});
-    await core.default(${JSON.stringify(wasm)});
+    await core.default({ module_or_path: ${JSON.stringify(wasm)} });
     const foldCase = ${foldCase.toString()};
     return ${JSON.stringify(cases)}.map((item) => foldCase(core.Transcript, item));
   })()`);
 
-  expect(observed).toEqual(cases.map((item) => item.expected));
+  observed.forEach((view, index) => {
+    expect(view, cases[index].name).toEqual(cases[index].expected);
+  });
 });

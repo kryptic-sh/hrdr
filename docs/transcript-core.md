@@ -55,12 +55,11 @@ stat, a diff view, an ask card or a child transcript is added to
 timing, the serialized view and their tests — and only then rendered in each
 frontend: the TUI's blocks, the PWA's Svelte components and a future desktop or
 mobile shell all paint what the core reports. A renderer never derives section
-boundaries, tool/file counts, thinking time, an entry's stable identity or the
-expanded/collapsed transitions for itself: a renderer doing that arithmetic is
-the drift the [golden parity fixtures](#golden-parity-fixtures) exist to catch,
-and the fix belongs in the core. What stays with each renderer is listed under
-each frontend's **Bespoke** entry in the
-[behaviour inventory](#behaviour-inventory).
+boundaries, tool/file counts, thinking time or an entry's stable identity for
+itself: a renderer doing that arithmetic is the drift the
+[golden parity fixtures](#golden-parity-fixtures) exist to catch, and the fix
+belongs in the core. What stays with each renderer is listed under each
+frontend's **Bespoke** entry in the [behaviour inventory](#behaviour-inventory).
 
 **Considered and deferred:** a JavaScript/TypeScript transcript core shared only
 by the PWA does not unify the Rust TUI and leaves two implementations (rejected
