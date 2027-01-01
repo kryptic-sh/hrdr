@@ -40,6 +40,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Screenshots doc:** `docs/screenshots.md` shows the TUI, the hub capture and
   the sub-agent capture; the hub image is built deterministically by
   `crates/hrdr-agent/web/hub/scripts/screenshot.mjs`.
+- **Harness-mimic themes:** five new bundled palettes — `claude`, `codex`,
+  `opencode`, `agy` and `grok` — selectable through the `theme` key, `/theme`
+  and `HRDR_THEME`; `codex`'s accent is transcribed from `openai/codex`, the
+  others are approximations and each palette's header says which it is
+  (`crates/hrdr-app`).
+- **Follow the focused agent's model theme:** `follow_model_theme` (default off;
+  `HRDR_FOLLOW_MODEL_THEME`, `--follow-model-theme` / `--no-follow-model-theme`)
+  applies the theme for the focused agent's model at startup and whenever focus
+  changes, through provider defaults (`claude` → `claude`, `openai` → `codex`,
+  `zen`/`go` → `opencode`, `gemini`/`agy`/`antigravity` → `agy`, `grok`/`xai` →
+  `grok`, including their aliases) or a `[model_themes]` override table keyed by
+  provider, model or `provider://model` (a value that is not a string is
+  ignored). Picking a theme with `/theme` turns following off for the session,
+  and a config reload keeps it off (`crates/hrdr-app`, `crates/hrdr-tui`).
 
 ### Changed
 
@@ -47,6 +61,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first column instead of on the row's last cell, and the input box grows by the
   cursor's row when the text ends exactly at the right edge
   (`crates/hrdr-editor`).
+- The todo tools accept any number of `in_progress` items: `todo_create` and
+  `todo_update` no longer refuse a second one, and the tool descriptions, the
+  prompt's todo section and `docs/tools.md` say so (`crates/hrdr-tools`,
+  `crates/hrdr-agent`).
 
 ### Fixed
 

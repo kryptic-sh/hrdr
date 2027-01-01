@@ -592,7 +592,8 @@ nit.
 - **Config tables:** hrdr's `config.toml` structured and repeatable values are
   tables: `[providers.<name>]`, `[[subagent]]`, `[[guardrails]]`, `[[hooks]]`,
   `[[mcp]]`, `[[peers]]`, `[tool_output]`, `[lsp]` (with `[[lsp.servers]]`),
-  `[hub]`, and `[hudr]` (hudr's own schema passed through).
+  `[hub]`, `[hudr]` (hudr's own schema passed through), and `[model_themes]`
+  (model or provider → theme name, for theme following).
 - **Bare seconds, USD and key exceptions:** `request_timeout` and
   `retention_sweep_interval` are the older bare-seconds keys. A threshold reads
   `*_after`, and the `retention_*_after` family is bare seconds by design — the
@@ -602,18 +603,18 @@ nit.
 - **Environment variables:** hrdr's own are its keys in upper snake
   (`HRDR_GOAL_NUDGE_TIMEOUT_SECS`, `HRDR_IDLE_NUDGE_TIMEOUT_SECS`,
   `HRDR_MEMORY_NUDGE_TIMEOUT_SECS`, `HRDR_STREAM_TTFB_TIMEOUT_SECS`,
-  `HRDR_STREAM_IDLE_TIMEOUT_SECS`, `HRDR_STATUSLINE_INTERVAL_SECS`) and its
-  config-less knobs (`HRDR_MODELS_PATH`, `HRDR_LOG_REQUESTS`,
-  `HRDR_ACP_BRIDGE_URL`, `HRDR_ACP_BRIDGE_TOKEN`), plus `SEARXNG_URL`, the one
-  exception whose meaning hrdr owns. A name another tool owns keeps its own,
-  whether hrdr reads it or scrubs it from a child's environment: the platform's
-  (`HOME`, `USERPROFILE`, `PATH`, `LOGNAME`, `USER`, `HOSTNAME`
-  (`crates/hrdr-tui/src/app/hub.rs`), `XDG_*`, `TERM`, `NO_COLOR`, `COLORTERM`,
-  `WT_SESSION`, `SystemRoot`, `TMPDIR`, `TMP`, `TEMP`), the editor's (`VISUAL`,
-  `EDITOR`), the locale's (`LC_ALL`, `LC_CTYPE`, `LANG`), CI's (`CI`), Cargo's
-  (`CARGO_*`, and the `OUT_DIR` / `TARGET` a build script is given —
-  `apps/hrdr/build.rs`), `RUST_LOG` (`apps/hrdr/src/logging.rs`), `CLICOLOR`
-  (`crates/hrdr-tools/src/tools/shell/run.rs`), codex's `CODEX_HOME`
+  `HRDR_STREAM_IDLE_TIMEOUT_SECS`, `HRDR_STATUSLINE_INTERVAL_SECS`,
+  `HRDR_FOLLOW_MODEL_THEME`) and its config-less knobs (`HRDR_MODELS_PATH`,
+  `HRDR_LOG_REQUESTS`, `HRDR_ACP_BRIDGE_URL`, `HRDR_ACP_BRIDGE_TOKEN`), plus
+  `SEARXNG_URL`, the one exception whose meaning hrdr owns. A name another tool
+  owns keeps its own, whether hrdr reads it or scrubs it from a child's
+  environment: the platform's (`HOME`, `USERPROFILE`, `PATH`, `LOGNAME`, `USER`,
+  `HOSTNAME` (`crates/hrdr-tui/src/app/hub.rs`), `XDG_*`, `TERM`, `NO_COLOR`,
+  `COLORTERM`, `WT_SESSION`, `SystemRoot`, `TMPDIR`, `TMP`, `TEMP`), the
+  editor's (`VISUAL`, `EDITOR`), the locale's (`LC_ALL`, `LC_CTYPE`, `LANG`),
+  CI's (`CI`), Cargo's (`CARGO_*`, and the `OUT_DIR` / `TARGET` a build script
+  is given — `apps/hrdr/build.rs`), `RUST_LOG` (`apps/hrdr/src/logging.rs`),
+  `CLICOLOR` (`crates/hrdr-tools/src/tools/shell/run.rs`), codex's `CODEX_HOME`
   (`crates/hrdr-agent/src/skills.rs`), `GH_TOKEN`
   (`crates/hrdr-tools/src/proc.rs`), rustup's `RUSTUP_HOME`
   (`crates/hrdr-tools/src/sandbox/package_caches.rs`), npm's `npm_config_cache`

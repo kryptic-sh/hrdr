@@ -15,11 +15,10 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
-- [The todo tools allow only one `in_progress` item](todo-tools-allow-one-in-progress.md)
 - [A long cwd breaks the session autosave with ENAMETOOLONG](session-file-name-derives-from-full-cwd.md)
 - [Make the hub PWA work well on a phone](hub-mobile-ux.md)
 - [TUI layout style: comfy and compact](tui-layout-style-comfy-compact.md)
-- [Colour schemes modelled on the big AI harnesses, and following the focused model](harness-themes.md)
+- [Theme following does not re-apply on a `/model` switch or auto-resume](theme-following-on-model-switch.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The `/usage` page shows no graphs](usage-page-graphs.md)
 - [Show the session name on the right of the input box](session-name-in-input-padding.md)
