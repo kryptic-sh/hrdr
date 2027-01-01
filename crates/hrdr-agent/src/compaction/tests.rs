@@ -16,7 +16,10 @@ use super::shrink::{
     elide_tool_results,
     estimate_stage_history,
 };
-use super::trigger::cache_expiry_due;
+use super::trigger::{
+    cache_expiry_due,
+    pre_compaction_memory_nudge_due,
+};
 use super::*;
 use crate::Role;
 use crate::config::AutoCompactSize;
@@ -275,6 +278,16 @@ fn should_auto_compact_is_unchanged_when_no_size_is_configured() {
         Some(1),
         &policy(None, Some(0), 0, 16_384)
     ));
+}
+
+/// Only an agent holding `memory_write` that this compaction cycle has not
+/// nudged yet draws the pre-compaction reminder.
+#[test]
+fn pre_compaction_memory_nudge_needs_the_tool_and_an_unused_cycle() {
+    assert!(pre_compaction_memory_nudge_due(true, false));
+    assert!(!pre_compaction_memory_nudge_due(true, true));
+    assert!(!pre_compaction_memory_nudge_due(false, false));
+    assert!(!pre_compaction_memory_nudge_due(false, true));
 }
 
 #[test]

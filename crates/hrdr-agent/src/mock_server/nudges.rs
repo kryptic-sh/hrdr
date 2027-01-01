@@ -1674,3 +1674,397 @@ async fn agent_run_nudges_an_identical_call_that_keeps_succeeding() {
         "{nudged:?}"
     );
 }
+
+/// The mid-turn memory reminder's exact wording, pinned here the way the
+/// goal-reminder tests pin theirs.
+const MID_TURN_MEMORY_NUDGE: &str = "[Memory reminder while this turn is still \
+running. Save anything durable you learned with `memory_write` now — user \
+preferences, corrections, decisions, gotchas — and nothing the repo, git \
+history or AGENTS.md already records.]";
+
+fn memory_nudges(agent: &Agent) -> Vec<&ChatMessage> {
+    agent
+        .messages()
+        .iter()
+        .filter(|m| m.origin == MessageOrigin::Nudge)
+        .collect()
+}
+
+/// A long tool-calling turn is reminded to save durable facts on the same
+/// wall-clock cadence as the goal reminder: not before the interval elapses,
+/// and again after each reset timer elapses. A loaded machine can cross the
+/// one-second deadline at the top of the first round too, so the count is a
+/// lower bound and the reminders are identified by their text, as in the
+/// goal-reminder test.
+#[tokio::test]
+async fn agent_run_mid_turn_memory_reminder_fires_on_the_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let slow_round = |id: &str, call: &str| {
+        MockResp::Sse(vec![
+            tool_start_chunk(id, call, "slow"),
+            tool_args_chunk(id, "{}"),
+            tool_calls_stop_chunk(id),
+            "[DONE]".to_string(),
+        ])
+    };
+    let server = MockServer::start_with_body_hook(
+        vec![
+            slow_round("c1", "call_1"),
+            slow_round("c2", "call_2"),
+            MockResp::Sse(vec![
+                text_chunk("c3", "Done."),
+                stop_chunk("c3"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |_, body| captured.lock().unwrap().push(body.to_string()),
+    )
+    .await;
+
+    let mut cfg = memory_test_cfg(server.base_url(), dir.path());
+    cfg.memory_nudge_timeout_secs = Some(1);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(
+        agent.has_memory_write(),
+        "control: memory_write is registered"
+    );
+    assert!(agent.register_tool(Arc::new(SlowTool)));
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
+
+    let nudges = memory_nudges(&agent);
+    assert!(
+        nudges.len() >= 2,
+        "at least one reminder per elapsed interval: {nudges:?}"
+    );
+    for nudge in &nudges {
+        assert_eq!(nudge.role, Role::User);
+        assert_eq!(
+            crate::strip_user_timestamp(nudge.content.as_deref().unwrap()),
+            MID_TURN_MEMORY_NUDGE
+        );
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::Notice(n)
+                if n == "mid-turn memory reminder sent — saving durable facts"))
+            .count(),
+        nudges.len(),
+        "each reminder has its own Notice: {events:?}"
+    );
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 3, "three rounds ran: {bodies:?}");
+    assert!(
+        bodies[1].contains("Memory reminder while this turn is still running"),
+        "the reminder travels on the round after the interval: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[1].contains(MID_TURN_MEMORY_NUDGE),
+        "the request carries the exact text: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[2].contains("Memory reminder while this turn is still running"),
+        "and again after the reset timer elapses: {}",
+        bodies[2]
+    );
+}
+
+/// A turn shorter than `memory_nudge_timeout_secs` is never nudged to save
+/// memories, however many rounds it runs inside the interval.
+#[tokio::test]
+async fn agent_run_no_mid_turn_memory_reminder_before_the_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "slow"),
+            tool_args_chunk("c1", "{}"),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let mut cfg = memory_test_cfg(server.base_url(), dir.path());
+    cfg.memory_nudge_timeout_secs = Some(3_600);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(
+        agent.has_memory_write(),
+        "control: memory_write is registered"
+    );
+    assert!(agent.register_tool(Arc::new(SlowTool)));
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
+
+    assert!(
+        memory_nudges(&agent).is_empty(),
+        "one slow round is far short of the interval: {:?}",
+        memory_nudges(&agent)
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("memory reminder"))),
+        "{events:?}"
+    );
+}
+
+/// An agent without `memory_write` is never reminded to call it, however long
+/// the turn runs.
+#[tokio::test]
+async fn agent_run_no_mid_turn_memory_reminder_without_memory_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "slow"),
+            tool_args_chunk("c1", "{}"),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.memory_nudge_timeout_secs = Some(1);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(
+        !agent.has_memory_write(),
+        "control: memory is off, so there is no memory_write"
+    );
+    assert!(agent.register_tool(Arc::new(SlowTool)));
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
+
+    assert!(
+        memory_nudges(&agent).is_empty(),
+        "a tool the agent lacks is never asked for: {:?}",
+        memory_nudges(&agent)
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("memory reminder"))),
+        "{events:?}"
+    );
+}
+
+/// `memory_nudge_timeout_secs = 0` disables the mid-turn reminder outright.
+#[tokio::test]
+async fn agent_run_mid_turn_memory_reminder_is_disabled_by_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "slow"),
+            tool_args_chunk("c1", "{}"),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done."),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let mut cfg = memory_test_cfg(server.base_url(), dir.path());
+    cfg.memory_nudge_timeout_secs = Some(0);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(
+        agent.has_memory_write(),
+        "control: memory_write is registered"
+    );
+    assert!(agent.register_tool(Arc::new(SlowTool)));
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
+
+    assert!(
+        memory_nudges(&agent).is_empty(),
+        "zero disables the reminder: {:?}",
+        memory_nudges(&agent)
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("memory reminder"))),
+        "{events:?}"
+    );
+}
+
+/// A tool that takes past the one-second memory reminder interval and returns
+/// a body large enough to cross the compaction trigger, so the round after it
+/// is the pre-compaction nudge's round.
+struct SlowGrowTool;
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for SlowGrowTool {
+    fn name(&self) -> &'static str {
+        "slow_grow"
+    }
+    fn description(&self) -> &'static str {
+        "wait, then return a large body"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        Ok("z".repeat(500_000))
+    }
+}
+
+/// The pre-compaction reminder's exact wording, pinned here as well.
+const PRE_COMPACTION_NUDGE: &str = "[Context is about to be compacted, which \
+summarizes this conversation away. Before that happens, save anything durable \
+you learned with `memory_write` now — user preferences, corrections, \
+decisions, gotchas — and nothing the repo, git history or AGENTS.md already \
+records.]";
+
+/// A memory nudge resets the mid-turn timer: when the interval has already
+/// elapsed and the pre-compaction heads-up fires in that same round, the
+/// pre-compaction nudge is the newest message the next request carries — the
+/// interval reminder is not pushed behind it in that round.
+#[tokio::test]
+async fn memory_pre_compaction_nudge_resets_the_interval_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let server = MockServer::start_with_body_hook(
+        vec![
+            MockResp::Sse(vec![
+                tool_start_chunk("c1", "call_1", "slow_grow"),
+                tool_args_chunk("c1", "{}"),
+                tool_calls_stop_chunk("c1"),
+                "[DONE]".to_string(),
+            ]),
+            MockResp::Sse(vec![
+                text_chunk("c2", "Done."),
+                stop_chunk("c2"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |_, body| {
+            captured
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<serde_json::Value>(body).unwrap());
+        },
+    )
+    .await;
+
+    let mut cfg = memory_test_cfg(server.base_url(), dir.path());
+    cfg.memory_nudge_timeout_secs = Some(1);
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(
+        agent.has_memory_write(),
+        "control: memory_write is registered"
+    );
+    assert!(agent.register_tool(Arc::new(SlowGrowTool)));
+    agent.context_window = Some(200_000);
+    agent.context_window_probed = true;
+    agent.compaction_tail_turns = 0;
+    agent.preserve_recent_tokens = 0;
+    agent.set_auto_compact_size(Some(crate::AutoCompactSize::Tokens(100_000)));
+    // Round 1 starts just under the configured size, and its slow tool result —
+    // past the one-second reminder interval too — pushes the round after it
+    // well over.
+    agent.last_prompt_tokens = Some(99_999);
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("go", |ev| events.push(ev.into_event()))
+        .await
+        .expect("the ordinary round and the nudge round succeed");
+
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::Notice(n)
+                if n == "pre-compaction memory reminder sent — saving durable facts before the \
+                      history is summarized"))
+            .count(),
+        1,
+        "exactly one pre-compaction notice: {events:?}"
+    );
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2, "two rounds ran: {bodies:#?}");
+
+    // Round 1 is still under the threshold: no pre-compaction nudge yet.
+    let first = bodies[0]["messages"].as_array().unwrap();
+    assert!(
+        !first.iter().any(|message| message["content"]
+            .as_str()
+            .is_some_and(|content| content.contains(PRE_COMPACTION_NUDGE))),
+        "round one is not over the trigger yet: {}",
+        bodies[0]
+    );
+
+    // Round 2: the pre-compaction nudge is the newest message the request
+    // carries. The interval had already elapsed by this round (the slow tool
+    // slept longer than it), so without the reset the mid-turn reminder would
+    // have been pushed after the pre-compaction one and been newest instead.
+    let second = bodies[1]["messages"].as_array().unwrap();
+    let last = second.last().expect("a request has messages");
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        crate::strip_user_timestamp(last["content"].as_str().unwrap()),
+        PRE_COMPACTION_NUDGE
+    );
+    assert_eq!(
+        second
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .filter(|content| content.contains(PRE_COMPACTION_NUDGE))
+            .count(),
+        1,
+        "the cycle carries the pre-compaction nudge once: {}",
+        bodies[1]
+    );
+    assert!(
+        memory_nudges(&agent).iter().any(|nudge| {
+            crate::strip_user_timestamp(nudge.content.as_deref().unwrap()) == PRE_COMPACTION_NUDGE
+        }),
+        "the pre-compaction reminder was pushed: {:?}",
+        memory_nudges(&agent)
+    );
+    assert!(agent.compaction_memory_nudged);
+}

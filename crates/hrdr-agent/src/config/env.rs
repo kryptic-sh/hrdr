@@ -304,6 +304,11 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         c.goal_nudge_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
+    ("HRDR_MEMORY_NUDGE_TIMEOUT_SECS", |c, v| {
+        // 0 is the documented "disable mid-turn memory reminders" sentinel — accepted.
+        c.memory_nudge_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
     ("HRDR_IDLE_NUDGE_TIMEOUT_SECS", |c, v| {
         // 0 is the documented "disable idle nudges" sentinel — accepted.
         c.idle_nudge_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);

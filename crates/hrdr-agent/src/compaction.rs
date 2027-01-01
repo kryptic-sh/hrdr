@@ -51,6 +51,7 @@ pub use report::CompactionReport;
 pub use shrink::ShrinkStage;
 #[cfg(test)]
 pub(crate) use shrink::tail_window;
+pub(crate) use trigger::MEMORY_NUDGE_TAIL;
 pub use trigger::{
     AutoCompactThreshold,
     CompactionPolicy,
@@ -444,6 +445,9 @@ impl Agent {
         });
         messages.extend(tail);
         self.messages = Arc::new(messages);
+        // The history this cycle's pre-compaction memory nudge warned about is
+        // gone, so the next time the context fills the model is nudged again.
+        self.compaction_memory_nudged = false;
         // A summarization call just succeeded — whatever previously made
         // `maybe_self_compact` latch itself off no longer holds, so let
         // proactive compaction try again instead of staying silently disabled

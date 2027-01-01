@@ -469,6 +469,19 @@ pub(crate) fn test_cfg(base_url: String, cwd: &std::path::Path) -> AgentConfig {
     }
 }
 
+/// [`test_cfg`] with the memory tools registered and their roots inside `dir`,
+/// so a test can look for `memory_write` and nothing touches the real store.
+pub(crate) fn memory_test_cfg(base_url: String, dir: &std::path::Path) -> AgentConfig {
+    let project = dir.join("memory-project");
+    let global = dir.join("memory-global");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&global).unwrap();
+    let mut cfg = test_cfg(base_url, dir);
+    cfg.memory = true;
+    cfg.memory_roots = Some((project, global));
+    cfg
+}
+
 /// The shipped retry policy with the waiting taken out.
 fn instant_retries() -> hrdr_llm::RetryPolicy {
     hrdr_llm::RetryPolicy {

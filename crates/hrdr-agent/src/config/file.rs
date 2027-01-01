@@ -38,6 +38,7 @@ pub(crate) struct FileConfig {
     pub(crate) stream_ttfb_timeout_secs: Option<u64>,
     pub(crate) stream_idle_timeout_secs: Option<u64>,
     pub(crate) goal_nudge_timeout_secs: Option<u64>,
+    pub(crate) memory_nudge_timeout_secs: Option<u64>,
     pub(crate) idle_nudge_timeout_secs: Option<u64>,
     pub(crate) retention_session_compress_after: Option<u64>,
     pub(crate) retention_session_purge_after: Option<u64>,
@@ -169,6 +170,7 @@ impl FileConfig {
     /// disables the connect timeout; `stream_ttfb_timeout_secs = 0` and
     /// `stream_idle_timeout_secs = 0` disable the stream TTFB and idle timers;
     /// `goal_nudge_timeout_secs = 0` disables mid-turn
+    /// reminders; `memory_nudge_timeout_secs = 0` disables mid-turn memory
     /// reminders; `idle_nudge_timeout_secs = 0` disables idle-wait nudges; a
     /// zero compaction reserve / preserve budget) are left to
     /// [`AgentConfig::validate_semantics`] or accepted outright.

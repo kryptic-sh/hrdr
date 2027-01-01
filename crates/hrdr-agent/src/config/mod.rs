@@ -37,6 +37,8 @@
 //! `stream_idle_timeout_secs = 0` disables the mid-stream idle timeout (see
 //! [`AgentConfig::stream_idle_timeout_secs`]), `goal_nudge_timeout_secs = 0` disables
 //! mid-turn goal reminders (see [`AgentConfig::goal_nudge_timeout_secs`]),
+//! `memory_nudge_timeout_secs = 0` disables mid-turn memory reminders (see
+//! [`AgentConfig::memory_nudge_timeout_secs`]),
 //! `idle_nudge_timeout_secs = 0` disables idle-wait nudges (see
 //! [`AgentConfig::idle_nudge_timeout_secs`]), and
 //! `compaction_reserved = 0` / `preserve_recent_tokens = 0` mean *no buffer /
@@ -96,6 +98,10 @@ pub const DEFAULT_TODO_TTL_TURNS: u64 = 5;
 /// Seconds between mid-turn goal reminders: how often a long tool-calling turn
 /// is prompted to report progress toward the active goal(s).
 pub const DEFAULT_GOAL_NUDGE_TIMEOUT_SECS: u64 = 1800;
+
+/// Seconds between mid-turn memory reminders: how often a long tool-calling
+/// turn is prompted to save anything durable it learned with `memory_write`.
+pub const DEFAULT_MEMORY_NUDGE_TIMEOUT_SECS: u64 = 1800;
 
 /// Seconds a main agent may sit idle waiting on running background work before
 /// it is nudged to check on that work (`idle_nudge_timeout_secs`).
@@ -499,6 +505,17 @@ pub struct AgentConfig {
     /// mid-turn reminder; the turn-end goal nudge is unaffected. Default 30
     /// minutes ([`DEFAULT_GOAL_NUDGE_TIMEOUT_SECS`]).
     pub goal_nudge_timeout_secs: Option<u64>,
+    /// Seconds between mid-turn memory reminders (`memory_nudge_timeout_secs`,
+    /// `HRDR_MEMORY_NUDGE_TIMEOUT_SECS`). While a turn is still running, the
+    /// model is reminded to save anything durable it learned with
+    /// `memory_write` once this much wall-clock time has passed since the turn
+    /// started or the last memory reminder (either this one or the
+    /// pre-compaction one). The check runs between rounds (before each
+    /// request), so a turn blocked inside one long tool call is not reminded
+    /// until that round returns. Skipped for an agent without `memory_write`,
+    /// which must never be told to call a tool it lacks. `None` or `0`
+    /// disables it. Default 30 minutes ([`DEFAULT_MEMORY_NUDGE_TIMEOUT_SECS`]).
+    pub memory_nudge_timeout_secs: Option<u64>,
     /// Seconds the main agent may sit idle — no turn running or compacting —
     /// while background work (a running background command, tool call, or active
     /// sub-agent) is still running and it has an unfinished TODO or active goal
@@ -897,6 +914,7 @@ impl Default for AgentConfig {
             stream_ttfb_timeout_secs: Some(DEFAULT_STREAM_TTFB_TIMEOUT_SECS),
             stream_idle_timeout_secs: Some(DEFAULT_STREAM_IDLE_TIMEOUT_SECS),
             goal_nudge_timeout_secs: Some(DEFAULT_GOAL_NUDGE_TIMEOUT_SECS),
+            memory_nudge_timeout_secs: Some(DEFAULT_MEMORY_NUDGE_TIMEOUT_SECS),
             idle_nudge_timeout_secs: Some(DEFAULT_IDLE_NUDGE_TIMEOUT_SECS),
             retention_session_compress_after: Some(DEFAULT_RETENTION_SESSION_COMPRESS_AFTER),
             retention_session_purge_after: Some(DEFAULT_RETENTION_SESSION_PURGE_AFTER),

@@ -367,6 +367,7 @@ fn apply_file_sets_all_fields() {
         stream_ttfb_timeout_secs: Some(45),
         stream_idle_timeout_secs: Some(20),
         goal_nudge_timeout_secs: Some(900),
+        memory_nudge_timeout_secs: Some(901),
         idle_nudge_timeout_secs: Some(900),
         retention_session_compress_after: Some(111),
         retention_session_purge_after: Some(222),
@@ -450,6 +451,7 @@ fn apply_file_sets_all_fields() {
     assert_eq!(cfg.stream_ttfb_timeout_secs, Some(45));
     assert_eq!(cfg.stream_idle_timeout_secs, Some(20));
     assert_eq!(cfg.goal_nudge_timeout_secs, Some(900));
+    assert_eq!(cfg.memory_nudge_timeout_secs, Some(901));
     assert_eq!(cfg.idle_nudge_timeout_secs, Some(900));
     assert_eq!(cfg.retention_session_compress_after, Some(111));
     assert_eq!(cfg.retention_session_purge_after, Some(222));

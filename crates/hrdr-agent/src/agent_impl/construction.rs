@@ -760,6 +760,7 @@ impl Agent {
             messages: Arc::new(vec![ChatMessage::system(system)]),
             max_steps: config.max_steps,
             goal_nudge_timeout_secs: config.goal_nudge_timeout_secs,
+            memory_nudge_timeout_secs: config.memory_nudge_timeout_secs,
             retry_policy: config.retry,
             auto_compact: config.auto_compact,
             auto_compact_size: config.auto_compact_size,
@@ -770,6 +771,7 @@ impl Agent {
             // case a later `ensure_context_window` may still find something.
             context_window_probed: context_window.is_some(),
             self_compact_failed_at: None,
+            compaction_memory_nudged: false,
             unsupported_params: Vec::new(),
             tool_syntax_warned: false,
             todo_turn: 0,

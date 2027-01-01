@@ -385,6 +385,7 @@ pub use config::{
     DEFAULT_IDLE_NUDGE_TIMEOUT_SECS,
     DEFAULT_LSP_IDLE_SECS,
     DEFAULT_MCP_LINGER_SECS,
+    DEFAULT_MEMORY_NUDGE_TIMEOUT_SECS,
     DEFAULT_MODEL,
     DEFAULT_MODEL_REF,
     DEFAULT_PRESERVE_RECENT_TOKENS,
@@ -875,6 +876,9 @@ pub struct Agent {
     /// Seconds between mid-turn goal reminders
     /// ([`AgentConfig::goal_nudge_timeout_secs`]). `None`/`0` disables them.
     goal_nudge_timeout_secs: Option<u64>,
+    /// Seconds between mid-turn memory reminders
+    /// ([`AgentConfig::memory_nudge_timeout_secs`]). `None`/`0` disables them.
+    memory_nudge_timeout_secs: Option<u64>,
     /// How hard this agent retries a failing model call
     /// ([`AgentConfig::retry`]). One [`RetryBudget`] is minted from it per
     /// logical operation — see [`Agent::connect_and_drain`].
@@ -920,6 +924,13 @@ pub struct Agent {
     /// [`Agent::self_compact_suppressed`]. `None` means the last attempt
     /// succeeded, or none has run.
     self_compact_failed_at: Option<u32>,
+    /// Whether this compaction cycle's pre-compaction memory nudge has been
+    /// sent. Set when the nudge is pushed and cleared when a compaction
+    /// replaces the history ([`Agent::compact`]) or the conversation is
+    /// cleared/replaced ([`Agent::clear`], [`Agent::set_messages`]), so one
+    /// heads-up round is sent per cycle however many rounds the context stays
+    /// over the trigger, and never reset per turn.
+    compaction_memory_nudged: bool,
     /// Optional request parameters this endpoint has rejected as unsupported
     /// (see [`Agent::drop_unsupported_param`]). Already cleared from `client`;
     /// kept so the negotiation is not re-probed, and so the summariser knows not

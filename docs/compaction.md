@@ -156,3 +156,44 @@ accept the error.
   older turn and no older turns are kept even if tiny. Kept as the documented
   walk (decided 2026-12-23); revisit only if a large newest turn is seen to
   starve the tail.
+
+## Memory nudges before compaction and on an interval
+
+Two `MessageOrigin::Nudge` messages, pushed through `Agent::push_user_message`
+the way the goal reminder and TODO nudge are, ask the model to save durable
+facts with `memory_write` — user preferences, corrections, decisions and
+gotchas, never what the repo, git history or `AGENTS.md` already records:
+
+- **Before compaction** — when `should_auto_compact` turns true and this
+  compaction cycle has not been nudged yet, `Agent::maybe_self_compact` pushes
+  one heads-up message and returns, holding compaction off for that round; the
+  next round compacts normally. Context can jump past the threshold in a single
+  round, so there is no band below it: the nudge holds off a compaction that
+  would otherwise fire at once. A latch on the agent guarantees one nudge per
+  cycle, cleared when a compaction replaces the history (`Agent::compact`) or
+  the conversation is cleared or replaced (`Agent::clear`,
+  `Agent::set_messages`), so a later threshold crossing nudges again. The latch
+  is never reset per turn.
+- **On an interval** — a mid-turn wall-clock reminder in the turn loop beside
+  the goal reminder, behind `memory_nudge_timeout_secs`
+  (`HRDR_MEMORY_NUDGE_TIMEOUT_SECS`, default 1800 seconds, `0` disables the
+  interval reminder only; see
+  [configuration.md](configuration.md#memory-reminders)). The timer starts with
+  the turn and resets whenever a memory nudge is sent, the pre-compaction one
+  included.
+
+Both are gated on `memory_write` being registered — the same check
+`memory_section` in `crates/hrdr-agent/src/prompt.rs` makes — so any agent whose
+tool set has no `memory_write` (memory disabled, a read-only agent, jail mode)
+is never told to call a tool it lacks. The compaction-input arithmetic
+(`current_estimate`, `effective_prompt_tokens` and the `CompactionPolicy` build)
+is computed once per round, so the nudge check and the compaction judge the same
+reading.
+
+**Known limit:** the one-round hold-off can be defeated if the held-off round's
+own request overflows the window. Overflow recovery (`recover_context_overflow`
+in `crates/hrdr-agent/src/turn_loop/request.rs`) compacts in that same round, so
+the history can be replaced while the model only saw the nudge in a request the
+provider rejected. Rare — the reserve plus the trigger's headroom usually leaves
+room for the nudge round — but the model then compacts without having had its
+chance to answer the nudge.

@@ -25,6 +25,7 @@ use crate::config::{
 use crate::{
     Agent,
     AgentEvent,
+    MessageOrigin,
 };
 
 /// The context-full trigger: `context_window − reserved`. It is what an agent
@@ -274,7 +275,86 @@ pub fn should_auto_compact(last_prompt_tokens: Option<u32>, policy: &CompactionP
     policy.fire_at().is_some_and(|at| prompt >= at)
 }
 
+/// The body both memory reminders share: durable facts only, and nothing the
+/// repo, git history or `AGENTS.md` already records.
+pub(crate) const MEMORY_NUDGE_TAIL: &str = "anything durable you learned with \
+`memory_write` now — user preferences, corrections, decisions, gotchas — and \
+nothing the repo, git history or AGENTS.md already records.]";
+
+/// What the pre-compaction memory reminder says: the summary is about to
+/// replace this history, so anything durable the model learned goes to memory
+/// first.
+pub(crate) fn memory_pre_compaction_nudge() -> String {
+    format!(
+        "[Context is about to be compacted, which summarizes this conversation away. \
+         Before that happens, save {MEMORY_NUDGE_TAIL}"
+    )
+}
+
+/// The notice emitted for the pre-compaction memory reminder, in the same
+/// shape as the mid-turn goal reminder's.
+pub(crate) const MEMORY_PRE_COMPACTION_NOTICE: &str =
+    "pre-compaction memory reminder sent — saving durable facts before the history is summarized";
+
+/// Whether the pre-compaction memory nudge may be sent: the agent holds
+/// `memory_write` to call, and this compaction cycle has not been nudged yet.
+pub(crate) fn pre_compaction_memory_nudge_due(
+    has_memory_write: bool,
+    already_nudged: bool,
+) -> bool {
+    has_memory_write && !already_nudged
+}
+
+/// Everything a proactive-compaction decision starts from: the effective
+/// prompt reading for the request about to be sent, and the policy it is
+/// judged against.
+struct CompactionInputs {
+    effective_prompt_tokens: Option<u32>,
+    policy: CompactionPolicy,
+}
+
 impl Agent {
+    /// The readings one proactive-compaction decision starts from, computed
+    /// once per round so the pre-compaction memory nudge and the compaction
+    /// itself judge the same figure.
+    fn compaction_inputs(&mut self, tool_tokens: u32) -> CompactionInputs {
+        // Judge the request that is about to be sent, not only the preceding
+        // server reading. History can grow substantially between rounds, and a
+        // resumed session has no reading at all. Keep a larger server count as
+        // the floor because it includes tokenizer and prefix overhead the rough
+        // local estimate cannot see.
+        let current_estimate =
+            estimate_tokens_in_messages(&self.messages, self.client.token_target())
+                .saturating_add(tool_tokens);
+        let effective_prompt_tokens = Some(
+            self.last_prompt_tokens
+                .unwrap_or_default()
+                .max(current_estimate),
+        );
+        // Learn our own window before judging how full it is. Without this the
+        // trigger is `None` for most agents and this whole path is dead code —
+        // exactly for the small-context models it exists to protect.
+        self.ensure_context_window();
+        let policy = CompactionPolicy {
+            enabled: self.auto_compact,
+            size: self.auto_compact_size,
+            window: self.context_window,
+            reserved: self.compaction_reserved,
+            floor: auto_compact_floor(self.preserve_recent_tokens),
+        };
+        CompactionInputs {
+            effective_prompt_tokens,
+            policy,
+        }
+    }
+
+    /// Whether this agent holds `memory_write` — the check
+    /// [`crate::prompt::memory_section`] makes before telling the model how to
+    /// save a fact, so an agent without the tool is never told to call it.
+    pub(crate) fn has_memory_write(&self) -> bool {
+        self.tools.get("memory_write").is_some()
+    }
+
     /// Whether this agent compacts itself when its context fills, and the buffer it
     /// keeps below its window — which is also the threshold its context gauge turns
     /// red at.
@@ -335,38 +415,22 @@ impl Agent {
     ///
     /// Failure is non-fatal: if the summarising call fails, the turn proceeds and
     /// overflow recovery is still there to catch it.
+    ///
+    /// Returns whether it sent the pre-compaction memory nudge — the caller
+    /// resets its mid-turn memory-nudge timer on that, the same as for one of
+    /// its own.
     pub(crate) async fn maybe_self_compact<F: FnMut(AgentEvent)>(
         &mut self,
         tool_tokens: u32,
         on_event: &mut F,
-    ) {
+    ) -> bool {
         if !self.auto_compact {
-            return;
+            return false;
         }
-        // Judge the request that is about to be sent, not only the preceding
-        // server reading. History can grow substantially between rounds, and a
-        // resumed session has no reading at all. Keep a larger server count as
-        // the floor because it includes tokenizer and prefix overhead the rough
-        // local estimate cannot see.
-        let current_estimate =
-            estimate_tokens_in_messages(&self.messages, self.client.token_target())
-                .saturating_add(tool_tokens);
-        let effective_prompt_tokens = Some(
-            self.last_prompt_tokens
-                .unwrap_or_default()
-                .max(current_estimate),
-        );
-        // Learn our own window before judging how full it is. Without this the
-        // trigger is `None` for most agents and this whole path is dead code —
-        // exactly for the small-context models it exists to protect.
-        self.ensure_context_window();
-        let policy = CompactionPolicy {
-            enabled: self.auto_compact,
-            size: self.auto_compact_size,
-            window: self.context_window,
-            reserved: self.compaction_reserved,
-            floor: auto_compact_floor(self.preserve_recent_tokens),
-        };
+        let CompactionInputs {
+            effective_prompt_tokens,
+            policy,
+        } = self.compaction_inputs(tool_tokens);
         let threshold = policy.threshold();
         // Report a configured size that cannot be used as written — clamped,
         // below the floor, or with no room — once per decision. The latch covers
@@ -384,10 +448,23 @@ impl Agent {
             on_event(AgentEvent::Notice(notice));
         }
         if !should_auto_compact(effective_prompt_tokens, &policy) {
-            return;
+            return false;
+        }
+        // One heads-up round before the summary replaces this history, so
+        // durable facts reach memory while the model still holds the context
+        // they came from. The context can jump past the trigger in a single
+        // round, so this holds compaction off rather than waiting for a band
+        // below it; next round the latch has moved and compaction runs. The
+        // latch clears only when a compaction actually replaces the history
+        // (`Agent::compact`), giving one nudge per compaction cycle.
+        if pre_compaction_memory_nudge_due(self.has_memory_write(), self.compaction_memory_nudged) {
+            self.compaction_memory_nudged = true;
+            on_event(AgentEvent::Notice(MEMORY_PRE_COMPACTION_NOTICE.to_string()));
+            self.push_user_message(memory_pre_compaction_nudge(), MessageOrigin::Nudge);
+            return true;
         }
         if self.self_compact_suppressed(effective_prompt_tokens) {
-            return;
+            return false;
         }
         // `compact` clears `last_prompt_tokens` on entry whatever the outcome, so
         // the effective reading the failure happened at has to be captured before
@@ -428,6 +505,7 @@ impl Agent {
                 )));
             }
         }
+        false
     }
 
     /// Whether the session's warm prompt cache is about to lapse while its

@@ -1,6 +1,6 @@
 # Configuration
 
-Context, caching, sampling, cost, goal, idle, and ask settings.
+Context, caching, sampling, cost, goal, memory, idle, and ask settings.
 
 ## Context management
 
@@ -149,6 +149,27 @@ that delegated to it.
 
 ```toml
 goal_nudge_timeout_secs = 1800  # seconds between mid-turn goal reminders (0 disables)
+```
+
+## Memory reminders
+
+`memory_nudge_timeout_secs` (env `$HRDR_MEMORY_NUDGE_TIMEOUT_SECS`; default 30
+minutes; `0` disables the interval reminder only) is how long a turn can keep
+running before the model is reminded to save anything durable it learned with
+`memory_write` — user preferences, corrections, decisions and gotchas, and
+nothing the repo, git history or `AGENTS.md` already records. The timer is
+checked between rounds, before each model request, exactly like the goal
+reminder, and it resets whenever a memory reminder is sent. It is skipped for
+any agent whose tool set has no `memory_write` — memory disabled, a read-only
+agent, or jail mode — which is never told to call a tool it lacks.
+
+A second reminder fires on its own, whatever the interval is set to: one
+heads-up round before an automatic compaction (`docs/compaction.md`), so durable
+facts reach memory before the summary replaces the history. It shares the timer
+reset above.
+
+```toml
+memory_nudge_timeout_secs = 1800  # seconds between mid-turn memory reminders (0 disables)
 ```
 
 ## Idle nudges

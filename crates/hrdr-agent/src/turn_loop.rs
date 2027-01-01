@@ -151,6 +151,19 @@ pub(crate) fn nudge_due(
     timeout.is_some_and(|timeout| !timeout.is_zero() && now.duration_since(last) >= timeout)
 }
 
+/// What the mid-turn memory reminder says: a long turn is a chance to write
+/// down what the model learned.
+pub(crate) fn memory_nudge() -> String {
+    format!(
+        "[Memory reminder while this turn is still running. Save {}",
+        crate::compaction::MEMORY_NUDGE_TAIL
+    )
+}
+
+/// The notice emitted for the mid-turn memory reminder, in the same shape as
+/// the mid-turn goal reminder's.
+pub(crate) const MEMORY_NUDGE_NOTICE: &str = "mid-turn memory reminder sent — saving durable facts";
+
 /// Human-readable elapsed time, magnitude-relative: the two largest adjacent
 /// units — hours+minutes, minutes+seconds, or seconds+milliseconds — or just
 /// milliseconds under one second. Examples: `53ms`, `5s 12ms`, `1m 31s`,
@@ -255,6 +268,10 @@ impl Agent {
         // here means a turn shorter than the timeout never nudges, and it is
         // reset only when a reminder is actually sent.
         let mut last_goal_nudge = std::time::Instant::now();
+        // The same wall-clock timer for the mid-turn memory reminder: started
+        // with the turn, reset when any memory nudge is sent (this reminder or
+        // the pre-compaction one).
+        let mut last_memory_nudge = std::time::Instant::now();
         // One soft checkpoint warning per turn at 80% of the round budget.
         let mut checkpoint_warned = false;
         // One pacing reminder per turn, after the round the pacing helper names.
@@ -310,7 +327,29 @@ impl Agent {
             // tool-output pruning used to get first shot at it and was removed,
             // because it invalidated the prompt cache each time it fired, could
             // fire repeatedly, and still ended here.
-            self.maybe_self_compact(tool_tokens, &mut emit).await;
+            //
+            // It also sends the pre-compaction memory nudge whose return says
+            // so; a memory nudge resets the mid-turn memory timer below.
+            if self.maybe_self_compact(tool_tokens, &mut emit).await {
+                last_memory_nudge = std::time::Instant::now();
+            }
+            // A long tool-calling turn is also a long stretch without the model
+            // revisiting what it learned: remind it on the same wall-clock
+            // cadence as the goal reminder to save durable facts with
+            // `memory_write`. Skipped in the wrap-up tail, where the wrap-up
+            // warning already speaks, and for an agent without that tool.
+            if self.has_memory_write()
+                && self.max_steps.saturating_sub(step) > WRAP_UP_WARNING_ROUNDS
+            {
+                let timeout = self
+                    .memory_nudge_timeout_secs
+                    .map(std::time::Duration::from_secs);
+                if nudge_due(last_memory_nudge, std::time::Instant::now(), timeout) {
+                    last_memory_nudge = std::time::Instant::now();
+                    emit(AgentEvent::Notice(MEMORY_NUDGE_NOTICE.to_string()));
+                    self.push_user_message(memory_nudge(), MessageOrigin::Nudge);
+                }
+            }
             // Cost budget: stop before issuing another model call once the
             // session's estimated spend (incl. sub-agents) reaches the cap.
             self.budget_preflight().await?;
