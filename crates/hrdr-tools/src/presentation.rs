@@ -10,7 +10,10 @@ pub fn display_path(path: &Path, unix_style_paths: bool) -> String {
 
 /// Render `label` as a display path, taking Windows or not as an argument so
 /// the Windows rules are testable on every host.
-fn path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
+///
+/// [`display_path`] is the platform's own reading of this; a caller that must
+/// see the Windows rules on another host, as the tests do, passes them in.
+pub fn path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
     if !windows {
         return label.to_string();
     }

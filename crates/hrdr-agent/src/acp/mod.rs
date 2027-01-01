@@ -292,6 +292,21 @@ pub struct AcpClient {
     detected_billing: SharedDetectedBilling,
 }
 
+/// The `cwd` an ACP `session/*` request carries. ACP spells paths with `/`
+/// and agents compare the string against their own normalised cwd, so a
+/// Windows host's separators are rendered unix-style through the same
+/// `hrdr_tools::display_path` seam the server's `tool_call.locations` use;
+/// off Windows a backslash is part of the name and the path is unchanged.
+fn session_cwd(cwd: &Path) -> String {
+    session_cwd_label(cwd, cfg!(windows))
+}
+
+/// `session_cwd` with the host chosen, so the Windows rules are checked on
+/// every platform.
+fn session_cwd_label(cwd: &Path, windows: bool) -> String {
+    hrdr_tools::path_label(&cwd.to_string_lossy(), true, windows)
+}
+
 impl AcpClient {
     /// Create an ACP client over an arbitrary buffered reader and writer pair
     /// (useful for in-memory tests over `tokio::io::duplex`).
@@ -561,7 +576,7 @@ impl AcpClient {
         meta: Option<Value>,
     ) -> Result<SessionNewResult, AcpError> {
         let params = SessionNewParams {
-            cwd: cwd.to_string_lossy().into_owned(),
+            cwd: session_cwd(cwd),
             mcp_servers,
             meta,
         };
@@ -607,7 +622,7 @@ impl AcpClient {
     ) -> Result<SessionLoadResult, AcpError> {
         let params = SessionLoadParams {
             session_id: session_id.to_string(),
-            cwd: cwd.to_string_lossy().into_owned(),
+            cwd: session_cwd(cwd),
             mcp_servers,
             meta,
         };
@@ -650,7 +665,7 @@ impl AcpClient {
     ) -> Result<SessionLoadResult, AcpError> {
         let params = SessionResumeParams {
             session_id: session_id.to_string(),
-            cwd: cwd.to_string_lossy().into_owned(),
+            cwd: session_cwd(cwd),
             mcp_servers,
             meta,
         };
@@ -823,7 +838,7 @@ impl AcpClient {
         cursor: Option<&str>,
     ) -> Result<SessionListResult, AcpError> {
         let params = SessionListParams {
-            cwd: cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
+            cwd: cwd.map(session_cwd),
             cursor: cursor.map(str::to_string),
         };
         self.call(METHOD_SESSION_LIST, &params).await
@@ -3047,6 +3062,79 @@ mod tests {
             .expect("session_resume with null result succeeds");
         assert!(resumed2.models.is_none());
         assert!(resumed2.modes.is_none());
+
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    /// The client's `cwd` takes the server's unix-style rendering: a Windows
+    /// host's separators become `/`, while off Windows a backslash is part of
+    /// the name and the path is unchanged.
+    #[test]
+    fn session_cwd_renders_windows_separators_unix_style() {
+        for (input, windows, expected) in [
+            (r"C:\repo\project", true, "C:/repo/project"),
+            (r"C:\repo\project", false, r"C:\repo\project"),
+            (r"\\?\C:\repo\project", true, "C:/repo/project"),
+            (r"\\server\share\project", true, "//server/share/project"),
+            ("/repo/project", true, "/repo/project"),
+            ("/repo/project", false, "/repo/project"),
+        ] {
+            assert_eq!(
+                session_cwd_label(Path::new(input), windows),
+                expected,
+                "{input} (windows = {windows})"
+            );
+        }
+    }
+
+    /// Every session request that carries a `cwd` sends the same unix-style
+    /// rendering. `C:\repo\project` has separators on Windows only, so off
+    /// Windows it is one name and is sent as it is.
+    #[tokio::test]
+    async fn session_requests_send_cwd_with_unix_style_separators() {
+        let cwd = r"C:\repo\project";
+        let expected = if cfg!(windows) {
+            "C:/repo/project"
+        } else {
+            cwd
+        };
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+
+        let server = tokio::spawn(async move {
+            for (method, result) in [
+                ("session/new", json!({ "sessionId": "sess-win" })),
+                ("session/load", json!({})),
+                ("session/resume", json!({})),
+                ("session/list", json!({ "sessions": [] })),
+            ] {
+                let req = read_json_line(&mut server_in).await.expect("session req");
+                assert_eq!(req["method"], method);
+                assert_eq!(req["params"]["cwd"], expected, "{method}");
+                send_json_line(
+                    &mut server_out,
+                    &json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }),
+                )
+                .await;
+            }
+        });
+
+        client
+            .session_new(Path::new(cwd))
+            .await
+            .expect("session_new");
+        client
+            .session_load("sess-win", Path::new(cwd))
+            .await
+            .expect("session_load");
+        client
+            .session_resume("sess-win", Path::new(cwd))
+            .await
+            .expect("session_resume");
+        client
+            .session_list(Some(Path::new(cwd)), None)
+            .await
+            .expect("session_list");
 
         client.shutdown().await;
         server.await.expect("server task");

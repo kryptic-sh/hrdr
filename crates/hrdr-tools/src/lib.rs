@@ -177,7 +177,10 @@ pub use paths::{
     plain_spelling,
     resolve_under,
 };
-pub use presentation::display_path;
+pub use presentation::{
+    display_path,
+    path_label,
+};
 pub use proc::{
     CommandEnvironment,
     CommandRun as CommandProbeRun,

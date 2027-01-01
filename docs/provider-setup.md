@@ -314,6 +314,15 @@ An entry under a preset's name with no `command` and no `kind = "openai"` is
 such an override, so an HTTP provider under a preset's name needs
 `kind = "openai"`.
 
+hrdr opens an ACP session with `session/new` and re-opens one with
+`session/load` or `session/resume`, naming the working directory in `cwd`. That
+`cwd` is sent in unix-style form — on Windows a path's `\` separators and a
+`\\?\` verbatim prefix come through `hrdr_tools::display_path` as
+`C:/repo/project`, the same rendering the server's `tool_call.locations` use —
+because ACP spells paths with `/` and an agent compares the string against its
+own normalised directory. `session/list`'s optional `cwd` filter is rendered the
+same way. On other platforms the path is sent as it is.
+
 ### ACP authentication
 
 Some ACP agents must be told which auth method to use right after `initialize`.
