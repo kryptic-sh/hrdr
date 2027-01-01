@@ -20,7 +20,6 @@ TUI front-end/UI polish mixed in.
 - [Theme following does not re-apply on a `/model` switch or auto-resume](theme-following-on-model-switch.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
 - [The `/usage` page shows no graphs](usage-page-graphs.md)
-- [Show the session name on the right of the input box](session-name-in-input-padding.md)
 - [The README screenshots predate the recent TUI changes](readme-screenshots-stale.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)

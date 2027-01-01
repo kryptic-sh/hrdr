@@ -48,6 +48,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   16px font floor (iOS no longer zooms on focus), the page declares
   `color-scheme: dark`, and a Chromium `mobile-chromium` Playwright project
   covers the phone viewport (`tests/e2e/mobile.spec.js`) (`crates/hrdr-agent`).
+- **Session name on the input box:** the input pane's top padding row now shows
+  the session name right-aligned, sharing the row with the attachments, stashed
+  drafts and history position on the left; the name gives way first (truncated
+  with `…`), and an unnamed session draws nothing there (`crates/hrdr-tui`).
 - **Layout style:** `layout` (`HRDR_LAYOUT`, `--layout <STYLE>`) picks `comfy`
   (the default: today's blank pad row above and below every block) or `compact`,
   which draws every block as its body rows alone — no blank pad rows, no
