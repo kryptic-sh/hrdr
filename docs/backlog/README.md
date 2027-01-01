@@ -170,6 +170,7 @@ goes into the work queue or its area section at the right priority position.
 - [Selected agent row uses REVERSED, not the hover style or the whole line](tui-agent-list-selected-row-style.md)
 - [Status line has no snug (unpadded) rendering option](tui-statusline-padded-option.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
+- [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
 
 ## Testing and flakes
 
