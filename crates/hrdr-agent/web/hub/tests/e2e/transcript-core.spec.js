@@ -200,11 +200,12 @@ test("shows an explicit failure banner when the wasm module cannot be fetched", 
   await expect(banner).toContainText("HTTP 404");
   await expect(banner).toContainText("transcript_core_bg-");
 
-  // The transcript still renders through the PWA's own renderer, plain: no
-  // second JavaScript highlighter is substituted for the core.
-  const code = page.locator(".msg-assistant pre > code.language-rust");
-  await expect(code).toContainText("let answer = 42;");
-  await expect(code.locator("span")).toHaveCount(0);
+  // There is no JavaScript stand-in for the core: nothing from the transcript
+  // is folded, so the banner is the whole answer and only the page's own turn
+  // divider (hub session state, not a transcript record) is on screen.
+  await expect(page.locator(".transcript-item")).toHaveCount(1);
+  await expect(page.locator(".transcript-item")).toHaveText("Turn started");
+  await expect(page.locator(".msg-assistant")).toHaveCount(0);
 
   expect(
     consoleErrors.some((line) =>
@@ -233,10 +234,81 @@ test("shows an explicit failure banner when the glue script cannot be loaded", a
   await expect(banner).toContainText("The shared transcript core failed to load");
   await expect(banner).toContainText("could not load the module script");
 
-  const code = page.locator(".msg-assistant pre > code.language-rust");
-  await expect(code).toContainText("let answer = 42;");
-  await expect(code.locator("span")).toHaveCount(0);
+  await expect(page.locator(".transcript-item")).toHaveCount(1);
+  await expect(page.locator(".transcript-item")).toHaveText("Turn started");
+  await expect(page.locator(".msg-assistant")).toHaveCount(0);
   expect(
     errors.some((line) => line.includes("shared transcript core failed to load")),
   ).toBe(true);
+});
+
+// A transcript with one bounded run of thinking and a tool call between two
+// chat turns, so the shared core's grouping shows in the page.
+function sectionFrames() {
+  return [
+    sseFrame(1, "turn_start"),
+    sseFrame(2, "reasoning_delta", { text: "think it through" }),
+    sseFrame(3, "tool_start", { id: "t1", name: "shell", args: '{"command":"echo hi"}' }),
+    sseFrame(4, "tool_output", { id: "t1", chunk: "hi\n" }),
+    sseFrame(5, "tool_end", { id: "t1", name: "shell", ok: true, result: "hi\n" }),
+    sseFrame(6, "text_delta", { text: "all done" }),
+  ];
+}
+
+test("renders the core's activity section, and a reload replays the same rows", async ({
+  page,
+  context,
+}) => {
+  const errors = collectErrors(page);
+  await context.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession({ run_state: "running" })]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: sectionFrames().join(""),
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  const renderedRows = () =>
+    page
+      .locator(".transcript-item")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.textContent.replace(/\s+/g, " ").trim()),
+      );
+
+  await page.goto("/");
+  await expect(page.locator(".app")).toHaveAttribute("data-transcript-core", "ready");
+  // The summary line and the grouping are the shared core's, not the page's.
+  const summary = page.locator(".activity-section .activity-summary");
+  await expect(summary).toHaveText("Thought for 0s · ran 1 command");
+  await expect(summary).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".activity-members .reasoning-body")).toHaveText(
+    "think it through",
+  );
+  await expect(page.locator(".activity-members .tool-card .tool-badge")).toHaveText("ok");
+  await expect(page.locator(".msg-assistant")).toHaveText("all done");
+  const live = await renderedRows();
+  expect(live).toHaveLength(3);
+
+  // The reader folds the section away and back on the core's summary line.
+  await summary.click();
+  await expect(page.locator(".activity-members")).toHaveCount(0);
+  await summary.click();
+  await expect(page.locator(".activity-members .tool-card")).toHaveCount(1);
+
+  // A reload replays the ring into a fresh page: the shared core folds it into
+  // the same rows.
+  await page.reload();
+  await expect(page.locator(".app")).toHaveAttribute("data-transcript-core", "ready");
+  await expect(summary).toHaveText("Thought for 0s · ran 1 command");
+  await expect(page.locator(".msg-assistant")).toHaveText("all done");
+  expect(await renderedRows()).toEqual(live);
+  expect(errors).toEqual([]);
 });

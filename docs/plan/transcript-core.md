@@ -16,13 +16,17 @@ done (2026-12-30). Slice 4 S4-A (2027-01-01) added the
 `crates/hrdr-transcript-wasm` `wasm-bindgen` bridge crate and the deterministic
 checked-in WASM artifact pipeline; S4-B (CSP, MIME serving, service-worker
 versioning, PWA adapter loader, highlighter installation and browser tests) is
-done (2027-01-01). Slice 2's `SessionStore` layout seam landed 2027-01-01
-(`49dc30b`, threaded through session I/O, hosts and frontends in `a62d1a8` and
-`0c54ab4`); the hub does not use it yet and `PersistedSubagentRun` paths are not
-yet relative to their session directory. Also remaining: Display Slice C
-(`/export` and person-facing `hrdr run` text), Slice 2's rest, and Slices 5–7.
-Remaining slices and their order are below; neither display Slice A, display
-Slice B nor Slice 3 is a prerequisite for [agent-seam](agent-seam.md) slice 1.
+done (2027-01-01). Slice 6 part 1 (2027-01-01) made the PWA fold and render its
+transcript through the shared core, including the core's unified activity
+sections; part 2 — the wire's canonical records, continuation records for large
+tool payloads and the history/backfill/offline-cache `fold` callers — is still
+open. Slice 2's `SessionStore` layout seam landed 2027-01-01 (`49dc30b`,
+threaded through session I/O, hosts and frontends in `a62d1a8` and `0c54ab4`);
+the hub does not use it yet and `PersistedSubagentRun` paths are not yet
+relative to their session directory. Also remaining: Display Slice C (`/export`
+and person-facing `hrdr run` text), Slice 2's rest, and Slices 5–7. Remaining
+slices and their order are below; neither display Slice A, display Slice B nor
+Slice 3 is a prerequisite for [agent-seam](agent-seam.md) slice 1.
 [agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
 slice 2 depends on 2d; its hub slices need the storage seam (Slice 2 below).
 
@@ -274,22 +278,48 @@ and restored by the other.
 
 ### Slice 6 — PWA consumes the shared core view model
 
-- Replace PWA-side transcript folding/grouping/state construction in
-  `App.svelte` (`renderHubEvent`, `transcriptItems`, tool/reasoning item
-  creation) with the shared core view model; Svelte components become
-  rendering-only for entries and activity groups. Keep Markdown, scroll
-  windowing, retention, expansion state, auth/offline UI and other PWA-specific
-  behavior bespoke.
-- Consume the canonical transcript records (the `.jsonl` lines, with their
-  sequence and time) from the hub wire, history pages, backfill and the offline
-  cache, folded by the core; large tool payloads arrive as continuation records,
-  not truncated per field (coordinate [hub-tui-parity](hub-tui-parity.md) Slice
-  3/4; update protocol/changelog/docs in the same slice as needed). Ensure live
-  streaming, reconnect, history reload and offline cache all reconstruct
-  identical groups/summaries; child-session transcripts use the same core.
-- Remove the duplicate JS grouping/counting/folding code and tests that only
-  pinned the duplicate; replace with core-contract tests plus PWA rendering/
-  integration tests for every entry kind and the unified activity section.
+- **Part 1 (done 2027-01-01): the PWA folds and renders through the core.**
+  Every hub stream event that carries a transcript record is folded by the
+  loaded core (`apply` per live event) and the core's incremental patch builds
+  the page's items; `src/lib/transcript-core-view.js` is the one translation
+  from the wire's events to the core's stamped `Event` (and to the durable
+  record line `fold` takes) and applies the patch to the cached entries and
+  sections. `src/lib/transcript-items.js` is the one place an entry's item and
+  section home is decided, and it decides again from the core's view after every
+  patch: a reply or thought whose first chunk is whitespace is absorbed by the
+  core (`activity_role`) and drawn once its text arrives. The PWA's own folding
+  is gone — the open-tail role (`activeAssistantId`/`activeReasoningId`),
+  `getOrCreateToolCard`, `toolItemByKey` and the drift they carried — and the
+  core's unified activity sections are rendered by `ActivitySection.svelte` from
+  the core's `summary_text` and member list, which the bridge now carries. Child
+  sessions fold through the same core (the same path). Explicit failure
+  semantics stay: a core that cannot load renders no transcript and the
+  `#transcript-core-error` banner is the whole answer; an event that beats the
+  core waits, in a bounded queue (`MAX_PENDING_CORE_EVENTS`). Tests:
+  `tests/transcript-core-view.test.js` (the mapping, live patches equal a fold
+  of the same events, the section helpers, a refused out-of-range
+  `sections_from`), `tests/app-activity-sections.test.js` (grouping, the summary
+  line, folding a section, one section per run, a whitespace-first reply and
+  thought, live and replayed rendering with the core's own fold of the same
+  records, a child session), `tests/pending-core-events.test.js` (the waiting
+  queue's cap) and `tests/e2e/transcript-core.spec.js` (a live stream renders
+  the core's section, a reload replays the same rows); the tests that only
+  pinned the deleted JS folding were removed or rewritten against the core's
+  rule.
+- **Part 2 (open): the wire carries the canonical records.** The live stream,
+  history pages, backfill and the offline cache still carry `HubEvent` (the
+  projection), so the PWA maps each event to a record; the hub keeps no durable
+  store, no history endpoint and no offline cache, so `fold` has no caller yet
+  and the per-field truncation of a large tool payload (`ToolEnd.result`) still
+  loses a long shell output when the call ends. This part moves the wire to the
+  canonical `.jsonl` records with their own sequence and time, splits large tool
+  payloads into continuation records, wires the history page, backfill and
+  offline cache through `fold`, and drops the mapping in
+  `transcript-core-view.js`.
+- **Also open (Slice 7 owns it):** the shared golden fixture suite that makes CI
+  fail on any TUI/PWA divergence, and the live "Thinking for Ns" tick in the
+  PWA's section summary (the core sends the settled line and
+  `summary.thinking_since_ms` for a renderer that reads the clock).
 
 **Done when** the PWA renders from the shared Rust core view model, has no
 duplicated transcript behavior, and matches TUI group/summary results across

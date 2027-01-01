@@ -85,8 +85,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(screen.getByText("read")).toBeInTheDocument();
     expect(screen.getAllByText("Args").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('{"path":"x"}')).toBeInTheDocument();
-    expect(screen.getByText("Output")).toBeInTheDocument();
-    expect(screen.getByText(/line1\s+line2/)).toBeInTheDocument();
+    // The core's tool entry holds the end's result, not the chunks it streamed.
     expect(screen.getByText("Result")).toBeInTheDocument();
     expect(screen.getByText("contents")).toBeInTheDocument();
     expect(document.querySelector(".tool-badge")).toHaveTextContent("ok");

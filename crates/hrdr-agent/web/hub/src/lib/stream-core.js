@@ -344,7 +344,9 @@ export function applyStreamEnvelope(raw, state, renderEvent, eventId) {
   state.lastSeq = env.seq;
   const cursor = env.stream_epoch + ":" + env.seq;
   state.lastEventId = eventId === cursor ? eventId : cursor;
-  renderEvent(env.event);
+  // The envelope carries the event's own stamp (its stream sequence and time),
+  // which is what the shared transcript core keys and times entries by.
+  renderEvent(env.event, env);
   return true;
 }
 

@@ -47,11 +47,10 @@ describe('TranscriptItem tool cards', () => {
     expect(card.open).toBe(false);
   });
 
-  it("shows a shell call's streamed output once", () => {
+  it("shows a shell call's output once", () => {
     const view = renderItem({
       name: 'shell',
       args: '{"command":"echo hi"}',
-      output: 'same line\n',
       result: 'same line\n',
     });
     const pres = Array.from(view.container.querySelectorAll('.tool-pre'));
@@ -65,22 +64,7 @@ describe('TranscriptItem tool cards', () => {
     expect(screen.queryByText('Result')).not.toBeInTheDocument();
   });
 
-  it("prefers a shell call's longer streamed output over its result", () => {
-    const view = renderItem({
-      name: 'shell',
-      args: '{"command":"echo hi"}',
-      output: 'line one\nline two\nline three\nline four\n',
-      result: 'line one\n',
-    });
-    const pres = Array.from(view.container.querySelectorAll('.tool-pre'));
-    expect(pres).toHaveLength(2);
-    expect(pres[1].textContent).toBe(
-      'line one\nline two\nline three\nline four\n'
-    );
-    expect(screen.queryByText('Result')).not.toBeInTheDocument();
-  });
-
-  it('keeps last lines of a failed call visible in the summary', () => {
+  it("keeps last lines of a failed call visible in the summary", () => {
     const view = renderItem({
       name: 'shell',
       status: 'err',
@@ -92,24 +76,6 @@ describe('TranscriptItem tool cards', () => {
     expect(tail).toHaveTextContent('third');
     expect(tail).toHaveTextContent('fourth');
     expect(tail).not.toHaveTextContent('first');
-  });
-
-  it("tails a failed shell call's streamed output rather than its error result", () => {
-    const view = renderItem({
-      name: 'shell',
-      status: 'err',
-      args: '{"command":"false"}',
-      output: 'alpha\nbravo\ncharlie\ndelta\n',
-      result: 'Error: truncated head',
-    });
-    const tail = view.container.querySelector('.tool-error-tail');
-    expect(tail).toHaveTextContent('bravo');
-    expect(tail).toHaveTextContent('charlie');
-    expect(tail).toHaveTextContent('delta');
-    expect(tail).not.toHaveTextContent('alpha');
-    expect(view.container.textContent).not.toContain('Error: truncated head');
-    const pres = Array.from(view.container.querySelectorAll('.tool-pre'));
-    expect(pres[1].textContent).toBe('alpha\nbravo\ncharlie\ndelta\n');
   });
 
   it('renders edit diffs with coloured line classes', () => {

@@ -132,9 +132,10 @@ test("renders live transcript, tool cards, ask replies, prompts and cancel", asy
   await expect(page.getByText("missed 5 events")).toBeVisible();
   await expect(page.locator(".tool-card")).toContainText("read");
   await expect(page.locator(".tool-card")).toContainText('{"path":"README.md"}');
-  await expect(page.locator(".tool-card")).toContainText("line one");
-  await expect(page.locator(".tool-card")).toContainText("line two");
+  // The shared core's tool entry holds the call's end result, not the chunks
+  // it streamed before it.
   await expect(page.locator(".tool-card")).toContainText("file body");
+  await expect(page.locator(".tool-card")).not.toContainText("line one");
   await expect(page.locator(".tool-badge")).toHaveText("ok");
   await expect(page.getByText("heads up")).toBeVisible();
   await expect(page.getByText("in: 10 · out: 5 · turn: $0.0123 · session: $0.5000")).toBeVisible();

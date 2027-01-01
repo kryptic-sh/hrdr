@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyDiffLine,
-  shellOutputText,
   toolDiffLines,
   toolErrorTail,
   toolHeadline,
@@ -162,24 +161,6 @@ describe('toolHeadline', () => {
 });
 
 describe('tool output presentation helpers', () => {
-  it('shows one shell output, preferring the streamed output', () => {
-    expect(
-      shellOutputText({ name: 'shell', output: 'live', result: 'final' })
-    ).toBe('live');
-    expect(
-      shellOutputText({ name: 'shell', output: '', result: 'final' })
-    ).toBe('final');
-    expect(
-      shellOutputText({ name: 'shell', output: null, result: 'final' })
-    ).toBe('final');
-    expect(
-      shellOutputText({ name: 'shell', output: null, result: null })
-    ).toBeNull();
-    expect(shellOutputText({ name: 'read', output: 'x', result: 'y' })).toBe(
-      null
-    );
-  });
-
   it('keeps the last three lines of a failed call', () => {
     expect(
       toolErrorTail({
@@ -189,22 +170,13 @@ describe('tool output presentation helpers', () => {
     ).toBe('two\nthree\nfour');
     expect(
       toolErrorTail({
-        name: 'shell',
-        status: 'err',
-        output: 'one\ntwo\nthree\nfour\n',
-        result: 'Error: truncated',
-      })
-    ).toBe('two\nthree\nfour');
-    expect(
-      toolErrorTail({
         name: 'read',
         status: 'err',
-        output: 'live',
         result: 'head\nmid\ntail',
       })
     ).toBe('head\nmid\ntail');
     expect(toolErrorTail({ status: 'ok', result: 'nope' })).toBe('');
-    expect(toolErrorTail({ status: 'running', output: 'nope' })).toBe('');
+    expect(toolErrorTail({ status: 'running', result: 'nope' })).toBe('');
   });
 
   it('classifies unified diff lines for colouring', () => {

@@ -16,10 +16,17 @@ const SHELL_PATHS = [
   "/icon-180.png",
   "/icon-192.png",
   "/icon-512.png",
+<<<<<<< HEAD
   "/assets/index-DBZ9pl-e.js",
   "/assets/style-CBI7wDzP.css",
   "/assets/transcript_core-lm41iCnQ.js",
   "/assets/transcript_core_bg-DaxJVFdR.wasm"
+=======
+  "/assets/index-BX3QMO0Q.js",
+  "/assets/style-D7CNobQW.css",
+  "/assets/transcript_core-lm41iCnQ.js",
+  "/assets/transcript_core_bg-C6yycJvw.wasm"
+>>>>>>> 10891f5 (feat(hub): fold the PWA transcript through the core)
 ];
 const ORIGIN = self.location.origin;
 const SHELL_URLS = SHELL_PATHS.map(function (path) {

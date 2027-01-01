@@ -550,6 +550,50 @@
       color: var(--text-muted);
     }
 
+    /* One run of thinking blocks and tool calls, grouped by the shared
+       transcript core: its summary line over the members it folds. */
+    .activity-section {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+      border-left: 2px solid var(--border);
+      padding-left: 10px;
+    }
+
+    .activity-summary {
+      align-self: flex-start;
+      background: none;
+      border: none;
+      padding: 0;
+      font: inherit;
+      font-size: 12px;
+      color: var(--text-dim);
+      text-align: left;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .activity-summary::before {
+      content: "▸ ";
+    }
+
+    .activity-summary[aria-expanded="true"]::before {
+      content: "▾ ";
+    }
+
+    .activity-summary:hover,
+    .activity-summary[data-running="true"] {
+      color: var(--text-muted);
+    }
+
+    .activity-members {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
     /* Markdown rendered message bodies */
     .markdown-body {
       white-space: normal;

@@ -58,9 +58,62 @@ harness.
   `console.error`, and renders as the `#transcript-core-error` alert banner (the
   app root carries `data-transcript-core="loading|ready|failed"`); there is no
   JavaScript fallback for the core. Code blocks render plain when no highlighter
-  is installed (the failure path included). Replacing the PWA's own transcript
-  folding with the core's view model is
-  [transcript-core](plan/transcript-core.md) Slice 6.
+  is installed (the failure path included).
+- **The transcript is the core's.** Every hub stream event that carries a
+  transcript record — `user_message`, `text_delta`, `reasoning_delta`,
+  `tool_start`, `tool_output`, `tool_end`, `notice` — goes into the loaded core
+  as a stamped `Event` (`apply`, one event at a time) and the core's incremental
+  patch builds the page's items: an entry push, a text or result append, a
+  thought's settle and a tool call's end arrive as the core's own operations
+  (`src/lib/transcript-core-view.js` is that one translation and the place the
+  patch is applied to the cached entries and sections). The stamp is the hub
+  envelope's: its `seq` is the session stream's own sequence and its `ts` is
+  unix seconds, which the core wants in milliseconds. Nothing in the page folds,
+  coalesces, groups or times the transcript: the open-tail role and the tool
+  card map are gone, and the core's rules hold in their place — a `tool_output`
+  or `tool_end` for a call the transcript never opened draws nothing, a tool
+  entry holds its end's result, a thought's duration and every activity summary
+  come from the core. `src/lib/transcript-items.js` maps that view to the page's
+  render items and re-decides each entry's item and section home from the core's
+  view after every patch, because a core entry's role is judged on its trimmed
+  text (`activity_role`): an entry that arrives whitespace-only is absorbed and
+  drawn nowhere, and becomes a section member, or a reply with a row of its own,
+  once its text arrives. The hub's stamp is unix seconds, so a thought's
+  duration is whole seconds and a sub-second thought reads `Thought for 0s`; the
+  hub's replay delta-run fold stamps a merged run with its last event's
+  envelope, so a reload can settle a thought to a different duration than the
+  live stream showed. The hub's own events (`turn_start`, `turn_end`,
+  `status_update`, `ask_prompt`, `usage`) are page state, not records, and stay
+  where they are. The same path serves a child session's transcript.
+- **Activity sections.** The core's unified sections come over the bridge with
+  their summary line (`summary_text`, `ActivitySection::text(None)`) and
+  `ActivitySection.svelte` renders each one: the core's summary over its member
+  rows, which the reader folds away and back with the summary itself. Which
+  entries a section groups, their order and the summary text are the core's;
+  whether a section is listed and each member's own body (`<details>`) stay the
+  page's transient state. `edit` and `replace` calls break a section and render
+  in full, and a live section's summary line is marked `data-running` while the
+  core reports the run going.
+- **What stays bespoke.** Markdown parsing, sanitization and cache, scroll
+  windowing and retention, scroll anchoring, the turn dividers, usage pills, ask
+  cards, the `transcript-notice` item, the sent-prompt echo claim and command
+  note, the error-card memory, auth and offline UI, and every transcript item
+  component: `TranscriptItem.svelte` draws one entry from the fields the core's
+  entry kind gives it.
+- **Folding a batch.** `CoreTranscript.foldHubEvents` folds a batch of hub
+  events into a full view (each event as the durable record line it stands for)
+  for a history page or an offline cache. The hub still has neither — no
+  `--state-dir`, no history endpoint — so nothing calls it yet; the live stream
+  is `apply` per event. Loading the wire's canonical records instead of the
+  `HubEvent` projection is [transcript-core](plan/transcript-core.md) Slice 6's
+  second part.
+- **A transcript waits for the core.** The core loads alongside the UI, so a
+  transcript event that arrives first waits until it is ready, and a core that
+  cannot load renders no transcript at all: the banner is the whole answer, with
+  no JavaScript stand-in folding in the meantime. The waiting queue is bounded
+  (`MAX_PENDING_CORE_EVENTS` in `src/lib/pending-core-events.js`, oldest event
+  dropped), so a core that neither resolves nor fails does not grow it for the
+  life of the page.
 - **Mobile viewport.** `src/app.css` keeps `.composer textarea` and
   `.auth-input` at a 16px font floor, the size below which iOS Safari zooms the
   visual viewport on focus, and declares `color-scheme: dark` on `:root` beside
@@ -174,12 +227,13 @@ harness.
   there, sent from the hub, or queued mid-turn — as one, while peer, tool and
   harness messages never emit it. A prompt the session runs as a local command
   (`!cmd`, `/name`) draws its `user` item here but opens no turn, so it has no
-  stream entry. The page renders `user_message` as a normal `user` item, the
-  same look as the item `sendPrompt` adds at once, and the two are one item:
-  whichever of the send's answer and the event arrives first draws it and the
-  other draws nothing, so a hub-sent prompt shows once live and still appears
-  from the replay after a reload or a session switch. A replayed opener lands
-  ahead of the `turn_start` divider, which the session uploads before it.
+  stream entry. The page renders `user_message` as a normal `user` item — the
+  shared core's `user` entry — the same look as the item `sendPrompt` adds at
+  once, and the two are one item: whichever of the send's answer and the core's
+  entry arrives first draws it and the other binds to it, so a hub-sent prompt
+  shows once live and still appears from the replay after a reload or a session
+  switch. A replayed opener lands ahead of the `turn_start` divider, which the
+  session uploads before it.
 - **Ask cards and composer drafts.** A question is open only while it is the
   session's latest ask and the run state is `waiting_ask` — a status the TUI
   sends before the next `ask_prompt` and also when something else changes while

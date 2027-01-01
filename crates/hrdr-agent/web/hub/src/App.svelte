@@ -49,6 +49,10 @@
   import NewMessagesButton from "./lib/NewMessagesButton.svelte";
   import { createNewBelowState } from "./lib/new-below.svelte.js";
   import { transcriptCoreStatus } from "./lib/transcript-core-status.svelte.js";
+  import { markTranscriptCoreFailed } from "./lib/transcript-core-status.svelte.js";
+  import { CoreTranscript } from "./lib/transcript-core-view.js";
+  import { createTranscriptItems } from "./lib/transcript-items.js";
+  import { createPendingCoreEvents } from "./lib/pending-core-events.js";
   import { holdRowFocus } from "./lib/row-focus.js";
   import {
     createDeferredCorrection,
@@ -66,7 +70,6 @@
     waitingAnnouncement,
     waitingSessionCount,
   } from "./lib/presentation.js";
-  import { toolHeadline } from "./lib/tool-display.js";
   import {
     WINDOW_ESTIMATE_HEIGHT,
     WINDOW_FALLBACK_VIEWPORT,
@@ -192,10 +195,9 @@
   let haltedHubSessionId = null;
   let transcriptNoticeId = null;
   let itemCounter = 0;
-  let toolKeyCounter = 0;
   // Prompts sent from this page, each drawn once as its own `user` item: by the
-  // send (`sendPrompt`) or by the `user_message` echo the stream carries,
-  // whichever arrives first.
+  // send (`sendPrompt`) or by the core's `user` entry for the `user_message`
+  // echo, whichever arrives first.
   let sentPrompts = [];
   let measureEpoch = $state(0);
   let measuredViewportWidth = 0;
@@ -209,16 +211,48 @@
   let pendingAnchorTimer = null;
   let programmaticScrollTop = null;
   const activePointers = new Set();
-  let activeAssistantId = $state(null);
-  let activeReasoningId = $state(null);
   // Whether this turn's error is already on the page as a card, so a
   // `turn_end` — or its replay after a reconnect — adds no second one.
   let turnErrorShown = false;
   // Turns started since the page opened, counted so a send that races its own
   // `turn_start` (the event arriving before the POST response) can tell.
   let turnStartCount = 0;
-  const toolItemByKey = new Map();
   const streamCursor = { streamEpoch: "", lastSeq: 0, lastEventId: null };
+  // The shared transcript core: `coreTranscript` folds every hub transcript
+  // event into the wasm state, and `coreView` is the PWA's copy of what the
+  // core reported (its entries and activity sections). Nothing in the PWA
+  // folds, groups or times the transcript itself; the render items below are
+  // built from what the core pushes and patches.
+  let coreTranscript = null;
+  const coreView = { entries: [], sections: [] };
+  // The render item each core entry owns (`{ itemId, sectionHead }`, with
+  // `sectionHead` null for a row of its own), and the activity section item
+  // each section head owns. Ids only: the items the template draws are the
+  // reactive proxies read back through `transcriptItems`.
+  const entryItems = new Map();
+  const sectionItems = new Map();
+  // The render item whose markdown is still streaming, and the transcript
+  // events that arrived before the core finished loading (the core is the only
+  // folder of the transcript, so they wait rather than being dropped).
+  let streamingItem = null;
+  const pendingCoreEvents = createPendingCoreEvents();
+  // The core's patches become the page's items here: one place decides an
+  // entry's item and section home, re-decided from the core's view after every
+  // patch.
+  const coreItems = createTranscriptItems({
+    addItem,
+    dropItem,
+    nextItemId,
+    coreView,
+    entryItems,
+    sectionItems,
+    findItem,
+    addUserEntryItem,
+    onTurnError: () => {
+      turnErrorShown = true;
+    },
+    onStreaming: setStreamingItem,
+  });
   // One correction per microtask batch of measurements, and the deltas a touch
   // or pointer gesture holds back until the finger lifts.
   let measureBatchBefore = null;
@@ -293,6 +327,24 @@
         ? "This hub uses Tailscale header auth through tailscale serve or a trusted local proxy. Sign in with the allowed Tailscale account; bearer tokens are not used. To switch accounts, sign out through Tailscale."
         : "Unable to determine this hub's authentication mode. Retry, or check the hub connection.",
   );
+
+  // The core loads alongside the UI, so the transcript cannot fold before it
+  // is ready: create the folder the moment it is, and hand it any event that
+  // arrived first.
+  $effect(() => {
+    if (transcriptCoreStatus.state === "ready" && !coreTranscript) {
+      coreTranscript = loadedCoreTranscript();
+      flushPendingCoreEvents();
+    }
+  });
+
+  function loadedCoreTranscript() {
+    const loaded = transcriptCoreStatus.core;
+    if (!loaded || typeof loaded.Transcript !== "function") {
+      return null;
+    }
+    return new CoreTranscript(loaded.Transcript);
+  }
 
   function showToast(msg) {
     toastMessage = msg || "";
@@ -906,6 +958,17 @@
     let removedHeight = 0;
     for (const item of removed) {
       removedIds.add(item.id);
+      if (item.entryIndex !== undefined) {
+        entryItems.delete(item.entryIndex);
+      }
+      if (item.type === "activity") {
+        sectionItems.delete(item.sectionHead);
+        for (const member of item.members) {
+          if (member.entryIndex !== undefined) {
+            entryItems.delete(member.entryIndex);
+          }
+        }
+      }
       const height = measuredHeights[item.id];
       removedHeight +=
         Number.isFinite(height) && height > 0
@@ -913,10 +976,8 @@
           : WINDOW_ESTIMATE_HEIGHT;
       delete measuredHeights[item.id];
     }
-    for (const [key, id] of toolItemByKey) {
-      if (removedIds.has(id)) {
-        toolItemByKey.delete(key);
-      }
+    if (streamingItem && removedIds.has(streamingItem.id)) {
+      streamingItem = null;
     }
     if (transcriptNoticeId && removedIds.has(transcriptNoticeId)) {
       transcriptNoticeId = null;
@@ -931,8 +992,12 @@
     }
   }
 
+  function nextItemId() {
+    return "item-" + ++itemCounter;
+  }
+
   function addItem(fields) {
-    const item = { id: "item-" + ++itemCounter, ...fields };
+    const item = { id: nextItemId(), ...fields };
     transcriptItems.push(item);
     if (item.type !== "transcript-notice") newBelow.note(stickToBottom);
     trimTranscript();
@@ -950,7 +1015,7 @@
     if (!aheadOfDivider || !last || last.type !== "turn-divider") {
       return addItem({ type: "user", ...fields });
     }
-    const item = { id: "item-" + ++itemCounter, type: "user", ...fields };
+    const item = { id: nextItemId(), type: "user", ...fields };
     transcriptItems.splice(transcriptItems.length - 1, 0, item);
     newBelow.note(stickToBottom);
     trimTranscript();
@@ -958,22 +1023,34 @@
   }
 
   // Draw the `user` item of a prompt this page sent, once: the send draws it
-  // when the POST answers, or the `user_message` echo draws it when that lands
-  // first (and the send then finds it already drawn).
-  function drawSentPrompt(sent) {
-    if (sent.drawn) return;
+  // when the POST answers, or the core's `user` entry for the `user_message`
+  // echo draws it when that lands first (and the send then finds it already
+  // drawn). A core entry for an already-drawn prompt binds to that one item.
+  function drawSentPrompt(sent, entryIndex) {
+    if (sent.drawn) {
+      bindEntryItem(entryIndex, sent.itemId);
+      return;
+    }
     sent.drawn = true;
     clearCommandNotes(transcriptItems);
-    addUserItem(
-      {
-        text: sent.text,
-        commandNote:
-          turnStartCount === sent.turnStartsBefore ? commandNoteFor(sent.text) : "",
-      },
+    const fields = {
+      text: sent.text,
+      commandNote:
+        turnStartCount === sent.turnStartsBefore ? commandNoteFor(sent.text) : "",
+    };
+    if (entryIndex !== undefined) {
+      fields.entryIndex = entryIndex;
+    }
+    const item = addUserItem(
+      fields,
       // Only a turn that began after this send can be the one this prompt
       // opened; an earlier turn's divider is not this prompt's to go above.
       turnStartCount > sent.turnStartsBefore,
     );
+    sent.itemId = item.id;
+    if (entryIndex !== undefined) {
+      entryItems.set(entryIndex, { itemId: item.id, sectionHead: null });
+    }
   }
 
   function clearTranscriptNotice() {
@@ -1012,8 +1089,6 @@
     transcriptItems = [];
     showPlaceholder = false;
     clearStreamCursor(streamCursor);
-    activeAssistantId = null;
-    activeReasoningId = null;
     turnErrorShown = false;
     stickToBottom = true;
     newBelow.reset();
@@ -1026,7 +1101,17 @@
     scrollTop = 0;
     lastObservedScrollTop = 0;
     programmaticScrollTop = null;
-    toolItemByKey.clear();
+    // The core's state holds the session it was folding; another session's
+    // stream starts a fresh one, and an event that beats the core waits for it.
+    if (coreTranscript) {
+      coreTranscript.reset();
+    }
+    coreView.entries.length = 0;
+    coreView.sections.length = 0;
+    entryItems.clear();
+    sectionItems.clear();
+    streamingItem = null;
+    pendingCoreEvents.clear();
     // A prompt already drawn is gone with the transcript; its echo, replayed
     // into the fresh stream, draws it again. A send still in flight keeps its
     // claim on the item.
@@ -1307,54 +1392,138 @@
     }
   }
 
-  function getOrCreateToolCard(id, name) {
-    const key = id || "tool-" + ++toolKeyCounter;
-    const existingId = toolItemByKey.get(key);
-    if (existingId) {
-      const existing = transcriptItems.find((item) => item.id === existingId);
-      if (existing) {
-        return existing;
+  // A render item by its id: a row of its own, or a member of an activity
+  // section. Read back through `transcriptItems` so it is the reactive proxy
+  // the template draws, never the plain object a patch carried.
+  function findItem(itemId) {
+    if (!itemId) return null;
+    for (let index = transcriptItems.length - 1; index >= 0; index -= 1) {
+      const item = transcriptItems[index];
+      if (item.id === itemId) {
+        return item;
+      }
+      if (item.type === "activity") {
+        const member = item.members.find((candidate) => candidate.id === itemId);
+        if (member) {
+          return member;
+        }
       }
     }
-    const item = addItem({
-      type: "tool",
-      name: name || "tool",
-      headline: "",
-      status: "running",
-      args: null,
-      output: null,
-      result: null,
-    });
-    toolItemByKey.set(key, item.id);
-    return item;
+    return null;
   }
 
-  function renderHubEvent(ev) {
+  // Take a render item out of the transcript by id.
+  function dropItem(item) {
+    const at = transcriptItems.findIndex((candidate) => candidate.id === item.id);
+    if (at !== -1) {
+      transcriptItems.splice(at, 1);
+    }
+  }
+
+  // The page's streaming item: the render item whose markdown is still growing,
+  // or null. The core's patch names the entry; `createTranscriptItems` hands
+  // over its item.
+  function setStreamingItem(item) {
+    if (streamingItem) {
+      streamingItem.streaming = false;
+    }
+    streamingItem = item;
+    if (item) {
+      item.streaming = true;
+    }
+  }
+
+  // A core entry for a prompt this page already drew: that drawn item is the
+  // entry's item, so the send's command note and one item are kept.
+  function bindEntryItem(index, itemId) {
+    if (index === undefined) {
+      return;
+    }
+    const item = findItem(itemId);
+    if (!item) {
+      return;
+    }
+    item.entryIndex = index;
+    entryItems.set(index, { itemId, sectionHead: null });
+  }
+
+  function addUserEntryItem(index, text) {
+    const sent = sentPrompts.find(
+      (entry) => !entry.echoed && entry.text === text,
+    );
+    if (sent) {
+      sent.echoed = true;
+      drawSentPrompt(sent, index);
+      return;
+    }
+    const item = addUserItem({ text, entryIndex: index }, true);
+    entryItems.set(index, { itemId: item.id, sectionHead: null });
+  }
+
+  // The core's activity section item is the reader's to fold: the section's
+  // members and its summary are the core's, whether it is listed is this page's.
+  function toggleActivitySection(head) {
+    const item = coreItems.sectionItem(head);
+    if (item) {
+      item.listed = !item.listed;
+    }
+  }
+
+  // One transcript event, folded by the shared core: what the core pushed and
+  // patched becomes (or updates) the render items its entries own.
+  function applyTranscriptEvent(ev, envelope) {
+    if (transcriptCoreStatus.state === "failed") {
+      // No core, no transcript: the banner says why.
+      return;
+    }
+    if (!coreTranscript) {
+      pendingCoreEvents.push({ event: ev, envelope });
+      return;
+    }
+    let patch;
+    try {
+      patch = coreTranscript.applyHubEvent(ev, envelope);
+    } catch (err) {
+      // The core refused the event, so the transcript cannot be folded. That is
+      // shown, never papered over with a partial transcript.
+      markTranscriptCoreFailed(
+        "The shared transcript core refused a stream event: " +
+          (err && err.message ? err.message : String(err)),
+      );
+      console.error("hrdr hub: shared transcript core refused an event", err);
+      return;
+    }
+    if (!patch) {
+      return;
+    }
+    applyTranscriptPatch(patch);
+  }
+
+  function flushPendingCoreEvents() {
+    const pending = pendingCoreEvents.take();
+    for (const item of pending) {
+      applyTranscriptEvent(item.event, item.envelope);
+    }
+  }
+
+  function applyTranscriptPatch(patch) {
+    const ops = patch.entry_ops || [];
+    coreItems.apply(patch);
+    if (ops.some((op) => op.op !== "push")) {
+      newBelow.note(stickToBottom);
+    }
+  }
+
+  function renderHubEvent(ev, envelope) {
     if (!ev || typeof ev !== "object") return;
 
     switch (ev.kind) {
-      case "user_message": {
-        activeAssistantId = null;
-        activeReasoningId = null;
-        const text = String(ev.text || "");
-        const sent = sentPrompts.find((entry) => entry.text === text);
-        if (sent) {
-          // This page sent that prompt: the echo is the same message as the
-          // item the send claims, so it draws nothing new.
-          sentPrompts = sentPrompts.filter((entry) => entry !== sent);
-          drawSentPrompt(sent);
-        } else {
-          addUserItem({ text }, true);
-        }
-        break;
-      }
       case "turn_start": {
         turnStartCount += 1;
         // This turn's output streams here, so a note under the prompt it
         // belongs to would now be false.
         clearCommandNoteForTurn(transcriptItems);
-        activeAssistantId = null;
-        activeReasoningId = null;
+        coreItems.setStreamingEntry(null);
         failedTurn = "";
         turnErrorShown = false;
         addItem({ type: "turn-divider", text: "Turn started" });
@@ -1368,86 +1537,6 @@
         }
         if (sess) {
           settleAskCards(transcriptItems, sess.run_state, "stream");
-        }
-        break;
-      }
-      case "text_delta": {
-        activeReasoningId = null;
-        if (!activeAssistantId) {
-          const item = addItem({ type: "assistant", text: "" });
-          activeAssistantId = item.id;
-        }
-        const item = transcriptItems.find((candidate) => candidate.id === activeAssistantId);
-        if (item) {
-          item.text += String(ev.text || "");
-          newBelow.note(stickToBottom);
-        }
-        break;
-      }
-      case "reasoning_delta": {
-        activeAssistantId = null;
-        if (!activeReasoningId) {
-          const item = addItem({ type: "reasoning", text: "" });
-          activeReasoningId = item.id;
-        }
-        const item = transcriptItems.find((candidate) => candidate.id === activeReasoningId);
-        if (item) {
-          item.text += String(ev.text || "");
-          newBelow.note(stickToBottom);
-        }
-        break;
-      }
-      case "tool_start": {
-        activeAssistantId = null;
-        activeReasoningId = null;
-        const entry = getOrCreateToolCard(ev.id, ev.name);
-        if (ev.args) {
-          entry.args = String(ev.args);
-        }
-        entry.headline = toolHeadline(entry.name, entry.args);
-        break;
-      }
-      case "tool_output": {
-        activeAssistantId = null;
-        activeReasoningId = null;
-        const entry = getOrCreateToolCard(ev.id, "tool");
-        if (entry.output === null) {
-          entry.output = "";
-        }
-        entry.output += String(ev.chunk || "");
-        newBelow.note(stickToBottom);
-        break;
-      }
-      case "tool_end": {
-        activeAssistantId = null;
-        activeReasoningId = null;
-        const entry = getOrCreateToolCard(ev.id, ev.name);
-        if (ev.name) {
-          entry.name = ev.name;
-        }
-        entry.status = ev.ok ? "ok" : "err";
-        if (ev.result) {
-          entry.result = String(ev.result);
-          newBelow.note(stickToBottom);
-        }
-        entry.headline = toolHeadline(entry.name, entry.args);
-        break;
-      }
-      case "notice": {
-        activeAssistantId = null;
-        activeReasoningId = null;
-        const message = String(ev.message || "");
-        if (message.startsWith("[error]")) {
-          // A failed turn reports its error here and again as the turn_end
-          // error; show it at once as the error card and remember, so the
-          // turn_end adds no second one.
-          addItem({
-            type: "error",
-            text: "Turn error: " + message.replace(/^\[error\]\s*/, ""),
-          });
-          turnErrorShown = true;
-        } else {
-          addItem({ type: "notice", text: message });
         }
         break;
       }
@@ -1472,8 +1561,7 @@
         break;
       }
       case "ask_prompt": {
-        activeAssistantId = null;
-        activeReasoningId = null;
+        coreItems.setStreamingEntry(null);
         const sess = getSelectedSession();
         refreshController.invalidate();
         if (sess && applySessionEvent(sess, ev)) {
@@ -1486,8 +1574,7 @@
         break;
       }
       case "turn_end": {
-        activeAssistantId = null;
-        activeReasoningId = null;
+        coreItems.setStreamingEntry(null);
         // A prompt sent before this turn began had its echo before the
         // TurnEnd if it had one at all, so a drawn claim still open is a send
         // whose prompt never echoed (`!cmd`, `/name`, a blocked hook, a
@@ -1525,8 +1612,12 @@
         addItem({ type: "usage", text: parts.join(" · ") });
         break;
       }
-      default:
+      default: {
+        // Every other hub event is a canonical transcript record: the shared
+        // core folds it.
+        applyTranscriptEvent(ev, envelope);
         break;
+      }
     }
 
     scheduleStickToBottom();
@@ -1999,6 +2090,10 @@
     return () => {
       disposed = true;
       stopStream();
+      if (coreTranscript) {
+        coreTranscript.free();
+        coreTranscript = null;
+      }
       clearUserGesture();
       clearPendingAnchor();
       programmaticScrollTop = null;
@@ -2218,7 +2313,8 @@
         <TranscriptRow
           {item}
           onAskReply={submitAskReply}
-          streaming={item.id === activeAssistantId || item.id === activeReasoningId}
+          onToggleActivity={toggleActivitySection}
+          streaming={item.streaming === true}
           onMeasure={handleItemMeasured}
           {measureEpoch}
         />

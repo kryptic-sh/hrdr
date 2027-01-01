@@ -226,10 +226,11 @@ test("renders sanitized markdown constructs and neutralizes XSS payloads", async
   await expect(page.locator(".error-card strong")).toHaveText("boom");
 
   const tool = page.locator(".tool-card");
-  await expect(tool.locator(".tool-pre")).toHaveCount(3);
+  // The shared core's tool entry holds one result: the call's end replaced the
+  // chunk it streamed.
+  await expect(tool.locator(".tool-pre")).toHaveCount(2);
   await expect(tool.locator(".tool-pre").nth(0)).toHaveText("**args**");
-  await expect(tool.locator(".tool-pre").nth(1)).toHaveText("**output** <b>raw</b>");
-  await expect(tool.locator(".tool-pre").nth(2)).toHaveText("# result");
+  await expect(tool.locator(".tool-pre").nth(1)).toHaveText("# result");
   await expect(tool.locator("strong")).toHaveCount(0);
   await expect(tool.locator("b")).toHaveCount(0);
 

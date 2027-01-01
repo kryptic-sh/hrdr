@@ -2,7 +2,14 @@
   import { onMount, untrack } from "svelte";
   import TranscriptItem from "./TranscriptItem.svelte";
 
-  let { item, onAskReply, streaming = false, onMeasure, measureEpoch = 0 } = $props();
+  let {
+    item,
+    onAskReply,
+    onToggleActivity = () => {},
+    streaming = false,
+    onMeasure,
+    measureEpoch = 0,
+  } = $props();
   let rowEl = $state(null);
 
   function reportHeight(height) {
@@ -71,5 +78,5 @@
 </script>
 
 <div class="transcript-item" data-item-id={item.id} bind:this={rowEl}>
-  <TranscriptItem {item} {onAskReply} {streaming} />
+  <TranscriptItem {item} {onAskReply} {onToggleActivity} {streaming} />
 </div>

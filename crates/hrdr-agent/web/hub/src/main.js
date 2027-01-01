@@ -10,8 +10,8 @@ import {
 // The core loads alongside the UI rather than blocking the first paint; a
 // failure is recorded for App to show and logged, never hidden.
 loadTranscriptCore().then(
-  () => {
-    markTranscriptCoreReady();
+  (core) => {
+    markTranscriptCoreReady(core);
   },
   (err) => {
     markTranscriptCoreFailed(err?.message ?? String(err));

@@ -190,7 +190,13 @@ stays with each renderer. "Hub-only" is network-stack state.
     "Thinking for Ns" from `summary.thinking_since_ms` and the wall clock; the
     core reads no clock, so `summary_text` is the settled form. That grew the
     artifact to 1,817,630 bytes wasm with the JS glue unchanged at 14,456 bytes
-    (no export changed).
+    (no export changed). The hub stamps each event's envelope `ts` in unix
+    seconds (`unix_now_secs()` in `crates/hrdr-agent/src/hub/client.rs`), so a
+    hub-timed thought's `took_ms` is a whole number of seconds and a sub-second
+    thought renders `Thought for 0s`; the hub's replay delta-run fold
+    (`fold_delta_run` in `crates/hrdr-agent/src/hub/server/store.rs`) stamps a
+    merged run with the last event's envelope, so a reload can settle a thought
+    to a different duration than the live stream showed.
   - The host injects the fallback unix-millisecond time for legacy unstamped
     lines; the bridge never reads a clock. Invalid event JSON and a
     `fallback_time_ms` that is not a safe integer or not a representable
@@ -272,20 +278,46 @@ stays with each renderer. "Hub-only" is network-stack state.
 
 ### Hub PWA (`crates/hrdr-agent/web/hub/src`)
 
-- **Core (today a second implementation):** `renderHubEvent` and
-  `getOrCreateToolCard` in `App.svelte` — `activeAssistantId` and
-  `activeReasoningId` play the reducer's open-tail role, `toolItemByKey` its
-  `open_tool`.
-- **Drift from the Rust reducer, found in the read:** output or an end for an
-  unknown tool id creates a new card (Rust ignores it); a card keeps streamed
-  output and the final result side by side (Rust replaces the result); thoughts
-  carry no timing; a `notice` that lands mid-thought splits it; nothing groups.
-- **Bespoke:** `TranscriptItem.svelte` and `TranscriptRow.svelte`, Markdown
-  (`markdown.js`, `MarkdownText.svelte`), windowing and retention (`window.js`,
-  `trimTranscript`, `MAX_RETAINED_ITEMS`), scroll anchoring, the
-  `transcript-notice` item, turn dividers, usage pills, status and ask cards.
+- **Core (consumed since 2027-01-01, Slice 6 part 1):** every hub stream event
+  that carries a transcript record is folded by the loaded core — `apply` per
+  live event, whose patch (entry pushes, text and result appends, a thought's
+  settle, a tool call's end, the changed section tail) builds the page's items.
+  `src/lib/transcript-core-view.js` holds the one translation from the hub's
+  `HubEvent` to the core's stamped `Event` (and to the durable record line a
+  `fold` takes) and applies the core's patch to the page's cached entries and
+  sections. The page's own folding is gone: `renderHubEvent`'s open-tail role
+  (`activeAssistantId`/`activeReasoningId`), `getOrCreateToolCard` and
+  `toolItemByKey`, and the drift they carried — a card opened for output or an
+  end of an id it never saw, streamed output kept beside the final result, no
+  thought timing, a thought split by a notice mid-thought. The core's rules hold
+  instead, and the core's unified activity sections are rendered by
+  `ActivitySection.svelte` from the core's `summary_text` and member list.
+- **Render items re-homed from the core's view:** `src/lib/transcript-items.js`
+  is the one place an entry's item and section home is decided, and it decides
+  again from the core's view after every patch rather than once at the push. A
+  core entry's role is not fixed when it is pushed — `activity_role`
+  (`crates/hrdr-transcript/src/activity.rs`) judges an assistant or reasoning
+  entry by its trimmed text — so an entry that arrives whitespace-only is
+  absorbed (drawn nowhere) and later becomes a section member or a breaker with
+  its own row. The page mirrors that emptiness rule (`entryVisible`), creates a
+  section item when the core first reports a member, and moves a row under the
+  section item when the core lists it there.
+- **A second event schema, not a second reducer (until Slice 6 part 2):** the
+  wire still carries `HubEvent` (the projection), so the PWA maps it onto core
+  records; each record's stamp is the hub envelope's `seq` (stream sequence) and
+  `ts` (unix seconds, converted to the core's milliseconds). `fold` for a
+  history page or offline cache is wired as `CoreTranscript.foldHubEvents` and
+  tested, with no caller yet since the hub has neither.
+- **Bespoke:** `TranscriptItem.svelte`, `ActivitySection.svelte`,
+  `TranscriptRow.svelte`, Markdown (`markdown.js`, `MarkdownText.svelte`),
+  windowing and retention (`window.js`, `trimTranscript`, `MAX_RETAINED_ITEMS`),
+  scroll anchoring, the `transcript-notice` item, turn dividers, usage pills,
+  status and ask cards, the sent-prompt echo claim and command note, the
+  error-card memory, and whether an activity section is listed (its members' own
+  bodies are the browser's `<details>` state).
 - **Transport, not transcript:** `stream-core.js` (`applyStreamEnvelope` epoch
-  and sequence dedupe, `applyStreamControl`, retry, auth), `presentation.js`.
+  and sequence dedupe, handing the whole envelope to the renderer,
+  `applyStreamControl`, retry, auth), `presentation.js`.
 
 ### Hub server and client (`crates/hrdr-agent/src/hub`)
 
@@ -485,15 +517,19 @@ with `console.error`, App renders it as the `#transcript-core-error` alert
 banner, and the app root carries `data-transcript-core="loading|ready|failed"`.
 The module's `highlight_code` export is installed with `setCodeHighlighter` only
 after a successful instantiation — a block rendered before that is recoloured
-when it installs — and there is no JavaScript stand-in for the core. The PWA's
-own view model stays until Slice 6 replaces it.
+when it installs — and there is no JavaScript stand-in for the core. As of Slice
+6 part 1 there is no JavaScript stand-in for its transcript folding either: a
+core that cannot load leaves the banner as the whole answer and no transcript
+renders, and a transcript event that arrives before the core is ready waits.
 `tests/e2e/transcript-core.spec.js` covers the browser side: the core loads and
 colours a fixture transcript's code block (distinct `hl-*` spans and painted
 colours, an `application/wasm` response, no CSP violation); an offline reload
 serves both hashed assets from the service-worker cache and still instantiates
-the core; and a 404 on either the wasm module or the glue script shows the
-`#transcript-core-error` banner, logs the failure and leaves the fixture's code
-plain.
+the core; a bounded run of thinking and one tool call render as the core's
+activity section (its summary line, its members, folding it away and back) and a
+reload replays the same rows; and a 404 on either the wasm module or the glue
+script shows the `#transcript-core-error` banner, logs the failure and folds no
+transcript at all (only the page's own turn divider is on screen).
 
 ## Decisions
 

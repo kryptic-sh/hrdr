@@ -189,7 +189,9 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
     const preTexts = Array.from(tool.querySelectorAll(".tool-pre")).map(
       (pre) => pre.textContent,
     );
-    expect(preTexts).toEqual(["**args** <img src=x>", "# raw output\nline two", "<b>result</b>"]);
+    // The core's tool entry holds one result: the call's end replaced the
+    // chunks it streamed.
+    expect(preTexts).toEqual(["**args** <img src=x>", "<b>result</b>"]);
     expect(tool.querySelector("strong")).toBeNull();
     expect(tool.querySelector("img")).toBeNull();
     expect(tool.querySelector("h1")).toBeNull();
@@ -608,30 +610,36 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
   it.each([
     ["tool_output", { id: "tx", chunk: "tool output" }],
     ["tool_end", { id: "ty", name: "read", ok: true, result: "done" }],
-  ])("clears active streaming ids on %s without tool_start", async (kind, fields) => {
-    capturePollTimer();
-    const stream = controllableSse();
-    const { getStreamCalls } = installSingleStream(stream.response);
-    render(App);
-    await waitFor(() => expect(getStreamCalls()).toBe(1));
+  ])(
+    "ignores %s for a tool call the transcript never opened",
+    async (kind, fields) => {
+      capturePollTimer();
+      const stream = controllableSse();
+      const { getStreamCalls } = installSingleStream(stream.response);
+      render(App);
+      await waitFor(() => expect(getStreamCalls()).toBe(1));
 
-    stream.push(
-      frameBody([
-        sseFrame(1, "text_delta", { text: "**streamed**" }),
-        sseFrame(2, kind, fields),
-      ]),
-    );
-    for (let index = 0; index < 40; index += 1) {
+      stream.push(
+        frameBody([
+          sseFrame(1, "text_delta", { text: "**streamed**" }),
+          sseFrame(2, kind, fields),
+        ]),
+      );
+      for (let index = 0; index < 40; index += 1) {
+        await Promise.resolve();
+      }
+      await tick();
       await Promise.resolve();
-    }
-    await tick();
-    await Promise.resolve();
-    await tick();
-    expect(document.querySelector(".msg-assistant strong")).toHaveTextContent("streamed");
-    expect(markdownStats().parses).toBe(1);
-    expect(document.querySelector(".tool-card")).not.toBeNull();
-    stream.close();
-  });
+      await tick();
+      expect(document.querySelector(".msg-assistant strong")).toHaveTextContent("streamed");
+      expect(markdownStats().parses).toBe(1);
+      // The core ignores output or an end for a call it never saw, so the
+      // page grows no card for it.
+      expect(document.querySelector(".tool-card")).toBeNull();
+      expect(document.querySelectorAll(".transcript-item")).toHaveLength(1);
+      stream.close();
+    },
+  );
 
   it("unpins on incremental wheel scroll-up from the bottom and stays unpinned", async () => {
     const { stream, transcript, maxTop } = await setupGestureTranscript();
@@ -1262,7 +1270,7 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
     expect(transcript.scrollTop).toBe(beforeLift);
   });
 
-  it("uses a monotonic fallback key for anonymous tool cards after trim", async () => {
+  it("keeps an id-less tool call's card after the retained rows trim", async () => {
     capturePollTimer();
     const frames = [
       sseFrame(1, "tool_start", { name: "first" }),

@@ -1,23 +1,27 @@
 <script>
+  import ActivitySection from "./ActivitySection.svelte";
   import MarkdownText from "./MarkdownText.svelte";
   import {
-    shellOutputText,
     toolDiffLines,
     toolErrorTail,
     toolHeadline,
   } from "./tool-display.js";
 
-  let { item, onAskReply, streaming = false } = $props();
+  let {
+    item,
+    onAskReply,
+    onToggleActivity = () => {},
+    streaming = false,
+  } = $props();
 
   let headline = $derived(item.headline || toolHeadline(item.name, item.args));
   let errorTail = $derived(toolErrorTail(item));
   let diff = $derived(toolDiffLines(item));
-  let shellOutput = $derived(
-    item.name === "shell" ? shellOutputText(item) : null,
-  );
 </script>
 
-{#if item.type === "turn-divider"}
+{#if item.type === "activity"}
+  <ActivitySection {item} {onAskReply} {onToggleActivity} />
+{:else if item.type === "turn-divider"}
   <div class="turn-divider">{item.text}</div>
 {:else if item.type === "assistant"}
   <div class="msg-assistant">
@@ -53,25 +57,19 @@
       </div>
     {/if}
     {#if item.name === "shell"}
-      {#if shellOutput !== null}
+      {#if item.result}
         <div class="tool-section">
           <div class="tool-label">Output</div>
-          <pre class="tool-pre">{shellOutput}</pre>
+          <pre class="tool-pre">{item.result}</pre>
         </div>
       {/if}
     {:else}
-      {#if item.output !== null && item.output !== undefined}
-        <div class="tool-section">
-          <div class="tool-label">Output</div>
-          <pre class="tool-pre">{item.output}</pre>
-        </div>
-      {/if}
       {#if diff}
         <div class="tool-section">
           <div class="tool-label">Diff</div>
           <pre class="tool-pre tool-diff">{#each diff as line, index (index)}<span class={"diff-line diff-" + line.kind}>{line.text}</span>{/each}</pre>
         </div>
-      {:else if item.result !== null && item.result !== undefined}
+      {:else if item.result}
         <div class="tool-section">
           <div class="tool-label">Result</div>
           <pre class="tool-pre">{item.result}</pre>

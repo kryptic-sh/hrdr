@@ -84,17 +84,15 @@ describe("TranscriptItem render matrix", () => {
           name: "read",
           status: "ok",
           args: "**args** <img src=x onerror=alert(1)>",
-          output: "# output\ntext",
           result: "`result`",
         }),
         onAskReply: vi.fn(),
       },
     });
     const pres = Array.from(tool.container.querySelectorAll(".tool-pre"));
-    expect(pres).toHaveLength(3);
+    expect(pres).toHaveLength(2);
     expect(pres[0]).toHaveTextContent("**args** <img src=x onerror=alert(1)>");
-    expect(pres[1]).toHaveTextContent("# output");
-    expect(pres[2]).toHaveTextContent("`result`");
+    expect(pres[1]).toHaveTextContent("`result`");
     expect(tool.container.querySelector(".tool-card strong")).toBeNull();
     expect(tool.container.querySelector(".tool-card img")).toBeNull();
     expect(tool.container.querySelector(".tool-card h1")).toBeNull();

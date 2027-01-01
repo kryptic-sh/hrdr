@@ -163,34 +163,9 @@ export function toolHeadline(name, args) {
   }
 }
 
-// Shell `ToolOutput` deltas stream the full output, while `ToolEnd.result` is
-// head-truncated, wrapped or replaced with an error line, so the card prefers
-// the streamed output once it exists and falls back to the result otherwise.
-export function shellOutputText(item) {
-  if (!item || item.name !== 'shell') {
-    return null;
-  }
-  if (typeof item.output === 'string' && item.output.length > 0) {
-    return item.output;
-  }
-  return item.result || null;
-}
-
 function toolBodyText(item) {
-  if (item?.name === 'shell') {
-    if (typeof item.output === 'string' && item.output.length > 0) {
-      return item.output;
-    }
-    if (item?.result) {
-      return String(item.result);
-    }
-    return '';
-  }
   if (item?.result) {
     return String(item.result);
-  }
-  if (item?.output !== null && item?.output !== undefined) {
-    return String(item.output);
   }
   return '';
 }

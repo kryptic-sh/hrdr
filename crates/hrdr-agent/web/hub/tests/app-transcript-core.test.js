@@ -6,11 +6,15 @@ import {
   markTranscriptCoreReady,
   transcriptCoreStatus,
 } from "../src/lib/transcript-core-status.svelte.js";
+import { Transcript } from "../wasm/transcript_core.js";
 import {
   authResponse,
   capturePollTimer,
   installFetch,
   jsonResponse,
+  makeSession,
+  sseFrame,
+  sseResponse,
 } from "./helpers.js";
 
 function installEmptyHub() {
@@ -23,8 +27,8 @@ function installEmptyHub() {
 
 describe("shared transcript core status in the app", () => {
   afterEach(() => {
-    transcriptCoreStatus.state = "loading";
-    transcriptCoreStatus.error = "";
+    // The rest of the app's tests boot the real core, as setup.js does.
+    markTranscriptCoreReady({ Transcript });
   });
 
   it("shows a core load failure as an alert banner and marks the app failed", () => {
@@ -60,12 +64,44 @@ describe("shared transcript core status in the app", () => {
     );
     loading.unmount();
 
-    markTranscriptCoreReady();
+    markTranscriptCoreReady({ Transcript });
     render(App);
     expect(document.querySelector("#transcript-core-error")).toBeNull();
     expect(document.querySelector(".app")).toHaveAttribute(
       "data-transcript-core",
       "ready",
     );
+  });
+
+  it("renders no transcript when the core failed: the banner is the whole answer", () => {
+    capturePollTimer();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") {
+        return sseResponse([
+          sseFrame(1, "text_delta", { text: "cannot be folded" }),
+          sseFrame(2, "tool_start", { id: "c1", name: "read", args: "{}" }),
+        ]);
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+    markTranscriptCoreFailed(
+      "The shared transcript core failed to load: the WebAssembly module failed to compile",
+    );
+
+    render(App);
+
+    expect(document.querySelector("#transcript-core-error")).toHaveTextContent(
+      "failed to compile",
+    );
+    expect(document.querySelector(".app")).toHaveAttribute(
+      "data-transcript-core",
+      "failed",
+    );
+    // There is no JavaScript stand-in for the core: nothing is folded here.
+    expect(document.querySelector(".transcript-item")).toBeNull();
+    expect(document.querySelector(".msg-assistant")).toBeNull();
+    expect(document.querySelector(".tool-card")).toBeNull();
   });
 });
