@@ -367,6 +367,10 @@ impl PendingBlock {
 struct FinalizedBlock {
     block: PendingBlock,
     next_bg: Option<Color>,
+    /// The block below is a listed section's gap row, which is its own blank
+    /// separation: this block drops its bottom pad for it and gets no separator
+    /// row of its own.
+    next_list_gap: bool,
 }
 
 /// The owned result of scanning transcript entries before frame-local rendering.
@@ -423,9 +427,14 @@ fn finalize_block(
     blocks: &mut Vec<FinalizedBlock>,
     pending: Option<PendingBlock>,
     next_bg: Option<Color>,
+    next_list_gap: bool,
 ) {
     if let Some(block) = pending {
-        blocks.push(FinalizedBlock { block, next_bg });
+        blocks.push(FinalizedBlock {
+            block,
+            next_bg,
+            next_list_gap,
+        });
     }
 }
 
@@ -538,13 +547,19 @@ struct BlockChrome<'a> {
     style: LayoutStyle,
 }
 
-/// What sits next to a block: the untinted summary line above it (whose bottom
-/// pad owns the gap row) and the background of the block below it, if any.
-/// Together they pick the block's vertical pad rows and whether a separator
-/// follows it.
+/// What sits next to a block: the block above it, when that one owns the blank
+/// gap row below it (an untinted summary line or a listed section's gap row),
+/// the background of the block below it, if any, and whether that block is a
+/// listed section's gap row. Together they pick the block's vertical pad rows
+/// and whether a separator follows it.
 #[derive(Clone, Copy)]
 struct Neighbours {
-    prev_untinted_summary: bool,
+    /// The block above owns the gap row below it: a block here drops its top
+    /// pad for it.
+    prev_gap_row: bool,
+    /// The block below is a listed section's gap row: this block drops its
+    /// bottom pad for it and gets no separator row of its own.
+    next_list_gap: bool,
     next_bg: Option<Color>,
 }
 
@@ -552,8 +567,9 @@ struct Neighbours {
 /// the row span a click can hit.
 ///
 /// `neighbours` carries the background of the block that follows, if any, and
-/// whether the block before this one was an untinted summary line, which owns
-/// the gap row below it — an untinted block here drops its top pad for it.
+/// whether the block before this one owns the gap row below it (an untinted
+/// summary line, or a listed section's gap row) — a block here drops its top
+/// pad for it, and drops its bottom pad for a gap row that follows it.
 /// Every block carries a blank padded row above and below in the comfy layout
 /// style, so the gap between two blocks is tuned by what sits on either side:
 ///
@@ -569,9 +585,12 @@ struct Neighbours {
 /// * **anything → nothing** — the last block gets no separator of its own; the
 ///   layout keeps a blank row between the transcript and the input pane below.
 ///
-/// The compact style has none of those blank rows: every block is its body
-/// alone, no separator follows a tinted one, and the summary's hover rect is
-/// its text row because there is no pad row left to cover.
+/// A listed section's gap row is its own blank separation: the block above it
+/// (a member row or an open body) drops its bottom pad for it and gets no
+/// separator row of its own, whatever the two surfaces are. The compact style
+/// has none of those blank rows: every block is its body alone, no separator
+/// follows a tinted one, and the summary's hover rect is its text row because
+/// there is no pad row left to cover.
 ///
 /// Returns whether the block emitted any rows: a zero-row block (a stale
 /// descriptor that no longer matches the transcript) is transparent to the gap
@@ -586,7 +605,8 @@ fn flush<'a>(
     frame_context: DynamicFrame<'a>,
 ) -> bool {
     let Neighbours {
-        prev_untinted_summary,
+        prev_gap_row,
+        next_list_gap,
         next_bg,
     } = neighbours;
     let BlockChrome { theme, style } = chrome;
@@ -617,14 +637,15 @@ fn flush<'a>(
         VerticalPad::NONE
     } else {
         VerticalPad {
-            top: !(untinted && prev_untinted_summary),
-            bottom: !(untinted && next_untinted == Some(true) && !summary),
+            top: !(untinted && prev_gap_row),
+            bottom: !(next_list_gap || (untinted && next_untinted == Some(true) && !summary)),
         }
     };
     // Two tinted blocks would merge into one slab; give them a separator row.
-    // In the compact style they sit flush, as every pair does; a listed row is
-    // its own separator.
-    let separate = !compact && !listed_row && !untinted && next_untinted == Some(false);
+    // In the compact style they sit flush, as every pair does; a listed row or
+    // a listed gap row is its own separator.
+    let separate =
+        !compact && !listed_row && !next_list_gap && !untinted && next_untinted == Some(false);
 
     let key = (
         block.body_key,
@@ -915,11 +936,13 @@ fn assemble_transcript(
                 plans.push((j, plan));
             }
             let summary_needed = state.is_listed() || section.has_tools || hidden;
+            let section_bg = BlockKind::ActivityBody.bg(theme);
             if summary_needed {
                 finalize_block(
                     &mut blocks,
                     pending.take(),
                     Some(Color::Reset), // the summary reads on the page
+                    false,
                 );
                 let mut summary = activity_summary_block(app, transcript, &section, w);
                 summary.msgs = absorbed;
@@ -946,24 +969,24 @@ fn assemble_transcript(
                         // row has nothing to toggle.
                         let clickable =
                             !(app.thinking && matches!(member.kind, EntryKind::Reasoning { .. }));
-                        finalize_block(&mut blocks, pending.take(), Some(Color::Reset));
+                        finalize_block(&mut blocks, pending.take(), Some(section_bg), false);
                         pending = Some(activity_member_row_block(
                             app, member, member_idx, w, body_open, clickable,
                         ));
                         if body_open {
-                            finalize_block(&mut blocks, pending.take(), Some(child_bg));
+                            finalize_block(&mut blocks, pending.take(), Some(child_bg), false);
                             pending =
                                 Some(member_body_block(app, member, member_idx, width, inner));
                         }
                         if separated {
                             let close = (position < last_plan).then_some(section.head);
-                            finalize_block(&mut blocks, pending.take(), Some(Color::Reset));
+                            finalize_block(&mut blocks, pending.take(), Some(section_bg), true);
                             pending = Some(activity_list_separator_block(member_idx, w, close));
                         }
                     }
                     MemberPlan::Block => {
                         shown = true;
-                        finalize_block(&mut blocks, pending.take(), Some(child_bg));
+                        finalize_block(&mut blocks, pending.take(), Some(child_bg), false);
                         let mut block = member_body_block(app, member, member_idx, width, inner);
                         if first_visible && !summary_needed {
                             // No summary block to carry the section's absorbed
@@ -983,7 +1006,7 @@ fn assemble_transcript(
                 let follower_bg = transcript
                     .get(section.end)
                     .map(|e| entry_block_kind(&e.kind).bg(theme));
-                finalize_block(&mut blocks, pending.take(), follower_bg);
+                finalize_block(&mut blocks, pending.take(), follower_bg, false);
             }
             section_end = Some(section.end);
             continue;
@@ -1186,7 +1209,7 @@ fn assemble_transcript(
         };
         // Flush the previous block, then hold this one: a text-less assistant
         // turn that follows appends its label to whatever is pending.
-        finalize_block(&mut blocks, pending.take(), Some(kind.bg(theme)));
+        finalize_block(&mut blocks, pending.take(), Some(kind.bg(theme)), false);
         pending = Some(PendingBlock {
             idx: i,
             kind,
@@ -1210,7 +1233,7 @@ fn assemble_transcript(
     } else {
         pending.as_ref().map(|b| b.kind.bg(theme))
     };
-    finalize_block(&mut blocks, pending.take(), queued_bg);
+    finalize_block(&mut blocks, pending.take(), queued_bg, false);
 
     TranscriptAssembly {
         blocks,
@@ -1239,7 +1262,7 @@ fn materialize_transcript<'a>(
     let mut chunks = Vec::new();
     let mut msg_at = Vec::new();
     let mut leading = assembly.leading_msgs.iter().copied().peekable();
-    let mut prev_untinted_summary = false;
+    let mut prev_gap_row = false;
     for (block_idx, finalized) in assembly.blocks.iter().enumerate() {
         while let Some(&(at, count)) = leading.peek()
             && at == block_idx
@@ -1248,14 +1271,14 @@ fn materialize_transcript<'a>(
             leading.next();
         }
         let block = finalized.block.clone();
-        let untinted = block.kind.bg(theme) == Color::Reset;
         let owns_gap = block.role.owns_gap_row();
         let emitted = flush(
             &mut chunks,
             &mut msg_at,
             Some(block),
             Neighbours {
-                prev_untinted_summary,
+                prev_gap_row,
+                next_list_gap: finalized.next_list_gap,
                 next_bg: finalized.next_bg,
             },
             width as usize,
@@ -1266,7 +1289,7 @@ fn materialize_transcript<'a>(
         // state through untouched, so the page blocks either side keep their
         // one blank gap row.
         if emitted {
-            prev_untinted_summary = untinted && owns_gap;
+            prev_gap_row = owns_gap;
         }
     }
     for (_, count) in leading {

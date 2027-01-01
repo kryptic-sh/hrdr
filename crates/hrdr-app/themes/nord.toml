@@ -29,6 +29,7 @@ magenta = "#b48ead" # nord15
 bg_user          = "#242933" # also the tool-call block's background
 bg_command       = "#3b4252" # nord1
 bg_stats         = "#292f3b"
+bg_activity      = "#343a48" # nord0 blended toward nord1 — the expanded activity section's surface
 bg_peer_sent     = "#4a576a" # bg_command blended toward blue
 bg_peer_received = "#565366" # bg_command blended toward magenta
 

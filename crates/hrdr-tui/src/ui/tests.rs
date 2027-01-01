@@ -571,6 +571,7 @@ mod block_tests {
 
         assert_eq!(BlockKind::Command.bg(&t), t.command_bg);
         assert_eq!(BlockKind::Stats.bg(&t), t.stats_bg);
+        assert_eq!(BlockKind::ActivityBody.bg(&t), t.activity_bg);
         assert_eq!(BlockKind::PeerSent.bg(&t), t.peer_sent_bg);
         assert_eq!(BlockKind::PeerReceived.bg(&t), t.peer_received_bg);
 
@@ -596,6 +597,7 @@ mod block_tests {
             BlockKind::User.bg(&t),
             BlockKind::Command.bg(&t),
             BlockKind::Stats.bg(&t),
+            BlockKind::ActivityBody.bg(&t),
             BlockKind::PeerSent.bg(&t),
             BlockKind::PeerReceived.bg(&t),
         ];

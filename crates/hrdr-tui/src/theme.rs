@@ -49,6 +49,12 @@ pub struct Theme {
     pub command_bg: Color,
     /// Per-turn stats block background.
     pub stats_bg: Color,
+    /// An expanded activity section's background: the member rows, the gap rows
+    /// between them and the bodies opened under a row. Like the block
+    /// backgrounds, a theme that names none gets one derived from the command
+    /// block's background and its page, so the section still reads apart from
+    /// the transcript.
+    pub activity_bg: Color,
     /// Sent/relayed peer message block background.
     pub peer_sent_bg: Color,
     /// Received peer message block background.
@@ -116,6 +122,15 @@ impl Theme {
         let command_bg_rgb = p.command_bg.unwrap_or((32, 34, 58));
         let command_bg = Color::Rgb(command_bg_rgb.0, command_bg_rgb.1, command_bg_rgb.2);
         let stats_bg = c(p.stats_bg, Color::Rgb(25, 27, 43));
+        // The expanded activity section's surface: the theme's own, or the
+        // command block's background blended toward the page — the prompt
+        // block's background when the theme names no page — so a theme naming
+        // none still gets a surface apart from the page and the blocks.
+        let activity_bg_rgb = p.activity_bg.unwrap_or_else(|| {
+            let towards = p.background.or(rgb(user_bg)).unwrap_or(command_bg_rgb);
+            mix_rgb(command_bg_rgb, towards, ACTIVITY_BG_PAGE_MIX)
+        });
+        let activity_bg = Color::Rgb(activity_bg_rgb.0, activity_bg_rgb.1, activity_bg_rgb.2);
         let sent_accent = p.accent.unwrap_or((0x7a, 0xa2, 0xf7));
         let received_accent = distinct_accent(p.accent2.unwrap_or((0xbb, 0x9a, 0xf7)), sent_accent);
         let peer_sent_rgb =
@@ -160,22 +175,36 @@ impl Theme {
             rgb(user_bg),
             Some(command_bg_rgb),
             rgb(stats_bg),
+            Some(activity_bg_rgb),
             Some(peer_sent_rgb),
             Some(peer_received_rgb),
         ]
         .into_iter()
         .flatten()
         .collect();
-        // Error text lives inside the command and tool blocks only.
-        let error_surfaces: Vec<Rgb> = [rgb(command_bg), rgb(user_bg)]
+        // Error text lives inside the command and tool blocks only — and a
+        // tool call's open body inside an expanded activity section.
+        let error_surfaces: Vec<Rgb> = [rgb(command_bg), rgb(user_bg), Some(activity_bg_rgb)]
             .into_iter()
             .flatten()
             .collect();
         // Reasoning's page roles sit on the page — the theme's own background,
-        // none at all when it names none — and an inline code span on the
-        // surface the markdown renderer lifts the block background to.
-        let reasoning_page: Vec<Rgb> = p.background.into_iter().collect();
-        let reasoning_span: Vec<Rgb> = rgb(lighten_block_bg(Color::Reset)).into_iter().collect();
+        // none at all when it names none — and on the activity section's
+        // surface when an expanded section opens a thought under its row. An
+        // inline code span sits on the surface the markdown renderer lifts the
+        // block background to, on either.
+        let reasoning_page: Vec<Rgb> = p
+            .background
+            .into_iter()
+            .chain(std::iter::once(activity_bg_rgb))
+            .collect();
+        let reasoning_span: Vec<Rgb> = [
+            rgb(lighten_block_bg(Color::Reset)),
+            rgb(lighten_block_bg(activity_bg)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
 
         let (faint, muted, error_text, error_banner_fg) = if depth == ColorDepth::Ansi16 {
             // The terminal picks its own RGB for the names it is given, so
@@ -188,6 +217,7 @@ impl Theme {
                 user_bg,
                 command_bg,
                 stats_bg,
+                activity_bg,
                 peer_sent_bg,
                 peer_received_bg,
             ]
@@ -235,6 +265,7 @@ impl Theme {
             warn,
             command_bg,
             stats_bg,
+            activity_bg,
             peer_sent_bg,
             peer_received_bg,
             prompt_border,
@@ -274,6 +305,12 @@ const REASONING_DIM: f32 = 0.55;
 /// block's background toward its accent, so sent and received blocks get their
 /// own surface on a theme that names none of the peer palette keys.
 const PEER_BG_ACCENT_MIX: f32 = 0.22;
+
+/// How far an expanded activity section's fallback background is blended from
+/// the command block's background toward the page (or the prompt block's
+/// background when the theme names no page), so a theme naming no activity
+/// surface still gets one apart from the page and the blocks.
+const ACTIVITY_BG_PAGE_MIX: f32 = 0.5;
 
 /// Blend `from` toward `to` by `t`, rounded per channel.
 fn mix_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
@@ -712,6 +749,7 @@ mod theme_tests {
         assert_eq!(hex(t.user_bg), "#1e2030", "bg_dark (moon)");
         assert_eq!(hex(t.command_bg), "#24283b", "bg_storm");
         assert_eq!(hex(t.stats_bg), "#222436", "bg_moon");
+        assert_eq!(hex(t.activity_bg), "#1f2335", "bg_dark1");
         assert_eq!(hex(t.peer_sent_bg), "#374364", "bg_peer_sent");
         assert_eq!(hex(t.peer_received_bg), "#454164", "bg_peer_received");
         assert_eq!(hex(t.prompt_border), "#c099ff", "magenta (moon)");
@@ -782,6 +820,7 @@ mod theme_tests {
                     Some(t.user_bg),
                     Some(t.command_bg),
                     Some(t.stats_bg),
+                    Some(t.activity_bg),
                     Some(t.peer_sent_bg),
                     Some(t.peer_received_bg),
                 ]
@@ -791,14 +830,17 @@ mod theme_tests {
                     clears(name, "muted", t.muted, surface, depth);
                 }
                 // The readable error colour on the blocks error text is drawn
-                // in — the tool and command blocks, and the /diff output.
+                // in — the tool and command blocks, the /diff output, and a
+                // tool call's open body inside an expanded activity section.
                 clears(name, "error text", t.error_text, t.command_bg, depth);
                 clears(name, "error text", t.error_text, t.user_bg, depth);
+                clears(name, "error text", t.error_text, t.activity_bg, depth);
                 // The banner's text on the error colour it sits on.
                 clears(name, "banner text", t.error_banner_fg, t.error, depth);
-                // Every raised reasoning role on the page, and the reasoning
-                // code span on the surface the markdown renderer lifts the
-                // block background to. The rule is decoration.
+                // Every raised reasoning role on the page — and on an expanded
+                // section's surface, where an open thought body renders — and
+                // the reasoning code span on the surface the markdown renderer
+                // lifts either block background to. The rule is decoration.
                 if let Some(page) = t.background {
                     let md = &t.reasoning_md;
                     for (role, fg) in [
@@ -812,15 +854,21 @@ mod theme_tests {
                         ("reasoning code block", md.code_block),
                     ] {
                         clears(name, role, fg, page, depth);
+                        clears(name, role, fg, t.activity_bg, depth);
                     }
                 }
-                clears(
-                    name,
-                    "reasoning code span",
-                    t.reasoning_md.code_span,
+                for lifted in [
                     lighten_block_bg(Color::Reset),
-                    depth,
-                );
+                    lighten_block_bg(t.activity_bg),
+                ] {
+                    clears(
+                        name,
+                        "reasoning code span",
+                        t.reasoning_md.code_span,
+                        lifted,
+                        depth,
+                    );
+                }
             }
         }
     }
@@ -841,6 +889,7 @@ mod theme_tests {
             // The peer roles are lowered to base-16 names too (dark surfaces
             // may share a name there — see `docs/tui-guide.md`).
             for (role, color) in [
+                ("activity_bg", t.activity_bg),
                 ("peer_sent_bg", t.peer_sent_bg),
                 ("peer_received_bg", t.peer_received_bg),
                 ("peer_sent_border", t.peer_sent_border),
@@ -949,6 +998,49 @@ mod theme_tests {
         }
     }
 
+    /// The expanded activity section's surface is its own in every theme — dark,
+    /// light or a harness mimic: it differs from the transcript page and from
+    /// every member's own block background (the tool-call block's prompt
+    /// surface, the terminal's own for a thought, and the other block
+    /// backgrounds), painted at truecolour.
+    #[test]
+    fn every_theme_gives_the_expanded_section_its_own_surface() {
+        assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
+        let themes: Vec<(String, Theme)> = hrdr_app::BUILTIN_THEMES
+            .iter()
+            .map(|(name, _)| {
+                (
+                    (*name).to_string(),
+                    Theme::load(Some(name), ColorDepth::TrueColor),
+                )
+            })
+            .chain([(
+                "light".to_string(),
+                fixture(LIGHT_THEME, ColorDepth::TrueColor),
+            )])
+            .collect();
+        let as_painted = |c: Color| painted(c, c, ColorDepth::TrueColor).0;
+        for (name, t) in themes {
+            assert_ne!(t.activity_bg, Color::Reset, "{name}: it names a colour");
+            let activity = as_painted(t.activity_bg);
+            let others = [
+                ("page", t.background.unwrap_or(Color::Reset)),
+                ("user_bg", t.user_bg),
+                ("command_bg", t.command_bg),
+                ("stats_bg", t.stats_bg),
+                ("peer_sent_bg", t.peer_sent_bg),
+                ("peer_received_bg", t.peer_received_bg),
+            ];
+            for (role, color) in others {
+                assert_ne!(
+                    activity,
+                    as_painted(color),
+                    "{name}: activity_bg and {role} must differ"
+                );
+            }
+        }
+    }
+
     /// A theme naming no peer keys derives its peer surfaces from the command
     /// background and its two accents, so they stay distinct there too.
     #[test]
@@ -962,6 +1054,7 @@ mod theme_tests {
             ("command_bg", t.command_bg),
             ("user_bg", t.user_bg),
             ("stats_bg", t.stats_bg),
+            ("activity_bg", t.activity_bg),
         ];
         for (i, (a_role, a)) in colors.iter().enumerate() {
             for (b_role, b) in &colors[i + 1..] {
@@ -992,6 +1085,7 @@ mod theme_tests {
             ("command_bg", t.command_bg),
             ("user_bg", t.user_bg),
             ("stats_bg", t.stats_bg),
+            ("activity_bg", t.activity_bg),
         ];
         for (i, (a_role, a)) in colors.iter().enumerate() {
             for (b_role, b) in &colors[i + 1..] {
@@ -1016,6 +1110,7 @@ mod theme_tests {
             Some(t.user_bg),
             Some(t.command_bg),
             Some(t.stats_bg),
+            Some(t.activity_bg),
         ]
         .into_iter()
         .flatten()
@@ -1071,6 +1166,7 @@ mod theme_tests {
             Some(t.user_bg),
             Some(t.command_bg),
             Some(t.stats_bg),
+            Some(t.activity_bg),
         ]
         .into_iter()
         .flatten()
@@ -1145,7 +1241,7 @@ mod theme_tests {
     fn a_theme_without_a_background_is_measured_on_the_surfaces_it_has() {
         let t = fixture(THEME_WITHOUT_BACKGROUND, ColorDepth::TrueColor);
         assert!(t.background.is_none(), "the fixture names no background");
-        for surface in [t.user_bg, t.command_bg, t.stats_bg] {
+        for surface in [t.user_bg, t.command_bg, t.stats_bg, t.activity_bg] {
             clears("no-page", "muted", t.muted, surface, ColorDepth::TrueColor);
         }
     }
@@ -1264,6 +1360,7 @@ mod theme_tests {
                     Some(t.user_bg),
                     Some(t.command_bg),
                     Some(t.stats_bg),
+                    Some(t.activity_bg),
                 ]
                 .into_iter()
                 .flatten()

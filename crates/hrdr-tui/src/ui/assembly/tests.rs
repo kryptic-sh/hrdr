@@ -838,7 +838,8 @@ mod cache_tests {
                 &mut Vec::new(),
                 Some(block()),
                 Neighbours {
-                    prev_untinted_summary: false,
+                    prev_gap_row: false,
+                    next_list_gap: false,
                     next_bg: None,
                 },
                 80,
@@ -865,7 +866,8 @@ mod cache_tests {
                 &mut Vec::new(),
                 Some(block()),
                 Neighbours {
-                    prev_untinted_summary: false,
+                    prev_gap_row: false,
+                    next_list_gap: false,
                     next_bg: None,
                 },
                 80,
@@ -2001,6 +2003,111 @@ mod cache_tests {
         );
     }
 
+    /// A listed activity section's member rows and the gap rows between them
+    /// wear the section's own surface, so the expanded region reads as one
+    /// block; the collapsed summary line above them and the blocks outside the
+    /// section keep the page background. Checked on the default theme and a
+    /// harness-mimic palette, since the surface comes from the theme.
+    #[test]
+    fn listed_rows_and_gaps_wear_the_section_surface() {
+        use ratatui::style::Color;
+
+        for theme_name in ["tokyonight", "claude"] {
+            clear_transcript_cache();
+            let (_tmp, mut app) = test_app();
+            app.theme =
+                crate::theme::Theme::load(Some(theme_name), hrdr_app::ColorDepth::TrueColor);
+            app.transcript_mut().clear();
+            app.thinking = false;
+            app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+                text: "THOUGHT-BODY".into(),
+                took_ms: Some(5_000),
+            }));
+            app.transcript_mut().push(Entry::now(EntryKind::Tool {
+                id: "c1".into(),
+                name: "shell".into(),
+                args: r#"{"command":"ls"}"#.into(),
+                result: "RES".into(),
+                ok: true,
+                done: true,
+            }));
+            app.transcript_mut().push(Entry::assistant("REPLY"));
+            let head = app.transcript()[0].id();
+
+            // The background of each rendered row, in chunk order.
+            let backgrounds = |chunks: Vec<Chunk<'_>>| -> Vec<Vec<Option<Color>>> {
+                chunks
+                    .iter()
+                    .map(|chunk| {
+                        chunk
+                            .rows
+                            .rows()
+                            .iter()
+                            .map(|row| row.spans.iter().find_map(|span| span.style.bg))
+                            .collect()
+                    })
+                    .collect()
+            };
+            let section_bg = app.theme.activity_bg;
+            let page = app.theme.background.unwrap_or(Color::Reset);
+            assert_ne!(
+                section_bg, page,
+                "{theme_name}: apart from the transcript page"
+            );
+            assert_ne!(section_bg, Color::Reset, "{theme_name}: names a surface");
+            assert_ne!(
+                section_bg, app.theme.user_bg,
+                "{theme_name}: apart from a tool call's own block"
+            );
+            assert_ne!(
+                section_bg, app.theme.command_bg,
+                "{theme_name}: apart from the command block"
+            );
+
+            // Collapsed: the summary line sits on the page, as it did before
+            // the section had a surface of its own.
+            let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+            let here = backgrounds(chunks);
+            assert_eq!(here[0].len(), 3, "{theme_name}: the summary block");
+            assert!(
+                here[0].iter().all(|bg| *bg == Some(Color::Reset)),
+                "{theme_name}: a collapsed summary keeps the page: {:?}",
+                here[0]
+            );
+
+            // Listed: summary on the page, then every row of the region — the
+            // member rows and the blank gap rows between and after them — on
+            // the section's surface, and the reply back on the page.
+            app.active_tool_groups_mut().insert(head);
+            app.invalidate_transcript_view();
+            let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+            let here = backgrounds(chunks);
+            assert!(
+                here[0].iter().all(|bg| *bg == Some(Color::Reset)),
+                "{theme_name}: the listed summary still reads on the page: {:?}",
+                here[0]
+            );
+            assert_eq!(
+                here.len(),
+                6,
+                "{theme_name}: summary, two rows, two gaps, reply"
+            );
+            for (chunk, rows) in here.iter().enumerate().take(5).skip(1) {
+                assert!(
+                    rows.iter().all(|bg| *bg == Some(section_bg)),
+                    "{theme_name}: chunk {chunk} of the expanded section wears the \
+                     section surface {section_bg:?}, not {:?}",
+                    rows
+                );
+            }
+            assert!(
+                here[5].iter().all(|bg| *bg == Some(Color::Reset)),
+                "{theme_name}: the reply outside the section stays on the page: {:?}",
+                here[5]
+            );
+        }
+    }
+
     /// A block that renders no rows (a stale descriptor) is transparent to the
     /// gap-row ownership: the page blocks on either side keep exactly one blank
     /// row between them, as they did before, whichever of them is the summary.
@@ -2061,14 +2168,17 @@ mod cache_tests {
                     FinalizedBlock {
                         block: block(0, BlockRole::ModelText, text()),
                         next_bg: Some(Color::Reset),
+                        next_list_gap: false,
                     },
                     FinalizedBlock {
                         block: block(1, BlockRole::Summary, Vec::new()),
                         next_bg: Some(Color::Reset),
+                        next_list_gap: false,
                     },
                     FinalizedBlock {
                         block: block(2, BlockRole::ModelText, text()),
                         next_bg: None,
+                        next_list_gap: false,
                     },
                 ],
             );
@@ -2085,14 +2195,17 @@ mod cache_tests {
                     FinalizedBlock {
                         block: block(0, BlockRole::Summary, text()),
                         next_bg: Some(Color::Reset),
+                        next_list_gap: false,
                     },
                     FinalizedBlock {
                         block: block(1, BlockRole::ModelText, Vec::new()),
                         next_bg: Some(Color::Reset),
+                        next_list_gap: false,
                     },
                     FinalizedBlock {
                         block: block(2, BlockRole::ModelText, text()),
                         next_bg: None,
+                        next_list_gap: false,
                     },
                 ],
             );
@@ -2304,7 +2417,8 @@ mod block_tests {
                 &mut starts,
                 Some(test_block_with_role(first.0, first.1)),
                 Neighbours {
-                    prev_untinted_summary: false,
+                    prev_gap_row: false,
+                    next_list_gap: false,
                     next_bg: second.map(|(k, _)| k.bg(&theme)),
                 },
                 10,
@@ -2325,7 +2439,8 @@ mod block_tests {
                     &mut starts,
                     Some(test_block_with_role(kind, role)),
                     Neighbours {
-                        prev_untinted_summary: prev_summary,
+                        prev_gap_row: prev_summary,
+                        next_list_gap: false,
                         next_bg: None,
                     },
                     10,
@@ -2421,7 +2536,8 @@ mod block_tests {
                 &mut starts,
                 Some(test_block(kind)),
                 Neighbours {
-                    prev_untinted_summary: false,
+                    prev_gap_row: false,
+                    next_list_gap: false,
                     next_bg: None,
                 },
                 10,
@@ -2487,7 +2603,8 @@ mod block_tests {
             &mut starts,
             Some(block),
             Neighbours {
-                prev_untinted_summary: prev_summary,
+                prev_gap_row: prev_summary,
+                next_list_gap: false,
                 next_bg,
             },
             10,
@@ -2648,7 +2765,8 @@ mod block_tests {
             &mut starts,
             Some(block),
             Neighbours {
-                prev_untinted_summary: false,
+                prev_gap_row: false,
+                next_list_gap: false,
                 next_bg: None,
             },
             10,

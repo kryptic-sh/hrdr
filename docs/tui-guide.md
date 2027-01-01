@@ -192,10 +192,15 @@ blocks wear their own surfaces and left bars (`bg_peer_sent`,
 `bg_peer_received`, `border_peer_sent`, `border_peer_received`). A theme that
 omits them gets backgrounds blended from the command background toward the
 theme's two accents, and bars taken from those accents (with a distinct fallback
-for the received direction when both accents resolve to the same colour). A
-theme that names no colours at all gets the terminal's grey for text and
-`DarkGray` for decoration. A theme without `foreground`, or with neither a dim
-colour nor a background, gets the terminal's grey.
+for the received direction when both accents resolve to the same colour). An
+expanded activity section — its member rows, the gap rows between them and the
+bodies opened under a row — wears a surface of its own (`bg_activity`), apart
+from the page and from every member's block background; a theme that omits it
+gets the command background blended halfway toward the page (or the prompt
+background when the theme names no page). A theme that names no colours at all
+gets the terminal's grey for text and `DarkGray` for decoration. A theme without
+`foreground`, or with neither a dim colour nor a background, gets the terminal's
+grey.
 
 The calculation follows the colour depth the frame is painted at: at 256 colours
 each colour is measured as the palette entry it maps to, while at 16 colours the

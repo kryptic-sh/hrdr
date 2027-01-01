@@ -1019,7 +1019,8 @@ async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
     );
 
     // Listed: summary, one blank row (its own bottom pad), then one row per
-    // call with a blank gap row between them; every row sits on the page.
+    // call with a blank gap row between them; the summary stays on the page and
+    // every row of the expanded region wears the section's own surface.
     let entry = h.app.active_tool_entry("a");
     h.app.active_tool_groups_mut().insert(entry);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -1069,11 +1070,35 @@ async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
         buffer_to_string(buf)
     );
     assert_eq!(
-        bg_at(shell_row),
+        bg_at(summary),
         Color::Reset,
-        "a member row sits on the page:\n{}",
+        "the summary line stays on the page:\n{}",
         buffer_to_string(buf)
     );
+    let section_bg = h.app.theme.activity_bg;
+    assert_ne!(
+        Some(section_bg),
+        h.app.theme.background,
+        "the section surface is not the transcript page"
+    );
+    assert_ne!(section_bg, Color::Reset, "the section names a surface");
+    assert_ne!(
+        section_bg, h.app.theme.user_bg,
+        "apart from a tool call's own block"
+    );
+    for (label, y) in [
+        ("the first member row", shell_row),
+        ("the gap row", shell_row + 1),
+        ("the second member row", read_row),
+        ("the trailing gap row", read_row + 1),
+    ] {
+        assert_eq!(
+            bg_at(y),
+            section_bg,
+            "{label} wears the section surface:\n{}",
+            buffer_to_string(buf)
+        );
+    }
 
     // Opened, the member body is a tinted box whose top pad starts on the row
     // directly below its row.
@@ -1097,9 +1122,10 @@ async fn a_tool_summary_keeps_one_pad_row_above_and_below() {
     };
     let bg_at = |y: u16| buf.cell(Position::new(2, y)).unwrap().bg;
     let opened = row_of("▾ ✓ shell");
-    assert!(
-        bg_at(opened) == Color::Reset,
-        "the opened member's row stays on the page:\n{}",
+    assert_eq!(
+        bg_at(opened),
+        section_bg,
+        "the opened member's row wears the section surface:\n{}",
         buffer_to_string(buf)
     );
     assert_eq!(
@@ -1919,6 +1945,78 @@ async fn tool_runs_merge_across_invisible_turn_markers() {
         !screen.contains("assistant"),
         "the turn markers render nothing:\n{screen}"
     );
+}
+
+/// The list keyboard cursor's hover highlight stays legible on the section's
+/// own surface: the row under the cursor has its background shifted away from
+/// the resting surface the other member rows wear, across the row's whole
+/// width, so the cursor reads there and is not lost against the new background.
+#[tokio::test]
+async fn the_list_cursor_highlight_stands_out_on_the_section_surface() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"ls"}"#.into(),
+        result: "RESULT-A".into(),
+        ok: true,
+        done: true,
+    }));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "b".into(),
+        name: "read".into(),
+        args: r#"{"path":"x.rs"}"#.into(),
+        result: "RESULT-B".into(),
+        ok: true,
+        done: true,
+    }));
+    let entry = h.app.active_tool_entry("a");
+    h.app.active_tool_groups_mut().insert(entry);
+    h.app.activity_cursor = Some(crate::app::activity_list::ActivityListCursor {
+        head_idx: 0,
+        head: entry,
+        row: 1,
+    });
+
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer();
+    let section_bg = h.app.theme.activity_bg;
+    let page = h.app.theme.background.unwrap_or(Color::Reset);
+    assert_ne!(section_bg, page, "the section surface is not the page");
+    let shell_row = screen_row_of(&term, "▸ ✓ shell: ls").expect("the shell row on screen");
+    let read_row = screen_row_of(&term, "▸ ✓ read: x.rs").expect("the read row on screen");
+    let bg_at = |x: u16, y: u16| buf.cell(Position::new(x, y)).unwrap().bg;
+    assert_eq!(
+        bg_at(2, read_row),
+        section_bg,
+        "the row off the cursor wears the section surface:\n{}",
+        buffer_to_string(buf)
+    );
+    let rect = h
+        .app
+        .list_cursor_rect()
+        .expect("the cursor row has a screen rect");
+    assert_eq!(rect.y, shell_row, "the cursor sits on the first member row");
+    let cursor_bg = bg_at(rect.x, shell_row);
+    assert_ne!(
+        cursor_bg,
+        section_bg,
+        "the cursor row's highlight shifts off the section surface:\n{}",
+        buffer_to_string(buf)
+    );
+    assert_ne!(cursor_bg, Color::Reset, "the highlight is not the page");
+    for x in rect.x..rect.x + rect.w {
+        assert_eq!(
+            bg_at(x, shell_row),
+            cursor_bg,
+            "the highlight covers the whole cursor row at column {x}:\n{}",
+            buffer_to_string(buf)
+        );
+    }
 }
 
 /// The keyboard walks a listed section's rows once the list holds the cursor:

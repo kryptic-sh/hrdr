@@ -29,14 +29,16 @@ pub(crate) fn tool_call_id(kind: &EntryKind) -> Option<&str> {
 /// 32s · ran 2 commands · read 1 file` line(s) on the page background, like a
 /// thought or the model's output. Clicking it toggles the section between
 /// collapsed and listed (`ActivitySectionState`: collapsed → listed → member
-/// body open); listed, one one-line row per member renders below it, and a row
-/// opens its own member's body. The line reports only what has settled — its
-/// mark is the settled outcome and its counts cover the finished members
+/// body open); listed, one one-line row per member renders below it on the
+/// section's own surface ([`BlockKind::ActivityBody`]), and a row opens its own
+/// member's body there. The line reports only what has settled — its mark is
+/// the settled outcome and its counts cover the finished members
 /// (`ActivitySummary`) — so a member still in flight changes nothing on it; the
 /// member's own row carries the live spinner, and the turn's working row says
 /// what is running now. Built through the same block path as every other entry;
 /// its body is dynamic because the mark and the counts change as members
-/// settle.
+/// settle, and while a thought streams its wrapping is re-measured each frame
+/// instead of cached as a fixed height.
 pub(super) fn activity_summary_block(
     app: &App,
     transcript: &[Entry],
@@ -182,7 +184,7 @@ pub(super) fn activity_member_row_block(
     });
     PendingBlock {
         idx,
-        kind: BlockKind::Assistant,
+        kind: BlockKind::ActivityBody,
         role: BlockRole::ListRow,
         body: if running {
             BodySource::CachedAnimated { rows }
@@ -337,10 +339,12 @@ fn truncate_label(text: &str, width: usize) -> String {
 }
 
 /// The blank row after a member row of a listed section: the line between two
-/// list rows, or the page gap that closes the section against the block below
-/// it. The gap between two rows is a toggle target — clicking it folds the
-/// list back to its summary (`SectionSummary`); the trailing one after the last
-/// member holds nothing to toggle. The compact layout style draws no blank
+/// list rows, or the gap that closes the section against the block below it.
+/// The gap between two rows is a toggle target — clicking it folds the list
+/// back to its summary (`SectionSummary`); the trailing one after the last
+/// member holds nothing to toggle. Both wear the section's own surface
+/// ([`BlockKind::ActivityBody`]), so the gap is part of the expanded region and
+/// not a strip of the page through it. The compact layout style draws no blank
 /// rows, so the assembly emits none for it.
 pub(super) fn activity_list_separator_block(
     idx: usize,
@@ -350,7 +354,7 @@ pub(super) fn activity_list_separator_block(
     let body_key = (0u64, w as u16, false, false, false);
     PendingBlock {
         idx,
-        kind: BlockKind::Assistant,
+        kind: BlockKind::ActivityBody,
         role: BlockRole::ListSeparator,
         body: BodySource::Cached(Rc::new(vec![Line::raw("")])),
         lent: Vec::new(),

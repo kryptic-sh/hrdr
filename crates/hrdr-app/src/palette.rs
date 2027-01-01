@@ -35,6 +35,9 @@ pub struct ChatPalette {
     pub command_bg: Option<Rgb>,
     /// Per-turn stats block background.
     pub stats_bg: Option<Rgb>,
+    /// An expanded activity section's background: the member rows, the gap rows
+    /// between them and the bodies opened under a row.
+    pub activity_bg: Option<Rgb>,
     /// Sent/relayed peer message block background.
     pub peer_sent_bg: Option<Rgb>,
     /// Received peer message block background.
@@ -99,6 +102,7 @@ impl ChatPalette {
                 .or_else(|| pal("ui_cursorline"))
                 .or(Some(panel)),
             stats_bg: pal("bg_stats").or_else(|| pal("ui_cursorline")),
+            activity_bg: pal("bg_activity"),
             peer_sent_bg: pal("bg_peer_sent"),
             peer_received_bg: pal("bg_peer_received"),
             prompt_border: pal("border_prompt")

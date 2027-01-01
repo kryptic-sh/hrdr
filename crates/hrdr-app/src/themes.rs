@@ -138,6 +138,7 @@ mod tests {
                 ("warn", p.warn),
                 ("command_bg", p.command_bg),
                 ("stats_bg", p.stats_bg),
+                ("activity_bg", p.activity_bg),
                 ("peer_sent_bg", p.peer_sent_bg),
                 ("peer_received_bg", p.peer_received_bg),
                 ("prompt_border", p.prompt_border),
@@ -153,6 +154,22 @@ mod tests {
             // The block backgrounds must be tellable apart (the transcript
             // relies on it), and the two accents must differ.
             assert_ne!(p.user_bg, p.command_bg, "{name}: user vs command bg");
+            assert_ne!(
+                p.activity_bg, p.background,
+                "{name}: the expanded section shares the page"
+            );
+            assert_ne!(
+                p.activity_bg, p.command_bg,
+                "{name}: the expanded section shares the command block"
+            );
+            assert_ne!(
+                p.activity_bg, p.user_bg,
+                "{name}: the expanded section shares the prompt/tool block"
+            );
+            assert_ne!(
+                p.activity_bg, p.stats_bg,
+                "{name}: the expanded section shares the stats block"
+            );
             assert_ne!(
                 p.peer_sent_bg, p.peer_received_bg,
                 "{name}: sent vs received peer bg"
