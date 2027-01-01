@@ -29,6 +29,7 @@ pub use activity::{
     ActivityRole,
     ActivitySection,
     ActivitySectionDelta,
+    ActivitySectionState,
     ActivitySummary,
     ActivityToolCount,
     ToolAction,

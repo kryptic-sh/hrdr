@@ -224,6 +224,71 @@ impl ActivitySection {
     }
 }
 
+/// The expansion state of one activity section: the three steps the section
+/// summary moves a renderer through.
+///
+/// A renderer keeps one of these per section — its own identity for the
+/// section, and which member bodies are open — and moves it with the
+/// transitions below, so every frontend (the TUI, the hub PWA) applies the same
+/// rules: the summary folds or lists the section, a member row opens that
+/// member's body alone, and folding closes every body the list showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivitySectionState {
+    /// The summary line stands alone; no member shows.
+    Collapsed,
+    /// The summary line with one one-line row per member, no body open.
+    Listed,
+    /// Listed, with at least one member's body open under its row.
+    MemberOpen,
+}
+
+impl ActivitySectionState {
+    /// The state of a section that is `listed` (its member list shown) and
+    /// whose `open_member` says whether any member body is open. A section that
+    /// is not listed has no open body: folding it closes every one.
+    pub fn of(listed: bool, open_member: bool) -> Self {
+        match (listed, open_member) {
+            (false, _) => Self::Collapsed,
+            (true, false) => Self::Listed,
+            (true, true) => Self::MemberOpen,
+        }
+    }
+
+    /// Whether the member list is shown (the section is listed or has an open
+    /// member body).
+    pub fn is_listed(self) -> bool {
+        !matches!(self, Self::Collapsed)
+    }
+
+    /// Whether a member body may be shown open.
+    pub fn has_open_member(self) -> bool {
+        matches!(self, Self::MemberOpen)
+    }
+
+    /// The state after the section summary was toggled — a click on the
+    /// summary row, or `Esc` on the list: a collapsed section lists its
+    /// members, and any listed state folds back, closing the open bodies.
+    pub fn summary_toggled(self) -> Self {
+        if self.is_listed() {
+            Self::Collapsed
+        } else {
+            Self::Listed
+        }
+    }
+
+    /// The state after a member's body was set `open`: the section stays
+    /// listed and is [`Self::MemberOpen`] while any member is open. A collapsed
+    /// section stays collapsed — a member body is only ever shown under its row.
+    pub fn member_toggled(self, open: bool) -> Self {
+        match (self.is_listed(), open) {
+            (false, _) => Self::Collapsed,
+            (true, true) => Self::MemberOpen,
+            (true, false) => Self::Listed,
+        }
+    }
+}
+
 /// The activity section containing `index`, if `index` is a member or an
 /// absorbed entry inside one.
 pub fn activity_section_at(transcript: &[Entry], index: usize) -> Option<ActivitySection> {
@@ -1147,6 +1212,61 @@ mod tests {
         assert_eq!(activity_section_head(&transcript, 5), None);
         assert_eq!(activity_section_head(&transcript, 99), None);
         assert_eq!(activity_section_at(&transcript, 3).unwrap().head, 1);
+    }
+
+    #[test]
+    fn section_state_transitions_through_the_three_states() {
+        // Folded → listed → a member body open, and back.
+        let collapsed = ActivitySectionState::of(false, false);
+        assert_eq!(collapsed, ActivitySectionState::Collapsed);
+        assert!(!collapsed.is_listed());
+        assert!(!collapsed.has_open_member());
+
+        let listed = collapsed.summary_toggled();
+        assert_eq!(listed, ActivitySectionState::Listed);
+        assert!(listed.is_listed(), "the list is shown");
+        assert!(!listed.has_open_member(), "no body open yet");
+
+        let open = listed.member_toggled(true);
+        assert_eq!(open, ActivitySectionState::MemberOpen);
+        assert!(open.is_listed(), "an open body keeps its list");
+        assert!(open.has_open_member());
+
+        // Closing the last open body returns to the bare list, not folded.
+        assert_eq!(open.member_toggled(false), ActivitySectionState::Listed);
+
+        // Toggling the summary folds any listed state, open bodies and all.
+        assert_eq!(listed.summary_toggled(), ActivitySectionState::Collapsed);
+        assert_eq!(open.summary_toggled(), ActivitySectionState::Collapsed);
+
+        // A collapsed section never shows a member body.
+        assert_eq!(
+            collapsed.member_toggled(true),
+            ActivitySectionState::Collapsed
+        );
+        assert_eq!(
+            ActivitySectionState::of(false, true),
+            ActivitySectionState::Collapsed,
+            "an open body cannot outlive the list it sits under"
+        );
+        assert_eq!(
+            ActivitySectionState::of(true, true),
+            ActivitySectionState::MemberOpen
+        );
+    }
+
+    #[test]
+    fn section_state_serializes_snake_case() {
+        for (state, name) in [
+            (ActivitySectionState::Collapsed, "\"collapsed\""),
+            (ActivitySectionState::Listed, "\"listed\""),
+            (ActivitySectionState::MemberOpen, "\"member_open\""),
+        ] {
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(json, name);
+            let parsed: ActivitySectionState = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, state);
+        }
     }
 
     #[test]
