@@ -213,11 +213,12 @@ white) `muted` is `DarkGray` and `faint` `Gray`. Error text is `LightRed`, or
 `Red` when the prompt and command blocks, which carry it, are both light. At 16
 colours every RGB colour is lowered to a base-16 name, so the dark block
 backgrounds — the peer blocks included — can collapse to the same name; the peer
-blocks' direction header and body carry the distinction there. A theme whose
-text colour does not itself reach 4.5 keeps that colour as `muted` — the walk
-never goes past the text colour toward black or white. hrdr paints no page of
-its own: `muted` is measured against the theme's background, so on the page the
-promise holds as far as the terminal's own background is like the theme's.
+blocks' direction wording carries the distinction there: the folded summary
+line, and the direction header over the body once opened. A theme whose text
+colour does not itself reach 4.5 keeps that colour as `muted` — the walk never
+goes past the text colour toward black or white. hrdr paints no page of its own:
+`muted` is measured against the theme's background, so on the page the promise
+holds as far as the terminal's own background is like the theme's.
 
 The loader row — the working line and, under `/verbose`, the statistics rows —
 wears a colour pulse: a highlight band crosses its text on the spinner's clock
