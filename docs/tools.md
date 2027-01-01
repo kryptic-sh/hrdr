@@ -309,10 +309,10 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   (`Agent::has_running_background_work`): a running background `shell` command,
   watch, sub-agent or detached tool call is a reason to end the turn, and the
   report wakes the agent to the list when it is delivered. Open items that wait
-  on another open todo are left out of the nudge either way, and named
-  separately in its "Waiting, not unfinished" block; an item linked to a running
-  task never reaches that block, since the task's own row gates the nudge first.
-  The idle-wait nudge is the exception: it is the one that still fires while
+  on another open todo are left out of the nudge, and named separately in its
+  "Waiting, not unfinished" block; an item linked to a running task never
+  reaches that block, since the task's own row gates the nudge first. The
+  idle-wait nudge is the exception: it is the one that still fires while
   background work runs, so a stuck command cannot leave the model idle forever
   (`idle_nudge_timeout_secs`). A session whose only background work is a
   repeating watch gets neither the turn-end nudge nor the idle one; the watch's
