@@ -128,18 +128,18 @@ streaming markdown entry below describes.
   token: ratatui sends the diff only. The 25µs above is a `TestBackend` copy —
   the real tty write is still the coverage gap noted above.
 - **The one real cost is the active pane's own materialise walk**
-  (`transcript_chunks` → `materialize_transcript` → `flush` per assembled block:
-  a block-cache hit and an `Rc` clone per cached block; a `BodySource::Dynamic`
-  block takes the `lazy_height`/`render()` path instead, `ui/assembly.rs`). In
-  this measurement it was 77–93 % of the frame at 5000–20000 entries idle and
-  67–87 % under load, and linear in entries — about 0.07–0.09µs per entry idle
-  and 0.11–0.18µs per entry under load. Its per-block cost is about half that
-  now, and the walk's current numbers are in Frame layout walk below.
-  `prune_scrollback` runs only on a push (`App::push_entry`, `send.rs`), so a
-  session in use sits at the `scrollback` cap (default 500 entries): 34µs of a
-  143µs frame idle, 88µs of 476µs under load. A resumed longer session is not
-  pruned until its next push, so the 4800-entry session above keeps its size and
-  pays about what the 5000 row does — 0.54ms a frame idle, 0.81ms under load.
+  (`materialize_transcript` → `flush` per assembled block: a block-cache hit and
+  an `Rc` clone per cached block; a `BodySource::Dynamic` block takes the
+  `lazy_height`/`render()` path instead, `ui/assembly.rs`). In this measurement
+  it was 77–93 % of the frame at 5000–20000 entries idle and 67–87 % under load,
+  and linear in entries — about 0.07–0.09µs per entry idle and 0.11–0.18µs per
+  entry under load. Its per-block cost is about half that now, and the walk's
+  current numbers are in Frame layout walk below. `prune_scrollback` runs only
+  on a push (`App::push_entry`, `send.rs`), so a session in use sits at the
+  `scrollback` cap (default 500 entries): 34µs of a 143µs frame idle, 88µs of
+  476µs under load. A resumed longer session is not pruned until its next push,
+  so the 4800-entry session above keeps its size and pays about what the 5000
+  row does — 0.54ms a frame idle, 0.81ms under load.
 - **A cold rebuild is a one-off, not a per-frame cost.** Clearing the render
   caches (`invalidate_transcript_view` / `clear_transcript_cache` — resume,
   `/clear`, prune, config reload, theme follow, theme preview or apply (every
@@ -165,7 +165,7 @@ number in the table above.
 ## Frame layout walk
 
 The performance slot's sixth candidate, named by Known per-frame costs below:
-the active pane's own per-frame layout walk — `transcript_chunks`
+the active pane's own per-frame layout walk — `materialize_transcript`
 (`ui/assembly.rs`: `cached_assembly` → `materialize_transcript` → `flush` for
 every assembled block) plus the chunk passes in `ui/mod.rs`'s `draw_chunks` (the
 `cum` running total, the logo scan and the tool hit map). Measured on 2027-01-02
@@ -176,10 +176,10 @@ run). The probe drove the real `App` and `ui::draw` in a `--release` test binary
 against a synthetic transcript — a repeating four-entry turn of a user prompt,
 an assistant markdown reply, a settled reasoning block and a finished shell
 call, three assembled blocks per four entries — at 100×40, 300 warm frames each.
-"walk" is `cached_assembly` + `transcript_chunks` at the width `draw_chunks`
-uses, "frame" the whole `ui::draw` into a `TestBackend`, "cold" one walk after
-`clear_transcript_cache`, and "per entry" the walk divided by transcript
-entries.
+"walk" is `cached_assembly` + `materialize_transcript` at the width
+`draw_chunks` uses, "frame" the whole `ui::draw` into a `TestBackend`, "cold"
+one walk after `clear_transcript_cache`, and "per entry" the walk divided by
+transcript entries.
 
 Before the fix (this tree plus the probe):
 
@@ -941,10 +941,10 @@ node older than the outbox cap.
 ## Known per-frame costs
 
 **Recorded items confirmed still present:** the per-frame full-transcript layout
-walk (`ui/assembly.rs` `transcript_chunks` + `ui/mod.rs` `draw_chunks`'s `cum`
-running total and tool hit map — O(entries) per frame, cached bodies making
-per-entry work cheap), re-measured on 2027-01-02 with the numbers in Frame
-layout walk above: 37ns a block against 78ns at 5000 entries, and 138.2µs
+walk (`ui/assembly.rs` `materialize_transcript` + `ui/mod.rs` `draw_chunks`'s
+`cum` running total and tool hit map — O(entries) per frame, cached bodies
+making per-entry work cheap), re-measured on 2027-01-02 with the numbers in
+Frame layout walk above: 37ns a block against 78ns at 5000 entries, and 138.2µs
 against 300.0µs for the walk itself, its per-frame wastes now cleared; and the
 per-frame pane sync, which stays free — quantified under Frame cost under load —
 with autosave turn-end, off-thread behind a coalescer.

@@ -51,12 +51,14 @@ mod cache_tests {
         entry_content_hash,
         flush,
         materialize_transcript,
+        queued_chunks,
         reset_assembly_entry_visits,
         reset_block_clones,
         summary_block_slot,
         summary_body_slot,
-        transcript_chunks,
     };
+
+    use super::super::panels::Above;
     use crate::app::{
         App,
         Entry,
@@ -67,6 +69,7 @@ mod cache_tests {
         reset_tool_lines_renders,
         tool_lines_renders,
     };
+
     use hrdr_agent::AgentConfig;
     use ratatui::text::{
         Line,
@@ -78,7 +81,12 @@ mod cache_tests {
             let app = $app;
             let queued = app.panes.active_pane().pending.clone();
             let assembly = cached_assembly(app, $width, !queued.is_empty());
-            transcript_chunks(&assembly, app, $width, queued)
+            let (mut chunks, msg_at, panel_above) = materialize_transcript(&assembly, app, $width);
+            // The queued prompts the frame draws below the transcript, with no
+            // working status row above them (the assembly tests never run a
+            // turn).
+            chunks.extend(queued_chunks(app, $width, &queued, Above::Nothing));
+            (chunks, msg_at, panel_above)
         }};
     }
 
@@ -769,7 +777,61 @@ mod cache_tests {
 
         app.transcript_mut().clear();
         let (_, _, empty_queued_panel) = test_transcript_chunks!(&mut app, 80);
-        assert_eq!(empty_queued_panel, Some(ratatui::style::Color::Reset));
+        assert_eq!(
+            empty_queued_panel, None,
+            "no block above the queued prompt to sit off: the prompt draws its own \
+             pad rows, and nothing trailing above it gets a separator stacked on one"
+        );
+    }
+
+    /// The queued prompt blocks take a separator above them only when the
+    /// working status row leads them: that row has no bottom pad, where a
+    /// transcript block above already leaves the blank row. Each prompt keeps
+    /// its trailing separator in the comfy style; the compact style draws none.
+    #[test]
+    fn a_queued_prompt_takes_a_separator_below_the_working_row() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        let queued = [hrdr_agent::PendingMessage {
+            text: "queued".to_string(),
+            origin: hrdr_agent::Origin::User,
+        }];
+
+        let under_working = queued_chunks(&app, 80, &queued, Above::WorkingRow);
+        assert_eq!(
+            under_working.len(),
+            3,
+            "separator, prompt, trailing separator"
+        );
+        assert_eq!(
+            under_working[0].rows.height(),
+            1,
+            "the separator above the prompt is a single row"
+        );
+        assert!(
+            under_working[0]
+                .rows
+                .rows()
+                .iter()
+                .all(|line| line.to_string().trim().is_empty()),
+            "and that row is blank"
+        );
+
+        let under_block = queued_chunks(
+            &app,
+            80,
+            &queued,
+            Above::Block(ratatui::style::Color::Reset),
+        );
+        assert_eq!(
+            under_block.len(),
+            2,
+            "no separator above the prompt: the block above already left the blank row"
+        );
+
+        app.layout = LayoutStyle::Compact;
+        let compact = queued_chunks(&app, 80, &queued, Above::WorkingRow);
+        assert_eq!(compact.len(), 1, "the compact style draws no separator");
     }
 
     /// A pending user message keeps the prompt styling; every special delivery

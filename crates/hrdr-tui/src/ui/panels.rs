@@ -755,8 +755,57 @@ pub(super) fn pack_loader_segments(segments: &[String], width: usize) -> Vec<Str
     out
 }
 
-/// The live panels that close the transcript: the inference loader, the TODO
-/// list, and the agent switcher, in that order, below the last block.
+/// What sits directly above a trailing block of the frame — the working status
+/// row, the queued prompts, or the live panels — and so whether the block
+/// needs a separator row of its own above it in the comfy style.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Above {
+    /// Nothing: the transcript rendered no blocks and nothing trailing has been
+    /// placed yet.
+    Nothing,
+    /// A rendered block on `bg`. A **tinted** surface above gets a separator
+    /// between its pad and the next block's own; an **untinted** one already
+    /// supplies the blank row in its bottom pad. A listed activity section's
+    /// trailing gap row is reported untinted whatever its surface: it is that
+    /// blank row itself, so no separator stacks on it.
+    Block(Color),
+    /// The working status row: one plain row on the terminal's own background
+    /// with no pad rows of its own, so a tinted block below it always needs the
+    /// separator.
+    WorkingRow,
+}
+
+/// The working status row: the loader line while a turn runs on the pane in
+/// view, on the terminal's own background with no block chrome — as it was
+/// when it sat above the input. It heads the live blocks, **above the queued
+/// prompts**: a queued message always sits below what the turn is doing.
+///
+/// `above` is the surface it sits off. Its top is exactly one blank row off
+/// that surface either way — the separator when that surface is tinted or
+/// absent (the transcript's first row), the block's own bottom pad when it is
+/// untinted — and it has no bottom pad, so the tinted block below it (a queued
+/// prompt or a live panel) gets the separator. The compact layout style has no
+/// pad rows and no separators: the row sits flush against the blocks either
+/// side of it.
+///
+/// Empty when no turn is working on the pane in view.
+pub(super) fn working_row_chunks(app: &App, width: u16, above: Above) -> Vec<Chunk<'static>> {
+    let Some(lines) = loader_line(app, width) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(2);
+    if app.layout != LayoutStyle::Compact
+        && !matches!(above, Above::Block(bg) if bg == Color::Reset)
+    {
+        out.push(separator());
+    }
+    out.push(Chunk::plain(ChunkRows::Ready(Rc::new(lines)), None));
+    out
+}
+
+/// The live panels that close the transcript: the TODO list, the sub-agent
+/// switcher and the background commands, in that order, below the queued
+/// prompts and the working status row ([`working_row_chunks`]).
 ///
 /// They used to be fixed sections between the transcript and the input, which
 /// charged the reader those rows on every frame whether or not anything was in
@@ -764,49 +813,29 @@ pub(super) fn pack_loader_segments(segments: &[String], width: usize) -> Vec<Str
 /// with the rest of the scrollback — so the reader's viewport is the whole
 /// window minus the input.
 ///
-/// `above` is the background of the chunk that precedes them (the transcript's
-/// last block, or `None` when it rendered none). The panels sit off it exactly
-/// as a transcript block would: a **tinted** surface above gets a separator
-/// between its pad and the panel's own — the merge `flush` breaks between two
-/// tinted blocks with one — while an **untinted** surface already supplies the
-/// blank row in its bottom pad. A listed activity section's trailing gap row is
-/// reported untinted whatever its surface: it is that blank row itself, so no
-/// separator stacks on it. The loader's own top is exactly one blank row
-/// off the surface above either way (the separator when that surface is tinted
-/// or absent, the block's own pad when it is untinted); it has no bottom pad,
-/// so the panels below it still get the separator. Either way the panel's bg
-/// section is preceded by exactly one blank line, like every other box. The
-/// compact layout style has no pad rows and no separators: every panel is its
-/// own body rows, flush against the one above it.
-pub(super) fn live_panel_chunks(
-    app: &App,
-    width: u16,
-    above: Option<Color>,
-) -> Vec<Chunk<'static>> {
+/// `above` is what precedes the first panel. The panels sit off it exactly as a
+/// transcript block would: a tinted surface above gets a separator between its
+/// pad and the panel's own, an untinted surface already supplies the blank row
+/// in its bottom pad, and the working row — which has no pad — asks for the
+/// separator. Either way the panel's bg section is preceded by exactly one
+/// blank line, like every other box, after a queued prompt's own trailing
+/// separator. The compact layout style has no pad rows and no separators: every
+/// panel is its own body rows, flush against the one above it.
+pub(super) fn live_panel_chunks(app: &App, width: u16, above: Above) -> Vec<Chunk<'static>> {
     let w = width as usize;
     let compact = app.layout == LayoutStyle::Compact;
     let mut out = Vec::new();
-    // Whether the next tinted panel needs a separator above it: the loader
-    // (which has no bottom pad of its own) always does in the comfy style;
-    // otherwise only a tinted surface above does. The compact style never
-    // separates two blocks, so it never starts a panel with one.
-    let loader = loader_line(app, width);
-    let mut spacer = if let Some(lines) = loader {
-        // No block chrome: the loader is a single status row on the terminal's
-        // own background, as it was when it sat above the input. It heads the
-        // panels — it belongs with the reply it is still writing, above the
-        // lists of what is queued up around it. Its top is exactly one blank
-        // row off the surface above: an untinted block's bottom pad already is
-        // that row, so only a tinted (or absent) surface above needs the
-        // separator. It has no bottom pad, so the panels below it still do.
-        if !compact && !above.is_some_and(|bg| bg == Color::Reset) {
-            out.push(separator());
-        }
-        out.push(Chunk::plain(ChunkRows::Ready(Rc::new(lines)), None));
-        !compact
-    } else {
-        !compact && above.is_some_and(|bg| bg != Color::Reset)
-    };
+    // Whether the next tinted panel needs a separator above it: a tinted
+    // surface above — or the working row, which has no bottom pad of its own —
+    // does; an untinted block's pad row and a queued prompt's trailing
+    // separator are already that blank row. The compact style never separates
+    // two blocks, so it never starts a panel with one.
+    let mut spacer = !compact
+        && match above {
+            Above::Nothing => false,
+            Above::Block(bg) => bg != Color::Reset,
+            Above::WorkingRow => true,
+        };
     if let Some((body, hits)) = todo_lines(app, w) {
         if spacer {
             out.push(separator());

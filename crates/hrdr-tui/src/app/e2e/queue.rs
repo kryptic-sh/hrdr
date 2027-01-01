@@ -1578,3 +1578,155 @@ async fn a_refused_message_item_keeps_the_draft_lines_after_it_below_it() {
         "nothing was queued past the bound"
     );
 }
+
+/// The working status row is the status of the turn in flight, so it heads the
+/// queued prompts: a queued message always sits below what the turn is doing.
+/// The todo, sub-agent and background panels stay below the queued prompts, so
+/// the frame reads transcript, working row, queued prompt, panels — in both
+/// layout styles.
+#[tokio::test]
+async fn the_working_row_sits_above_the_queued_prompt_in_both_layouts() {
+    for (style, layout) in [("comfy", None), ("compact", Some("compact"))] {
+        let mut h = Harness::build_with_ui(
+            vec![],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            |ui| ui.layout = layout.map(str::to_string),
+        )
+        .await;
+        h.app.push_entry(Entry::assistant("first reply"));
+        *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
+            content: "ship it".to_string(),
+            id: 0,
+            status: "in_progress".to_string(),
+            evidence: None,
+            waits_on: None,
+        }];
+        // A turn in flight, with a message queued behind it.
+        h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+        h.type_str("queued next");
+        h.press(KeyCode::Enter);
+        assert_eq!(
+            h.app.pending(),
+            ["queued next"],
+            "{style}: the message is queued"
+        );
+
+        let screen = h.render();
+        let row_of = |needle: &str| -> u16 {
+            line_index_of(&screen, needle)
+                .unwrap_or_else(|| panic!("{style}: {needle:?} is not on screen:\n{screen}"))
+        };
+        let transcript_y = row_of("first reply");
+        let working_y = row_of("waiting for test-model");
+        let queued_y = row_of("queued next");
+        let todo_y = row_of("ship it");
+        assert!(
+            transcript_y < working_y,
+            "{style}: the working row follows the transcript:\n{screen}"
+        );
+        assert!(
+            working_y < queued_y,
+            "{style}: the working row sits above the queued prompt:\n{screen}"
+        );
+        assert!(
+            queued_y < todo_y,
+            "{style}: the panels stay below the queued prompt:\n{screen}"
+        );
+
+        // The working row has no bottom pad of its own, and the queued block
+        // wears its own: the comfy style puts one untinted separator row
+        // between the two (never two, never none), the compact style keeps
+        // them flush.
+        let rows: Vec<&str> = screen.lines().collect();
+        // Every transcript row carries the scrollbar's strip in its last
+        // column, which is not part of any block: drop it before asking what
+        // the rest of the row holds.
+        let band = |y: u16| -> String {
+            let row = rows[y as usize];
+            row.chars()
+                .take(row.chars().count().saturating_sub(1))
+                .collect()
+        };
+        if style == "comfy" {
+            assert_eq!(
+                band(working_y + 1).trim(),
+                "",
+                "{style}: the separator row below the working row:\n{screen}"
+            );
+            assert!(
+                band(working_y + 2).starts_with(crate::ui::BORDER_BAR),
+                "{style}: the queued block's own top pad follows the separator:\n{screen}"
+            );
+            assert_eq!(
+                queued_y,
+                working_y + 3,
+                "{style}: exactly one separator row, then the block's pad:\n{screen}"
+            );
+        } else {
+            assert_eq!(
+                queued_y,
+                working_y + 1,
+                "{style}: the compact style leaves the two flush:\n{screen}"
+            );
+        }
+    }
+}
+
+/// The other side of the same seam: with nothing queued the working row still
+/// heads the live panels and follows the transcript, one blank row off it —
+/// the frame that was drawn before the queued prompts moved below it.
+#[tokio::test]
+async fn with_nothing_queued_the_working_row_heads_the_panels() {
+    for (style, layout) in [("comfy", None), ("compact", Some("compact"))] {
+        let mut h = Harness::build_with_ui(
+            vec![],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            |ui| ui.layout = layout.map(str::to_string),
+        )
+        .await;
+        h.app.push_entry(Entry::assistant("first reply"));
+        *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
+            content: "ship it".to_string(),
+            id: 0,
+            status: "in_progress".to_string(),
+            evidence: None,
+            waits_on: None,
+        }];
+        h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+
+        let screen = h.render();
+        assert!(
+            h.app.pending().is_empty(),
+            "{style}: nothing is queued in this frame"
+        );
+        let row_of = |needle: &str| -> u16 {
+            line_index_of(&screen, needle)
+                .unwrap_or_else(|| panic!("{style}: {needle:?} is not on screen:\n{screen}"))
+        };
+        let transcript_y = row_of("first reply");
+        let working_y = row_of("waiting for test-model");
+        let todo_y = row_of("ship it");
+        assert!(
+            transcript_y < working_y && working_y < todo_y,
+            "{style}: the working row heads the panels below the transcript:\n{screen}"
+        );
+        // The loader's top is exactly one blank row off the untinted block
+        // above it in the comfy style — no separator stacks on the pad — and
+        // flush against it in the compact one.
+        let expected = if style == "comfy" {
+            transcript_y + 2
+        } else {
+            transcript_y + 1
+        };
+        assert_eq!(
+            working_y, expected,
+            "{style}: one blank row off the transcript, no more:\n{screen}"
+        );
+    }
+}

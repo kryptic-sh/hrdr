@@ -72,7 +72,8 @@ mod working_line;
 
 use assembly::{
     cached_assembly,
-    transcript_chunks,
+    materialize_transcript,
+    queued_chunks,
 };
 use modals::{
     draw_ask_modal,
@@ -86,8 +87,10 @@ use modals::{
     draw_theme_selector,
 };
 use panels::{
+    Above,
     live_panel_chunks,
     pack_loader_segments,
+    working_row_chunks,
 };
 use status::{
     StatusSection,
@@ -167,9 +170,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
     // a separator of its own) — and that row costs nothing when the section
     // isn't rendered. Each section's own blank is the previous one's blank below.
     //
-    // The loader, the TODO list and the agent switcher are *not* sections here:
-    // they close the transcript instead (see [`live_panel_chunks`]), so the rows
-    // they would have reserved from every frame belong to the scrollback.
+    // The working status row, the queued prompts, the TODO list and the agent
+    // switcher are *not* sections here: they close the transcript instead (see
+    // [`working_row_chunks`], [`queued_chunks`] and [`live_panel_chunks`]), so
+    // the rows they would have reserved from every frame belong to the
+    // scrollback.
     let mut constraints = vec![Constraint::Min(3)];
     let section = |constraints: &mut Vec<Constraint>, height: u16| {
         (height > 0).then(|| {
@@ -567,11 +572,30 @@ fn draw_chunks(
 ) -> TranscriptFrame {
     let queued = app.panes.active_pane().pending.clone();
     let assembly = cached_assembly(app, text_area.width, !queued.is_empty());
-    let (mut chunks, msg_at, panel_above) =
-        transcript_chunks(&assembly, app, text_area.width, queued);
-    // The live panels close the transcript, below the last block: they scroll
+    let (mut chunks, msg_at, panel_above) = materialize_transcript(&assembly, app, text_area.width);
+    // The live blocks close the transcript, below the last block: they scroll
     // with it instead of holding rows of every frame for themselves.
-    chunks.extend(live_panel_chunks(app, text_area.width, panel_above));
+    //
+    // The working status row heads them, above the queued prompts: a queued
+    // message always sits below what the turn is doing. The todo, sub-agent and
+    // background panels stay below the queued prompts.
+    let above = panel_above.map_or(Above::Nothing, Above::Block);
+    let working = working_row_chunks(app, text_area.width, above);
+    let above = if working.is_empty() {
+        above
+    } else {
+        Above::WorkingRow
+    };
+    chunks.extend(working);
+    chunks.extend(queued_chunks(app, text_area.width, &queued, above));
+    // The panels sit off the queued prompts' trailing separator when there are
+    // any, and off the working row (or the transcript) otherwise.
+    let above = if queued.is_empty() {
+        above
+    } else {
+        Above::Block(Color::Reset)
+    };
+    chunks.extend(live_panel_chunks(app, text_area.width, above));
     // The screen row each block starts at. A block's rows come out of
     // `render_block` already wrapped and padded to the render width, so a row is a
     // row: no measuring, no re-wrapping, just a running total.

@@ -374,11 +374,16 @@ queue:
   Tracking wall-clock throughput separately is a feature, not a fix.
 
 - **A running turn always shows one working row** (owner, 2026-12-27), without
-  `/verbose`: a row below the last message, above the todo and agent panels; it
-  scrolls away with them. It says what the turn is **actually doing**, so the
-  row still describes the work while the activity summary is collapsed and the
-  transcript hides the call's words (a running `edit` or `replace` still shows
-  its own block) (owner, 2027-01-01):
+  `/verbose`: a row below the last message, heading the live blocks, and it
+  scrolls away with them. It sits **above the queued prompts** (owner,
+  2027-01-02): a queued message always sits below what the turn is doing, while
+  the todo, sub-agent and background panels stay below the queued prompts — the
+  frame reads transcript, working row, queued prompts, panels
+  (`working_row_chunks`, `queued_chunks` and `live_panel_chunks` compose it in
+  `ui/mod.rs`'s `draw_chunks`, each told what sits above it by `Above`). It says
+  what the turn is **actually doing**, so the row still describes the work while
+  the activity summary is collapsed and the transcript hides the call's words (a
+  running `edit` or `replace` still shows its own block) (owner, 2027-01-01):
   `spinner waiting for <model>… · 6s · Esc Esc to stop` before the round's first
   token, `spinner thinking… · …` while a thought block is still open at the tail
   of the transcript, `spinner writing… · …` while reply text streams, and

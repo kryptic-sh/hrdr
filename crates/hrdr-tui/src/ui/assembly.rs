@@ -805,8 +805,8 @@ enum MemberPlan {
 
 /// Returns the transcript as a list of rendered blocks, plus the chunk each
 /// 1-based user/assistant message starts at (for `/goto`), and the background
-/// of the last chunk — what the live panels will sit off (see
-/// [`live_panel_chunks`]).
+/// of the last chunk — what the blocks trailing the transcript (the working
+/// status row, the queued prompts, the live panels) sit off (see [`Above`]).
 ///
 /// Nothing here is laid out against the viewport: a chunk's rows are already
 /// wrapped and padded, so the caller places the viewport by counting them. Blocks
@@ -1229,19 +1229,21 @@ fn assemble_transcript(
         });
     }
     let queued_bg = queued.then(|| BlockKind::Queued.bg(theme));
-    // The surface the live panels sit off: the trailing separator a queued
-    // block leaves (Reset), else the last rendered block's background — or
-    // nothing when the transcript rendered no blocks. A listed section's
-    // trailing gap row is reported as untinted whatever its surface: it is the
-    // region's own blank separation, so the panels sit straight under it with
-    // no separator row stacked on top.
-    let panel_above = if queued {
-        Some(Color::Reset)
-    } else {
-        pending.as_ref().map(|b| match b.role {
-            BlockRole::ListSeparator => Color::Reset,
-            _ => b.kind.bg(theme),
-        })
+    // The surface the block that follows the transcript sits off: the last
+    // rendered block's background — or nothing when the transcript rendered no
+    // blocks. A queued prompt takes the boundary — the separator row between
+    // the last block and it is what the working row and the queued prompts
+    // themselves sit off (Reset) — but only when there is a block above it to
+    // bound. A listed section's trailing gap row is reported as untinted
+    // whatever its surface: it is the region's own blank separation, so nothing
+    // stacks a separator row on top.
+    let last_bg = pending.as_ref().map(|b| match b.role {
+        BlockRole::ListSeparator => Color::Reset,
+        _ => b.kind.bg(theme),
+    });
+    let panel_above = match (queued, last_bg) {
+        (true, Some(_)) => Some(Color::Reset),
+        _ => last_bg,
     };
     finalize_block(&mut blocks, pending.take(), queued_bg, false);
 
@@ -1254,7 +1256,7 @@ fn assemble_transcript(
 }
 
 /// Turn an owned transcript assembly into frame-local chunks and lazy renderers.
-fn materialize_transcript<'a>(
+pub(super) fn materialize_transcript<'a>(
     assembly: &TranscriptAssembly,
     app: &'a App,
     width: u16,
@@ -1463,57 +1465,71 @@ pub(super) fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<Tra
     assembly
 }
 
-pub(super) fn transcript_chunks<'a>(
-    assembly: &TranscriptAssembly,
-    app: &'a App,
+/// The queued prompt blocks: the messages sent while the turn runs, drawn below
+/// the working status row and above the live panels.
+///
+/// `above` is what precedes them. A queued block is tinted and wears its own
+/// pad rows, so a tinted transcript block above it already leaves the separator
+/// between the two surfaces (the assembly reports it as `queued`) and an
+/// untinted one leaves the blank row in its bottom pad; only the working status
+/// row, which has no pad of its own and now heads them, asks for a separator
+/// before the first queued block. Each queued block is followed by a separator
+/// row in the comfy style, which is what the live panels below them sit off.
+pub(super) fn queued_chunks(
+    app: &App,
     width: u16,
-    queued: Vec<PendingMessage>,
-) -> (Vec<Chunk<'a>>, Vec<usize>, Option<Color>) {
-    let (mut chunks, msg_at, panel_above) = materialize_transcript(assembly, app, width);
-    if !queued.is_empty() {
-        let theme = &app.theme;
-        let badge = Style::default().fg(Color::Black).bg(theme.warn).bold();
-        for msg in &queued {
-            // A user's queued message is the same prompt, shown before its turn:
-            // literal here too, so what is queued reads as what will be sent. A
-            // special delivery is not the user speaking: it takes the notice
-            // surface and never the user-prompt styling. Peer messages and tool
-            // reports label their provenance, while orchestrator instructions
-            // and harness notes use plain "Queued". These are the page's words
-            // too minus the badge padding (`queuedBadgeLabel` in
-            // `crates/hrdr-agent/web/hub/src/lib/queued-prompts.js`), and each
-            // renderer's tests pin the words.
-            let (kind, label) = if msg.from_user() {
-                (BlockKind::Queued, " Queued ")
-            } else {
-                let label = match &msg.origin {
-                    Origin::Peer(..) => " Queued peer ",
-                    Origin::Tool(_) => " Queued tool result ",
-                    Origin::User | Origin::Orchestrator | Origin::System => " Queued ",
-                };
-                (BlockKind::Command, label)
+    queued: &[PendingMessage],
+    above: Above,
+) -> Vec<Chunk<'static>> {
+    let theme = &app.theme;
+    let badge = Style::default().fg(Color::Black).bg(theme.warn).bold();
+    // The separator after a queued prompt is a tinted-tinted gap row: the
+    // compact style does not draw it.
+    let comfy = app.layout == LayoutStyle::Comfy;
+    let mut chunks = Vec::new();
+    for msg in queued {
+        // A user's queued message is the same prompt, shown before its turn:
+        // literal here too, so what is queued reads as what will be sent. A
+        // special delivery is not the user speaking: it takes the notice
+        // surface and never the user-prompt styling. Peer messages and tool
+        // reports label their provenance, while orchestrator instructions
+        // and harness notes use plain "Queued". These are the page's words
+        // too minus the badge padding (`queuedBadgeLabel` in
+        // `crates/hrdr-agent/web/hub/src/lib/queued-prompts.js`), and each
+        // renderer's tests pin the words.
+        let (kind, label) = if msg.from_user() {
+            (BlockKind::Queued, " Queued ")
+        } else {
+            let label = match &msg.origin {
+                Origin::Peer(..) => " Queued peer ",
+                Origin::Tool(_) => " Queued tool result ",
+                Origin::User | Origin::Orchestrator | Origin::System => " Queued ",
             };
-            let mut body = text_lines(&msg.text, Style::default().fg(theme.md_theme().text));
-            body.push(Line::raw(""));
-            body.push(Line::from(Span::styled(label, badge)));
-            chunks.push(Chunk::plain(
-                ChunkRows::Ready(Rc::new(render_block(
-                    body,
-                    width as usize,
-                    kind.bg(theme),
-                    kind.border(theme),
-                    app.layout,
-                ))),
-                None,
-            ));
-            // The separator after a queued prompt is a tinted-tinted gap row:
-            // the compact style does not draw it.
-            if app.layout == LayoutStyle::Comfy {
-                chunks.push(separator());
-            }
+            (BlockKind::Command, label)
+        };
+        if comfy && chunks.is_empty() && above == Above::WorkingRow {
+            // The working status row has no bottom pad: the first queued block
+            // below it needs the separator row, as the first panel does.
+            chunks.push(separator());
+        }
+        let mut body = text_lines(&msg.text, Style::default().fg(theme.md_theme().text));
+        body.push(Line::raw(""));
+        body.push(Line::from(Span::styled(label, badge)));
+        chunks.push(Chunk::plain(
+            ChunkRows::Ready(Rc::new(render_block(
+                body,
+                width as usize,
+                kind.bg(theme),
+                kind.border(theme),
+                app.layout,
+            ))),
+            None,
+        ));
+        if comfy {
+            chunks.push(separator());
         }
     }
-    (chunks, msg_at, panel_above)
+    chunks
 }
 
 #[cfg(test)]
