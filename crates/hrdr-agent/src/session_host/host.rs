@@ -69,9 +69,10 @@ pub(super) type LiveKey = (String, SessionId);
 /// `(cwd_key, id)`.
 pub(super) type LiveHosts = Arc<Mutex<HashMap<LiveKey, Arc<SessionHost>>>>;
 
-/// Normalize a working directory to the slug the session store keys it by.
+/// Normalize a working directory to the identity the live table keys it by:
+/// the normalized path, not its folder slug, since two cwds can share a slug.
 pub(super) fn cwd_key(cwd: &Path) -> String {
-    crate::cwd_slug(&cwd.display().to_string())
+    crate::normalize_cwd(&cwd.display().to_string(), cfg!(windows)).into_owned()
 }
 
 /// The live-table key for `id` under `cwd`.

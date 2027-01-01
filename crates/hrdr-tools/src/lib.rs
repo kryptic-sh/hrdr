@@ -362,6 +362,13 @@ pub mod fuzz {
 /// can `read` or search. Inline output is cheap *input* tokens while a file
 /// re-fetch costs pricier *output* tokens (the follow-up tool call), so the cap
 /// trades a bit more re-fetching for a much smaller context footprint per call.
+/// Name of the marker file hrdr writes inside a per-working-directory folder
+/// (sessions and project memory): its content is the normalized cwd the folder
+/// belongs to, so two cwds that fold to the same folder name can tell their
+/// folders apart. A dotfile with no data extension, so nothing that lists
+/// memory (`*.md`) or session (`*.json`) files reads it.
+pub const CWD_MARKER_FILE: &str = ".cwd";
+
 pub const DEFAULT_MAX_OUTPUT: usize = 5_120;
 
 /// Default cap on a single tool's output in *lines*, applied alongside
@@ -599,6 +606,16 @@ pub struct ToolContext {
     /// Storage root for **global** memory notes (true for this machine in any
     /// project, or about the user). `None` disables global memory.
     pub memory_global: Option<PathBuf>,
+    /// The normalized cwd the project memory root was derived for, when it was
+    /// slug-derived. The memory tools write it into the root's
+    /// [`CWD_MARKER_FILE`] before creating the folder, claiming it for that
+    /// cwd. `None` for explicit roots (a delegated sub-agent's inherited
+    /// scope) and when project memory is disabled.
+    pub memory_project_marker: Option<String>,
+    /// Old-scheme project-memory folders the root resolution found but did not
+    /// merge (ambiguous, or a failed move), so `memory_view` can name them
+    /// instead of reporting an empty scope as if nothing were there.
+    pub memory_project_legacy: Vec<PathBuf>,
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.
     pub background_tasks: Arc<Mutex<Vec<BackgroundTask>>>,
@@ -720,6 +737,8 @@ impl ToolContext {
             spooled_commands: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             memory_project: None,
             memory_global: None,
+            memory_project_marker: None,
+            memory_project_legacy: Vec::new(),
             background_tasks: Arc::new(Mutex::new(Vec::new())),
             background_gate: BackgroundGate::default(),
             // The no-session fallback: unique within this context only.

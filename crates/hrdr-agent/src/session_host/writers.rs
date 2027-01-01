@@ -29,23 +29,22 @@ impl Drop for WriterStartLock {
     }
 }
 
-/// Take the per-cwd writer-start advisory lock in `store`'s layout, creating the
-/// session directory when needed. Blocks until any other writer start in the
-/// same canonical working directory has finished its conflict check.
+/// Take the per-cwd writer-start advisory lock in `store`'s layout, creating and
+/// claiming the session directory when needed. Blocks until any other writer
+/// start in the same canonical working directory has finished its conflict
+/// check.
 pub(super) fn lock_writer_start(
     store: &crate::SessionStore,
     cwd: &Path,
 ) -> Result<WriterStartLock, SessionError> {
     let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let path = store.writer_start_lock(&canonical.display().to_string());
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            SessionError::Io(format!(
-                "creating session directory {}: {error}",
-                parent.display()
-            ))
-        })?;
-    }
+    let cwd_text = canonical.display().to_string();
+    store.ensure_cwd_dir(&cwd_text).map_err(|error| {
+        SessionError::Io(format!(
+            "creating session directory for {cwd_text}: {error}"
+        ))
+    })?;
+    let path = store.writer_start_lock(&cwd_text);
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -91,7 +90,8 @@ pub(super) fn check_writer_conflict(
     }
     let exclude_id = crate::sanitize_name(exclude_session_id.as_str());
     let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let cwd_key = crate::cwd_slug(&canonical.display().to_string());
+    let cwd_key =
+        crate::normalize_cwd(&canonical.display().to_string(), cfg!(windows)).into_owned();
     let mut holders: BTreeMap<(Option<String>, Option<u32>), WriterHolder> = BTreeMap::new();
     let mut read_only_ids: Vec<String> = Vec::new();
 
@@ -120,7 +120,7 @@ pub(super) fn check_writer_conflict(
             if host.is_closed() || session_id == exclude_id {
                 continue;
             }
-            if crate::cwd_slug(&host.cwd.display().to_string()) != cwd_key {
+            if crate::normalize_cwd(&host.cwd.display().to_string(), cfg!(windows)) != cwd_key {
                 continue;
             }
             if host.policy.read_only {

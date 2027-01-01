@@ -13,7 +13,11 @@ use std::path::{
     PathBuf,
 };
 
-use crate::cwd_slug_with;
+use crate::paths::{
+    claim_normalized_dir,
+    project_dir_path_with,
+    project_dir_with,
+};
 
 use super::journal_file;
 use super::naming::sanitize_name;
@@ -154,11 +158,33 @@ impl SessionStore {
         &self.root
     }
 
-    /// `<root>/<cwd_slug(cwd)>` — the per-working-directory directory a
-    /// session lives in, slugged in this store's platform style and capped at
-    /// `CWD_SLUG_MAX_BYTES` so a long cwd still names a legal folder.
+    /// `<root>/<resolved cwd folder>` — the per-working-directory directory a
+    /// session lives in, slugged in this store's platform style. Resolution
+    /// carries the `cwd` marker check (a colliding cwd gets the hash-suffixed
+    /// name), the `CWD_SLUG_MAX_BYTES` cap, and adoption of an old-scheme
+    /// folder for the cwd; the folder itself is not created here.
     pub fn cwd_dir(&self, cwd: &str) -> PathBuf {
-        self.root.join(cwd_slug_with(cwd, self.windows))
+        project_dir_with(&self.root, cwd, self.windows).path
+    }
+
+    /// [`Self::cwd_dir`] for a pure lookup (is a session file in its cwd's
+    /// folder?): no adoption, no claim, no creation.
+    pub fn cwd_dir_lookup(&self, cwd: &str) -> PathBuf {
+        project_dir_path_with(&self.root, cwd, self.windows)
+    }
+
+    /// [`Self::cwd_dir`] and create the folder, writing its `cwd` marker when
+    /// it has none; returns the folder.
+    pub fn ensure_cwd_dir(&self, cwd: &str) -> std::io::Result<PathBuf> {
+        let dir = self.cwd_dir(cwd);
+        self.claim_dir(&dir, cwd)?;
+        Ok(dir)
+    }
+
+    /// Create `dir` (the folder [`Self::cwd_dir`] resolved for `cwd`) and write
+    /// its `cwd` marker when it has none.
+    pub fn claim_dir(&self, dir: &Path, cwd: &str) -> std::io::Result<()> {
+        claim_normalized_dir(dir, &crate::paths::normalize_cwd(cwd, self.windows))
     }
 
     /// `<cwd-slug>/<sanitize_name(id)>.json` — the session snapshot.

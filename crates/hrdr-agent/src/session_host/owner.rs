@@ -218,7 +218,7 @@ fn now_ms() -> i64 {
 }
 
 fn owner_key(cwd: &Path, session_id: &SessionId) -> String {
-    let normalized = crate::cwd_slug(&cwd.display().to_string());
+    let normalized = crate::normalize_cwd(&cwd.display().to_string(), cfg!(windows)).into_owned();
     format!("{normalized}\0{}", session_id.as_str())
 }
 
@@ -444,7 +444,8 @@ pub(super) fn all_records_at(now: SystemTime) -> io::Result<Vec<(PathBuf, OwnerD
 
 /// Every live detached owner, optionally limited to one working directory.
 pub fn list_live_owners(cwd: Option<&Path>) -> Vec<OwnerDescriptor> {
-    let filter = cwd.map(|cwd| crate::cwd_slug(&cwd.display().to_string()));
+    let filter =
+        cwd.map(|cwd| crate::normalize_cwd(&cwd.display().to_string(), cfg!(windows)).into_owned());
     let mut live = Vec::new();
     let Ok(records) = all_records() else {
         return live;
@@ -455,7 +456,8 @@ pub fn list_live_owners(cwd: Option<&Path>) -> Vec<OwnerDescriptor> {
             continue;
         }
         if let Some(filter) = &filter
-            && crate::cwd_slug(&descriptor.cwd.display().to_string()) != *filter
+            && crate::normalize_cwd(&descriptor.cwd.display().to_string(), cfg!(windows)).as_ref()
+                != filter.as_str()
         {
             continue;
         }
@@ -470,7 +472,7 @@ pub fn list_live_owners(cwd: Option<&Path>) -> Vec<OwnerDescriptor> {
 ///
 /// Returns an I/O error when the metadata directory cannot be opened.
 pub fn find_owner_started_by(pid: u32, cwd: &Path) -> io::Result<Option<OwnerDescriptor>> {
-    let key = crate::cwd_slug(&cwd.display().to_string());
+    let key = crate::normalize_cwd(&cwd.display().to_string(), cfg!(windows)).into_owned();
     let Ok(records) = all_records() else {
         return Ok(None);
     };
@@ -478,7 +480,7 @@ pub fn find_owner_started_by(pid: u32, cwd: &Path) -> io::Result<Option<OwnerDes
         if descriptor.pid != pid || !descriptor.is_live() {
             continue;
         }
-        if crate::cwd_slug(&descriptor.cwd.display().to_string()) == key {
+        if crate::normalize_cwd(&descriptor.cwd.display().to_string(), cfg!(windows)) == key {
             return Ok(Some(descriptor));
         }
     }

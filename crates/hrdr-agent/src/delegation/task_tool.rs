@@ -542,6 +542,7 @@ impl hrdr_tools::Tool for SubagentTool {
         // Inherit the parent's resolved memory roots, so the sub-agent shares the
         // repo's PROJECT memory rather than deriving a scope of its own.
         cfg.memory_roots = ctx.memory_project.clone().zip(ctx.memory_global.clone());
+        cfg.memory_legacy = ctx.memory_project_legacy.clone();
         // ONE argument for the one identity: a bare model id (same provider) or a
         // whole `provider://model`.
         let model_arg = args

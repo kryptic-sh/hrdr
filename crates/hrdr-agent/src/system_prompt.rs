@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 
 /// Append a sub-agent persona (its role / operating instructions) after the base
@@ -18,20 +20,61 @@ pub(super) fn persona_section(persona: Option<&str>) -> String {
 const MEMORY_INDEX_MAX_LINES: usize = 200;
 const MEMORY_INDEX_MAX_BYTES: usize = 25_600;
 
-/// Storage roots for agent memory: `(project, global)` — project scoped by cwd,
-/// global shared across projects, beneath `override_base` (from `memory_dir`
-/// config) or the default `<XDG data>/memory`. `None` when neither resolves.
-pub(super) fn memory_dirs(
-    cwd: &std::path::Path,
-    override_base: Option<&std::path::Path>,
-) -> Option<(PathBuf, PathBuf)> {
-    let base = match override_base {
-        Some(p) => p.to_path_buf(),
-        None => hjkl_xdg::data_dir("hrdr").ok()?.join("memory"),
-    };
-    let project = base.join("projects").join(cwd_slug(&cwd.to_string_lossy()));
-    let global = base.join("global");
-    Some((project, global))
+/// Storage roots for agent memory, resolved for one cwd: the project folder
+/// (slug-derived under `<memory>/projects` unless explicit roots override it),
+/// the global folder, and what resolution found out about old-scheme project
+/// folders.
+pub(super) struct MemoryDirs {
+    pub project: PathBuf,
+    pub global: PathBuf,
+    /// The normalized cwd the project folder was derived for — the content of
+    /// its `cwd` marker, written by the memory tools when they create it.
+    /// `None` for explicit roots, which were never slug-derived.
+    pub marker: Option<String>,
+    /// Old-scheme sibling folders resolution found but left in place
+    /// (ambiguous, or a failed move), so `memory_view` can name them.
+    pub legacy: Vec<PathBuf>,
+}
+
+/// The `<memory base>` a cwd's project folder sits under: `override_base` (from
+/// `memory_dir` config / `--memory-dir` / `$HRDR_MEMORY_DIR`) or the default
+/// `<XDG data>/memory`. `None` when no data dir resolves.
+fn memory_base(override_base: Option<&Path>) -> Option<PathBuf> {
+    match override_base {
+        Some(p) => Some(p.to_path_buf()),
+        None => hjkl_xdg::data_dir("hrdr").ok().map(|d| d.join("memory")),
+    }
+}
+
+/// The `<memory base>/projects` root project-scoped memory folders live under,
+/// beneath `override_base` or the default `<XDG data>/memory`. `None` when no
+/// data dir resolves. Shared with the startup legacy-folder migration so both
+/// sweep and read the same directory.
+pub fn memory_projects_root(override_base: Option<&Path>) -> Option<PathBuf> {
+    memory_base(override_base).map(|base| base.join("projects"))
+}
+
+/// Storage roots for agent memory: project scoped by cwd, global shared across
+/// projects, beneath `override_base` (from `memory_dir` config) or the default
+/// `<XDG data>/memory`. `None` when no data dir resolves.
+///
+/// The project folder is resolved through the same rule the session store uses
+/// (`paths::project_dir`): an old-scheme folder for the cwd is adopted on the
+/// spot, and a plain folder belonging to another cwd resolves to the
+/// hash-suffixed name. A lookup — nothing is created here; the memory tools
+/// claim the folder (marker and all) on their first write.
+pub(super) fn memory_dirs(cwd: &Path, override_base: Option<&Path>) -> Option<MemoryDirs> {
+    let base = memory_base(override_base)?;
+    let root = base.join("projects");
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let resolved = crate::project_dir(&root, &cwd_text);
+    let marker = crate::normalize_cwd(&cwd_text, cfg!(windows)).into_owned();
+    Some(MemoryDirs {
+        project: resolved.path,
+        global: base.join("global"),
+        marker: Some(marker),
+        legacy: resolved.legacy,
+    })
 }
 
 /// Read a scope's memory index, bounded to the prompt budget. Returns the
@@ -657,6 +700,42 @@ mod tests {
         );
     }
 
+    /// A legacy project-memory folder (`<flatten>-<16 hex>`) is adopted when
+    /// the cwd resolves: its memories show up in the prompt index and the
+    /// `cwd` marker never lists as one.
+    #[test]
+    fn a_legacy_memory_folder_is_adopted_and_its_memories_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("memory");
+        let legacy = base.join("projects").join("home-me-proj-0123456789abcdef");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join("note.md"),
+            "---\nname: note\ndescription: an older memory\ntype: project\n---\n\nbody\n",
+        )
+        .unwrap();
+        let global = base.join("global");
+        std::fs::create_dir_all(&global).unwrap();
+
+        let roots = super::memory_dirs(std::path::Path::new("/home/me/proj"), Some(&base))
+            .expect("memory roots resolve");
+        assert_eq!(roots.project, base.join("projects").join("-home-me-proj"));
+        assert!(roots.legacy.is_empty());
+        assert!(!legacy.exists(), "the old folder moved into the plain one");
+        assert!(roots.project.join("note.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(roots.project.join(hrdr_tools::CWD_MARKER_FILE)).unwrap(),
+            "/home/me/proj"
+        );
+        let mem = super::gather_memory(&roots.project, &roots.global, true);
+        let project = mem.project.expect("the adopted memory is in the index");
+        assert!(
+            project.contains("- [note](note.md) — an older memory"),
+            "{project}"
+        );
+        assert!(!project.contains(hrdr_tools::CWD_MARKER_FILE), "{project}");
+    }
+
     #[test]
     fn gather_memory_reads_bounded_index_per_scope() {
         use super::{
@@ -687,23 +766,19 @@ mod tests {
         );
         // A base override relocates both scopes under it (still scope subdirs).
         let over = dir.path().join("elsewhere");
-        let (p2, g2) =
-            super::memory_dirs(std::path::Path::new("/home/x/proj"), Some(&over)).unwrap();
+        let roots = super::memory_dirs(std::path::Path::new("/home/x/proj"), Some(&over)).unwrap();
         let expected_parent = over.join("projects");
         assert_eq!(
-            p2.parent(),
+            roots.project.parent(),
             Some(expected_parent.as_path()),
             "parent should be projects/"
         );
-        assert!(
-            p2.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .starts_with("home-x-proj-"),
-            "project dir should start with 'home-x-proj-', got {:?}",
-            p2
+        assert_eq!(
+            roots.project.file_name().and_then(|n| n.to_str()),
+            Some("-home-x-proj"),
+            "the plain slug names the project folder"
         );
-        assert_eq!(g2, over.join("global"));
+        assert_eq!(roots.global, over.join("global"));
         // OKF-style `index.md` is recognized too (copy from either ecosystem).
         std::fs::remove_file(proj.join("MEMORY.md")).unwrap();
         std::fs::remove_file(glob.join("MEMORY.md")).unwrap();

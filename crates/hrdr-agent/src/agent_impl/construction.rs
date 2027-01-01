@@ -211,17 +211,17 @@ impl Agent {
         // it shares the repo's project memory instead of keying by its own,
         // possibly narrower, cwd); otherwise derive from cwd (the main agent's
         // path).
-        let mem_dirs = config
-            .memory
-            .then(|| {
-                (sandbox_mode != hrdr_tools::SandboxMode::Jail).then(|| {
-                    config
-                        .memory_roots
-                        .clone()
-                        .or_else(|| memory_dirs(&config.cwd, config.memory_dir.as_deref()))
-                })
+        let mem_dirs: Option<MemoryDirs> = (config.memory
+            && sandbox_mode != hrdr_tools::SandboxMode::Jail)
+            .then(|| match config.memory_roots.clone() {
+                Some((project, global)) => Some(MemoryDirs {
+                    project,
+                    global,
+                    marker: None,
+                    legacy: config.memory_legacy.clone(),
+                }),
+                None => memory_dirs(&config.cwd, config.memory_dir.as_deref()),
             })
-            .flatten()
             .flatten();
         // Any agent may keep memories — a sub-agent is still an agent. What it
         // may *do* is bounded by its type and permissions, not by whether it
@@ -466,9 +466,11 @@ impl Agent {
         ctx.sandbox = Arc::new(sandbox);
         ctx.max_output = config.tool_max_bytes;
         ctx.max_output_lines = config.tool_max_lines;
-        if let Some((proj, glob)) = &mem_dirs {
-            ctx.memory_project = Some(proj.clone());
-            ctx.memory_global = Some(glob.clone());
+        if let Some(dirs) = &mem_dirs {
+            ctx.memory_project = Some(dirs.project.clone());
+            ctx.memory_global = Some(dirs.global.clone());
+            ctx.memory_project_marker = dirs.marker.clone();
+            ctx.memory_project_legacy = dirs.legacy.clone();
         }
         let mut event_hooks = Vec::new();
         let hooks_disabled_in_jail = crate::hooks_off_in_jail(sandbox_mode, &config.hooks);
@@ -545,7 +547,7 @@ impl Agent {
         let project_docs_changed = false;
         let memory = mem_dirs
             .as_ref()
-            .map(|(p, g)| gather_memory(p, g, config.unix_style_paths))
+            .map(|dirs| gather_memory(&dirs.project, &dirs.global, config.unix_style_paths))
             .unwrap_or_default();
         let subagent_limits = prompt::SubagentLimits {
             read_only: config.max_readonly_subagents,

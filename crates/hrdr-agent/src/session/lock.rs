@@ -17,17 +17,17 @@ use super::{
 /// saving will leave a lock behind; this threshold prevents a permanent
 /// deadlock while avoiding false reaping of a lock that a slow filesystem or
 /// a concurrent process legitimately holds.
-pub(super) const STALE_LOCK_AGE_SECS: u64 = 60;
+pub(crate) const STALE_LOCK_AGE_SECS: u64 = 60;
 
 /// Where the session open-lock and id-reservation files record their owner's
 /// process-lease creation time: after the pid and the timestamp.
-pub(super) const SESSION_LOCK_LEASE_FIELD: usize = 2;
+pub(crate) const SESSION_LOCK_LEASE_FIELD: usize = 2;
 
 /// Retry a coordinator-attested source lock while Windows drains a delete-pending
 /// handle. The bounded window leaves room for delayed handle cleanup (including
 /// security scanners) without turning an access failure into permission to claim
 /// an unknown lock.
-pub(super) const OPEN_LOCK_ACQUIRE_ATTEMPTS: u32 = 600;
+pub(crate) const OPEN_LOCK_ACQUIRE_ATTEMPTS: u32 = 600;
 
 // ── Reservation guard ─────────────────────────────────────────────────────────
 
@@ -157,7 +157,7 @@ impl Drop for SessionLock {
     }
 }
 
-pub(super) fn remove_open_lock_file_if_owned(lock_path: &Path, pid: u32, created: Option<u64>) {
+pub(crate) fn remove_open_lock_file_if_owned(lock_path: &Path, pid: u32, created: Option<u64>) {
     let owned = std::fs::read_to_string(lock_path)
         .ok()
         .and_then(|content| {
@@ -175,7 +175,7 @@ pub(super) fn remove_open_lock_file_if_owned(lock_path: &Path, pid: u32, created
 
 /// Write `PID TIMESTAMP [LEASE]` into a newly created lock file and return
 /// `(pid, lease_created)` for ownership-checked release on drop.
-pub(super) fn write_leased_lock_content(f: &mut std::fs::File) -> (u32, Option<u64>) {
+pub(crate) fn write_leased_lock_content(f: &mut std::fs::File) -> (u32, Option<u64>) {
     let lease = hrdr_tools::current_process_lease();
     let pid = std::process::id();
     let content = match lease {

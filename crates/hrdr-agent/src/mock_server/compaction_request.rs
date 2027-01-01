@@ -587,7 +587,8 @@ async fn compaction_carries_a_note_saved_this_session_into_the_prompt() {
     // written to, so the base override goes on the config rather than the
     // resolved roots: `refresh_system` re-derives them from cwd + override.
     let base = dir.path().join("memory-base");
-    let (proj, glob) = crate::memory_dirs(dir.path(), Some(&base)).expect("a memory base");
+    let roots = crate::memory_dirs(dir.path(), Some(&base)).expect("a memory base");
+    let (proj, glob) = (roots.project, roots.global);
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&glob).unwrap();
 

@@ -165,15 +165,22 @@ impl Agent {
         // Roots that were set explicitly win, as they do at construction: a
         // delegated sub-agent inherits its parent's scope while its own cwd is
         // narrower, and deriving here would silently move its project memory.
-        let roots = self
-            .memory_roots
-            .clone()
-            .or_else(|| memory_dirs(&self.ctx.cwd, self.memory_dir.as_deref()));
+        let roots = match self.memory_roots.clone() {
+            Some((project, global)) => Some(MemoryDirs {
+                project,
+                global,
+                marker: self.ctx.memory_project_marker.clone(),
+                legacy: self.ctx.memory_project_legacy.clone(),
+            }),
+            None => memory_dirs(&self.ctx.cwd, self.memory_dir.as_deref()),
+        };
         let memory = if self.memory_enabled {
-            if let Some((proj, glob)) = roots {
-                let mem = gather_memory(&proj, &glob, self.ctx.unix_style_paths);
-                self.ctx.memory_project = Some(proj);
-                self.ctx.memory_global = Some(glob);
+            if let Some(dirs) = roots {
+                let mem = gather_memory(&dirs.project, &dirs.global, self.ctx.unix_style_paths);
+                self.ctx.memory_project = Some(dirs.project);
+                self.ctx.memory_global = Some(dirs.global);
+                self.ctx.memory_project_marker = dirs.marker;
+                self.ctx.memory_project_legacy = dirs.legacy;
                 mem
             } else {
                 MemoryIndex::default()

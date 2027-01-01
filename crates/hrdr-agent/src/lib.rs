@@ -79,6 +79,7 @@ pub use chatgpt_models::{
     parse_catalog,
 };
 mod paths;
+pub(crate) use paths::project_dir;
 pub use paths::{
     cwd_slug,
     cwd_slug_with,
@@ -86,6 +87,12 @@ pub use paths::{
     display_dir_with_style,
     display_discovery_source,
     in_git_repo,
+    normalize_cwd,
+};
+mod legacy_migration;
+pub use legacy_migration::{
+    LegacyMigrationReport,
+    migrate_legacy_project_dirs,
 };
 mod commands;
 pub use commands::{
@@ -640,7 +647,9 @@ pub use prompt::{
     gather_agent_docs,
     render_system,
 };
+pub use system_prompt::memory_projects_root;
 pub(crate) use system_prompt::{
+    MemoryDirs,
     MemoryIndex,
     build_system_prompt,
     gather_memory,

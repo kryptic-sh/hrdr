@@ -22,7 +22,7 @@ use std::sync::{
 use std::time::SystemTime;
 
 use crate::Message;
-use crate::cwd_slug;
+use crate::normalize_cwd;
 use anyhow::{
     Context,
     Result,
@@ -52,6 +52,13 @@ pub use lock::{
     list_live_session_locks_in,
     unique_session_id,
     unique_session_id_in,
+};
+pub(crate) use lock::{
+    OPEN_LOCK_ACQUIRE_ATTEMPTS,
+    SESSION_LOCK_LEASE_FIELD,
+    STALE_LOCK_AGE_SECS,
+    remove_open_lock_file_if_owned,
+    write_leased_lock_content,
 };
 pub use naming::{
     SESSION_NAME_MAX_CHARS,
@@ -335,7 +342,7 @@ pub(crate) fn saved_session_is_read_only(cwd: &str, id: &str) -> bool {
 /// opened ([`Session::open_path`]), since saving it would write to
 /// `store.cwd_dir(cwd)` and split the session across two folders.
 fn in_its_session_dir(store: &SessionStore, path: &Path, cwd: &str) -> bool {
-    path.parent() == Some(store.cwd_dir(cwd).as_path())
+    path.parent() == Some(store.cwd_dir_lookup(cwd).as_path())
 }
 
 /// `session`, loaded from `path`, unless [`in_its_session_dir`] rejects it: then
@@ -451,7 +458,7 @@ fn replay_journal(path: &Path, messages: &mut Vec<Message>) {
 
 /// Read a `.json` or `.json.zst` session file into a string, enforcing
 /// [`MAX_SESSION_FILE_BYTES`] on both metadata length and decoded bytes.
-fn read_session_file_text(path: &Path, unix_style_paths: bool) -> Result<String> {
+pub(crate) fn read_session_file_text(path: &Path, unix_style_paths: bool) -> Result<String> {
     let f = std::fs::File::open(path).with_context(|| {
         format!(
             "opening {}",
@@ -614,6 +621,12 @@ impl Session {
         std::fs::create_dir_all(&dir).with_context(|| {
             format!(
                 "creating {}",
+                hrdr_tools::display_path(&dir, unix_style_paths)
+            )
+        })?;
+        store.claim_dir(&dir, &self.state.cwd).with_context(|| {
+            format!(
+                "writing the cwd marker in {}",
                 hrdr_tools::display_path(&dir, unix_style_paths)
             )
         })?;
@@ -1171,11 +1184,11 @@ pub fn resolve_session_in(
     if let Ok(s) = Session::load_in(store, cwd, &id, unix_style_paths) {
         return Some((id, s));
     }
-    let cur = cwd_slug(cwd);
+    let cur = normalize_cwd(cwd, cfg!(windows));
     let mut metas = list_sessions_in(store, unix_style_paths);
     // Stable sort keeps newest-first ordering within each group; current cwd
     // (key `false`) sorts ahead of the rest.
-    metas.sort_by_key(|m| cwd_slug(&m.cwd) != cur);
+    metas.sort_by_key(|m| normalize_cwd(&m.cwd, cfg!(windows)) != cur);
     let arg = arg.trim();
     metas
         .into_iter()

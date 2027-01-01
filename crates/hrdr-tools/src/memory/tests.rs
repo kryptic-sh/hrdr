@@ -8,7 +8,8 @@ fn ctx_with_memory(dir: &Path) -> ToolContext {
 }
 
 /// An empty scope says so instead of printing an empty index, and a read never
-/// creates the store or an index file.
+/// creates the store or an index file. An empty project scope names the other
+/// scope.
 #[tokio::test]
 async fn view_of_an_empty_scope_says_so_and_never_writes() {
     let dir = tempfile::tempdir().unwrap();
@@ -16,12 +17,106 @@ async fn view_of_an_empty_scope_says_so_and_never_writes() {
     let out = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
     assert_eq!(
         out,
-        "(no project memory yet — save some with `memory_write`)"
+        "(no project memory yet — save some with `memory_write`, or read this machine's \
+         memory with `scope: \"global\"`)"
     );
     assert!(
         !dir.path().join("project").join("MEMORY.md").exists(),
         "a read must not write an index"
     );
+    let global = MemoryViewTool
+        .execute(json!({"scope": "global"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        global,
+        "(no global memory yet — save some with `memory_write`)"
+    );
+}
+
+/// An empty project scope names the old-scheme folders resolution found but
+/// left unmerged, instead of reading as if nothing were stored.
+#[tokio::test]
+async fn view_of_an_empty_project_scope_names_older_folder_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ctx_with_memory(dir.path());
+    let older = dir.path().join("home-me-proj-0123456789abcdef");
+    let other = dir.path().join("home-me-proj-fedcba9876543210");
+    ctx.memory_project_legacy = vec![older.clone(), other.clone()];
+    let out = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
+    assert!(out.contains("scope: \"global\""), "{out}");
+    assert!(
+        out.contains("memories under an earlier folder key:"),
+        "{out}"
+    );
+    assert!(out.contains(&older.display().to_string()), "{out}");
+    assert!(out.contains(&other.display().to_string()), "{out}");
+    assert!(
+        !dir.path().join("project").exists(),
+        "a read must not create the store"
+    );
+}
+
+/// The `cwd` marker is not a memory: it never lists, searches or indexes.
+#[tokio::test]
+async fn the_cwd_marker_is_not_listed_as_a_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ctx_with_memory(dir.path());
+    ctx.memory_project_marker = Some("/home/me/proj".to_string());
+    let root = ctx.memory_project.clone().unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(crate::CWD_MARKER_FILE), "/home/me/proj").unwrap();
+    let out = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
+    assert!(
+        out.starts_with("(no project memory yet"),
+        "the marker is not a memory: {out}"
+    );
+    let hits = MemorySearchTool
+        .execute(json!({"query": "cwd"}), &ctx)
+        .await
+        .unwrap();
+    assert!(hits.starts_with("(no matches)"), "{hits}");
+    MemoryWriteTool
+        .execute(
+            json!({"name": "note", "description": "a note", "body": "body"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let out = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
+    assert!(out.contains("- [note](note.md) — a note"), "{out}");
+    assert!(!out.contains(crate::CWD_MARKER_FILE), "{out}");
+}
+
+/// `memory_write` claims a freshly slug-derived project root by writing its
+/// `cwd` marker, so a colliding cwd cannot take the folder later.
+#[tokio::test]
+async fn a_project_memory_write_claims_the_folder_with_its_cwd_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ctx_with_memory(dir.path());
+    ctx.memory_project_marker = Some("/home/me/proj".to_string());
+    let root = ctx.memory_project.clone().unwrap();
+    MemoryWriteTool
+        .execute(
+            json!({"name": "note", "description": "d", "body": "b"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join(crate::CWD_MARKER_FILE)).unwrap(),
+        "/home/me/proj"
+    );
+    // A global write never touches the project marker.
+    let global = ctx.memory_global.clone().unwrap();
+    MemoryWriteTool
+        .execute(
+            json!({"scope": "global", "name": "g", "description": "d", "body": "b"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(!global.join(crate::CWD_MARKER_FILE).exists());
 }
 
 #[tokio::test]

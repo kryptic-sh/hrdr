@@ -739,7 +739,8 @@ fn generated_prompt_paths_follow_live_style_without_rewriting_bodies() {
     for memory in [false, true] {
         std::fs::write(dir.path().join("AGENTS.md"), body).unwrap();
         let memory_base = dir.path().join("memory");
-        let (project, global) = super::memory_dirs(dir.path(), Some(&memory_base)).unwrap();
+        let roots = super::memory_dirs(dir.path(), Some(&memory_base)).unwrap();
+        let (project, global) = (roots.project, roots.global);
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&global).unwrap();
         for root in [&project, &global] {

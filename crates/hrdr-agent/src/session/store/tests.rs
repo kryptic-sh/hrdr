@@ -100,8 +100,8 @@ fn default_store_paths_match_the_sessions_dir_layout() {
 fn a_store_slugs_cwds_for_the_platform_style_it_carries() {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = r"C:\Users\Me\Proj";
-    let windows_dir = tmp.path().join("c-users-me-proj-c798652c0c5c2beb");
-    let unix_dir = tmp.path().join("c-users-me-proj-2eaf83d438752acd");
+    let windows_dir = tmp.path().join("c--users-me-proj");
+    let unix_dir = tmp.path().join(r"C-\Users\Me\Proj");
 
     let windows = SessionStore::new(tmp.path()).with_windows_slugs(true);
     assert_eq!(windows.cwd_dir(cwd), windows_dir);
@@ -121,9 +121,9 @@ fn a_store_slugs_cwds_for_the_platform_style_it_carries() {
 
     // The plain store keeps this host's style.
     let local_slug = if cfg!(windows) {
-        "c-users-me-proj-c798652c0c5c2beb"
+        "c--users-me-proj"
     } else {
-        "c-users-me-proj-2eaf83d438752acd"
+        r"C-\Users\Me\Proj"
     };
     let local = SessionStore::new(tmp.path());
     assert_eq!(local.cwd_dir(cwd), tmp.path().join(local_slug));
@@ -825,12 +825,12 @@ fn a_long_cwd_round_trips_through_the_store() {
         let cwd = long_cwd("one");
         // The cwd really is long enough that the uncapped slug would overflow
         // NAME_MAX, and the cap really bit.
-        let flattened = crate::paths::flatten_slug(&cwd);
+        let plain = crate::paths::plain_cwd_slug_with(&cwd, cfg!(windows));
         assert!(
-            flattened.len() + 1 + CWD_SLUG_HASH_HEX_CHARS > 255,
+            plain.len() + 1 + CWD_SLUG_HASH_HEX_CHARS > 255,
             "the test cwd's uncapped slug still fits NAME_MAX"
         );
-        assert!(flattened.len() > CWD_SLUG_MAX_BYTES - CWD_SLUG_HASH_HEX_CHARS - 1);
+        assert!(plain.len() > CWD_SLUG_MAX_BYTES);
         let slug = cwd_slug(&cwd);
         assert!(slug.len() <= CWD_SLUG_MAX_BYTES);
 
@@ -929,4 +929,65 @@ fn sweep_sessions_in_acts_only_on_the_given_root() {
             "a sweep of one store must not compress another root's sessions"
         );
     });
+}
+
+/// A saved session claims its folder with the `cwd` marker, and the marker is
+/// never listed as a session.
+#[test]
+fn a_saved_session_claims_its_folder_with_the_cwd_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(tmp.path());
+    let cwd = "/home/me/proj";
+    let mut saved = crate::save_session_in(&store, &store_state(cwd, "Marker"), true)
+        .unwrap()
+        .expect("a saveable session");
+    drop(saved.open_lock.take());
+    let dir = store.cwd_dir(cwd);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(crate::paths::CWD_MARKER_FILE)).unwrap(),
+        cwd
+    );
+    let listed = crate::list_sessions_in(&store, true);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, saved.id);
+    assert!(listed[0].error.is_none(), "the marker is not a session row");
+}
+
+/// An old-scheme session folder (`<flatten>-<16 hex>`) is adopted when the
+/// cwd is resolved: its session loads, the folder moves to the plain name with
+/// the `cwd` marker, and the marker is never listed as a session.
+#[test]
+fn a_legacy_session_folder_is_adopted_and_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(tmp.path());
+    let cwd = "/home/me/Proj";
+    let legacy = tmp.path().join("home-me-proj-0123456789abcdef");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let session = crate::Session {
+        version: 2,
+        created: 1,
+        updated: 2,
+        state: store_state(cwd, "Old"),
+    };
+    std::fs::write(
+        legacy.join("old.json"),
+        serde_json::to_string(&session).unwrap(),
+    )
+    .unwrap();
+    // Not listed while it sits in the old folder: nothing resolved this cwd yet.
+    assert!(crate::list_sessions_in(&store, true).is_empty());
+
+    let loaded = crate::Session::load_in(&store, cwd, "old", true).unwrap();
+    assert_eq!(loaded.state.name, "Old");
+    assert!(!legacy.exists(), "the old folder moved");
+    let plain = tmp.path().join("-home-me-Proj");
+    assert!(plain.join("old.json").is_file());
+    assert_eq!(
+        std::fs::read_to_string(plain.join(crate::paths::CWD_MARKER_FILE)).unwrap(),
+        cwd
+    );
+    let listed = crate::list_sessions_in(&store, true);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, "old");
+    assert!(listed[0].error.is_none(), "the marker is not a session row");
 }

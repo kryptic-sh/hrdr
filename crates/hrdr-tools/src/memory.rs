@@ -314,7 +314,7 @@ impl Tool for MemoryViewTool {
         let a: NamedArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
         let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
-            return Ok(view_index(scope, root));
+            return Ok(view_index(scope, root, ctx));
         };
         let slug = safe_stem(name)?;
         let file = resolve(root, &format!("{slug}.md"))?;
@@ -384,6 +384,7 @@ impl Tool for MemoryWriteTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: EntryArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        claim_project_root(scope, root, ctx, true)?;
         let name = require_field(self.name(), &a.name, "name")?;
         let slug = safe_stem(name)?;
         let description = require_field(self.name(), &a.description, "description")?.to_string();
@@ -460,6 +461,7 @@ impl Tool for MemoryEditTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: EntryArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        claim_project_root(scope, root, ctx, false)?;
         let name = require_field(self.name(), &a.name, "name")?;
         let slug = safe_stem(name)?;
         let file = resolve(root, &format!("{slug}.md"))?;
@@ -525,6 +527,7 @@ impl Tool for MemoryDeleteTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: NamedArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        claim_project_root(scope, root, ctx, false)?;
         let name = require_field(self.name(), &a.name, "name")?;
         let slug = safe_stem(name)?;
         let file = resolve(root, &format!("{slug}.md"))?;
@@ -1432,13 +1435,61 @@ fn rebuild_index(root: &Path, regenerate: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Claim the project memory root for the cwd it was resolved for: write the
+/// root's [`CWD_MARKER_FILE`](crate::CWD_MARKER_FILE) before any memory file
+/// lands in it. No-op for the global scope, for an explicit (inherited) root,
+/// and — unless `create` — when the root does not exist yet.
+fn claim_project_root(scope: &str, root: &Path, ctx: &ToolContext, create: bool) -> Result<()> {
+    if scope != "project" {
+        return Ok(());
+    }
+    let Some(marker) = ctx.memory_project_marker.as_deref() else {
+        return Ok(());
+    };
+    if !create && !root.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(root)?;
+    let path = root.join(crate::CWD_MARKER_FILE);
+    // Never overwrite another cwd's marker: a folder whose marker names a
+    // different cwd was not resolved to this root.
+    if std::fs::read_to_string(&path).is_ok() {
+        return Ok(());
+    }
+    hrdr_llm::write_atomic(&path, marker.as_bytes())?;
+    Ok(())
+}
+
 /// `memory_view` with no name: the derived pointer index, or the scope's own
 /// hand-written index file when it holds no memory files to derive one from,
 /// or the note that the scope is empty. A read never writes.
-fn view_index(scope: &str, root: &Path) -> String {
-    derived_index_text(root)
+///
+/// An empty project scope names the other scope (`scope: "global"`) and any
+/// old-scheme folder resolution found but left unmerged, so an orphaned store
+/// is never silently reported as nothing.
+fn view_index(scope: &str, root: &Path, ctx: &ToolContext) -> String {
+    if let Some(text) = derived_index_text(root)
         .or_else(|| existing_index_text(root).filter(|t| !t.trim().is_empty()))
-        .unwrap_or_else(|| format!("(no {scope} memory yet — save some with `memory_write`)"))
+    {
+        return text;
+    }
+    let mut note = format!("(no {scope} memory yet — save some with `memory_write`");
+    if scope == "project" {
+        note.push_str(", or read this machine's memory with `scope: \"global\"`");
+        if !ctx.memory_project_legacy.is_empty() {
+            let keys: Vec<String> = ctx
+                .memory_project_legacy
+                .iter()
+                .map(|path| crate::display_path(path, ctx.unix_style_paths))
+                .collect();
+            note.push_str(&format!(
+                "; memories under an earlier folder key: {}",
+                keys.join(", ")
+            ));
+        }
+    }
+    note.push(')');
+    note
 }
 
 /// A memory's searchable fields, lowercased once so every needle scored against

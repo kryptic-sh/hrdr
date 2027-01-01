@@ -39,10 +39,14 @@ pub fn open_latest_session_for_cwd_in(
     cwd: &str,
     unix_style_paths: bool,
 ) -> Result<Option<(String, Session, crate::SessionLock)>, crate::SessionBusy> {
-    let cur = hrdr_agent::cwd_slug(cwd);
+    // Resolve this cwd's folder first: resolving adopts an old-scheme folder
+    // for the cwd into it, and the list only shows sessions already in their
+    // cwd's folder.
+    let _ = store.cwd_dir(cwd);
+    let cur = hrdr_agent::normalize_cwd(cwd, cfg!(windows));
     let Some(meta) = crate::list_sessions_in(store, unix_style_paths)
         .into_iter()
-        .find(|m| hrdr_agent::cwd_slug(&m.cwd) == cur)
+        .find(|m| hrdr_agent::normalize_cwd(&m.cwd, cfg!(windows)) == cur)
     else {
         return Ok(None);
     };
@@ -101,10 +105,12 @@ pub fn open_latest_session_for_cwd_tail_first_in(
     unix_style_paths: bool,
     target_turns: usize,
 ) -> Result<Option<TailFirstSessionOpen>, crate::SessionBusy> {
-    let cur = hrdr_agent::cwd_slug(cwd);
+    // See `open_latest_session_for_cwd_in`: resolve/adopt the folder first.
+    let _ = store.cwd_dir(cwd);
+    let cur = hrdr_agent::normalize_cwd(cwd, cfg!(windows));
     let Some(meta) = crate::list_sessions_in(store, unix_style_paths)
         .into_iter()
-        .find(|m| hrdr_agent::cwd_slug(&m.cwd) == cur)
+        .find(|m| hrdr_agent::normalize_cwd(&m.cwd, cfg!(windows)) == cur)
     else {
         return Ok(None);
     };
@@ -252,6 +258,54 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(id, "new");
+        });
+    }
+
+    /// A legacy-named session folder (`<flatten>-<16 hex>`) is adopted when its
+    /// cwd is resolved: startup auto-resume finds it, the list shows it, and the
+    /// `cwd` marker is not listed as a session.
+    #[test]
+    fn a_legacy_named_session_folder_is_adopted_and_resumes() {
+        hrdr_test_support::with_test_env(|tmp| {
+            let cwd = tmp.path().join("p").to_string_lossy().into_owned();
+            let old_flatten = cwd
+                .trim()
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                .collect::<String>();
+            let old_flatten = old_flatten
+                .split('-')
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_lowercase();
+            let mut st = state("old", &cwd);
+            st.messages.push(Message::assistant("hello"));
+            let saved = Session::new(st).save("old", true).unwrap();
+            let plain_dir = saved.parent().unwrap().to_path_buf();
+            let legacy_dir = crate::sessions_dir().join(format!("{old_flatten}-0123456789abcdef"));
+            std::fs::create_dir_all(&legacy_dir).unwrap();
+            std::fs::rename(&saved, legacy_dir.join("old.json")).unwrap();
+            std::fs::remove_dir_all(&plain_dir).unwrap();
+
+            let (id, session, lock) = open_latest_session_for_cwd(&cwd, true)
+                .unwrap()
+                .expect("the legacy folder is adopted and resumes");
+            assert_eq!(id, "old");
+            assert_eq!(session.state.name, "old");
+            drop(lock);
+            assert!(!legacy_dir.exists(), "the legacy folder moved");
+            assert!(plain_dir.join("old.json").is_file());
+            let text = session_list_text(true);
+            assert!(text.contains("old — old  ["), "{text}");
+            assert!(
+                !text.contains(".cwd"),
+                "the marker is not a session row: {text}"
+            );
+            assert!(
+                crate::list_sessions(true).iter().all(|m| m.error.is_none()),
+                "no error rows"
+            );
         });
     }
 

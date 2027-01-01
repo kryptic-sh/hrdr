@@ -811,10 +811,14 @@ fn a_child_event_writes_no_durable_files() {
     let node_store = SessionStore::for_node(state_dir.path(), &fp).expect("node partition");
     let parent_json = node_store.session_json("/tmp/demo", &parent_id);
     let parent_jsonl = node_store.session_jsonl("/tmp/demo", &parent_id);
+    let parent_marker = node_store
+        .cwd_dir("/tmp/demo")
+        .join(hrdr_tools::CWD_MARKER_FILE);
     assert_eq!(
         files_under(state_dir.path()),
         {
             let mut expected = vec![
+                parent_marker.display().to_string(),
                 parent_json.display().to_string(),
                 parent_jsonl.display().to_string(),
             ];
