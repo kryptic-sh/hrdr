@@ -190,6 +190,23 @@ jobs:
         timeout-minutes: 20
         working-directory: crates/hrdr-agent/web/hub
         run: npm test
+      # The cross-UI drift guard: the shared golden fixtures
+      # (crates/hrdr-transcript/src/golden_parity.json) are folded by the native
+      # Rust core and by the built WASM module the PWA loads, so a change to the
+      # core's structure, section boundaries, timings, tool/file counts or
+      # summary line that reaches one frontend and not the other fails this
+      # step. The hub's `tests/e2e/transcript-parity.spec.js` runs the same
+      # fixtures in Chromium as part of the E2E step below.
+      - name: Transcript parity fixtures (native core and WASM)
+        if:
+          ${{ !cancelled() && steps.checkout.outcome == 'success' &&
+          steps.pwa-node.outcome == 'success' && steps.pwa-install.outcome ==
+          'success' && steps.rust-checks.outputs.setup-ok == 'true' }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          cargo test --locked -p hrdr-transcript parity_tests
+          npm --prefix crates/hrdr-agent/web/hub run test:parity
       - name: Install Playwright Chromium
         id: pwa-chromium
         if:
