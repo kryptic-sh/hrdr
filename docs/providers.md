@@ -54,7 +54,10 @@ vendor-doc facts.
   live `notice` line — the same `type` and `text`, and no `seq`/`at_ms`, because
   a retry adds no transcript row and so has nothing to stamp. Nothing on screen
   shows a stale number, and a retry the budget refuses (non-transient, or spent)
-  ends the turn with its failure as before.
+  ends the turn with its failure as before. A transport failure — no HTTP
+  status, so no answer at all — names the endpoint it could not reach
+  (`network error at http://127.0.0.1:8080/v1`), so a first message against a
+  server that is not listening says which server in the wait itself.
 - **Mid-stream retries after visible text stay.** A timeout (or drop) after
   partial text or reasoning was emitted still retries within the shared round
   budget, and the retry's own event runs `hrdr_transcript::apply_retry_boundary`

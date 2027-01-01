@@ -312,7 +312,7 @@ impl Agent {
                     if budget
                         .retry(&e, &mut |a: RetryAttempt| {
                             on_event(AgentEvent::Retry(RetryNotice::new(
-                                retry_cause_label(&e),
+                                retry_cause_label(&e, self.client.base_url()),
                                 a,
                             )));
                         })
@@ -335,7 +335,12 @@ impl Agent {
 
 /// Short human label for a retry cause, used as the cause `AgentEvent::Retry`
 /// carries.
-fn retry_cause_label(err: &anyhow::Error) -> std::borrow::Cow<'static, str> {
+///
+/// A failure with no HTTP status is one the client never got an answer to, so
+/// the label names the endpoint it could not reach: a first message against a
+/// server that is not listening retries for minutes, and the address is what
+/// says which server that is.
+fn retry_cause_label(err: &anyhow::Error, endpoint: &str) -> std::borrow::Cow<'static, str> {
     if let Some(ce) = err.downcast_ref::<hrdr_llm::ChatError>()
         && ce.kind == hrdr_llm::ChatErrorKind::Timeout
     {
@@ -349,7 +354,7 @@ fn retry_cause_label(err: &anyhow::Error) -> std::borrow::Cow<'static, str> {
         Some(408) => std::borrow::Cow::Borrowed("request timeout (HTTP 408)"),
         Some(code @ 500..=599) => std::borrow::Cow::Owned(format!("server error (HTTP {code})")),
         Some(code) => std::borrow::Cow::Owned(format!("HTTP {code}")),
-        None => std::borrow::Cow::Borrowed("network error"),
+        None => std::borrow::Cow::Owned(format!("network error at {endpoint}")),
     }
 }
 
@@ -376,22 +381,31 @@ mod tests {
     #[test]
     fn retry_cause_label_describes_http_and_transport_errors() {
         assert_eq!(
-            retry_cause_label(&chat_error(Some(429))),
+            retry_cause_label(&chat_error(Some(429)), "http://127.0.0.1:8080/v1"),
             "rate limited (HTTP 429)"
         );
         assert_eq!(
-            retry_cause_label(&chat_error(Some(408))),
+            retry_cause_label(&chat_error(Some(408)), "http://127.0.0.1:8080/v1"),
             "request timeout (HTTP 408)"
         );
         assert_eq!(
-            retry_cause_label(&chat_error(Some(503))),
+            retry_cause_label(&chat_error(Some(503)), "http://127.0.0.1:8080/v1"),
             "server error (HTTP 503)"
         );
-        assert_eq!(retry_cause_label(&chat_error(Some(418))), "HTTP 418");
-        assert_eq!(retry_cause_label(&chat_error(None)), "network error");
         assert_eq!(
-            retry_cause_label(&anyhow::anyhow!("connection reset by peer")),
-            "network error"
+            retry_cause_label(&chat_error(Some(418)), "http://127.0.0.1:8080/v1"),
+            "HTTP 418"
+        );
+        assert_eq!(
+            retry_cause_label(&chat_error(None), "http://127.0.0.1:8080/v1"),
+            "network error at http://127.0.0.1:8080/v1"
+        );
+        assert_eq!(
+            retry_cause_label(
+                &anyhow::anyhow!("connection reset by peer"),
+                "http://127.0.0.1:8080/v1"
+            ),
+            "network error at http://127.0.0.1:8080/v1"
         );
     }
 
@@ -403,7 +417,10 @@ mod tests {
             kind: ChatErrorKind::Timeout,
             message: "stream timed out: no data for 60s mid-response".to_string(),
         });
-        assert_eq!(retry_cause_label(&timeout), "stream timeout");
+        assert_eq!(
+            retry_cause_label(&timeout, "http://127.0.0.1:8080/v1"),
+            "stream timeout"
+        );
     }
 
     fn chunk(content: Option<&str>, reasoning: Option<&str>) -> ChatChunk {

@@ -17,8 +17,8 @@ use hrdr_llm::RetryAttempt;
 /// which attempt comes next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryNotice {
-    /// What failed, in a few words: `rate limited (HTTP 429)`, `network error`,
-    /// `stream interrupted`.
+    /// What failed, in a few words: `rate limited (HTTP 429)`,
+    /// `network error at http://127.0.0.1:8080/v1`, `stream interrupted`.
     pub cause: String,
     /// The whole wait the agent announced; the retry is attempted when it ends.
     pub delay: Duration,
