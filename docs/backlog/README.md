@@ -20,7 +20,6 @@ TUI front-end/UI polish mixed in.
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
-- [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
 - [The activity summary line shows a spinner and in-progress work](tui-activity-summary-completed-only.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
@@ -192,7 +191,6 @@ TUI front-end/UI polish mixed in.
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
-- [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
 - [A TUI resume does not re-apply the persisted agent profile](tui-resume-does-not-reapply-agent-profile.md)
 
 ## Testing and flakes

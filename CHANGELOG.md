@@ -104,6 +104,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Activity sections now expand to one line per member: clicking the summary
+  lists a one-line row per thinking block and tool call, clicking a row opens
+  only that member's body, clicking the blank line between rows (or `Esc`, or
+  the summary) folds the list again, and `Up`/`Down` (or `j`/`k` in vim Normal
+  mode) with `Enter`/`Space` drive the same list from the keyboard. The
+  collapsed → listed → member-open states live in the shared core
+  (`ActivitySectionState`) (`crates/hrdr-transcript`, `crates/hrdr-tui`).
 - The running turn's working row now says what is actually running:
   `waiting for <model>…`, `thinking…` while a thought block is still open,
   `writing…`, and for a tool the call's own words — a `shell` call's quoted
