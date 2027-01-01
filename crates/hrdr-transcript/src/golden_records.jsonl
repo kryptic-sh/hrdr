@@ -3,8 +3,10 @@
 {"t":"reasoning","text":"hmm"}
 {"t":"text","chunk":"hello \"quoted\" ✓\n"}
 {"t":"tool_start","id":"t1","name":"edit","args":"{\"path\":\"src/main.rs\"}"}
+{"t":"tool_start_continuation","id":"t1","chunk":" tail"}
 {"t":"tool_output","id":"t1","chunk":"out"}
 {"t":"tool_end","id":"t1","name":"edit","result":"ok","ok":true}
+{"t":"tool_end_continuation","id":"t1","chunk":"more"}
 {"t":"tool_end","id":"t2","name":"shell","result":"boom","ok":false}
 {"t":"notice","msg":"retrying"}
 {"t":"peer_delivered","sender":{"session_id":"s1","session_name":"worker","cwd":"/repo","agent":"main"},"text":"hi"}

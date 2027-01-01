@@ -68,11 +68,14 @@ pub use record::{
     EndStatus,
     Line,
     Record,
+    RejoinContinuations,
     TranscriptCost,
     delta_len,
     error_notice,
     fold_lines,
     max_line_seq,
     merge,
+    rejoin_continuations,
+    split_tool_payload,
 };
 pub use transcript::*;

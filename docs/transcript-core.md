@@ -165,6 +165,23 @@ stays with each renderer. "Hub-only" is network-stack state.
   else plain text). `HighlightCache` keeps the incremental streaming path the
   TUI paints from. The TUI's `hrdr-app` re-exports these under its old path; the
   hub PWA gets the same spans through the WASM export.
+- **Built (2027-01-02, Slice 6 part 2 — continuation records):** a large tool
+  payload is split instead of truncated. `Record::ToolStartContinuation` /
+  `Record::ToolEndContinuation` carry the rest of a `ToolStart.args` or
+  `ToolEnd.result` whose head record holds the first piece;
+  `split_tool_payload(record, max_payload_bytes)` cuts a tool record into its
+  head plus pieces of at most `max_payload_bytes` on UTF-8 character boundaries,
+  and `rejoin_continuations` folds each piece back onto its head, yielding a
+  continuation that has no head to extend (torn head, wrong `id`) as an error
+  the caller counts as skipped. `fold_lines` folds through it, so a split
+  payload folds to the transcript the one unsplit record folds to, and a
+  headless continuation costs only that piece. The durable writer
+  (`TranscriptLog`) splits at `TOOL_PAYLOAD_LINE_MAX_BYTES` (32 KiB), the head
+  line taking the canonical stamp and a continuation none, and `read_records`
+  rejoins so a record list holds one logical record per event; a single unsplit
+  record written before continuations folds unchanged. The hub wire is not
+  changed: `HubEvent` and `bound_hub_event`'s per-field truncation remain until
+  the canonical-record protocol bump (`agent-seam` slice 5.1).
 - **Built (2027-01-01, Slice 4 S4-B part 1):** the incremental seams — the
   reducer's `EntryOp` (`Push`, `AppendText`, `AppendResult`, `SettleThought`,
   `Replace`) and `TranscriptMutation.ops`, the entry operations in the order the

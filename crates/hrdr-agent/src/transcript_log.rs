@@ -221,6 +221,17 @@ const COALESCE_BYTES: usize = 512;
 /// [`TranscriptLog::flush`].
 const COALESCE_AGE: Duration = Duration::from_millis(500);
 
+/// Most UTF-8 bytes of tool payload (`ToolStart.args`, `ToolEnd.result`) one
+/// transcript line carries. A larger payload is written as its record plus the
+/// continuation records that carry the rest
+/// ([`hrdr_transcript::split_tool_payload`]), which the fold rejoins
+/// ([`hrdr_transcript::fold_lines`]), so the whole payload still reads back:
+/// no single line grows with a tool's output, and a reader that carries record
+/// lines over a bounded frame can carry any one of them. A byte that needs
+/// escaping in JSON takes at most six bytes there, so even a payload of control
+/// characters keeps its line inside the hub wire's per-event budget.
+const TOOL_PAYLOAD_LINE_MAX_BYTES: usize = 32 * 1024;
+
 /// An open append-only transcript file for one sub-agent run.
 pub struct TranscriptLog {
     file: File,
@@ -487,20 +498,32 @@ impl TranscriptLog {
     /// * If even the rollback fails, [`Self::torn`] is set and the next record
     ///   opens with a newline — the damage stays confined to one line, which
     ///   [`read_transcript`] skips.
+    ///
+    /// A tool payload larger than [`TOOL_PAYLOAD_LINE_MAX_BYTES`] is written as
+    /// its record plus the continuation records holding the rest, in the same
+    /// one write: the head line carries the record's canonical stamp and a
+    /// continuation line carries none, and a partial write rolls the whole
+    /// group back together.
     fn append_line(&mut self, record: &Record, stamp: Option<crate::EventStamp>) {
-        let line = match stamp {
-            Some(stamp) => Line::stamped(record, stamp.seq, stamp.at_ms),
-            None => Line::framing(record),
-        };
-        let Ok(json) = serde_json::to_string(&line) else {
-            return;
-        };
-        let mut buf = String::with_capacity(json.len() + 2);
+        let mut buf = String::new();
         if self.torn {
             buf.push('\n');
         }
-        buf.push_str(&json);
-        buf.push('\n');
+        for (index, part) in
+            hrdr_transcript::split_tool_payload(record, TOOL_PAYLOAD_LINE_MAX_BYTES)
+                .iter()
+                .enumerate()
+        {
+            let line = match stamp {
+                Some(stamp) if index == 0 => Line::stamped(part.as_ref(), stamp.seq, stamp.at_ms),
+                _ => Line::framing(part.as_ref()),
+            };
+            let Ok(json) = serde_json::to_string(&line) else {
+                return;
+            };
+            buf.push_str(&json);
+            buf.push('\n');
+        }
         // The record boundary to roll back to if this append tears.
         let before = self.len;
         match append_all(&mut self.file, buf.as_bytes()) {
@@ -678,12 +701,18 @@ pub(crate) fn inspect_transcript_retention(path: &Path) -> Option<TranscriptRete
 
 /// Every parsable [`Record`] in a transcript (`.jsonl` or `.jsonl.zst`), in
 /// order. A torn or malformed line is skipped rather than truncating the rest,
-/// matching [`fold_lines`]'s tolerance.
+/// matching [`fold_lines`]'s tolerance. The continuation records a large tool
+/// payload was split into are rejoined onto the record they continue, so a
+/// caller holding the records gets one per event whatever the file holds.
 pub(crate) fn read_records(path: &Path) -> std::io::Result<Vec<Record>> {
     let lines = text_lines_result(path)?;
-    Ok(lines
+    let records = lines
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<Record>(&line).ok())
+        .map(|record| (record, ()));
+    Ok(hrdr_transcript::rejoin_continuations(records)
+        .filter_map(Result::ok)
+        .map(|(record, ())| record)
         .collect())
 }
 
@@ -3388,5 +3417,160 @@ mod tests {
         // Bulky bookkeeping is dropped.
         assert_eq!(from_event(&AgentEvent::TurnDone), None);
         assert_eq!(from_event(&AgentEvent::History(Arc::new(Vec::new()))), None);
+    }
+
+    /// A tool payload past [`TOOL_PAYLOAD_LINE_MAX_BYTES`] lands as its record
+    /// plus continuation lines, each within the bound, and both readers rejoin
+    /// it: `read_transcript` folds the exact payload back and `read_records`
+    /// hands out one logical record per event.
+    #[test]
+    fn a_large_tool_result_is_written_as_continuation_lines_and_folds_back_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("010.jsonl");
+        let result = format!(
+            "{}{} tail",
+            "x".repeat(TOOL_PAYLOAD_LINE_MAX_BYTES * 2 + 100),
+            "ü".repeat(64)
+        );
+        let start = Record::ToolStart {
+            id: "t1".into(),
+            name: "shell".into(),
+            args: r#"{"command":"seq 1 200000"}"#.into(),
+        };
+        let end = Record::ToolEnd {
+            id: "t1".into(),
+            name: "shell".into(),
+            result: result.clone(),
+            ok: true,
+        };
+        let mut t = TranscriptLog::create(dir.path(), "010").unwrap();
+        t.write_stamped(&start, stamp(1, 1_000));
+        t.write_stamped(&end, stamp(2, 2_000));
+        drop(t);
+
+        let lines: Vec<String> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_string)
+            .collect();
+        assert!(lines.len() > 3, "the result spilled onto continuations");
+        let raw: Vec<Record> = lines
+            .iter()
+            .map(|line| serde_json::from_str::<Record>(line).unwrap())
+            .collect();
+        assert_eq!(raw[0], start);
+        assert!(matches!(
+            &raw[1],
+            Record::ToolEnd { result, ok: true, .. }
+                if result.len() <= TOOL_PAYLOAD_LINE_MAX_BYTES
+        ));
+        assert!(
+            raw[2..].iter().all(|record| matches!(
+                record,
+                Record::ToolEndContinuation { chunk, .. }
+                    if chunk.len() <= TOOL_PAYLOAD_LINE_MAX_BYTES
+            )),
+            "every continuation is a bounded piece of the result: {raw:?}"
+        );
+        assert_eq!(
+            line_stamps(&path)[2..],
+            vec![(None, None); lines.len() - 2],
+            "only the head line carries the record's canonical stamp"
+        );
+
+        let entries = read_transcript(&path);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].seq, Some(1));
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { id, result: folded, ok: true, done: true, .. }
+                if id == "t1" && folded == &result
+        ));
+
+        assert_eq!(
+            read_records(&path).unwrap(),
+            vec![start, end],
+            "one logical record per event, the payload rejoined whole"
+        );
+    }
+
+    /// A file written before continuations — one line holding a very large
+    /// `ToolEnd.result` — keeps folding to the whole payload: splitting is the
+    /// writer's choice, never a shape the fold requires.
+    #[test]
+    fn a_legacy_unsplit_large_tool_result_still_folds_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("011-legacy-large.jsonl");
+        let result = "z".repeat(TOOL_PAYLOAD_LINE_MAX_BYTES * 2);
+        let start = Record::ToolStart {
+            id: "t1".into(),
+            name: "shell".into(),
+            args: "{}".into(),
+        };
+        let end = Record::ToolEnd {
+            id: "t1".into(),
+            name: "shell".into(),
+            result: result.clone(),
+            ok: true,
+        };
+        let body = [
+            serde_json::to_string(&Line::stamped(&start, 1, 1_000)).unwrap(),
+            serde_json::to_string(&Line::stamped(&end, 2, 2_000)).unwrap(),
+        ]
+        .join("\n");
+        std::fs::write(&path, format!("{body}\n")).unwrap();
+
+        let entries = read_transcript(&path);
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { result: folded, ok: true, done: true, .. }
+                if folded == &result
+        ));
+        assert_eq!(read_records(&path).unwrap(), vec![start, end]);
+    }
+
+    /// A continuation line torn away mid-payload leaves the result with the
+    /// pieces that did land, counted as one skipped line, and the records after
+    /// it still fold.
+    #[test]
+    fn a_torn_continuation_leaves_the_payload_it_has_and_the_rest_folds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("012-torn-continuation.jsonl");
+        let chunk = "y".repeat(TOOL_PAYLOAD_LINE_MAX_BYTES);
+        let head = Record::ToolEnd {
+            id: "t1".into(),
+            name: "shell".into(),
+            result: "head ".into(),
+            ok: true,
+        };
+        let lines = [
+            serde_json::to_string(&Line::stamped(
+                &Record::ToolStart {
+                    id: "t1".into(),
+                    name: "shell".into(),
+                    args: "{}".into(),
+                },
+                1,
+                1_000,
+            ))
+            .unwrap(),
+            serde_json::to_string(&Line::stamped(&head, 2, 2_000)).unwrap(),
+            format!(r#"{{"t":"tool_end_continuation","id":"t1","chunk":"{chunk}"}}"#),
+            r#"{"t":"tool_end_continuation","id":"t1","chunk":"torn"#.to_string(),
+            r#"{"t":"text","chunk":"after","seq":3,"at_ms":3000}"#.to_string(),
+        ];
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let (entries, skipped) = fold_transcript(&path);
+        assert_eq!(skipped, 1, "the torn line alone is skipped");
+        assert_eq!(entries.len(), 2);
+        let want = format!("head {chunk}");
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { result, ok: true, done: true, .. } if result == &want
+        ));
+        assert!(matches!(&entries[1].kind, crate::EntryKind::Assistant(text) if text == "after"));
     }
 }

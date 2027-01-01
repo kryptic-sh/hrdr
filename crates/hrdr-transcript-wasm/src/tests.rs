@@ -158,6 +158,37 @@ fn fold_reports_skipped_lines_and_uses_the_injected_fallback_time_for_legacy_lin
     assert_eq!(view["cost"], Value::Null);
 }
 
+/// Continuation records a large tool payload was split into rejoin across the
+/// bridge's `fold`: the view carries the whole payload, as if it had never been
+/// split, and no line is reported skipped.
+#[test]
+fn fold_rejoins_tool_payload_continuation_lines() {
+    let jsonl = [
+        format!(r#"{{"t":"tool_start","id":"c1","name":"shell","args":"{{}}","seq":1,"at_ms":{T0}}}"#),
+        format!(
+            r#"{{"t":"tool_end","id":"c1","name":"shell","result":"head ","ok":true,"seq":2,"at_ms":{}}}"#,
+            T0 + 100
+        ),
+        r#"{"t":"tool_end_continuation","id":"c1","chunk":"middle "}"#.to_string(),
+        r#"{"t":"tool_end_continuation","id":"c1","chunk":"tail"}"#.to_string(),
+    ]
+    .join("\n");
+
+    let mut state = TranscriptState::new();
+    let view = parse(&state.fold(&jsonl, T0).expect("valid JSONL folds"));
+
+    assert_eq!(view["skipped"], 0);
+    let entries = view["entries"].as_array().expect("entries array");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["data"]["result"], "head middle tail",
+        "the split payload rejoins onto the record before it: {}",
+        entries[0]
+    );
+    assert_eq!(entries[0]["data"]["done"], true);
+    assert_eq!(entries[0]["seq"], 1);
+}
+
 #[test]
 fn an_empty_fold_yields_an_empty_view_and_bad_fallback_times_are_rejected() {
     let mut state = TranscriptState::new();

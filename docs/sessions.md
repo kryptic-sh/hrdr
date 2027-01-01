@@ -119,7 +119,10 @@ session's last save is written, also when none is pending behind it.
   reply block closes and the thought before it settles at the line's own
   `at_ms`), so no migration is needed — the pre-1.0 rule is that an old file
   written in the current shape must load, not that a new file loads in an old
-  build.
+  build. The tool-payload continuation variants
+  (`Record::ToolStartContinuation`, `Record::ToolEndContinuation`, 2027-01-02)
+  are read forward the same way: an older build skips the piece, losing only
+  that part of the payload.
 - Owner direction (2027-01-01): a read should warn and load what it can instead
   of failing the whole file on one unreadable field, variant or record. The
   `.jsonl` trail already skips a bad line; the `.json` snapshot graph does not
@@ -276,7 +279,13 @@ The durable contract every writer of session files has to match
   `AlreadyExists`, also when only its `.zst` exists). `append` scans the
   existing lines (`max_line_seq`) for the highest persisted `seq`, exposed by
   `TranscriptLog::highest_seq`, so a reopened log seeds its agent's
-  `StampSource` above it.
+  `StampSource` above it. A tool payload past `TOOL_PAYLOAD_LINE_MAX_BYTES` (32
+  KiB) is written as its record plus continuation lines
+  (`tool_start_continuation` / `tool_end_continuation`), each a bounded piece on
+  a line of its own with no canonical stamp — the head line carries the record's
+  — all in the one write; `fold_lines` and `read_records` rejoin them onto the
+  record they continue, so the whole payload reads back, and a torn or headless
+  continuation costs only that piece.
 - **Event lines carry canonical `(seq, at_ms)`** (`Line::stamped`), the stamp
   the agent's `StampSource` gave the event when it was produced; a coalesced
   line carries its first delta's stamp. It is wall-clock time, so it can step

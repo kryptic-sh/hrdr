@@ -1,6 +1,8 @@
 //! The durable transcript record: one line of an agent's transcript and the
 //! fold back into transcript entries.
 
+use std::borrow::Cow;
+
 use crate::AttachmentRef;
 use crate::EventBody;
 use crate::event::StoredStamp;
@@ -30,6 +32,11 @@ fn is_zero(n: &u64) -> bool {
 /// `Start`/`End`/`Error` framing needed for orphan detection, and the session's
 /// running cost ([`Record::Cost`]). Serialized with a `t` discriminator so a
 /// reader can dispatch on the record kind.
+///
+/// A tool payload larger than the writer carries on one line is split into a
+/// head record and the continuation records that carry the rest
+/// ([`split_tool_payload`]), which the fold rejoins onto the head
+/// ([`rejoin_continuations`]) before applying it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Record {
@@ -59,6 +66,18 @@ pub enum Record {
         name: String,
         args: String,
     },
+    /// The next piece of a large [`Record::ToolStart`] payload: a tool call's
+    /// `args` split across lines so no single line carries a whole large
+    /// payload. Carries no event of its own and no canonical stamp ([`Line`]
+    /// leaves its head's stamp on the head line alone); the fold rejoins it
+    /// onto the head's `args` before the call is applied.
+    ///
+    /// A reader that predates it counts the line as skipped (an unknown `t`),
+    /// which loses only that piece of the payload.
+    ToolStartContinuation {
+        id: String,
+        chunk: String,
+    },
     ToolOutput {
         id: String,
         chunk: String,
@@ -68,6 +87,13 @@ pub enum Record {
         name: String,
         result: String,
         ok: bool,
+    },
+    /// The next piece of a large [`Record::ToolEnd`] result, split the way
+    /// [`Record::ToolStartContinuation`] splits the call's args. The fold
+    /// rejoins it onto the head's `result` before the call is closed.
+    ToolEndContinuation {
+        id: String,
+        chunk: String,
     },
     Notice {
         msg: String,
@@ -180,7 +206,8 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// A line for a framing record, carrying no canonical stamp.
+    /// A line for a framing record — or for a continuation record, which rides
+    /// beside its head's line — carrying no canonical stamp.
     pub fn framing(record: &'a Record) -> Self {
         Self {
             record,
@@ -270,6 +297,10 @@ impl Record {
                 text: text.clone(),
             }),
             Record::Steered { text, .. } => Some(EventBody::Steered(text.clone())),
+            // A continuation is a piece of the tool record before it, rejoined
+            // by [`rejoin_continuations`] before that record is folded; on its
+            // own it stands for no event.
+            Record::ToolStartContinuation { .. } | Record::ToolEndContinuation { .. } => None,
             // The durable `Error` stores the bare failure text; the marker is
             // put on where the record folds into a notice, so replay draws it
             // as an error exactly like the live one. The caller (`fold_lines`)
@@ -295,8 +326,9 @@ impl Record {
 
     /// Whether this line carries no canonical stamp of its own — the framing
     /// records and the boundary ones, which a reader folds without `seq` or a
-    /// line `at_ms`. A `Retry` still carries its own `at_ms` inside the record,
-    /// which is what the fold settles the thought before it against.
+    /// line `at_ms`, and a continuation, whose head line carries the stamp. A
+    /// `Retry` still carries its own `at_ms` inside the record, which is what
+    /// the fold settles the thought before it against.
     pub fn is_framing(&self) -> bool {
         matches!(
             self,
@@ -305,7 +337,33 @@ impl Record {
                 | Record::End { .. }
                 | Record::Cost(_)
                 | Record::Retry { .. }
+                | Record::ToolStartContinuation { .. }
+                | Record::ToolEndContinuation { .. }
         )
+    }
+
+    /// Append the payload piece `continuation` carries onto the tool record
+    /// this one heads. `false` when `continuation` does not extend this record
+    /// — a continuation of another call's id, or of the other payload — with
+    /// this record left untouched.
+    fn append_continuation(&mut self, continuation: &Record) -> bool {
+        match (self, continuation) {
+            (
+                Record::ToolStart { id, args, .. },
+                Record::ToolStartContinuation { id: next, chunk },
+            ) if id == next => {
+                args.push_str(chunk);
+                true
+            }
+            (
+                Record::ToolEnd { id, result, .. },
+                Record::ToolEndContinuation { id: next, chunk },
+            ) if id == next => {
+                result.push_str(chunk);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Unix timestamp (seconds) of this interaction record, if recorded (`ts > 0`).
@@ -377,6 +435,149 @@ pub fn delta_len(rec: &Record) -> Option<usize> {
     }
 }
 
+/// Whether `record` is a continuation piece of the tool record before it.
+fn is_continuation(record: &Record) -> bool {
+    matches!(
+        record,
+        Record::ToolStartContinuation { .. } | Record::ToolEndContinuation { .. }
+    )
+}
+
+/// The lines `record` is written as, in order: `record` itself when its tool
+/// payload (`ToolStart.args` or `ToolEnd.result`) fits within
+/// `max_payload_bytes` bytes, otherwise a head record carrying the first piece
+/// and [`Record::ToolStartContinuation`] / [`Record::ToolEndContinuation`]
+/// records carrying the rest. Every piece is at most `max_payload_bytes`,
+/// except that a single character longer than the bound rides whole, and cuts
+/// land on UTF-8 character boundaries.
+///
+/// Nothing is lost: [`rejoin_continuations`] (and so [`fold_lines`]) puts the
+/// pieces back onto the head before the record is applied. `record` is borrowed
+/// when it is not split, so a record that fits is not copied.
+pub fn split_tool_payload(record: &Record, max_payload_bytes: usize) -> Vec<Cow<'_, Record>> {
+    let max_bytes = max_payload_bytes.max(1);
+    match record {
+        Record::ToolStart { id, name, args } if args.len() > max_bytes => {
+            let mut chunks = utf8_chunks(args, max_bytes).into_iter();
+            let head = Record::ToolStart {
+                id: id.clone(),
+                name: name.clone(),
+                args: chunks
+                    .next()
+                    .expect("a payload longer than the bound has a first piece")
+                    .to_string(),
+            };
+            std::iter::once(Cow::Owned(head))
+                .chain(chunks.map(|chunk| {
+                    Cow::Owned(Record::ToolStartContinuation {
+                        id: id.clone(),
+                        chunk: chunk.to_string(),
+                    })
+                }))
+                .collect()
+        }
+        Record::ToolEnd {
+            id,
+            name,
+            result,
+            ok,
+        } if result.len() > max_bytes => {
+            let mut chunks = utf8_chunks(result, max_bytes).into_iter();
+            let head = Record::ToolEnd {
+                id: id.clone(),
+                name: name.clone(),
+                result: chunks
+                    .next()
+                    .expect("a payload longer than the bound has a first piece")
+                    .to_string(),
+                ok: *ok,
+            };
+            std::iter::once(Cow::Owned(head))
+                .chain(chunks.map(|chunk| {
+                    Cow::Owned(Record::ToolEndContinuation {
+                        id: id.clone(),
+                        chunk: chunk.to_string(),
+                    })
+                }))
+                .collect()
+        }
+        other => vec![Cow::Borrowed(other)],
+    }
+}
+
+/// `text` cut into consecutive pieces of at most `max_bytes` UTF-8 bytes each,
+/// cutting only on character boundaries. A single character longer than
+/// `max_bytes` stays whole in a piece of its own, so the cut always advances.
+fn utf8_chunks(text: &str, max_bytes: usize) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(max_bytes.max(1));
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == 0 {
+            end = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        let (piece, tail) = rest.split_at(end);
+        pieces.push(piece);
+        rest = tail;
+    }
+    pieces
+}
+
+/// The records of a stream with every continuation record folded back onto the
+/// tool record it continues — [`split_tool_payload`]'s inverse. Yields one
+/// logical record per event, in order, carrying the value that came beside its
+/// head record.
+///
+/// A continuation that does not extend the record before it — its head line
+/// was torn or lost, or its `id` names another call — comes out as `Err`, which
+/// the caller counts as a line it could not apply, so the rest of the stream
+/// still loads.
+pub fn rejoin_continuations<I, T>(records: I) -> RejoinContinuations<I, T>
+where
+    I: Iterator<Item = (Record, T)>,
+{
+    RejoinContinuations {
+        records,
+        head: None,
+    }
+}
+
+/// The iterator [`rejoin_continuations`] returns.
+pub struct RejoinContinuations<I, T> {
+    records: I,
+    head: Option<(Record, T)>,
+}
+
+impl<I, T> Iterator for RejoinContinuations<I, T>
+where
+    I: Iterator<Item = (Record, T)>,
+{
+    type Item = Result<(Record, T), Record>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let (record, value) = match self.records.next() {
+                Some(item) => item,
+                None => return self.head.take().map(Ok),
+            };
+            if is_continuation(&record) {
+                if let Some((open, _)) = self.head.as_mut()
+                    && open.append_continuation(&record)
+                {
+                    continue;
+                }
+                return Some(Err(record));
+            }
+            if let Some(finished) = self.head.replace((record, value)) {
+                return Some(Ok(finished));
+            }
+        }
+    }
+}
+
 /// The optional line-level stamp beside a [`Record`] in a JSONL log: a line is
 /// canonically stamped only when it carries both a `seq` and an `at_ms`. The
 /// `at_ms` is any unix millisecond time — epoch `0` and negative pre-epoch
@@ -432,20 +633,25 @@ pub fn max_line_seq(lines: impl Iterator<Item = String>) -> Option<u64> {
 /// and the thought the stream broke off in end at the retry's own `at_ms`
 /// ([`crate::apply_retry_boundary`]), so the next attempt's text and thinking
 /// open blocks of their own.
+///
+/// Continuation records ([`Record::ToolStartContinuation`],
+/// [`Record::ToolEndContinuation`]) rejoin the tool record before them before
+/// it is folded, so a payload the writer split over several lines folds to the
+/// transcript one unsplit record folds to; a continuation with no head to
+/// extend is counted in the skipped total, like a line that would not parse.
 pub fn fold_lines(
     lines: impl Iterator<Item = String>,
     fallback_time: Timestamp,
 ) -> (Vec<crate::Entry>, usize, Option<TranscriptCost>) {
     let mut entries = Vec::new();
-    let mut skipped = 0usize;
-    let mut cost = None;
-    for line in lines {
+    let mut unparsable = 0usize;
+    let parsed = lines.filter_map(|line| {
         if line.trim().is_empty() {
-            continue;
+            return None;
         }
         let Ok(rec) = serde_json::from_str::<Record>(&line) else {
-            skipped += 1;
-            continue;
+            unparsable += 1;
+            return None;
         };
         let line_stamp: StoredLineStamp = serde_json::from_str(&line).unwrap_or_default();
         // All-or-nothing: a `seq` without an `at_ms`, or an `at_ms` without a
@@ -456,6 +662,18 @@ pub fn fold_lines(
                 at_ms: Some(at_ms),
             },
             _ => StoredStamp::default(),
+        };
+        Some((rec, stamp))
+    });
+    let mut cost = None;
+    let mut orphaned = 0usize;
+    for joined in rejoin_continuations(parsed) {
+        let (rec, stamp) = match joined {
+            Ok(folded) => folded,
+            Err(_) => {
+                orphaned += 1;
+                continue;
+            }
         };
         if let Record::Cost(c) = rec {
             cost = Some(c);
@@ -469,27 +687,37 @@ pub fn fold_lines(
             crate::apply_retry_boundary(&mut entries, Some(*at_ms));
             continue;
         }
-        // Each record folds through the shared event reducer. `Record::Error`
-        // stores bare text that the marker is added to here.
-        let body = match &rec {
-            Record::Error { msg, .. } => EventBody::Notice(error_notice(msg)),
-            _ => match rec.as_transcript() {
-                Some(body) => body,
-                None => continue,
-            },
-        };
-        let opened_at = entries.len();
-        crate::transcript::apply_stored_event(&mut entries, &body, stamp, fallback_time);
-        // A message record's attachment references ride on the entry the record
-        // opened, so a folded transcript says which attachments a message had.
-        let attachments = rec.attachments();
-        if !attachments.is_empty()
-            && let Some(entry) = entries.get_mut(opened_at)
-        {
-            entry.set_attachments(attachments.iter().cloned());
-        }
+        fold_record(&mut entries, &rec, stamp, fallback_time);
     }
-    (entries, skipped, cost)
+    (entries, unparsable + orphaned, cost)
+}
+
+/// Fold one logical record — its continuations already rejoined — through the
+/// shared event reducer. `Record::Error` stores bare text that the marker is
+/// added to here; a record carrying no transcript row folds to nothing.
+fn fold_record(
+    entries: &mut Vec<crate::Entry>,
+    rec: &Record,
+    stamp: StoredStamp,
+    fallback_time: Timestamp,
+) {
+    let body = match rec {
+        Record::Error { msg, .. } => EventBody::Notice(error_notice(msg)),
+        _ => match rec.as_transcript() {
+            Some(body) => body,
+            None => return,
+        },
+    };
+    let opened_at = entries.len();
+    crate::transcript::apply_stored_event(entries, &body, stamp, fallback_time);
+    // A message record's attachment references ride on the entry the record
+    // opened, so a folded transcript says which attachments a message had.
+    let attachments = rec.attachments();
+    if !attachments.is_empty()
+        && let Some(entry) = entries.get_mut(opened_at)
+    {
+        entry.set_attachments(attachments.iter().cloned());
+    }
 }
 
 #[cfg(test)]
@@ -664,6 +892,10 @@ mod tests {
                 name: "edit".into(),
                 args: r#"{"path":"src/main.rs"}"#.into(),
             },
+            Record::ToolStartContinuation {
+                id: "t1".into(),
+                chunk: " tail".into(),
+            },
             Record::ToolOutput {
                 id: "t1".into(),
                 chunk: "out".into(),
@@ -673,6 +905,10 @@ mod tests {
                 name: "edit".into(),
                 result: "ok".into(),
                 ok: true,
+            },
+            Record::ToolEndContinuation {
+                id: "t1".into(),
+                chunk: "more".into(),
             },
             Record::ToolEnd {
                 id: "t2".into(),
@@ -1225,6 +1461,157 @@ mod tests {
                 took_ms: Some(500),
                 ..
             }
+        ));
+    }
+
+    /// A large tool payload split into continuation records folds to exactly the
+    /// transcript one unsplit record folds to: the pieces rejoin onto the head
+    /// before it is applied, so the whole payload survives the split.
+    #[test]
+    fn a_split_tool_result_folds_the_same_as_one_record() {
+        let head =
+            r#"{"t":"tool_start","id":"t1","name":"shell","args":"{}","seq":1,"at_ms":1000}"#;
+        let split = [
+            r#"{"t":"tool_end","id":"t1","name":"shell","result":"first ","ok":true,"seq":2,"at_ms":1200}"#,
+            r#"{"t":"tool_end_continuation","id":"t1","chunk":"second "}"#,
+            r#"{"t":"tool_end_continuation","id":"t1","chunk":"third"}"#,
+        ];
+        let whole = [
+            r#"{"t":"tool_end","id":"t1","name":"shell","result":"first second third","ok":true,"seq":2,"at_ms":1200}"#,
+        ];
+        let fold = |lines: &[&str]| -> (Vec<crate::Entry>, usize) {
+            let lines = std::iter::once(head)
+                .chain(lines.iter().copied())
+                .map(str::to_string);
+            let (entries, skipped, _) = fold_lines(lines, Timestamp::UNIX_EPOCH);
+            (entries, skipped)
+        };
+        let (expected, expected_skipped) = fold(&whole);
+        assert_eq!(expected_skipped, 0);
+        let (entries, skipped) = fold(&split);
+        assert_eq!(skipped, 0, "a continuation is a record the fold applies");
+        assert_eq!(
+            serde_json::to_string(&entries).unwrap(),
+            serde_json::to_string(&expected).unwrap(),
+            "the split payload folds to the one unsplit record's transcript"
+        );
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { result, ok: true, done: true, .. }
+                if result == "first second third"
+        ));
+    }
+
+    /// Splitting a large tool payload into continuation lines and folding them
+    /// back gives the transcript one unsplit record gives — args and result
+    /// alike, with the canonical stamp kept on the head's event alone. A record
+    /// that fits the bound comes back borrowed, alone.
+    #[test]
+    fn split_tool_payload_round_trips_through_the_fold() {
+        fn lines_for(record: &Record, seq: u64, at_ms: i64, max_bytes: usize) -> Vec<String> {
+            split_tool_payload(record, max_bytes)
+                .iter()
+                .enumerate()
+                .map(|(index, part)| {
+                    // The head line keeps the event's canonical stamp; a
+                    // continuation is part of it and carries none of its own.
+                    let line = if index == 0 {
+                        Line::stamped(part.as_ref(), seq, at_ms)
+                    } else {
+                        Line::framing(part.as_ref())
+                    };
+                    serde_json::to_string(&line).unwrap()
+                })
+                .collect()
+        }
+
+        let args = format!(r#"{{"path":"src/gödel.rs","body":"{}"}}"#, "λ".repeat(40));
+        let result = format!("{}{}", "line of shell output\n".repeat(20), "and the tail");
+        let start = Record::ToolStart {
+            id: "t1".into(),
+            name: "edit".into(),
+            args: args.clone(),
+        };
+        let end = Record::ToolEnd {
+            id: "t1".into(),
+            name: "edit".into(),
+            result: result.clone(),
+            ok: true,
+        };
+
+        let whole = [
+            lines_for(&start, 1, 1000, usize::MAX),
+            lines_for(&end, 2, 1200, usize::MAX),
+        ]
+        .concat();
+        assert_eq!(whole.len(), 2, "a record that fits its bound is one line");
+        assert!(matches!(
+            split_tool_payload(&start, usize::MAX).as_slice(),
+            [Cow::Borrowed(_)]
+        ));
+
+        let split = [lines_for(&start, 1, 1000, 16), lines_for(&end, 2, 1200, 16)].concat();
+        assert!(
+            split.len() > 4,
+            "both payloads split across lines: {split:?}"
+        );
+        for line in &split {
+            let record: Record = serde_json::from_str(line).unwrap();
+            match record {
+                Record::ToolStart { args, .. } => assert!(args.len() <= 16, "{line}"),
+                Record::ToolStartContinuation { chunk, .. } => {
+                    assert!(chunk.len() <= 16, "{line}");
+                }
+                Record::ToolEnd { result, .. } => assert!(result.len() <= 16, "{line}"),
+                Record::ToolEndContinuation { chunk, .. } => {
+                    assert!(chunk.len() <= 16, "{line}");
+                }
+                other => panic!("a split record is a tool head or continuation: {other:?}"),
+            }
+        }
+
+        let fold = |lines: Vec<String>| -> (Vec<crate::Entry>, usize) {
+            let (entries, skipped, _) = fold_lines(lines.into_iter(), Timestamp::UNIX_EPOCH);
+            (entries, skipped)
+        };
+        let (expected, expected_skipped) = fold(whole);
+        assert_eq!(expected_skipped, 0);
+        let (entries, skipped) = fold(split);
+        assert_eq!(skipped, 0, "every continuation rejoins its head");
+        assert_eq!(
+            serde_json::to_string(&entries).unwrap(),
+            serde_json::to_string(&expected).unwrap(),
+            "the split payload folds to the one unsplit record's transcript"
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].seq, Some(1), "the head line's stamp alone");
+        assert_eq!(entries[0].first_at_ms, Some(1000));
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { id, args: folded_args, result: folded_result, ok: true, done: true, .. }
+                if id == "t1" && folded_args == &args && folded_result == &result
+        ));
+    }
+
+    /// A continuation the fold cannot place — its head line was torn away, or
+    /// its id names another call — is one skipped record, and every other
+    /// record still folds: a damaged payload piece never costs the transcript
+    /// around it.
+    #[test]
+    fn a_continuation_without_its_head_is_skipped_and_the_rest_folds() {
+        let lines = [
+            r#"{"t":"tool_end_continuation","id":"t1","chunk":"orphan"}"#,
+            r#"{"t":"tool_start","id":"t1","name":"shell","args":"{}","seq":1,"at_ms":1000}"#,
+            r#"{"t":"tool_end_continuation","id":"t9","chunk":"another call"}"#,
+            r#"{"t":"tool_end","id":"t1","name":"shell","result":"done","ok":true,"seq":2,"at_ms":1100}"#,
+        ];
+        let (entries, skipped, _) =
+            fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
+        assert_eq!(skipped, 2, "both orphans are reported, not hidden");
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Tool { result, ok: true, done: true, .. } if result == "done"
         ));
     }
 }
