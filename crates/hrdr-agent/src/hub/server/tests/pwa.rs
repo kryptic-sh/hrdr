@@ -21,6 +21,7 @@ fn pwa_expected_content_type(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, ext)| ext) {
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
+        Some("wasm") => "application/wasm",
         Some("png") => "image/png",
         Some("svg") => "image/svg+xml",
         Some("json") | Some("webmanifest") => "application/json; charset=utf-8",
@@ -424,12 +425,15 @@ async fn hub_serves_pwa_icons_and_service_worker_with_security_headers() {
     let http = http_client();
     let base_url = format!("http://{}", hub.http_addr());
 
-    let expected_csp = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+    let expected_csp = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
     assert_eq!(HUB_PWA_CSP, expected_csp);
     assert!(expected_csp.contains("worker-src 'self'"));
-    assert!(expected_csp.contains("script-src 'self'"));
+    assert!(expected_csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
     assert!(expected_csp.contains("style-src 'self'"));
     assert!(!expected_csp.contains("unsafe-inline"));
+    // `'wasm-unsafe-eval'` allows WebAssembly compilation only; JavaScript
+    // `eval` stays refused.
+    assert!(!expected_csp.contains("'unsafe-eval'"));
     assert!(!expected_csp.contains("http"));
     let index = http
         .get(format!("{base_url}/"))

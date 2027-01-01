@@ -127,8 +127,9 @@ an offline cache fallback. It strips query strings from cache keys, caches only
 successful same-origin basic non-opaque responses (never 401/404/5xx/opaque),
 and bypasses `/api/*`, `/sw.js`, SSE, POST, cross-origin, and any request
 carrying `Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
-`default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
-(no inline script/style, zero external origins).
+`default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
+(no inline script/style, zero external origins; `'wasm-unsafe-eval'` allows only
+WebAssembly compilation, for the shared transcript core).
 
 Hub protocol v5: nodes and hubs speak `HUB_PROTOCOL_VERSION = 5`, the Noise IK
 prologue `hrdr-hub-v5`, and the Ed25519 command signing domain

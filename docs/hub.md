@@ -41,12 +41,13 @@ harness.
   in beside the PWA; wiring it into `dist/assets/`, embedding and precache, the
   PWA adapter that loads it (which is what installs the code highlighter),
   `'wasm-unsafe-eval'` and `application/wasm` serving are still pending
-  ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is `'self'` only (no
-  inline script/style, no CDN or external origin); hashed `/assets/*` are
-  immutable, while HTML/`sw.js` and manifest/icons revalidate. Service-worker
-  `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the versioned
-  built shell, leaves API/SSE/auth/POST/cross-origin traffic and `/sw.js`
-  unhandled, and clears old `hrdr-hub-shell-*` caches.
+  ([transcript-core](transcript-core.md) Slice 4 S4-B). CSP is `'self'` only
+  plus `'wasm-unsafe-eval'` for the transcript core's WebAssembly (no inline
+  script/style, no JavaScript `eval`, no CDN or external origin); hashed
+  `/assets/*` are immutable, while HTML/`sw.js` and manifest/icons revalidate.
+  Service-worker `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the
+  versioned built shell, leaves API/SSE/auth/POST/cross-origin traffic and
+  `/sw.js` unhandled, and clears old `hrdr-hub-shell-*` caches.
 - **Mobile viewport.** `src/app.css` keeps `.composer textarea` and
   `.auth-input` at a 16px font floor, the size below which iOS Safari zooms the
   visual viewport on focus, and declares `color-scheme: dark` on `:root` beside

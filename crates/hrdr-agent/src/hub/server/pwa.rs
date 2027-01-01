@@ -21,7 +21,8 @@ pub(super) const HUB_SW_JS: &str = include_str!("../../../web/hub/dist/sw.js");
 pub(super) const HUB_PWA_ASSET_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 /// Strict Content-Security-Policy for the embedded Svelte PWA (zero external
-/// origins, no inline scripts or styles).
-pub(super) const HUB_PWA_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+/// origins, no inline scripts or styles; `'wasm-unsafe-eval'` allows compiling
+/// the shared transcript core's WebAssembly module and no JavaScript `eval`).
+pub(super) const HUB_PWA_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 include!(concat!(env!("OUT_DIR"), "/hub_pwa_assets.rs"));
