@@ -22,6 +22,7 @@ TUI front-end/UI polish mixed in.
 - [Activity summary expands to a full fan-out instead of a member list](tui-activity-summary-member-list.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
+- [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
 - [Group thinking and tool calls into transcript sections in the hub PWA](thinking-tool-grouping.md)
 - [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
 - [No clickable excerpt of the last user message while scrolled up](tui-sticky-user-message-excerpt.md)
@@ -174,6 +175,8 @@ TUI front-end/UI polish mixed in.
 
 ## TUI and editor
 
+- [Background/watch rows read badly: long command labels fight the log line](tui-background-rows-layout.md)
+- [TUI output that could read better: a polish pass over the formatters](tui-output-polish-pass.md)
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
 - [The end of a compaction can show up in the next session](compaction-end-after-new.md)
