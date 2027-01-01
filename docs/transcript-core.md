@@ -121,8 +121,16 @@ stays with each renderer. "Hub-only" is network-stack state.
   `is_always_full_tool`. It owns the boundaries between thinking/tool activity
   sections and chat outputs, the absorbed empty entries, aggregate thinking
   time, distinct-path counts for the built-in file tools versus call counts for
-  other tools, running/failed state and the formatted summary segments; the
+  other tools, the settled/failed state and the formatted summary segments; the
   types are serializable for the WASM edge.
+- **Built (2027-01-01):** the summary reports only what has settled
+  (`ActivitySummary`): the settled thoughts' aggregate time
+  (`has_settled_thoughts`), the settled calls' counts (`tools`) and `all_ok`,
+  with `sections`/`text` in the past tense and `mark` returning `ActivityMark`
+  (`NothingSettled`, `Ok`, `Failed`). A member still in flight contributes
+  nothing and the summary takes no wall-clock input, so neither renderer
+  animates or ticks the summary line; live state lives on each member's own row
+  and on the TUI's running-turn working row.
 - **Built (2027-01-01):** `ActivitySectionState` — the three-state expansion
   model (`Collapsed`, `Listed`, `MemberOpen`) with its transitions (`of`,
   `is_listed`, `has_open_member`, `summary_toggled`, `member_toggled`), which
@@ -559,7 +567,8 @@ Owner, 2026-12-21:
 - **Activity sections:** `edit` and `replace` keep breaking a section and render
   in full, since their diffs are the point of those calls; the summary counts
   distinct paths for the built-in file tools and calls for everything else (MCP
-  tools, `shell`). Accepted cost: a path extractor per built-in file tool.
+  tools, `shell`), and only counts calls that have settled. Accepted cost: a
+  path extractor per built-in file tool.
 
 ## Stable identity and time
 

@@ -26,6 +26,7 @@ mod transcript;
 pub mod wrapper;
 
 pub use activity::{
+    ActivityMark,
     ActivityRole,
     ActivitySection,
     ActivitySectionDelta,

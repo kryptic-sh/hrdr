@@ -30,10 +30,13 @@ pub(crate) fn tool_call_id(kind: &EntryKind) -> Option<&str> {
 /// thought or the model's output. Clicking it toggles the section between
 /// collapsed and listed (`ActivitySectionState`: collapsed → listed → member
 /// body open); listed, one one-line row per member renders below it, and a row
-/// opens its own member's body. Built through the same block path as every
-/// other entry; its body is dynamic because the mark, the live thinking time
-/// and the counts change every frame, and while a thought streams its wrapping
-/// is re-measured each frame instead of cached as a fixed height.
+/// opens its own member's body. The line reports only what has settled — its
+/// mark is the settled outcome and its counts cover the finished members
+/// (`ActivitySummary`) — so a member still in flight changes nothing on it; the
+/// member's own row carries the live spinner, and the turn's working row says
+/// what is running now. Built through the same block path as every other entry;
+/// its body is dynamic because the mark and the counts change as members
+/// settle.
 pub(super) fn activity_summary_block(
     app: &App,
     transcript: &[Entry],

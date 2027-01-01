@@ -102,22 +102,17 @@ pub struct ActivityToolCount {
 }
 
 impl ActivityToolCount {
-    /// The summary phrase for this tool family (`ran 2 commands`, `read 1
-    /// file`, `searching for 2 patterns`, or `{name} {count}` for an
-    /// unrecognised tool), using progressive verbs while a call runs.
-    pub fn text(&self, running: bool) -> String {
+    /// The summary phrase for this tool family's settled calls (`ran 2
+    /// commands`, `read 1 file`, `searched for 2 patterns`, or `{name} {count}`
+    /// for an unrecognised tool).
+    pub fn text(&self) -> String {
         match tool_action(&self.name) {
             Some(action) => {
-                let verb = if running {
-                    action.progressive
-                } else {
-                    action.past
-                };
                 let noun = action.noun_for(self.count);
                 if action.has_for {
-                    format!("{verb} for {} {noun}", self.count)
+                    format!("{} for {} {noun}", action.past, self.count)
                 } else {
-                    format!("{verb} {} {noun}", self.count)
+                    format!("{} {} {noun}", action.past, self.count)
                 }
             }
             None => format!("{} {}", self.name, self.count),
@@ -125,64 +120,82 @@ impl ActivityToolCount {
     }
 }
 
-/// The collapsed summary data for one activity section.
+/// The collapsed summary data for one activity section: what the section has
+/// **finished**, never what it is still doing. Live state — the spinner, the
+/// progressive verb, the running clock — belongs to each member's own row and
+/// to the running-turn working row, so the summary neither animates nor reads
+/// the wall clock.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ActivitySummary {
     /// Sum of the settled `took_ms` durations of the section's thoughts, when
-    /// any thought has timing.
+    /// any settled thought has timing.
     pub thought_ms: Option<u64>,
-    /// Whether the section has any thought member, regardless of whether its
-    /// duration is known.
-    pub has_thoughts: bool,
-    /// Whether any thought in the section is still streaming.
-    pub thinking_running: bool,
-    /// Unix milliseconds when the earliest still-open thought opened, for a
-    /// renderer to tick the live `Thinking for Ns` label.
-    pub thinking_since_ms: Option<i64>,
-    /// Per-tool counts in first-seen order.
+    /// Whether the section has any settled thought member, regardless of
+    /// whether its duration is known.
+    pub has_settled_thoughts: bool,
+    /// Per-tool counts of the settled calls, in first-seen order.
     pub tools: Vec<ActivityToolCount>,
-    /// Whether any tool call in the section is still running.
-    pub tools_running: bool,
-    /// Whether any thought or tool call is still running.
-    pub running: bool,
     /// Whether every settled tool call in the section succeeded; a still-running
     /// call (which has not reported `ok` yet) does not fail the section.
     pub all_ok: bool,
 }
 
+/// What the summary line's mark reports: what the section has done so far. A
+/// renderer draws the success mark for [`Self::Ok`], the failure mark for
+/// [`Self::Failed`], and no mark — or a neutral one — for
+/// [`Self::NothingSettled`]; never a spinner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActivityMark {
+    /// Nothing has settled yet, so the line has nothing to mark.
+    NothingSettled,
+    /// Every settled member succeeded.
+    Ok,
+    /// A settled member failed.
+    Failed,
+}
+
 impl ActivitySummary {
-    /// The summary's ` · `-joined segments, including the aggregate thinking
-    /// time when there is a thought (or a streaming one). `live_thinking_ms`
-    /// is the elapsed time of the open thought supplied by a renderer that
-    /// reads the wall clock; the core never does.
-    pub fn sections(&self, live_thinking_ms: Option<u64>) -> Vec<String> {
+    /// The summary's ` · `-joined segments: the aggregate thinking time of the
+    /// settled thoughts, and one past-tense count per tool family with a
+    /// settled call. Empty until a member settles.
+    pub fn sections(&self) -> Vec<String> {
         let mut sections = Vec::new();
-        if self.thinking_running {
-            let elapsed = self
-                .thought_ms
-                .unwrap_or(0)
-                .saturating_add(live_thinking_ms.unwrap_or(0));
-            sections.push(format!("Thinking for {}", human_duration(elapsed)));
-        } else if let Some(ms) = self.thought_ms {
+        if let Some(ms) = self.thought_ms {
             sections.push(format!("Thought for {}", human_duration(ms)));
-        } else if self.has_thoughts {
+        } else if self.has_settled_thoughts {
             sections.push("Thought".to_string());
         }
         sections.extend(self.tool_sections());
         sections
     }
 
-    /// Just the tool/file summary segments, without the thinking segment.
+    /// Just the settled tool/file count segments, without the thinking segment.
     pub fn tool_sections(&self) -> Vec<String> {
-        self.tools
-            .iter()
-            .map(|tool| tool.text(self.tools_running))
-            .collect()
+        self.tools.iter().map(ActivityToolCount::text).collect()
     }
 
-    /// The collapsed summary as one line (` · `-joined segments).
-    pub fn text(&self, live_thinking_ms: Option<u64>) -> String {
-        self.sections(live_thinking_ms).join(" · ")
+    /// The collapsed summary as one line (` · `-joined segments); empty until a
+    /// member settles.
+    pub fn text(&self) -> String {
+        self.sections().join(" · ")
+    }
+
+    /// The summary line's mark: success once a member has settled without a
+    /// failure, failure once a settled call failed, and no mark at all until
+    /// something settles.
+    pub fn mark(&self) -> ActivityMark {
+        if !self.all_ok {
+            ActivityMark::Failed
+        } else if self.has_settled_members() {
+            ActivityMark::Ok
+        } else {
+            ActivityMark::NothingSettled
+        }
+    }
+
+    /// Whether any member has settled, so the summary has something to report.
+    fn has_settled_members(&self) -> bool {
+        self.has_settled_thoughts || !self.tools.is_empty()
     }
 }
 
@@ -209,13 +222,13 @@ pub struct ActivitySection {
 
 impl ActivitySection {
     /// The summary's segments, as [`ActivitySummary::sections`].
-    pub fn sections(&self, live_thinking_ms: Option<u64>) -> Vec<String> {
-        self.summary.sections(live_thinking_ms)
+    pub fn sections(&self) -> Vec<String> {
+        self.summary.sections()
     }
 
     /// The collapsed summary line, as [`ActivitySummary::text`].
-    pub fn text(&self, live_thinking_ms: Option<u64>) -> String {
-        self.summary.text(live_thinking_ms)
+    pub fn text(&self) -> String {
+        self.summary.text()
     }
 
     /// Whether `index` is a renderable member of this section.
@@ -407,10 +420,7 @@ fn build_section(transcript: &[Entry], head: usize, end: usize) -> ActivitySecti
     let mut members = Vec::new();
     let mut absorbed_assistants = 0usize;
     let mut thought_ms: Option<u64> = None;
-    let mut has_thoughts = false;
-    let mut thinking_running = false;
-    let mut thinking_since_ms: Option<i64> = None;
-    let mut tools_running = false;
+    let mut has_settled_thoughts = false;
     let mut all_ok = true;
     let mut has_tools = false;
     let mut tools: Vec<ToolAccumulator> = Vec::new();
@@ -421,27 +431,20 @@ fn build_section(transcript: &[Entry], head: usize, end: usize) -> ActivitySecti
             ActivityRole::Member => {
                 members.push(index);
                 match &entry.kind {
-                    EntryKind::Reasoning { took_ms, .. } => {
-                        has_thoughts = true;
-                        match took_ms {
-                            Some(ms) => {
-                                thought_ms = Some(thought_ms.unwrap_or(0).saturating_add(*ms));
-                            }
-                            // A thought with no recorded duration is only still
-                            // streaming when it is the open tail; legacy unstamped
-                            // and restored transcripts legitimately have older
-                            // settled thoughts with `took_ms: None`.
-                            None if index == open_tail => {
-                                thinking_running = true;
-                                let since = entry
-                                    .first_at_ms
-                                    .unwrap_or_else(|| entry.time.as_millisecond());
-                                thinking_since_ms =
-                                    Some(thinking_since_ms.map_or(since, |old| old.min(since)));
-                            }
-                            None => {}
+                    EntryKind::Reasoning { took_ms, .. } => match took_ms {
+                        Some(ms) => {
+                            has_settled_thoughts = true;
+                            thought_ms = Some(thought_ms.unwrap_or(0).saturating_add(*ms));
                         }
-                    }
+                        // A thought with no recorded duration is still streaming
+                        // while it is the open tail, so it has not settled;
+                        // legacy unstamped and restored transcripts
+                        // legitimately have older settled thoughts with
+                        // `took_ms: None`, and those count as settled with no
+                        // timing to report.
+                        None if index == open_tail => {}
+                        None => has_settled_thoughts = true,
+                    },
                     EntryKind::Tool {
                         name,
                         args,
@@ -450,11 +453,10 @@ fn build_section(transcript: &[Entry], head: usize, end: usize) -> ActivitySecti
                         ..
                     } => {
                         has_tools = true;
-                        tools_running |= !done;
                         if *done {
                             all_ok &= *ok;
+                            accumulate_tool(&mut tools, name, args);
                         }
-                        accumulate_tool(&mut tools, name, args);
                     }
                     _ => {}
                 }
@@ -482,12 +484,8 @@ fn build_section(transcript: &[Entry], head: usize, end: usize) -> ActivitySecti
         has_tools,
         summary: ActivitySummary {
             thought_ms,
-            has_thoughts,
-            thinking_running,
-            thinking_since_ms,
+            has_settled_thoughts,
             tools,
-            tools_running,
-            running: thinking_running || tools_running,
             all_ok,
         },
     }
@@ -720,10 +718,9 @@ mod tests {
         assert_eq!(section.end, 2);
         assert_eq!(section.members, vec![1]);
         assert_eq!(section.summary.thought_ms, Some(1_500));
-        assert!(!section.summary.thinking_running);
-        assert!(!section.summary.running);
+        assert_eq!(section.summary.mark(), ActivityMark::Ok);
         assert!(section.summary.all_ok);
-        assert_eq!(section.text(None), "Thought for 2s");
+        assert_eq!(section.text(), "Thought for 2s");
     }
 
     #[test]
@@ -737,14 +734,14 @@ mod tests {
         let section = &activity_sections(&transcript)[0];
         assert_eq!(section.members, vec![1, 2]);
         assert_eq!(section.summary.thought_ms, Some(3_600));
-        assert_eq!(section.text(None), "Thought for 4s");
+        assert_eq!(section.text(), "Thought for 4s");
     }
 
     #[test]
     fn a_single_tool_and_multiple_tools_summarize_counts() {
         let single = activity_sections(&[shell("a", "ls", true, true)]);
         assert_eq!(single.len(), 1);
-        assert_eq!(single[0].text(None), "ran 1 command");
+        assert_eq!(single[0].text(), "ran 1 command");
 
         let many = activity_sections(&[
             shell("a", "ls", true, true),
@@ -769,7 +766,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(section.text(None), "ran 1 command · read 2 files");
+        assert_eq!(section.text(), "ran 1 command · read 2 files");
     }
 
     #[test]
@@ -882,7 +879,7 @@ mod tests {
             "MCP tools count calls, not paths"
         );
         assert_eq!(
-            section.text(None),
+            section.text(),
             "read 2 files · wrote 1 file · ran 2 commands · searched for 1 pattern · searched for 1 pattern · listed 1 directory · listed 1 directory · mcp__files__stat 2"
         );
     }
@@ -943,7 +940,7 @@ mod tests {
         assert_eq!(section.absorbed_assistants, 1);
         assert_eq!(section.summary.thought_ms, Some(3_000));
         assert_eq!(
-            section.text(None),
+            section.text(),
             "Thought for 3s · ran 2 commands · read 1 file"
         );
     }
@@ -1040,7 +1037,7 @@ mod tests {
         assert_eq!(section.end, 10);
         assert_eq!(section.members, vec![0, 7, 9]);
         assert_eq!(section.absorbed_assistants, 4);
-        assert_eq!(section.text(None), "ran 2 commands · read 1 file");
+        assert_eq!(section.text(), "ran 2 commands · read 1 file");
     }
 
     #[test]
@@ -1062,47 +1059,47 @@ mod tests {
     }
 
     #[test]
-    fn streaming_and_settled_thoughts_report_aggregate_time() {
+    fn a_streaming_thought_reports_nothing_until_it_settles() {
         let mut transcript = vec![streaming_thought("thinking", 1_000)];
-        let section = activity_sections(&transcript)[0].clone();
-        assert!(section.summary.thinking_running);
-        assert!(section.summary.running);
+        let section = &activity_sections(&transcript)[0];
         assert_eq!(section.summary.thought_ms, None);
-        assert_eq!(section.summary.thinking_since_ms, Some(1_000));
-        assert_eq!(section.text(Some(1_500)), "Thinking for 2s");
+        assert!(!section.summary.has_settled_thoughts);
+        assert_eq!(
+            section.text(),
+            "",
+            "nothing has settled, so the summary is empty"
+        );
+        assert_eq!(section.summary.mark(), ActivityMark::NothingSettled);
 
         // Settled: the thought's own duration is the summary.
         if let EntryKind::Reasoning { took_ms, .. } = &mut transcript[0].kind {
             *took_ms = Some(1_500);
         }
-        let section = activity_sections(&transcript)[0].clone();
-        assert!(!section.summary.thinking_running);
-        assert!(!section.summary.running);
+        let section = &activity_sections(&transcript)[0];
+        assert!(section.summary.has_settled_thoughts);
         assert_eq!(section.summary.thought_ms, Some(1_500));
-        assert_eq!(section.summary.thinking_since_ms, None);
-        assert_eq!(section.text(Some(9_999)), "Thought for 2s");
+        assert_eq!(section.text(), "Thought for 2s");
+        assert_eq!(section.summary.mark(), ActivityMark::Ok);
     }
 
     #[test]
-    fn a_settled_and_a_streaming_thought_aggregate_their_time() {
+    fn a_streaming_thought_adds_no_live_time_to_the_settled_total() {
         let transcript = vec![
             thought("first", Some(1_000)),
             streaming_thought("second", 5_000),
         ];
         let section = &activity_sections(&transcript)[0];
-        assert!(section.summary.thinking_running);
-        assert!(section.summary.running);
         assert_eq!(section.summary.thought_ms, Some(1_000));
-        assert_eq!(section.summary.thinking_since_ms, Some(5_000));
         assert_eq!(
-            section.text(Some(2_000)),
-            "Thinking for 3s",
-            "settled time plus the live open thought"
+            section.text(),
+            "Thought for 1s",
+            "the open thought's live elapsed never enters the summary"
         );
+        assert_eq!(section.summary.mark(), ActivityMark::Ok);
     }
 
     #[test]
-    fn a_settled_thought_without_a_duration_mid_section_is_not_running() {
+    fn a_settled_thought_without_a_duration_still_counts_as_settled() {
         let transcript = vec![
             Entry::user("go"),
             thought("legacy thought", None),
@@ -1111,41 +1108,37 @@ mod tests {
         ];
         let section = &activity_sections(&transcript)[0];
         assert!(
-            !section.summary.thinking_running,
-            "a settled legacy thought is not still streaming"
+            section.summary.has_settled_thoughts,
+            "a mid-section thought is settled, not still streaming"
         );
-        assert!(!section.summary.running);
         assert_eq!(section.summary.thought_ms, None);
-        assert_eq!(section.summary.thinking_since_ms, None);
-        assert_eq!(section.text(None), "Thought · ran 1 command");
-        assert!(
-            !section.text(Some(5_000)).contains("Thinking for"),
-            "no live thinking segment for an unknown-duration settled thought"
-        );
+        assert_eq!(section.text(), "Thought · ran 1 command");
+        assert_eq!(section.summary.mark(), ActivityMark::Ok);
     }
 
     #[test]
     fn a_settled_legacy_thought_only_section_renders_thought() {
         let thought_only = vec![thought("legacy thought", None), Entry::assistant("reply")];
         let section = &activity_sections(&thought_only)[0];
-        assert!(!section.summary.thinking_running);
-        assert!(!section.summary.running);
-        assert!(section.summary.has_thoughts);
-        assert_eq!(section.text(None), "Thought");
-        assert_eq!(section.text(Some(5_000)), "Thought");
-        assert!(!section.text(Some(5_000)).contains("Thinking for"));
+        assert!(section.summary.has_settled_thoughts);
+        assert_eq!(section.text(), "Thought");
+        assert_eq!(section.summary.mark(), ActivityMark::Ok);
     }
 
     #[test]
-    fn an_unsettled_running_tool_does_not_count_as_failed() {
+    fn an_unsettled_running_tool_is_not_counted_and_not_failed() {
         let transcript = vec![Entry::tool_running("a", "shell", r#"{"command":"ls"}"#)];
         let section = &activity_sections(&transcript)[0];
-        assert!(section.summary.tools_running);
-        assert!(section.summary.running);
+        assert!(
+            section.summary.tools.is_empty(),
+            "a call in flight is not counted yet"
+        );
         assert!(
             section.summary.all_ok,
             "a running call's default ok: false is not a failure"
         );
+        assert_eq!(section.text(), "");
+        assert_eq!(section.summary.mark(), ActivityMark::NothingSettled);
     }
 
     #[test]
@@ -1155,43 +1148,77 @@ mod tests {
             shell("b", "false", false, true),
         ];
         let section = &activity_sections(&transcript)[0];
-        assert!(section.summary.tools_running);
-        assert!(section.summary.running);
         assert!(!section.summary.all_ok);
+        assert_eq!(
+            section.text(),
+            "ran 1 command",
+            "only the settled call is counted"
+        );
+        assert_eq!(section.summary.mark(), ActivityMark::Failed);
     }
 
     #[test]
-    fn running_and_failed_tool_state_is_preserved() {
+    fn only_settled_members_are_counted_while_a_call_still_runs() {
         let mut transcript = vec![shell("a", "ls", true, false), read("b", "a.rs")];
         let section = &activity_sections(&transcript)[0];
-        assert!(section.summary.tools_running);
-        assert!(section.summary.running);
         assert!(section.summary.all_ok, "a running call is not failed yet");
-        assert_eq!(section.text(None), "running 1 command · reading 1 file");
+        assert_eq!(
+            section.text(),
+            "read 1 file",
+            "the call in flight is left out of the summary"
+        );
+        assert_eq!(section.summary.mark(), ActivityMark::Ok, "the read settled");
 
         if let EntryKind::Tool { done, .. } = &mut transcript[0].kind {
             *done = true;
         }
         let section = &activity_sections(&transcript)[0];
-        assert!(!section.summary.tools_running);
-        assert!(!section.summary.running);
-        assert_eq!(section.text(None), "ran 1 command · read 1 file");
+        assert_eq!(section.text(), "ran 1 command · read 1 file");
 
         if let EntryKind::Tool { ok, .. } = &mut transcript[0].kind {
             *ok = false;
         }
         let section = &activity_sections(&transcript)[0];
         assert!(!section.summary.all_ok);
-        assert!(!section.summary.running, "a settled failure is not running");
+        assert_eq!(section.summary.mark(), ActivityMark::Failed);
     }
 
+    /// Nothing has finished yet, so the summary line reports nothing at all —
+    /// whichever kind of member is still in flight.
     #[test]
-    fn a_streaming_thought_marks_the_section_running_without_any_tool() {
-        let transcript = vec![streaming_thought("thinking", 10)];
+    fn nothing_settled_yet_reports_no_summary_for_any_member_kind() {
+        let transcript = vec![
+            Entry::tool_running("a", "shell", r#"{"command":"ls"}"#),
+            streaming_thought("thinking", 10),
+        ];
         let section = &activity_sections(&transcript)[0];
-        assert!(section.summary.running);
-        assert!(section.summary.all_ok);
-        assert_eq!(section.text(Some(0)), "Thinking for 0s");
+        assert!(section.summary.all_ok, "nothing settled, so nothing failed");
+        assert_eq!(section.summary.mark(), ActivityMark::NothingSettled);
+        assert_eq!(section.text(), "");
+        assert!(section.sections().is_empty());
+    }
+
+    /// A section with settled work and a call still running counts only what
+    /// finished, in the past tense, and ticks nothing on the wall clock.
+    #[test]
+    fn settled_work_is_counted_in_the_past_tense_while_a_call_still_runs() {
+        let transcript = vec![
+            thought("first", Some(1_200)),
+            shell("a", "ls", true, true),
+            read("b", "a.rs"),
+            Entry::tool_running("c", "grep", r#"{"pattern":"x"}"#),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert_eq!(
+            section.text(),
+            "Thought for 2s · ran 1 command · read 1 file",
+            "the grep in flight is left out and nothing reads as progressive"
+        );
+        assert!(
+            !section.text().contains("searching"),
+            "no progressive verb for the running call"
+        );
+        assert_eq!(section.summary.mark(), ActivityMark::Ok);
     }
 
     #[test]
@@ -1353,7 +1380,11 @@ mod tests {
             "only the changed tail section is sent"
         );
         assert_eq!(delta.sections[0].head, 2);
-        assert!(!delta.sections[0].summary.tools_running);
+        assert_eq!(
+            delta.sections[0].summary.text(),
+            "read 1 file",
+            "the settled call is now in the summary"
+        );
     }
 
     #[test]
@@ -1409,11 +1440,14 @@ mod tests {
     #[test]
     fn a_thought_that_stops_being_the_tail_is_resent_with_its_section() {
         // An unstamped open thought reports no change of its own when the next
-        // entry lands, yet its section's `thinking_running` flips because it is
-        // no longer the transcript tail.
+        // entry lands, yet its section's summary flips because it is no longer
+        // the transcript tail and so counts as settled.
         let mut transcript = vec![Entry::reasoning("legacy")];
         let previous = activity_sections(&transcript);
-        assert!(previous[0].summary.thinking_running, "it is the open tail");
+        assert!(
+            !previous[0].summary.has_settled_thoughts,
+            "it is the open tail, so it has not settled"
+        );
         assert_eq!(previous[0].end, 1);
 
         transcript.push(shell("s1", "ls", true, true));
@@ -1421,9 +1455,10 @@ mod tests {
         assert_eq!(delta.from, 0);
         assert_eq!(delta.sections.len(), 1);
         assert!(
-            !delta.sections[0].summary.thinking_running,
+            delta.sections[0].summary.has_settled_thoughts,
             "the thought is no longer the tail, so it stopped streaming"
         );
+        assert_eq!(delta.sections[0].summary.text(), "Thought · ran 1 command");
         assert_eq!(delta.sections[0].members, vec![0, 1]);
     }
 

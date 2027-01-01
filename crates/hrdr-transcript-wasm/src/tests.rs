@@ -114,12 +114,8 @@ fn fold_projects_entries_sections_and_cost_over_the_json_boundary() {
         sections[0]["summary"],
         json!({
             "thought_ms": 200,
-            "has_thoughts": true,
-            "thinking_running": false,
-            "thinking_since_ms": null,
+            "has_settled_thoughts": true,
             "tools": [{ "name": "shell", "count": 1, "distinct_paths": false }],
-            "tools_running": false,
-            "running": false,
             "all_ok": true,
         })
     );
@@ -319,8 +315,11 @@ fn apply_sends_incremental_entry_ops_and_the_view_matches() {
     assert_eq!(patch["sections_from"], 0);
     assert_eq!(patch["sections"][0]["head"], 1);
     assert_eq!(patch["sections"][0]["members"], json!([1]));
-    assert_eq!(patch["sections"][0]["summary"]["tools_running"], true);
-    assert_eq!(patch["sections"][0]["summary"]["running"], true);
+    assert_eq!(
+        patch["sections"][0]["summary"]["tools"],
+        json!([]),
+        "a call in flight is not counted until it settles"
+    );
 
     let patch = apply(
         &mut state,
@@ -334,7 +333,11 @@ fn apply_sends_incremental_entry_ops_and_the_view_matches() {
     assert_eq!(patch["entry_ops"][0]["index"], 1);
     assert_eq!(patch["entry_ops"][0]["entry"]["data"]["done"], true);
     assert_eq!(patch["entry_ops"][0]["entry"]["data"]["result"], "ok");
-    assert_eq!(patch["sections"][0]["summary"]["tools_running"], false);
+    assert_eq!(
+        patch["sections"][0]["summary"]["tools"],
+        json!([{ "name": "shell", "count": 1, "distinct_paths": false }]),
+        "the settled call is counted"
+    );
     assert_eq!(patch["sections"][0]["summary"]["all_ok"], true);
 
     let patch = apply(&mut state, 5, T0 + 300, json!({ "reasoning": "hmm" }));
@@ -472,7 +475,11 @@ fn a_change_in_the_last_section_resends_only_that_section() {
     let sections = patch["sections"].as_array().expect("sections");
     assert_eq!(sections.len(), 1, "only the changed tail section is sent");
     assert_eq!(sections[0]["head"], 2);
-    assert_eq!(sections[0]["summary"]["tools_running"], false);
+    assert_eq!(
+        sections[0]["summary"]["tools"],
+        json!([{ "name": "shell", "count": 1, "distinct_paths": false }]),
+        "the tail section carries the settled call's count"
+    );
     assert!(
         !patch["sections"].to_string().contains(r#""head":0"#),
         "the untouched section is not serialized: {patch}"
@@ -510,7 +517,11 @@ fn a_change_in_an_early_section_resends_it_and_the_sections_after_it() {
         "every section after the changed one comes with it"
     );
     assert_eq!(sections[0]["head"], 0);
-    assert_eq!(sections[0]["summary"]["tools_running"], false);
+    assert_eq!(
+        sections[0]["summary"]["tools"],
+        json!([{ "name": "shell", "count": 1, "distinct_paths": false }]),
+        "the changed section carries the settled call's count"
+    );
     assert_eq!(sections[1]["head"], 2);
 }
 
@@ -760,6 +771,20 @@ fn sections_follow_the_core_grouping_rules_through_the_json_boundary() {
         T0 + 50,
         json!({ "tool_start": { "id": "s2", "name": "shell", "args": r#"{"command":"pwd"}"# } }),
     );
+    // The first section's calls finish; `s2` stays in flight.
+    for (seq, id, name) in [
+        (7, "s1", "shell"),
+        (8, "r1", "read"),
+        (9, "r2", "read"),
+        (10, "r3", "read"),
+    ] {
+        apply(
+            &mut state,
+            seq,
+            T0 + 50 + seq as i64,
+            json!({ "tool_end": { "id": id, "name": name, "result": "ok", "ok": true } }),
+        );
+    }
 
     let view = parse(&state.view().expect("view serializes"));
     let sections = view["sections"].as_array().expect("sections array");
@@ -780,6 +805,11 @@ fn sections_follow_the_core_grouping_rules_through_the_json_boundary() {
         "edit breaks the section and renders in full"
     );
     assert_eq!(sections[1]["members"], json!([5]));
+    assert_eq!(
+        sections[1]["summary"]["tools"],
+        json!([]),
+        "the call still in flight is not counted"
+    );
 }
 
 #[test]

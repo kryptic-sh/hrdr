@@ -79,9 +79,9 @@ async fn resume_settles_a_tool_call_that_was_still_running() {
 }
 
 /// A thought still streaming when the session was saved restores settled, for
-/// the same reason a running tool call does: nothing can close it now, so its
-/// summary would animate forever — and it would animate off the *fold* time,
-/// counting `Thinking for …` up from the moment of the resume.
+/// the same reason a running tool call does: nothing can close it now, so it
+/// would sit as the open tail forever and the summary — which reports only
+/// settled members — would never account for it.
 #[tokio::test]
 async fn resume_settles_a_thought_that_was_still_streaming() {
     let mut h = Harness::new(vec![]).await;
@@ -139,8 +139,8 @@ async fn cancelling_settles_a_thought_left_streaming() {
     h.app.push_entry(entry);
     let screen = h.render();
     assert!(
-        screen.contains("Thinking for"),
-        "it animates while the turn is in flight:\n{screen}"
+        !screen.contains("Thought for") && !screen.contains("Thinking for"),
+        "the thought has not settled, so the summary reports nothing:\n{screen}"
     );
 
     h.app.cancel_turn();

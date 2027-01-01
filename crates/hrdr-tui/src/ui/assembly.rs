@@ -12,6 +12,7 @@ use hrdr_agent::{
 
 use hrdr_app::error_display_text;
 use hrdr_transcript::{
+    ActivityMark,
     ActivitySectionState,
     ActivitySummary,
     activity_section_at,
@@ -482,27 +483,35 @@ fn materialize_dynamic_body(
             summary,
         } if matches!(transcript.get(*entry_idx), Some(entry) if entry.id() == *entry_id && is_activity_member(entry)) =>
         {
-            let live_thinking_ms = summary.thinking_running.then(|| {
-                let now_ms = now.as_millisecond();
-                let since = summary.thinking_since_ms.unwrap_or(now_ms);
-                now_ms.saturating_sub(since).max(0) as u64
-            });
-            let sections = summary.sections(live_thinking_ms);
-            let (mark, color) = if summary.running {
-                (frame, app.theme.warn)
-            } else if summary.all_ok {
-                ("✓", app.theme.success)
-            } else {
-                ("✗", app.theme.error)
+            // The summary line reports only what has finished: its mark is the
+            // settled outcome (never the spinner — a running member shows its
+            // own spinner in its row, and the working row says what the turn is
+            // doing now) and its text counts the settled members alone.
+            let (mark, color) = match summary.mark() {
+                ActivityMark::Ok => ("✓", app.theme.success),
+                ActivityMark::Failed => ("✗", app.theme.error),
+                ActivityMark::NothingSettled => ("·", app.theme.muted),
             };
             let muted = Style::default().fg(app.theme.muted);
-            pack_loader_segments(&sections, usize::from(inner))
+            let mut packed = pack_loader_segments(&summary.sections(), usize::from(inner));
+            if packed.is_empty() {
+                // Nothing settled yet: the row stays — it stands for the
+                // section and carries the click that lists its members —
+                // wearing only its neutral mark.
+                packed.push(String::new());
+            }
+            packed
                 .into_iter()
                 .enumerate()
                 .map(|(i, text)| {
                     let mut spans = Vec::new();
                     if i == 0 {
-                        spans.push(Span::styled(format!("{mark} "), Style::default().fg(color)));
+                        let label = if text.is_empty() {
+                            mark.to_string()
+                        } else {
+                            format!("{mark} ")
+                        };
+                        spans.push(Span::styled(label, Style::default().fg(color)));
                     }
                     spans.push(Span::styled(text, muted));
                     Line::from(spans)
@@ -584,12 +593,6 @@ fn flush<'a>(
     let Some(block) = pending else { return false };
     let (msgs, hit_target, slot) = (block.msgs, block.hit_target, block_slot(&block));
     let animated = matches!(block.body, BodySource::Dynamic(_));
-    // A live thinking summary re-wraps as the elapsed label grows, so its
-    // height is measured every frame instead of remembered in `lazy_height`.
-    let live_height = matches!(
-        &block.body,
-        BodySource::Dynamic(DynamicBody::Activity { summary, .. }) if summary.thinking_running
-    );
     let dynamic_valid = match (&block.body, frame_context.app) {
         (BodySource::Dynamic(dynamic), Some(app)) => dynamic.matches(app),
         (BodySource::Dynamic(_), None) => false,
@@ -666,9 +669,8 @@ fn flush<'a>(
     let rows = if animated {
         // A stale descriptor cannot use the old measured height: its empty
         // fail-safe rows must remain consistent with the height reported to
-        // viewport and hit-test calculations. A live thinking summary is
-        // likewise rebuilt so its changing label cannot leave a stale height.
-        if !dynamic_valid || live_height {
+        // viewport and hit-test calculations.
+        if !dynamic_valid {
             ChunkRows::Ready(render())
         } else {
             // The header: its rows animate, its height does not. Once we know how

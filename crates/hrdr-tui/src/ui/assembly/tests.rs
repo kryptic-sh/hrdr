@@ -1585,8 +1585,9 @@ mod cache_tests {
         );
     }
 
-    /// A streaming thought's summary transitions to the settled form when the
-    /// thought closes.
+    /// A streaming thought reports nothing on the summary line — no spinner,
+    /// no `Thinking for` — and the line flips to the settled `✓ Thought for …`
+    /// once the thought closes.
     #[test]
     fn streaming_thought_transitions_to_closed_summary() {
         clear_transcript_cache();
@@ -1597,13 +1598,23 @@ mod cache_tests {
             took_ms: None,
         }));
         let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
-        let running = chunk_snapshot(chunks)
+        let rows: Vec<String> = chunk_snapshot(chunks)
             .into_iter()
             .flat_map(|(rows, ..)| rows)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(running.contains("Thinking for"), "{running}");
-        assert!(!running.contains("Thought for"), "{running}");
+            .collect();
+        let running = rows.join("\n");
+        assert!(
+            !running.contains("Thinking for") && !running.contains("Thought for"),
+            "nothing has settled, so the summary reports nothing: {running}"
+        );
+        assert!(
+            !SPINNER.iter().any(|mark| running.contains(*mark)),
+            "the summary line never wears the spinner: {running}"
+        );
+        assert!(
+            rows.iter().any(|row| row.trim() == "·"),
+            "the summary row stands with its neutral mark: {running}"
+        );
 
         if let EntryKind::Reasoning { took_ms, .. } = &mut app.transcript_mut()[0].kind {
             *took_ms = Some(1_500);
@@ -1614,8 +1625,100 @@ mod cache_tests {
             .flat_map(|(rows, ..)| rows)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(settled.contains("Thought for 2s"), "{settled}");
+        assert!(settled.contains("✓ Thought for 2s"), "{settled}");
         assert!(!settled.contains("Thinking for"), "{settled}");
+    }
+
+    /// A section's summary line reports only what has settled: a call still
+    /// running puts no spinner and no progressive count on it — just the
+    /// neutral mark — while the listed member row keeps the live spinner; once
+    /// the calls settle the line reads their past-tense counts under `✓`, or
+    /// `✗` when one failed.
+    #[test]
+    fn a_running_section_summary_shows_no_spinner_while_its_row_still_animates() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        let call = |id: &str, name: &str, args: &str, ok: bool, done: bool| {
+            Entry::now(EntryKind::Tool {
+                id: id.into(),
+                name: name.into(),
+                args: args.into(),
+                result: "partial".into(),
+                ok,
+                done,
+            })
+        };
+        app.transcript_mut()
+            .push(call("a", "shell", r#"{"command":"ls"}"#, true, false));
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let rows: Vec<String> = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect();
+        let collapsed = rows.join("\n");
+        assert!(
+            !collapsed.contains("running 1 command"),
+            "the summary names no work in flight: {collapsed}"
+        );
+        assert!(
+            !SPINNER.iter().any(|mark| collapsed.contains(*mark)),
+            "the collapsed summary wears no spinner: {collapsed}"
+        );
+        assert!(
+            rows.iter().any(|row| row.trim() == "·"),
+            "the summary row stands with its neutral mark: {collapsed}"
+        );
+
+        // Listed: the running member's own row is where the call animates.
+        let head = app.transcript()[0].id();
+        app.active_tool_groups_mut().insert(head);
+        app.invalidate_transcript_view();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let listed = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            listed.contains(&format!("▸ {} shell: ls", SPINNER[0])),
+            "the running member's row keeps its spinner: {listed}"
+        );
+        assert!(
+            !listed.contains("ran 1 command"),
+            "the call has not settled, so the summary still counts nothing: {listed}"
+        );
+
+        // The call settles: the summary counts it in the past tense under ✓.
+        if let EntryKind::Tool { done, .. } = &mut app.transcript_mut()[0].kind {
+            *done = true;
+        }
+        app.invalidate_transcript_view();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let settled = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            settled.contains("✓ ran 1 command"),
+            "the settled summary marks the finished call: {settled}"
+        );
+
+        // A second, failed call: the summary counts both and marks ✗.
+        app.transcript_mut()
+            .push(call("b", "read", r#"{"path":"a.rs"}"#, false, true));
+        app.invalidate_transcript_view();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let failed = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            failed.contains("✗ ran 1 command · read 1 file"),
+            "a settled failure marks the summary ✗: {failed}"
+        );
     }
 
     /// A section's summary chunk, its member rows, the gap between them and a

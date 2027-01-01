@@ -61,6 +61,20 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   every tool body in full and `/thinking on` every thought body, and the state
   is transient, never persisted. A tool row carries no duration: the transcript
   records no per-call timing — only a thought's `took_ms`.
+- **The activity summary line reports only what has settled** (owner,
+  2027-01-01). Its mark is the settled outcome — `✓` once a member finished
+  without a failure, `✗` when a settled call failed, and a muted `·` while
+  nothing has finished — never the spinner, and its text counts finished members
+  alone, in the past tense
+  (`Thought for 1m 32s · ran 2 commands · read 1 file`): a member still in
+  flight contributes nothing and no label ticks. What is happening right now is
+  the running-turn working row's line (below), and, listed, the member's own row
+  keeps its live spinner and its open body its live tail. The rule lives in the
+  shared core (`ActivitySummary` and `ActivityMark` in
+  `crates/hrdr-transcript/src/activity.rs`), so the hub renders the same
+  summary; the TUI's `DynamicBody::Activity` arm (`ui/assembly.rs`) only maps
+  the mark to a glyph and colour, and the row stands with its neutral mark while
+  nothing has settled because it is still the section's click target.
 - **The transcript belongs to the conversation; frontend chrome is toast or
   popup, never an entry.** A slash command's status line toasts and its data
   output opens a dismissible popup, so nothing a command prints can split a

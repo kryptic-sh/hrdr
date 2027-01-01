@@ -656,13 +656,12 @@ mod block_tests {
         }
     }
 
-    /// The shared activity summary counts tool calls and breaks them down by
-    /// tool name in the order they appear, and flags a still-running call
-    /// (spinner) and a failed one (✗) for the header's mark. The wording
-    /// follows the section's state: `ran 2 commands` once settled, `running 2
-    /// commands` while any call is still going.
+    /// The shared activity summary counts the settled tool calls and breaks
+    /// them down by tool name in the order they appear, in the past tense; a
+    /// call still in flight is left out until it settles, and a failed settled
+    /// call marks the section ✗.
     #[test]
-    fn activity_summary_counts_and_flags() {
+    fn activity_summary_counts_settled_calls_and_marks_the_outcome() {
         let entry = |id: &str, name: &str, ok: bool, done: bool| {
             Entry::now(EntryKind::Tool {
                 id: id.into(),
@@ -680,12 +679,15 @@ mod block_tests {
         ];
         let section = hrdr_transcript::activity_section_at(&settled, 0).expect("one section");
         assert_eq!(
-            section.summary.sections(None),
+            section.summary.sections(),
             vec!["ran 2 commands", "read 1 file"],
             "verb phrases in first-seen order, no tool total"
         );
-        assert!(!section.summary.running, "nothing is unfinished");
         assert!(!section.summary.all_ok, "a failed call fails the section");
+        assert_eq!(
+            section.summary.mark(),
+            hrdr_transcript::ActivityMark::Failed
+        );
 
         let running = vec![
             entry("a", "shell", true, false),
@@ -694,25 +696,25 @@ mod block_tests {
             entry("d", "ls", true, true),
         ];
         let section = hrdr_transcript::activity_section_at(&running, 0).expect("one section");
-        assert!(
-            section.summary.running,
-            "an unfinished call shows the spinner"
+        assert_eq!(
+            section.summary.sections(),
+            vec![
+                "read 1 file",
+                "searched for 1 pattern",
+                "listed 1 directory",
+            ],
+            "the call in flight is left out until it settles"
         );
         assert_eq!(
-            section.summary.sections(None),
-            vec![
-                "running 1 command",
-                "reading 1 file",
-                "searching for 1 pattern",
-                "listing 1 directory",
-            ],
-            "progressive while a call is still going"
+            section.summary.mark(),
+            hrdr_transcript::ActivityMark::Ok,
+            "three members settled without a failure"
         );
 
         // A lone command call reads `loaded 1 command`, not a bare tool name.
         let solo = vec![entry("s", "command", true, true)];
         let section = hrdr_transcript::activity_section_at(&solo, 0).expect("one section");
-        assert_eq!(section.summary.sections(None), vec!["loaded 1 command"]);
+        assert_eq!(section.summary.sections(), vec!["loaded 1 command"]);
 
         // Pluralization: 2 of each, and `directory` → `directories`.
         let plural = vec![
@@ -722,8 +724,17 @@ mod block_tests {
         ];
         let section = hrdr_transcript::activity_section_at(&plural, 0).expect("one section");
         assert_eq!(
-            section.summary.sections(None),
+            section.summary.sections(),
             vec!["ran 1 command", "listed 2 directories"]
+        );
+
+        // Nothing settled yet: no counts, and no outcome to mark.
+        let unsettled = vec![entry("a", "shell", true, false)];
+        let section = hrdr_transcript::activity_section_at(&unsettled, 0).expect("one section");
+        assert!(section.summary.sections().is_empty());
+        assert_eq!(
+            section.summary.mark(),
+            hrdr_transcript::ActivityMark::NothingSettled
         );
     }
 

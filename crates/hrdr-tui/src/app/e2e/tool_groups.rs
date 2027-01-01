@@ -173,8 +173,10 @@ async fn expanding_a_tool_group_keeps_the_viewport_on_the_same_line() {
 
 /// A running call renders only its group's summary — the live preview is
 /// `/verbose` territory — and its output folds behind the summary once it
-/// completes. When several calls run at once, none of their bodies show;
-/// expanding the group reveals every call.
+/// completes. The summary line reports only finished work, so while the calls
+/// run it wears just its neutral mark: no spinner and no progressive count.
+/// When several calls run at once, none of their bodies show; expanding the
+/// group reveals every call, each running row with its own spinner.
 #[tokio::test]
 async fn a_running_call_renders_only_its_summary_until_expanded() {
     let mut h = Harness::new(vec![]).await;
@@ -195,27 +197,50 @@ async fn a_running_call_renders_only_its_summary_until_expanded() {
             done,
         })
     };
+    let spinner_on_screen =
+        |screen: &str| crate::ui::SPINNER.iter().any(|mark| screen.contains(*mark));
 
-    // The first call lands and runs: it is its own summary, and its streaming
-    // output stays hidden until the group is expanded or `/verbose` is on.
+    // The first call lands and runs: its section is the summary row alone —
+    // nothing has settled, so the row carries only its neutral mark — and its
+    // streaming output stays hidden until the group is expanded or `/verbose`
+    // is on.
     h.app.push_entry(tool("a", "shell", false));
     let screen = h.render();
     assert!(
-        screen.contains("running 1 command"),
-        "a running lone call gets a summary:\n{screen}"
+        !screen.contains("running 1 command"),
+        "the summary names no work in flight:\n{screen}"
+    );
+    assert!(
+        !spinner_on_screen(&screen),
+        "the summary line wears no spinner:\n{screen}"
+    );
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.trim_start().starts_with('·')),
+        "the summary row stands with its neutral mark:\n{screen}"
     );
     assert!(
         !screen.contains("partial-a"),
         "a running call shows no live preview:\n{screen}"
     );
 
-    // A second call arrives while the first still runs: both join the summary,
-    // and neither call's body shows.
+    // A second call arrives while the first still runs: both join the one
+    // section, the summary is unchanged (neither has finished), and neither
+    // call's body shows.
     h.app.push_entry(tool("b", "read", false));
     let screen = h.render();
     assert!(
-        screen.contains("running 1 command · reading 1 file"),
-        "the new call updates the summary, it does not open a new entry:\n{screen}"
+        !screen.contains("running 2 commands")
+            && !screen.contains("running 1 command")
+            && !screen.contains("reading 1 file"),
+        "the summary counts no call in flight:\n{screen}"
+    );
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.trim_start().starts_with('·')),
+        "the summary row still stands with its neutral mark:\n{screen}"
     );
     assert!(
         !screen.contains("partial-a") && !screen.contains("partial-b"),
@@ -249,11 +274,13 @@ async fn a_running_call_renders_only_its_summary_until_expanded() {
     );
 }
 
-/// A summary update rewrites only the rows it owns: when a new call joins an
-/// open group — or the group settles — the summary row is the only one that
+/// A summary update rewrites only the rows it owns: when a settled call joins
+/// an open group — or the group settles — the summary row is the only one that
 /// changes; every other row of the buffer is untouched, so the render cannot
-/// jump or flicker while the summary counts up. (The group chunk is rebuilt
-/// fresh each frame; the guarantee is that the rebuild is layout-stable.)
+/// jump or flicker while the summary counts up. A call that joins while it is
+/// still running changes nothing at all: the summary reports only finished
+/// work. (The group chunk is rebuilt fresh each frame; the guarantee is that
+/// the rebuild is layout-stable.)
 #[tokio::test]
 async fn a_tool_summary_update_rewrites_only_its_own_row() {
     let mut h = Harness::new(vec![]).await;
@@ -280,37 +307,43 @@ async fn a_tool_summary_update_rewrites_only_its_own_row() {
     h.app.push_entry(tool("a", "shell", false));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let before = term.backend().buffer().clone();
+    let running = buffer_to_string(&before);
+    assert!(
+        !crate::ui::SPINNER
+            .iter()
+            .any(|mark| running.contains(*mark)),
+        "a call in flight puts no spinner on the summary:\n{running}"
+    );
 
-    // A second call joins the group: the summary counts it in place — nothing
-    // else moves, because a collapsed group renders no call bodies.
+    // A second call joins the group while it is still running: the summary
+    // reports neither, so not a row changes.
     h.app.push_entry(tool("b", "read", false));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let joined = term.backend().buffer().clone();
-    let summary_row = screen_row_of(&term, "running 1 command · reading 1 file")
-        .expect("the summary is on screen");
-    assert_eq!(
-        changed_rows(&before, &joined),
-        vec![summary_row],
-        "a merged running call must touch only the summary row"
+    assert!(
+        changed_rows(&before, &joined).is_empty(),
+        "a call joining in flight leaves the summary alone:\n{}",
+        buffer_to_string(&joined)
     );
 
-    // A completed call joining folds instead: the summary counts it, and
-    // nothing else moves at all — the height is unchanged.
+    // A settled call joining counts in place: the summary counts it in the
+    // past tense, and nothing else moves — a collapsed group renders no call
+    // bodies, so the height is unchanged.
     h.app.push_entry(tool("c", "shell", true));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let joined2 = term.backend().buffer().clone();
-    let summary_row = screen_row_of(&term, "running 2 commands · reading 1 file")
-        .expect("the summary is on screen");
+    let counted = term.backend().buffer().clone();
+    let summary_row =
+        screen_row_of(&term, "✓ ran 1 command").expect("the settled summary is on screen");
     assert_eq!(
-        changed_rows(&joined, &joined2),
+        changed_rows(&joined, &counted),
         vec![summary_row],
-        "a folded merge must touch only the summary row"
+        "a settled call joining must touch only the summary row"
     );
 
-    // Settling: the summary goes past tense — it was already the group's only
-    // row, so the view does not move. The row-exact guarantee only covers
-    // height-preserving updates; assert the summary settled and no spinner
-    // remains.
+    // Settling the rest: the summary counts them all — it was already the
+    // group's only row, so the view does not move. The row-exact guarantee
+    // only covers height-preserving updates; assert the summary settled and no
+    // spinner remains.
     h.app.transcript_mut().iter_mut().for_each(|e| {
         if let EntryKind::Tool { done, .. } = &mut e.kind {
             *done = true;
@@ -323,8 +356,10 @@ async fn a_tool_summary_update_rewrites_only_its_own_row() {
         "the settled summary keeps the merged sections:\n{settled}"
     );
     assert!(
-        !settled.contains("⠹"),
-        "settling stops the summary's spinner:\n{settled}"
+        !crate::ui::SPINNER
+            .iter()
+            .any(|mark| settled.contains(*mark)),
+        "nothing on the settled summary spins:\n{settled}"
     );
 }
 
@@ -662,9 +697,10 @@ async fn a_separator_click_folds_the_list_but_a_blank_inside_a_member_body_does_
     );
 }
 
-/// A hidden thought's summary updates in place too: settling from
-/// `⠹ Thinking for 1s` to `✓ Thought for 1m 32s` rewrites the summary
-/// row and nothing else, so the render cannot jump while the thought finishes.
+/// A hidden thought's summary updates in place: it reports nothing while the
+/// thought streams — no `Thinking for`, no spinner, just the neutral mark —
+/// and settling it to `✓ Thought for 1m 32s` rewrites the summary row and
+/// nothing else, so the render cannot jump while the thought finishes.
 #[tokio::test]
 async fn a_thinking_summary_update_rewrites_only_its_own_row() {
     let mut h = Harness::new(vec![]).await;
@@ -683,9 +719,22 @@ async fn a_thinking_summary_update_rewrites_only_its_own_row() {
     let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let before = term.backend().buffer().clone();
+    let streaming = buffer_to_string(&before);
     assert!(
-        screen_row_of(&term, "Thinking for").is_some(),
-        "the running summary is on screen"
+        !streaming.contains("Thinking for") && !streaming.contains("Thought for"),
+        "nothing has settled, so the summary reports nothing:\n{streaming}"
+    );
+    assert!(
+        !crate::ui::SPINNER
+            .iter()
+            .any(|mark| streaming.contains(*mark)),
+        "the summary line wears no spinner:\n{streaming}"
+    );
+    assert!(
+        streaming
+            .lines()
+            .any(|line| line.trim_start().starts_with('·')),
+        "the summary row stands with its neutral mark:\n{streaming}"
     );
 
     // Settle the thought: the summary flips to the check form, in place.
@@ -808,8 +857,16 @@ async fn an_open_streaming_thought_stays_open_as_it_streams() {
 
     let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-    let summary_row =
-        screen_row_of(&term, "Thinking for").expect("the streaming summary on screen");
+    // Nothing has settled yet, so the summary row wears only its neutral mark;
+    // its own click target is what lists the member.
+    let head = hrdr_transcript::activity_section_head(h.app.transcript(), 0).unwrap();
+    let summary_row = h
+        .app
+        .tool_hits
+        .iter()
+        .find(|(_, target)| *target == crate::ui::ChunkTarget::SectionSummary(head))
+        .map(|(rect, _)| rect.y)
+        .expect("the section summary has a clickable rect");
     click_at(&mut h.app, 2, summary_row);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let row =
@@ -844,12 +901,11 @@ async fn an_open_streaming_thought_stays_open_as_it_streams() {
     );
 }
 
-/// While a thought is still streaming it reads `⠹ Thinking for 1s` with the
-/// loader mark; once it settles the mark becomes ✓ and the summary reads
-/// `✓ Thought for 1m 32s` — the same verb change and marks a tool
-/// group's summary uses.
+/// A streaming thought reports nothing on its summary line — no loader, no
+/// `Thinking for` — and once it settles the line reads `✓ Thought for 1m 32s`.
+/// What is happening now is the working row's and the member row's business.
 #[tokio::test]
-async fn a_running_thought_reads_thinking_with_the_loader_mark() {
+async fn a_streaming_thought_shows_nothing_until_it_settles() {
     let mut h = Harness::new(vec![]).await;
     h.app
         .transcript_mut()
@@ -860,19 +916,21 @@ async fn a_running_thought_reads_thinking_with_the_loader_mark() {
     }));
     let screen = h.render();
     assert!(
-        screen.contains("Thinking for"),
-        "running reads Thinking, not Thought:\n{screen}"
+        !screen.contains("Thinking for") && !screen.contains("Thought for"),
+        "nothing has settled, so the summary reports nothing:\n{screen}"
     );
     assert!(
-        !screen.contains("Thought for"),
-        "the settled form appears only after the block ends:\n{screen}"
+        !crate::ui::SPINNER.iter().any(|mark| screen.contains(*mark)),
+        "the summary line wears no loader:\n{screen}"
     );
     assert!(
-        !screen.contains("✓ Thinking"),
-        "the running mark is the loader, not the check:\n{screen}"
+        screen
+            .lines()
+            .any(|line| line.trim_start().starts_with('·')),
+        "the summary row stands with its neutral mark:\n{screen}"
     );
 
-    // Settle it: the check appears and the verb flips.
+    // Settle it: the check appears and the past-tense summary with it.
     h.app.transcript_mut().iter_mut().for_each(|e| {
         if let EntryKind::Reasoning { took_ms, .. } = &mut e.kind {
             *took_ms = Some(92_000);
