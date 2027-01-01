@@ -166,6 +166,13 @@ describe("hub question and composer behaviour", () => {
       "role",
       "status",
     );
+    // The phone hides that hint, so the announced transcript notice carries
+    // the fact that sending is off too.
+    const notice = document.querySelector('.notice-card[data-kind="offline"]');
+    expect(notice).toHaveTextContent(
+      "This browser is offline, so sending is off until the connection returns.",
+    );
+    expect(document.querySelector("#transcript").contains(notice)).toBe(true);
     // The draft stays editable and in the box while the browser is offline.
     expect(input).not.toBeDisabled();
     expect(input).toHaveValue("held draft");

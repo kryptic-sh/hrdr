@@ -92,6 +92,10 @@
   } from "./lib/window.js";
 
   const POLL_MS = 4000;
+  // The transcript notice for a browser with no connection: the composer's hint
+  // is hidden on a phone, so this announced line carries the fact too.
+  const BROWSER_OFFLINE_NOTICE =
+    "This browser is offline, so sending is off until the connection returns. The transcript is preserved and the stream will resume when it does.";
 
   function authCookieSecure() {
     return cookieSecureForProtocol(window.location.protocol);
@@ -2100,10 +2104,7 @@
       if (browserOffline()) {
         stopStream();
         setStreamBadge("Offline", false);
-        setTranscriptNotice(
-          "offline",
-          "This browser is offline. The transcript is preserved and the stream will resume when the connection returns.",
-        );
+        setTranscriptNotice("offline", BROWSER_OFFLINE_NOTICE);
       } else {
         startStream(plan.selectedId);
       }
@@ -2376,10 +2377,7 @@
     browserOnline = false;
     stopStream();
     setStreamBadge("Offline", false);
-    setTranscriptNotice(
-      "offline",
-      "This browser is offline. The transcript is preserved and the stream will resume when the connection returns.",
-    );
+    setTranscriptNotice("offline", BROWSER_OFFLINE_NOTICE);
   }
 
   function handleOnline() {

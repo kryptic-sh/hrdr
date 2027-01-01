@@ -274,7 +274,7 @@ test("preserves the transcript across offline and resumes the stream with Last-E
   await page.evaluate(() => window.dispatchEvent(new Event("offline")));
   await expect(page.locator("#stream-badge")).toHaveText("Offline");
   await expect(page.locator('[data-kind="offline"]')).toHaveText(
-    "This browser is offline. The transcript is preserved and the stream will resume when the connection returns.",
+    "This browser is offline, so sending is off until the connection returns. The transcript is preserved and the stream will resume when it does.",
   );
   await expect(page.getByText("kept while offline")).toBeVisible();
 

@@ -164,13 +164,16 @@ harness.
 - **The composer while the browser is offline.** `browserOnline` in
   `src/App.svelte` starts from `navigator.onLine` and follows the window's
   `offline` and `online` events. While it is false Send is disabled and the
-  composer's hint line says why in place of the key hint, the draft stays
-  editable, and a `Ctrl/Cmd+Enter` send is refused with a toast instead of
-  posted; the `online` event turns Send back on. The session-load failure toast
-  ("Failed to load sessions: …") is cleared by the next refresh that succeeds,
-  while a send, reply or stream failure stays until the reader's next action.
-  With nothing selected the transcript notice says how to start: pick a session
-  under Sessions, or run `/remote-control on` in an hrdr session.
+  composer's hint line says why in place of the key hint — one `role="status"`
+  line that stays in the page and switches its text — and the transcript's
+  offline notice states the same in the announced log, since a phone hides that
+  hint. The draft stays editable, and a `Ctrl/Cmd+Enter` send is refused with a
+  toast instead of posted; the `online` event turns Send back on. The
+  session-load failure toast ("Failed to load sessions: …") is cleared by the
+  next refresh that succeeds, while a send, reply or stream failure stays until
+  the reader's next action. With nothing selected the transcript notice says how
+  to start: pick a session under Sessions, or run `/remote-control on` in an
+  hrdr session.
 - **Dim text clears WCAG AA.** `--text-dim` in `src/app.css` is the
   `--text-muted` value: the darkest grey that still clears 4.5:1 on every
   surface dim text sits on — the page background, the elevated panel, the tool

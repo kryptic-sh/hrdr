@@ -349,7 +349,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       expect(document.querySelector("#stream-badge")).toHaveTextContent("Offline"),
     );
     expect(document.querySelector('[data-kind="offline"]')).toHaveTextContent(
-      "This browser is offline. The transcript is preserved and the stream will resume when the connection returns.",
+      "This browser is offline, so sending is off until the connection returns. The transcript is preserved and the stream will resume when it does.",
     );
     expect(screen.getByText("before offline")).toBeInTheDocument();
 
