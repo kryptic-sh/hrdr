@@ -211,17 +211,21 @@ pub fn background_command(tasks: &Mutex<Vec<BackgroundTask>>, id: u64) -> Option
 }
 
 /// Format one `/background` list row, including `[owner]` for a sub-agent's
-/// command so session-wide lists stay unambiguous.
+/// command so session-wide lists stay unambiguous. The label is the compact
+/// display form ([`hrdr_tools::compact_background_label`]) the live panel shows,
+/// so the list and the panel read alike; the detail popup keeps the full
+/// command.
 pub fn format_background_list_row(task: &BackgroundTask, owner: Option<&str>) -> String {
+    let label = hrdr_tools::compact_background_label(&task.label);
     match owner {
         Some(owner) => format!(
             "#{} [{}] {} — {}",
             task.id,
             owner,
-            task.label,
+            label,
             task.status().as_str()
         ),
-        None => format!("#{} {} — {}", task.id, task.label, task.status().as_str()),
+        None => format!("#{} {} — {}", task.id, label, task.status().as_str()),
     }
 }
 
@@ -499,5 +503,25 @@ mod tests {
         let wildcard_after =
             background_command_across(&sources, 7, None).expect("wildcard falls through to sub");
         assert_eq!(wildcard_after.owner.as_deref(), Some("task#2 (coder)"));
+    }
+
+    /// The `/background` list shows the compact label the live panel shows,
+    /// while the detail popup keeps the full command line the command was
+    /// started with.
+    #[test]
+    fn the_list_row_shows_the_compact_label_and_the_detail_keeps_the_full_command() {
+        let task = task(8, "watch: python3 /opt/watch/watch_issue.py --repo x", "");
+        let list = background_list_text(std::slice::from_ref(&task));
+        assert!(
+            list.contains("#8 watch: watch_issue.py --repo x — running"),
+            "{list}"
+        );
+        assert!(!list.contains("/opt/watch"), "{list}");
+
+        let detail = background_detail_text(&task);
+        assert!(
+            detail.contains("watch: python3 /opt/watch/watch_issue.py --repo x"),
+            "{detail}"
+        );
     }
 }
