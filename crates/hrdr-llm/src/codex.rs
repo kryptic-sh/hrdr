@@ -411,7 +411,8 @@ pub(crate) async fn chat_stream(
     let url = format!("{base_url}/responses");
     let mut req = http
         .post(&url)
-        // Codex identifies the client via `originator`; the endpoint expects it.
+        // The Codex endpoint identifies the client via `originator` and expects
+        // it; the same header goes to every Responses endpoint, xAI's included.
         .header("originator", "hrdr")
         .json(&body);
     if responses_lite {

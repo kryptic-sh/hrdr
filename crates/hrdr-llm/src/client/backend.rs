@@ -14,7 +14,8 @@ pub enum Backend {
     OpenAi,
     Anthropic,
     /// OpenAI **Responses API** — the ChatGPT/Codex OAuth endpoint
-    /// (`https://chatgpt.com/backend-api/codex/responses`). See [`crate::codex`].
+    /// (`https://chatgpt.com/backend-api/codex/responses`) and xAI's API
+    /// (`https://api.x.ai/v1/responses`). See [`crate::codex`].
     Responses,
 }
 
@@ -133,16 +134,29 @@ pub(super) fn detect_backend_for_model(base_url: &str, model: &str) -> Backend {
 /// - `chatgpt.com` with a `/codex/` path → the OpenAI Responses API (the
 ///   ChatGPT/Codex OAuth endpoint); the client POSTs to `{base_url}/responses`,
 ///   so point it at `https://chatgpt.com/backend-api/codex`.
+/// - `api.x.ai` → the OpenAI Responses API too: xAI's own API is implemented on
+///   it, at `{base_url}/responses` for `https://api.x.ai/v1`.
 /// - anything else → the OpenAI chat-completions shape.
 pub(super) fn detect_backend(base_url: &str) -> Backend {
     let host = url_host(base_url);
     if host == "api.anthropic.com" || host.ends_with(".anthropic.com") {
         Backend::Anthropic
-    } else if (host == "chatgpt.com" || host.ends_with(".chatgpt.com"))
-        && base_url.contains("/codex")
-    {
+    } else if is_codex_endpoint(host, base_url) || is_xai_host(host) {
         Backend::Responses
     } else {
         Backend::OpenAi
     }
+}
+
+/// Whether the URL is the ChatGPT/Codex OAuth endpoint: `chatgpt.com` (or a
+/// subdomain of it) carrying a `/codex` path.
+fn is_codex_endpoint(host: &str, base_url: &str) -> bool {
+    (host == "chatgpt.com" || host.ends_with(".chatgpt.com")) && base_url.contains("/codex")
+}
+
+/// Whether `host` is xAI's API host (`api.x.ai`) — the endpoint hrdr's built-in
+/// `xai` provider names. Exact, like the other host checks: a different site
+/// under a lookalike name must not be handed the Responses request shape.
+fn is_xai_host(host: &str) -> bool {
+    host == "api.x.ai"
 }

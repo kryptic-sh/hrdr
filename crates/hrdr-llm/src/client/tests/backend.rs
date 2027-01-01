@@ -22,6 +22,21 @@ fn backend_detected_from_host() {
     );
 }
 
+/// xAI's API is implemented on the OpenAI Responses API, so its host selects
+/// that backend. The match is on the host itself: a lookalike domain is a
+/// different site and keeps the chat-completions shape.
+#[test]
+fn the_xai_api_is_on_the_responses_backend() {
+    assert_eq!(detect_backend("https://api.x.ai/v1"), Backend::Responses);
+    for lookalike in [
+        "https://api.x.ai.evil.com/v1",
+        "https://notapi.x.ai/v1",
+        "https://api.xai.com/v1",
+    ] {
+        assert_eq!(detect_backend(lookalike), Backend::OpenAi, "{lookalike}");
+    }
+}
+
 /// How an image is priced follows the detected backend and nothing else, so
 /// a request's shape and its token estimate cannot disagree about which
 /// provider they are talking to. Both OpenAI dialects price alike; only the
@@ -38,6 +53,7 @@ fn the_token_target_follows_the_detected_backend() {
         "https://openrouter.ai/api/v1",
         "http://localhost:8080/v1",
         "https://chatgpt.com/backend-api/codex",
+        "https://api.x.ai/v1",
     ] {
         assert_eq!(target(url), crate::media::TokenTarget::OpenAi, "{url}");
     }

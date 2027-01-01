@@ -109,7 +109,8 @@ impl Client {
     }
 
     /// Whether this endpoint is one that reads OpenAI's `prompt_cache_key`:
-    /// OpenAI itself, an Azure OpenAI deployment, or the ChatGPT/Codex backend.
+    /// OpenAI itself, an Azure OpenAI deployment, or the Responses backend
+    /// (ChatGPT/Codex and xAI — xAI's API takes the same top-level key).
     ///
     /// An allowlist, deliberately. Anything else is either an
     /// OpenAI-*compatible* server that self-hosts its own prefix cache — which
