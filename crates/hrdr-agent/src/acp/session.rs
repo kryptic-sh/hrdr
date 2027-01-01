@@ -260,8 +260,8 @@ pub(crate) async fn resolve_acp_permission(
 
     let (reply_tx, reply_rx) = oneshot::channel();
     if queue
-        .send(AskRequest {
-            kind: AskKind::ProviderPermission {
+        .send(AskRequest::new(
+            AskKind::ProviderPermission {
                 title: params
                     .tool_call
                     .get("title")
@@ -271,10 +271,9 @@ pub(crate) async fn resolve_acp_permission(
                     .map(str::to_string),
             },
             question,
-            options: labels,
-            agent: None,
-            reply: reply_tx,
-        })
+            labels,
+            Some(reply_tx),
+        ))
         .is_err()
     {
         return PermissionOutcome::Cancelled;

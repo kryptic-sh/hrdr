@@ -314,17 +314,16 @@ async fn request_guardrail_approval(
         format!("Allow destructive shell command?\n`{command}`{runs}\n\nReason: {reason}");
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     queue
-        .send(crate::AskRequest {
-            kind: crate::AskKind::Guardrail {
+        .send(crate::AskRequest::new(
+            crate::AskKind::Guardrail {
                 command: command.to_string(),
                 reason: reason.to_string(),
                 repeat,
             },
             question,
-            options: vec![GUARDRAIL_APPROVAL_DENY.to_string(), allow.to_string()],
-            agent: None,
-            reply: reply_tx,
-        })
+            vec![GUARDRAIL_APPROVAL_DENY.to_string(), allow.to_string()],
+            Some(reply_tx),
+        ))
         .map_err(|_| {
             anyhow::anyhow!("command blocked (interactive approval channel closed): {reason}")
         })?;

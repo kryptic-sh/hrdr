@@ -359,9 +359,11 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
     let events = Arc::new(HostEvents::new(redaction_secrets.clone()));
     let ask = match params.ask_policy {
         AskPolicy::FailClosed => AskBroker::start_fail_closed(),
-        AskPolicy::Interactive => {
-            AskBroker::start_interactive(Arc::clone(&events), redaction_secrets.clone())
-        }
+        AskPolicy::Interactive => AskBroker::start_interactive(
+            Arc::clone(&events),
+            redaction_secrets.clone(),
+            registry.ids(),
+        ),
     };
     let ask_queue = ask.queue();
     agent.set_ask_queue(Some(ask_queue.clone()));

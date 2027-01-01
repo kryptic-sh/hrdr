@@ -2453,6 +2453,7 @@ async fn destructive_git_branch_delete_executes_when_approved_and_prompts_again_
             assert!(req.question.contains(expected_cmd), "{}", req.question);
             assert_eq!(req.options, vec!["Deny", "Allow once"]);
             req.reply
+                .expect("a guardrail ask waits for its reply")
                 .send(crate::AskReply::Chosen {
                     option: 2,
                     text: "Allow once".into(),
@@ -2496,6 +2497,7 @@ async fn destructive_git_branch_delete_does_not_execute_when_denied_or_cancelled
         let req = rx.recv().await.expect("deny prompt");
         assert_eq!(req.options, vec!["Deny", "Allow once"]);
         req.reply
+            .expect("a guardrail ask waits for its reply")
             .send(crate::AskReply::Chosen {
                 option: 1,
                 text: "Deny".into(),
@@ -2504,11 +2506,17 @@ async fn destructive_git_branch_delete_does_not_execute_when_denied_or_cancelled
 
         // 2. Cancelled (Esc)
         let req = rx.recv().await.expect("cancel prompt");
-        req.reply.send(crate::AskReply::Cancelled).unwrap();
+        req.reply
+            .expect("a guardrail ask waits for its reply")
+            .send(crate::AskReply::Cancelled)
+            .unwrap();
 
         // 3. ChatAboutIt
         let req = rx.recv().await.expect("chat prompt");
-        req.reply.send(crate::AskReply::ChatAboutIt).unwrap();
+        req.reply
+            .expect("a guardrail ask waits for its reply")
+            .send(crate::AskReply::ChatAboutIt)
+            .unwrap();
 
         // 4. Dropped reply channel
         let req = rx.recv().await.expect("dropped prompt");

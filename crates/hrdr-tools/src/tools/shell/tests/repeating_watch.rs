@@ -774,6 +774,7 @@ async fn approving_a_repeating_watch_allows_every_run_and_says_so() {
             assert!(req.question.contains("runs again"), "{}", req.question);
             assert_eq!(req.options, ["Deny", "Allow every run"]);
             req.reply
+                .expect("a guardrail ask waits for its reply")
                 .send(crate::AskReply::Chosen {
                     option: 2,
                     text: answer.to_string(),

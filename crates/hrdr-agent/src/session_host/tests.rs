@@ -157,6 +157,53 @@ impl hrdr_tools::Tool for PendingTool {
     }
 }
 
+/// A tool that sends a blocking approval ask and waits for its reply, the way
+/// the shell guardrail does.
+struct ApprovalTool;
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for ApprovalTool {
+    fn name(&self) -> &'static str {
+        "approve"
+    }
+
+    fn description(&self) -> &'static str {
+        "asks for approval and waits for the answer"
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {}})
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        let Some(queue) = &ctx.ask else {
+            anyhow::bail!("no ask queue is attached");
+        };
+        let (reply, reply_rx) = tokio::sync::oneshot::channel();
+        queue
+            .send(hrdr_tools::AskRequest::new(
+                hrdr_tools::AskKind::Guardrail {
+                    command: "rm -rf build".to_string(),
+                    reason: "destructive".to_string(),
+                    repeat: false,
+                },
+                "Allow it?".to_string(),
+                vec!["Deny".to_string(), "Allow once".to_string()],
+                Some(reply),
+            ))
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        match reply_rx.await {
+            Ok(hrdr_tools::AskReply::Chosen { text, .. }) => Ok(format!("the user said {text}")),
+            Ok(_) => anyhow::bail!("the user did not approve"),
+            Err(_) => anyhow::bail!("the ask channel closed before an answer"),
+        }
+    }
+}
+
 async fn wait_for_snapshot(
     handle: &SessionHandle,
     mut predicate: impl FnMut(&SessionSnapshot) -> bool,
@@ -420,22 +467,34 @@ fn interactive_service(cfg: AgentConfig) -> SessionService {
     })
 }
 
-async fn spawn_ready_ask(
+/// Queue a blocking ask — a guardrail approval, as the shell tool sends it —
+/// through the host's queue and return the pending ask plus the reply channel
+/// the waiting tool reads.
+async fn spawn_blocking_ask(
     handle: &SessionHandle,
     cursor: &mut EventCursor,
     question: &str,
     options: &[&str],
-) -> (PendingAsk, tokio::task::JoinHandle<anyhow::Result<String>>) {
-    let ctx = {
-        let guard = handle.inner.agent.lock().await;
-        guard.ctx.clone()
-    };
-    let tool = AskTool::default();
-    let args = json!({
-        "question": question,
-        "options": options,
-    });
-    let call = tokio::spawn(async move { tool.execute(args, &ctx).await });
+) -> (
+    PendingAsk,
+    tokio::sync::oneshot::Receiver<hrdr_tools::AskReply>,
+) {
+    let (reply, reply_rx) = tokio::sync::oneshot::channel();
+    handle
+        .inner
+        .ask
+        .queue()
+        .send(hrdr_tools::AskRequest::new(
+            hrdr_tools::AskKind::Guardrail {
+                command: "rm -rf build".to_string(),
+                reason: "destructive".to_string(),
+                repeat: false,
+            },
+            question.to_string(),
+            options.iter().map(|o| (*o).to_string()).collect(),
+            Some(reply),
+        ))
+        .expect("the approval ask is queued");
     let events = wait_for_event(handle, cursor, |event| {
         matches!(event.body, SessionEventBody::Ask { .. })
     })
@@ -447,7 +506,38 @@ async fn spawn_ready_ask(
             _ => None,
         })
         .expect("the ask event is in the page");
-    (ask, call)
+    (ask, reply_rx)
+}
+
+/// Run the `ask` tool on the host's main agent, returning its result and the
+/// question the host queued for the user.
+async fn ask_question(
+    handle: &SessionHandle,
+    question: &str,
+    options: &[&str],
+) -> (String, PendingAsk) {
+    let ctx = {
+        let guard = handle.inner.agent.lock().await;
+        guard.ctx.clone()
+    };
+    let result = AskTool::default()
+        .execute(json!({"question": question, "options": options}), &ctx)
+        .await
+        .expect("ask returns as soon as the question is queued");
+    wait_for_snapshot(handle, |snapshot| {
+        snapshot
+            .pending_asks
+            .iter()
+            .any(|ask| ask.question == question)
+    })
+    .await;
+    let ask = handle
+        .snapshot()
+        .pending_asks
+        .into_iter()
+        .find(|ask| ask.question == question)
+        .expect("the queued question is in the snapshot");
+    (result, ask)
 }
 
 #[tokio::test]
@@ -460,9 +550,9 @@ async fn interactive_ask_accepts_the_first_valid_answer_and_closes_once() {
         .await
         .expect("session starts");
     let mut cursor = EventCursor::new(0);
-    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Ship it?", &["Yes", "No"]).await;
+    let (ask, reply) = spawn_blocking_ask(&handle, &mut cursor, "Ship it?", &["Yes", "No"]).await;
     assert_eq!(ask.agent, AgentRef::Main);
-    assert_eq!(ask.kind, AskKind::Question);
+    assert!(matches!(ask.kind, AskKind::Guardrail { .. }));
     assert_eq!(ask.question, "Ship it?");
     assert_eq!(ask.options, vec!["Yes".to_string(), "No".to_string()]);
     assert_eq!(handle.snapshot().pending_asks, vec![ask.clone()]);
@@ -499,8 +589,13 @@ async fn interactive_ask_accepts_the_first_valid_answer_and_closes_once() {
         .expect("command returns");
     assert_eq!(ack, CommandAck::Answered);
     assert_eq!(
-        call.await.expect("ask task finishes").expect("ask answer"),
-        "the user chose option 2 of 2: \"No\""
+        reply
+            .await
+            .expect("the waiting tool's reply channel closes"),
+        AskReply::Chosen {
+            option: 2,
+            text: "No".to_string(),
+        }
     );
     let closed = wait_for_event(
         &handle,
@@ -535,6 +630,184 @@ async fn interactive_ask_accepts_the_first_valid_answer_and_closes_once() {
             .any(|event| matches!(event.body, SessionEventBody::AskClosed { .. })),
         "a duplicate answer emits no second AskClosed"
     );
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn ask_returns_a_queued_result_and_the_turn_continues() {
+    let server = MockServer::start_with_body_hook(
+        vec![
+            tool_call_sse(
+                "c1",
+                "call_ask",
+                "ask",
+                r#"{"question":"Which DB?","options":["SQLite","Postgres"]}"#,
+            ),
+            text_sse("c2", "carrying on"),
+        ],
+        |_, _| {},
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    handle
+        .command(SessionCommand::Submit {
+            to: AgentRef::Main,
+            steer: Steer::plain("go"),
+        })
+        .await
+        .expect("submit succeeds");
+
+    // The question is queued and the turn still runs on to its next response.
+    wait_for_snapshot(&handle, |snapshot| {
+        snapshot.last_turn == Some(TurnOutcome::Ended(TurnEndReason::Completed))
+    })
+    .await;
+    let pending = handle.snapshot().pending_asks;
+    assert_eq!(
+        pending.len(),
+        1,
+        "the question waits for the user: {pending:?}"
+    );
+    assert_eq!(pending[0].kind, AskKind::Question);
+    assert_eq!(pending[0].question, "Which DB?");
+    assert_eq!(pending[0].options, vec!["SQLite", "Postgres"]);
+
+    let mut cursor = EventCursor::new(0);
+    let events = wait_for_event(&handle, &mut cursor, |event| {
+        matches!(
+            &event.body,
+            SessionEventBody::TurnEnded {
+                agent: AgentRef::Main,
+                outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+                ..
+            }
+        )
+    })
+    .await;
+    let result = events
+        .iter()
+        .find_map(|event| match &event.body {
+            SessionEventBody::Record { record, .. } => match &record.body {
+                hrdr_transcript::EventBody::ToolEnd {
+                    name, result, ok, ..
+                } if name == "ask" => Some((result.clone(), *ok)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the ask tool's result is in the transcript");
+    assert!(result.1, "the queued ask succeeded: {}", result.0);
+    assert!(
+        result.0.contains(&format!("question#{}", pending[0].id)),
+        "the tool result names the queued question: {}",
+        result.0
+    );
+    assert!(
+        result.0.contains("there is no answer yet"),
+        "the tool result says the question is queued, not answered: {}",
+        result.0
+    );
+    handle.close().await.expect("close succeeds");
+}
+
+/// The delivered answer text for `ask` in `events`, when it landed there.
+fn delivered_answer_text(events: &[SessionEvent], ask: &PendingAsk) -> Option<String> {
+    events.iter().find_map(|event| match &event.body {
+        SessionEventBody::Record { agent, record } if *agent == AgentRef::Main => {
+            match &record.body {
+                hrdr_transcript::EventBody::Steered(text)
+                    if text.contains(&format!("question#{}", ask.id)) =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn queued_question_answer_is_delivered_to_the_asking_agent() {
+    let server = MockServer::start_with_body_hook(
+        vec![text_sse("c1", "received"), text_sse("c2", "noted")],
+        |_, _| {},
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+
+    // Two questions queue up: neither blocks, and both wait for the user.
+    let (first_result, first) = ask_question(&handle, "Which DB?", &["SQLite", "Postgres"]).await;
+    let (second_result, second) = ask_question(&handle, "Which cache?", &["Memory", "Redis"]).await;
+    assert!(
+        first_result.contains(&format!("question#{}", first.id)),
+        "{first_result}"
+    );
+    assert!(
+        second_result.contains(&format!("question#{}", second.id)),
+        "{second_result}"
+    );
+    assert_ne!(first.id, second.id, "each question gets its own id");
+    assert_eq!(
+        handle.snapshot().pending_asks,
+        vec![first.clone(), second.clone()]
+    );
+
+    // Answering the first delivers it to the asking agent as a user message
+    // naming the question, and closes only that question.
+    let ack = handle
+        .command(SessionCommand::Answer {
+            id: first.id,
+            reply: AskReply::Chosen {
+                option: 2,
+                text: "ignored".to_string(),
+            },
+        })
+        .await
+        .expect("answer returns");
+    assert_eq!(ack, CommandAck::Answered);
+    let mut cursor = EventCursor::new(0);
+    let events = wait_for_event(&handle, &mut cursor, |event| {
+        delivered_answer_text(std::slice::from_ref(event), &first).is_some()
+    })
+    .await;
+    let text = delivered_answer_text(&events, &first).expect("the answer reached the agent");
+    assert!(text.contains("Which DB?"), "{text}");
+    assert!(text.contains("option 2 of 2"), "{text}");
+    assert!(text.contains("\"Postgres\""), "{text}");
+    assert_eq!(
+        handle.snapshot().pending_asks,
+        vec![second.clone()],
+        "the other question stays open"
+    );
+
+    // Dismissing the second tells the agent it was dismissed, not answered.
+    let ack = handle
+        .command(SessionCommand::Answer {
+            id: second.id,
+            reply: AskReply::Cancelled,
+        })
+        .await
+        .expect("dismiss returns");
+    assert_eq!(ack, CommandAck::Answered);
+    let events = wait_for_event(&handle, &mut cursor, |event| {
+        delivered_answer_text(std::slice::from_ref(event), &second).is_some()
+    })
+    .await;
+    let text = delivered_answer_text(&events, &second).expect("the dismissal reached the agent");
+    assert!(text.contains("dismissed"), "{text}");
+    assert!(text.contains("Which cache?"), "{text}");
+    assert!(handle.snapshot().pending_asks.is_empty());
     handle.close().await.expect("close succeeds");
 }
 
@@ -587,15 +860,14 @@ async fn closing_settles_pending_asks_as_cancelled_before_closed() {
         .await
         .expect("session starts");
     let mut cursor = EventCursor::new(0);
-    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Close?", &["A", "B"]).await;
+    let (ask, reply) = spawn_blocking_ask(&handle, &mut cursor, "Close?", &["A", "B"]).await;
     handle.close().await.expect("close succeeds");
-    let result = call
-        .await
-        .expect("ask task finishes")
-        .expect("settled ask returns cancelled result");
-    assert!(
-        result.contains("cancelled without answering"),
-        "closing settles the ask fail-closed: {result}"
+    assert_eq!(
+        reply
+            .await
+            .expect("the waiting tool's reply channel closes"),
+        AskReply::Cancelled,
+        "closing settles the ask fail-closed"
     );
     let page = handle
         .wait(EventCursor::new(0), Duration::from_millis(50))
@@ -624,7 +896,7 @@ async fn cancelling_settles_pending_asks_as_cancelled() {
         .await
         .expect("session starts");
     let mut cursor = EventCursor::new(0);
-    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Cancel?", &["A", "B"]).await;
+    let (ask, reply) = spawn_blocking_ask(&handle, &mut cursor, "Cancel?", &["A", "B"]).await;
     let ack = handle
         .command(SessionCommand::Cancel {
             to: AgentRef::Main,
@@ -633,13 +905,12 @@ async fn cancelling_settles_pending_asks_as_cancelled() {
         .await
         .expect("cancel returns");
     assert!(matches!(ack, CommandAck::Cancelled { .. }), "{ack:?}");
-    let result = call
-        .await
-        .expect("ask task finishes")
-        .expect("settled ask returns cancelled result");
-    assert!(
-        result.contains("cancelled without answering"),
-        "cancel settles the ask fail-closed: {result}"
+    assert_eq!(
+        reply
+            .await
+            .expect("the waiting tool's reply channel closes"),
+        AskReply::Cancelled,
+        "cancel settles the blocking ask fail-closed"
     );
     wait_for_event(
         &handle,
@@ -655,12 +926,7 @@ async fn cancelling_settles_pending_asks_as_cancelled() {
 async fn cancelling_a_turn_with_a_pending_ask_closes_it_before_turn_ended() {
     let server = MockServer::start_with_body_hook(
         vec![
-            tool_call_sse(
-                "c1",
-                "call_ask",
-                "ask",
-                r#"{"question":"Cancel me?","options":["Yes","No"]}"#,
-            ),
+            tool_call_sse("c1", "call_approve", "approve", "{}"),
             text_sse("c2", "never reached"),
         ],
         |_, _| {},
@@ -672,6 +938,10 @@ async fn cancelling_a_turn_with_a_pending_ask_closes_it_before_turn_ended() {
         .start(ephemeral_spec(dir.path()))
         .await
         .expect("session starts");
+    {
+        let mut agent = handle.inner.agent.lock().await;
+        assert!(agent.register_tool(Arc::new(ApprovalTool)));
+    }
     let ack = handle
         .command(SessionCommand::Submit {
             to: AgentRef::Main,
@@ -751,11 +1021,15 @@ async fn answer_after_close_is_refused_and_closed_stays_last() {
         .await
         .expect("session starts");
     let mut cursor = EventCursor::new(0);
-    let (ask, call) = spawn_ready_ask(&handle, &mut cursor, "Close?", &["A", "B"]).await;
+    let (ask, reply) = spawn_blocking_ask(&handle, &mut cursor, "Close?", &["A", "B"]).await;
     handle.close().await.expect("close succeeds");
-    call.await
-        .expect("ask task finishes")
-        .expect("closed ask settles cancelled");
+    assert_eq!(
+        reply
+            .await
+            .expect("the waiting tool's reply channel closes"),
+        AskReply::Cancelled,
+        "a closed host settles its blocking asks cancelled"
+    );
     let error = handle
         .inner
         .answer(ask.id, AskReply::Cancelled)
@@ -815,17 +1089,16 @@ async fn ask_events_and_snapshot_redact_known_secrets() {
         .inner
         .ask
         .queue()
-        .send(hrdr_tools::AskRequest {
-            kind: hrdr_tools::AskKind::Guardrail {
+        .send(hrdr_tools::AskRequest::new(
+            hrdr_tools::AskKind::Guardrail {
                 command: format!("echo {secret}"),
                 reason: format!("token {secret} may leak"),
                 repeat: false,
             },
-            question: format!("Allow {secret}?"),
-            options: vec![format!("Use {secret}"), "Deny".to_string()],
-            agent: None,
-            reply,
-        })
+            format!("Allow {secret}?"),
+            vec![format!("Use {secret}"), "Deny".to_string()],
+            Some(reply),
+        ))
         .expect("ask queued");
     let mut cursor = EventCursor::new(0);
     let events = wait_for_event(&handle, &mut cursor, |event| {

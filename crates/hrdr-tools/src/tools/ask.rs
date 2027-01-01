@@ -1,5 +1,6 @@
-//! The `ask` tool: puts a blocking question with a bounded list of options in
-//! front of the interactive user and waits for their answer.
+//! The `ask` tool: queues a question with a bounded list of options for the
+//! interactive user and returns at once, so the turn carries on while the
+//! question waits for an answer.
 
 use anyhow::{
     Result,
@@ -18,6 +19,7 @@ use tokio::sync::{
 };
 
 use crate::{
+    SessionIds,
     Tool,
     ToolContext,
     tool_args,
@@ -42,7 +44,8 @@ const NO_INTERACTIVE_USER: &str = "no interactive user — ask in your report in
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskKind {
-    /// A question with model-supplied options ([`AskTool`]).
+    /// A question with model-supplied options ([`AskTool`]): queued, not
+    /// blocking.
     Question,
     /// Approval for a shell command that tripped an asking guardrail.
     Guardrail {
@@ -95,12 +98,38 @@ impl std::error::Error for AskSendError {}
 /// A single pending question sent from [`AskTool`] to the interactive frontend.
 #[derive(Debug)]
 pub struct AskRequest {
+    /// The id [`AskQueue::send`] minted for this request from the session's id
+    /// counter; shown to the user as `question#N`. Zero until it is queued.
+    pub id: u64,
     pub kind: AskKind,
     pub question: String,
     pub options: Vec<String>,
     /// The agent asking, when its queue was tagged with one.
     pub agent: Option<hrdr_transcript::AgentRef>,
-    pub reply: oneshot::Sender<AskReply>,
+    /// The channel a blocking ask waits on. `None` for a queued question
+    /// ([`AskKind::Question`]): its tool call has already returned, so the
+    /// frontend delivers the answer to the asking agent as a message instead.
+    pub reply: Option<oneshot::Sender<AskReply>>,
+}
+
+impl AskRequest {
+    /// A request for `kind`, which [`AskQueue::send`] gives its id and the
+    /// asking agent's tag.
+    pub fn new(
+        kind: AskKind,
+        question: String,
+        options: Vec<String>,
+        reply: Option<oneshot::Sender<AskReply>>,
+    ) -> Self {
+        Self {
+            id: 0,
+            kind,
+            question,
+            options,
+            agent: None,
+            reply,
+        }
+    }
 }
 
 /// Cloneable sender handle carried on [`ToolContext::ask`] so [`AskTool`] can
@@ -109,18 +138,40 @@ pub struct AskRequest {
 pub struct AskQueue {
     tx: mpsc::UnboundedSender<AskRequest>,
     owner: Option<hrdr_transcript::AgentRef>,
+    /// The session's id counter, shared with the session it belongs to so an
+    /// ask's id never repeats an agent key, a `task#N` or a question the user
+    /// already answered.
+    ids: SessionIds,
 }
 
 impl AskQueue {
-    /// Wrap an existing unbounded sender.
+    /// Wrap an existing unbounded sender, minting ids from a fresh counter.
     pub fn new(tx: mpsc::UnboundedSender<AskRequest>) -> Self {
-        Self { tx, owner: None }
+        Self {
+            tx,
+            owner: None,
+            ids: SessionIds::new(),
+        }
     }
 
-    /// Create a connected `(AskQueue, UnboundedReceiver<AskRequest>)` pair.
+    /// Create a connected `(AskQueue, UnboundedReceiver<AskRequest>)` pair,
+    /// minting ids from a fresh counter.
     pub fn channel() -> (Self, mpsc::UnboundedReceiver<AskRequest>) {
+        Self::channel_with_ids(SessionIds::new())
+    }
+
+    /// Create a connected pair whose asks take their ids from `ids`, the
+    /// session's own counter.
+    pub fn channel_with_ids(ids: SessionIds) -> (Self, mpsc::UnboundedReceiver<AskRequest>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self { tx, owner: None }, rx)
+        (
+            Self {
+                tx,
+                owner: None,
+                ids,
+            },
+            rx,
+        )
     }
 
     /// A clone of this queue that tags every request it sends with `owner`.
@@ -128,27 +179,34 @@ impl AskQueue {
         Self {
             tx: self.tx.clone(),
             owner: Some(owner),
+            ids: self.ids.clone(),
         }
     }
 
-    /// Enqueue a question for the frontend. Returns `Err` if the frontend's
-    /// receiver has been dropped.
-    pub fn send(&self, mut request: AskRequest) -> Result<(), AskSendError> {
+    /// Enqueue a question for the frontend and return the id it was given
+    /// (`question#N`). Returns `Err` if the frontend's receiver has been
+    /// dropped.
+    pub fn send(&self, mut request: AskRequest) -> Result<u64, AskSendError> {
+        let id = self.ids.next();
+        request.id = id;
         if request.agent.is_none() {
             request.agent.clone_from(&self.owner);
         }
-        self.tx.send(request).map_err(|_| AskSendError)
+        self.tx.send(request).map_err(|_| AskSendError)?;
+        Ok(id)
     }
 }
 
-/// Ask the interactive user a blocking question with a bounded list of options.
+/// Queue a question with a bounded list of options for the interactive user.
 ///
-/// - Overrides [`Tool::timeout_secs`] to `None`, like `shell`: a user thinking
-///   for several minutes is not a wedged tool call and must not be cut off by
-///   [`crate::DEFAULT_TOOL_TIMEOUT_SECS`].
-/// - Overrides [`Tool::wraps_own_output`] to `true`, like `shell`: the answer
-///   is the user's own, not untrusted third-party content, so it opts out of
-///   the registry's untrusted-content envelope.
+/// The tool returns as soon as the question is queued (`question#N`): there is
+/// no answer yet, and the turn carries on with work that needs no user input.
+/// The user's answer reaches the asking agent later as a message naming the
+/// question, so this never blocks a turn.
+///
+/// Overrides [`Tool::wraps_own_output`] to `true`, like `shell`: the reply the
+/// user gives is their own, not untrusted third-party content, so it opts out
+/// of the registry's untrusted-content envelope.
 pub struct AskTool {
     max_options: usize,
 }
@@ -180,21 +238,6 @@ struct AskArgs {
     options: Vec<String>,
 }
 
-fn format_reply(question: &str, total: usize, reply: AskReply) -> String {
-    match reply {
-        AskReply::Chosen { option, text } => {
-            format!("the user chose option {option} of {total}: \"{text}\"")
-        }
-        AskReply::ChatAboutIt => format!(
-            "the user wants to talk about this. They did not pick an option — \
-             answer them in chat instead of acting. Question: \"{question}\""
-        ),
-        AskReply::Cancelled => "the user cancelled without answering. \
-             Do not assume an answer — ask in chat, or continue without it."
-            .to_string(),
-    }
-}
-
 #[async_trait]
 impl Tool for AskTool {
     fn name(&self) -> &'static str {
@@ -202,9 +245,12 @@ impl Tool for AskTool {
     }
 
     fn description(&self) -> &'static str {
-        "Ask the user a question with a short list of options when their decision blocks the work. \
-         The user picks one option or chooses to chat about it instead, and the tool returns their \
-         choice. Unavailable in headless runs (returns an error when no interactive user is attached)."
+        "Ask the user a question with a short list of options when a decision would block the \
+         work. The question is queued for the user and the tool returns at once: there is no \
+         answer yet. Carry on with work that needs no user input, and do not ask it again — the \
+         user's answer arrives later as a message naming the question's id (`question#N`). The \
+         user may instead pick to chat about it, or dismiss it. Unavailable in headless runs \
+         (returns an error when no interactive user is attached)."
     }
 
     fn parameters(&self) -> Value {
@@ -244,6 +290,9 @@ impl Tool for AskTool {
         true
     }
 
+    /// Overrides [`Tool::timeout_secs`] to `None`: the tool returns as soon as
+    /// the question is queued, so it has no deadline of its own and advertises
+    /// no `timeout_secs` for the model to set.
     fn timeout_secs(&self) -> Option<u64> {
         None
     }
@@ -274,22 +323,14 @@ impl Tool for AskTool {
             bail!("{NO_INTERACTIVE_USER}");
         };
 
-        let total = options.len();
-        let (reply_tx, reply_rx) = oneshot::channel();
-        queue
-            .send(AskRequest {
-                kind: AskKind::Question,
-                question: question.clone(),
-                options,
-                agent: None,
-                reply: reply_tx,
-            })
+        let id = queue
+            .send(AskRequest::new(AskKind::Question, question, options, None))
             .map_err(|_| anyhow!("{NO_INTERACTIVE_USER}"))?;
-
-        let reply = reply_rx
-            .await
-            .map_err(|_| anyhow!("{NO_INTERACTIVE_USER}"))?;
-        Ok(format_reply(&question, total, reply))
+        Ok(format!(
+            "question#{id} is queued for the user — there is no answer yet. Carry on with work \
+             that needs no user input, and do not ask this question again; the user's answer \
+             reaches you later as a message naming question#{id}."
+        ))
     }
 }
 
@@ -297,7 +338,6 @@ impl Tool for AskTool {
 mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
 
     use serde_json::json;
 
@@ -366,32 +406,21 @@ mod tests {
             .to_string();
         assert!(err.contains("option"), "{err}");
 
-        // 2 options accepted.
-        let answerer = tokio::spawn(async move {
-            let req = rx.recv().await.expect("first request");
-            assert_eq!(req.options, vec!["A", "B"]);
-            req.reply
-                .send(AskReply::Chosen {
-                    option: 1,
-                    text: "A".into(),
-                })
-                .unwrap();
-
-            let req = rx.recv().await.expect("second request");
-            assert_eq!(req.options.len(), 5);
-            req.reply
-                .send(AskReply::Chosen {
-                    option: 5,
-                    text: "E".into(),
-                })
-                .unwrap();
-        });
-
+        // 2 options accepted, trimmed, and queued without waiting for an answer.
         let out2 = tool
-            .execute(json!({"question": "Two?", "options": ["A", "B"]}), &ctx)
+            .execute(json!({"question": "Two?", "options": [" A ", " B "]}), &ctx)
             .await
             .unwrap();
-        assert_eq!(out2, "the user chose option 1 of 2: \"A\"");
+        let req = rx.try_recv().expect("first question queued");
+        assert_eq!(req.options, vec!["A", "B"]);
+        assert_eq!(req.question, "Two?");
+        assert_eq!(req.kind, AskKind::Question);
+        assert!(req.reply.is_none(), "a queued question waits for no one");
+        assert!(
+            out2.contains(&format!("question#{}", req.id)),
+            "the tool result names the id the host reports: {out2}"
+        );
+        assert!(out2.contains("no answer yet"), "{out2}");
 
         // 5 options (default cap) accepted.
         let out5 = tool
@@ -401,9 +430,9 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(out5, "the user chose option 5 of 5: \"E\"");
-
-        answerer.await.unwrap();
+        let req = rx.try_recv().expect("second question queued");
+        assert_eq!(req.options.len(), 5);
+        assert!(out5.contains(&format!("question#{}", req.id)), "{out5}");
     }
 
     #[tokio::test]
@@ -447,39 +476,62 @@ mod tests {
         }
 
         // 9 options accepted on the clamped-high tool.
-        let answerer = tokio::spawn(async move {
-            let req = rx.recv().await.expect("9-option request");
-            assert_eq!(req.options.len(), 9);
-            req.reply
-                .send(AskReply::Chosen {
-                    option: 9,
-                    text: "opt 9".into(),
-                })
-                .unwrap();
-        });
         let nine: Vec<String> = (1..=9).map(|i| format!("opt {i}")).collect();
-        let out = high
-            .execute(json!({"question": "Nine?", "options": nine}), &ctx)
+        high.execute(json!({"question": "Nine?", "options": nine}), &ctx)
             .await
             .unwrap();
-        assert_eq!(out, "the user chose option 9 of 9: \"opt 9\"");
-        answerer.await.unwrap();
+        let req = rx.try_recv().expect("9-option question queued");
+        assert_eq!(req.options.len(), 9);
     }
 
     #[tokio::test]
-    async fn ask_without_queue_returns_no_interactive_user_error() {
-        let ctx = ToolContext::new(PathBuf::from("."));
-        assert!(ctx.ask.is_none());
+    async fn ask_queue_mints_each_request_id_from_the_session_counter() {
+        let ids = SessionIds::new();
+        // An id the session already spent on something else.
+        let spent = ids.next();
+        let (queue, mut rx) = AskQueue::channel_with_ids(ids.clone());
 
-        let err = AskTool::default()
-            .execute(
-                json!({"question": "Proceed?", "options": ["Yes", "No"]}),
-                &ctx,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("no interactive user"), "{err}");
+        let first = queue
+            .send(AskRequest::new(
+                AskKind::Question,
+                "Which DB?".to_string(),
+                vec!["SQLite".to_string(), "Postgres".to_string()],
+                None,
+            ))
+            .expect("first request queued");
+        assert_eq!(
+            first,
+            spent + 1,
+            "the queue mints from the session counter, not a counter of its own"
+        );
+        let queued = rx.recv().await.expect("first request arrives");
+        assert_eq!(queued.id, first, "the request carries the id send returned");
+
+        let second = queue
+            .send(AskRequest::new(
+                AskKind::Question,
+                "And which cache?".to_string(),
+                vec!["Memory".to_string(), "Redis".to_string()],
+                None,
+            ))
+            .expect("second request queued");
+        assert_eq!(
+            second,
+            first + 1,
+            "each request takes the counter's next id"
+        );
+        assert_eq!(
+            queue
+                .with_owner(hrdr_transcript::AgentRef::Main)
+                .send(AskRequest::new(
+                    AskKind::Question,
+                    "Third?".to_string(),
+                    vec!["A".to_string(), "B".to_string()],
+                    None,
+                )),
+            Ok(second + 1),
+            "a tagged clone shares the same counter"
+        );
     }
 
     #[tokio::test]
@@ -506,77 +558,52 @@ mod tests {
         assert!(err.contains("unknown key `timeout_secs`"), "{err}");
     }
 
-    /// `ask` with `timeout_secs` let past the registry's key check, so a test
-    /// can hand the registry a one-second override and see that it installs no
-    /// deadline for a tool whose `timeout_secs()` is `None`.
-    struct TimeoutKeyAllowed(AskTool);
-
-    #[async_trait]
-    impl Tool for TimeoutKeyAllowed {
-        fn name(&self) -> &'static str {
-            self.0.name()
-        }
-        fn description(&self) -> &'static str {
-            self.0.description()
-        }
-        fn parameters(&self) -> Value {
-            self.0.parameters()
-        }
-        fn timeout_secs(&self) -> Option<u64> {
-            self.0.timeout_secs()
-        }
-        fn extra_arg_keys(&self) -> Vec<&'static str> {
-            vec!["timeout_secs"]
-        }
-        async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
-            self.0.execute(args, ctx).await
-        }
-    }
-
     #[tokio::test]
-    async fn ask_has_no_tool_timeout_and_survives_past_deadline() {
-        let tool = AskTool::default();
-        assert_eq!(tool.timeout_secs(), None);
+    async fn ask_without_queue_returns_no_interactive_user_error() {
+        let ctx = ToolContext::new(PathBuf::from("."));
+        assert!(ctx.ask.is_none());
 
-        let mut reg = ToolRegistry::new();
-        reg.register(Arc::new(TimeoutKeyAllowed(tool)));
-        let (mut ctx, mut rx) = ctx_with_queue();
-        // Disable the floor and pass `timeout_secs: 1`: any tool returning
-        // `Some(...)` from `timeout_secs()` is cut off by `ToolRegistry::execute`
-        // after 1s. Because `AskTool::timeout_secs()` is `None`, the registry
-        // installs no deadline and the call stays pending until answered.
-        ctx.enforce_timeout_floor = false;
-
-        let call = tokio::spawn(async move {
-            reg.execute(
-                "ask",
-                json!({
-                    "question": "Take your time?",
-                    "options": ["Alpha", "Beta"],
-                    "timeout_secs": 1
-                }),
+        let err = AskTool::default()
+            .execute(
+                json!({"question": "Proceed?", "options": ["Yes", "No"]}),
                 &ctx,
             )
             .await
-        });
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no interactive user"), "{err}");
+    }
 
-        let req = rx.recv().await.expect("ask request queued");
+    #[tokio::test]
+    async fn ask_returns_a_queued_result_without_waiting_for_an_answer() {
+        let tool = AskTool::default();
+        let (ctx, mut rx) = ctx_with_queue();
 
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        // No answer task runs: the tool must return anyway, naming the question
+        // the frontend was given, and the request waits with no reply channel.
+        let out = tool
+            .execute(
+                json!({"question": "Which DB?", "options": ["SQLite", "Postgres"]}),
+                &ctx,
+            )
+            .await
+            .expect("ask returns once the question is queued");
+        let req = rx.try_recv().expect("the question reached the frontend");
+        assert_eq!(req.question, "Which DB?");
+        assert_eq!(req.options, vec!["SQLite", "Postgres"]);
+        assert_eq!(req.kind, AskKind::Question);
         assert!(
-            !call.is_finished(),
-            "pending ask must not time out past the 1s call deadline"
+            req.reply.is_none(),
+            "a queued question leaves no tool waiting for a reply"
         );
-
-        // Answer it and verify the choice resolves cleanly.
-        req.reply
-            .send(AskReply::Chosen {
-                option: 2,
-                text: "Beta".into(),
-            })
-            .unwrap();
-        let out = call.await.unwrap().unwrap();
-        assert_eq!(out, "the user chose option 2 of 2: \"Beta\"");
+        assert!(
+            out.contains(&format!("question#{}", req.id)),
+            "the result names the queued question: {out}"
+        );
+        assert!(
+            out.contains("Carry on with work that needs no user input"),
+            "the model is told to keep working: {out}"
+        );
     }
 
     #[tokio::test]
@@ -587,20 +614,10 @@ mod tests {
         let mut reg = ToolRegistry::new();
         reg.register(Arc::new(tool));
 
-        let (mut ctx, mut rx) = ctx_with_queue();
+        let (mut ctx, _rx) = ctx_with_queue();
         let mut policy = SandboxPolicy::unconfined();
         policy.wrap_tool_results = true;
         ctx.sandbox = Arc::new(policy);
-
-        let answerer = tokio::spawn(async move {
-            let req = rx.recv().await.expect("ask request");
-            req.reply
-                .send(AskReply::Chosen {
-                    option: 1,
-                    text: "Ship it".into(),
-                })
-                .unwrap();
-        });
 
         let out = reg
             .execute(
@@ -610,67 +627,11 @@ mod tests {
             )
             .await
             .unwrap();
-        answerer.await.unwrap();
 
-        assert!(out.contains("Ship it"), "{out}");
+        assert!(out.contains("queued for the user"), "{out}");
         assert!(
             !out.contains("<untrusted-content"),
-            "user's own answer must not be wrapped as untrusted content: {out}"
+            "ask's own queued result must not be wrapped as untrusted content: {out}"
         );
-    }
-
-    #[tokio::test]
-    async fn ask_formats_chosen_chat_and_cancelled_replies() {
-        let tool = AskTool::default();
-        let (ctx, mut rx) = ctx_with_queue();
-
-        let answerer = tokio::spawn(async move {
-            let r1 = rx.recv().await.unwrap();
-            r1.reply
-                .send(AskReply::Chosen {
-                    option: 2,
-                    text: "Postgres".into(),
-                })
-                .unwrap();
-
-            let r2 = rx.recv().await.unwrap();
-            r2.reply.send(AskReply::ChatAboutIt).unwrap();
-
-            let r3 = rx.recv().await.unwrap();
-            r3.reply.send(AskReply::Cancelled).unwrap();
-        });
-
-        let chosen = tool
-            .execute(
-                json!({"question": "Which DB?", "options": ["SQLite", "Postgres", "MySQL"]}),
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert_eq!(chosen, "the user chose option 2 of 3: \"Postgres\"");
-
-        let chat = tool
-            .execute(
-                json!({"question": "Which DB?", "options": ["SQLite", "Postgres"]}),
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert!(chat.contains("the user wants to talk about this"), "{chat}");
-        assert!(chat.contains("Which DB?"), "{chat}");
-
-        let cancelled = tool
-            .execute(
-                json!({"question": "Which DB?", "options": ["SQLite", "Postgres"]}),
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert!(
-            cancelled.contains("the user cancelled without answering"),
-            "{cancelled}"
-        );
-
-        answerer.await.unwrap();
     }
 }

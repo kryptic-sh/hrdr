@@ -531,8 +531,9 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **One unread report at a time.** The next run starts only when the last run's
   report was delivered, discarded or cleared: the supervisor waits for the row
   to go (`BackgroundTask::on_removed`). During a long foreground call, a
-  compaction or an open `ask`, events wait at their source instead of piling up
-  as reports of up to 24 kB each. The minimum interval applies as well.
+  compaction or a blocking approval ask, events wait at their source instead of
+  piling up as reports of up to 24 kB each. The minimum interval applies as
+  well.
 - **It never ends silently.** A non-zero exit, a timeout or a failure to start
   ends the watch, and its last report says that it is no longer listening. A
   one-shot watch's report says the same. `timeout_secs` applies to each run, so

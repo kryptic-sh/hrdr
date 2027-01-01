@@ -155,29 +155,16 @@ async fn set_cwd_preserves_wrap_tool_results_choice_and_jail_invariant() {
 }
 
 #[tokio::test]
-async fn ask_answer_stays_unwrapped_under_default_agent_policy() {
-    use hrdr_tools::{
-        AskQueue,
-        AskReply,
-    };
+async fn ask_result_stays_unwrapped_under_default_agent_policy() {
+    use hrdr_tools::AskQueue;
 
     let dir = tempfile::tempdir().unwrap();
     let agent = Agent::new(sandbox_config(dir.path(), hrdr_tools::SandboxMode::Write)).unwrap();
     assert!(agent.ctx.sandbox.wrap_tool_results);
 
-    let (queue, mut rx) = AskQueue::channel();
+    let (queue, _rx) = AskQueue::channel();
     let mut ctx = agent.ctx.clone();
     ctx.ask = Some(queue);
-
-    let answerer = tokio::spawn(async move {
-        let req = rx.recv().await.expect("ask request");
-        req.reply
-            .send(AskReply::Chosen {
-                option: 1,
-                text: "Ship it".into(),
-            })
-            .unwrap();
-    });
 
     let out = agent
         .tools
@@ -188,9 +175,8 @@ async fn ask_answer_stays_unwrapped_under_default_agent_policy() {
         )
         .await
         .unwrap();
-    answerer.await.unwrap();
 
-    assert!(out.contains("Ship it"), "{out}");
+    assert!(out.contains("queued for the user"), "{out}");
     assert!(!out.contains("<untrusted-content"), "{out}");
 }
 

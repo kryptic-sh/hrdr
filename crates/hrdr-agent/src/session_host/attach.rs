@@ -48,9 +48,11 @@ pub fn attach_main_agent(
     let events = Arc::new(HostEvents::new(redaction_secrets.clone()));
     let ask = match ask_policy {
         AskPolicy::FailClosed => AskBroker::start_fail_closed(),
-        AskPolicy::Interactive => {
-            AskBroker::start_interactive(Arc::clone(&events), redaction_secrets.clone())
-        }
+        AskPolicy::Interactive => AskBroker::start_interactive(
+            Arc::clone(&events),
+            redaction_secrets.clone(),
+            registry.ids(),
+        ),
     };
     let queue = ask.queue();
     registry.set_ask_queue(Some(queue.clone()));

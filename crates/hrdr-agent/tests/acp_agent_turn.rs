@@ -820,6 +820,7 @@ async fn acp_permission_request_prompts_ask_queue_in_normal_mode_and_auto_approv
         );
         assert_eq!(req.options, vec!["Reject once", "Allow once"]);
         req.reply
+            .expect("a provider permission ask waits for its reply")
             .send(AskReply::Chosen {
                 option: 2,
                 text: "Allow once".to_string(),

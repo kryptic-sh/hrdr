@@ -30,6 +30,7 @@ use super::types::{
     CommandAck,
     EventCursor,
     FailureKind,
+    PendingAsk,
     Persistence,
     PromptContext,
     SessionCommand,
@@ -325,7 +326,15 @@ impl SessionHost {
     /// or duplicate answer is refused without disturbing any other ask. An
     /// answer racing `close()` either emits `AskClosed` before `Closed` or is
     /// refused with [`SessionError::Closed`].
-    pub(super) fn answer(&self, id: AskId, reply: AskReply) -> Result<CommandAck, SessionError> {
+    ///
+    /// A blocking ask's answer reaches its waiting tool; a queued question's
+    /// answer is delivered to the asking agent as a message
+    /// ([`Self::deliver_question_answer`]).
+    pub(super) fn answer(
+        self: &Arc<Self>,
+        id: AskId,
+        reply: AskReply,
+    ) -> Result<CommandAck, SessionError> {
         let sealed = self
             .event_gate
             .lock()
@@ -338,6 +347,11 @@ impl SessionHost {
                 self.events.push(SessionEventBody::AskClosed { id });
                 CommandAck::Answered
             }
+            AnswerOutcome::QuestionAnswered { ask, reply } => {
+                self.events.push(SessionEventBody::AskClosed { id });
+                self.deliver_question_answer(ask, reply);
+                CommandAck::Answered
+            }
             AnswerOutcome::Unknown => CommandAck::Refused(SessionError::Unknown),
             AnswerOutcome::Invalid => CommandAck::Refused(SessionError::Refused(
                 "ask option is out of range".to_string(),
@@ -345,6 +359,64 @@ impl SessionHost {
         };
         drop(sealed);
         Ok(ack)
+    }
+
+    /// Deliver the answer to a queued question to the agent that asked, as a
+    /// user-origin message naming the question. The turn the question was asked
+    /// in is long over, so the message either steers a running turn or starts
+    /// the agent's next one; an agent that is gone is reported, never dropped
+    /// silently.
+    fn deliver_question_answer(self: &Arc<Self>, ask: PendingAsk, reply: AskReply) {
+        let text = super::ask::question_answer_message(&ask, &reply);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.notice_undelivered_answer(&ask, "no async runtime is available to deliver it");
+            return;
+        };
+        let host = Arc::clone(self);
+        runtime.spawn(async move {
+            let failure = match ask.agent {
+                AgentRef::Main => match host.submit(AgentRef::Main, Steer::plain(text)).await {
+                    Ok((CommandAck::Accepted { .. }, _)) => None,
+                    Ok((CommandAck::Refused(error), _)) => Some(error.to_string()),
+                    Ok((other, _)) => Some(format!("the answer was not accepted: {other:?}")),
+                    Err(error) => Some(error.to_string()),
+                },
+                AgentRef::Sub(_) => host.queue_subagent_answer(&ask.agent, text).err(),
+            };
+            if let Some(reason) = failure {
+                host.notice_undelivered_answer(&ask, &reason);
+            }
+        });
+    }
+
+    /// Queue a sub-agent's answer in its mailbox through the registry's one
+    /// deliverer, which steers a running run, wakes a retained one, or refuses
+    /// it when the agent is gone.
+    fn queue_subagent_answer(&self, to: &AgentRef, text: String) -> Result<(), String> {
+        let Some(key) = stream::key_for_agent_ref(&self.registry, to) else {
+            return Err("the agent that asked is gone".to_string());
+        };
+        match self
+            .registry
+            .send_prompt(key, crate::Envelope::user(Steer::plain(text)))
+        {
+            Some(crate::PromptDelivery::Delivered) => Ok(()),
+            Some(other) => Err(format!("the agent that asked did not take it: {other:?}")),
+            None => Err("the agent that asked is gone".to_string()),
+        }
+    }
+
+    /// Record a notice on the main agent that a question's answer could not be
+    /// delivered, so the user learns it was not dropped in silence.
+    fn notice_undelivered_answer(&self, ask: &PendingAsk, reason: &str) {
+        self.registry.record(
+            MAIN_KEY,
+            crate::AgentEvent::Notice(format!(
+                "question#{} was answered, but the answer could not be delivered to the agent \
+                 that asked: {reason}",
+                ask.id
+            )),
+        );
     }
 
     /// Emit `AskClosed` unless the event log is already sealed by `Closed`.
