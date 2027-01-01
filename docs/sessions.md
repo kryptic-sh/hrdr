@@ -165,10 +165,10 @@ The durable contract every writer of session files has to match
   read and restored by the other, and the same cwd and session id on two nodes
   stay two sessions. `crates/hrdr-agent/src/session/store/tests.rs` holds the
   interchange, collision, torn-tail and compression tests. The hub is its
-  partition's writer: `hrdr hub` with a `--state-dir` writes one `SessionState`
-  snapshot per node session and appends its transcript through `TranscriptLog`,
-  stamped with the hub's own stream sequence and time
-  ([hub.md](hub.md#durable-store)). The snapshot's `hub_id` carries the full hub
+  partition's writer: `hrdr hub` writes one `SessionState` snapshot per node
+  session and appends its transcript through `TranscriptLog`, stamped with the
+  hub's own stream sequence and time (the CLI always resolves a state dir;
+  [hub.md](hub.md#durable-store)). The snapshot's `hub_id` carries the full hub
   session id (`hs_<hex>`), because the file stem is `sanitize_name`'s of it and
   that caps at 48 characters.
 - **Per-cwd directory:** `SessionStore::cwd_dir(cwd)` =

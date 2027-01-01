@@ -329,7 +329,8 @@ absolute path (`state_dir`).
 records and transcripts under (`<state-dir>/nodes/<node-partition>/sessions`,
 [hub.md](hub.md#durable-store)). `hrdr hub` always resolves one — `--state-dir`,
 else `$HRDR_HUB_STATE_DIR`, else the key, else `$XDG_DATA_HOME/hrdr` — and
-refuses a relative or unwritable directory.
+refuses a path that is relative, not a real directory (a file or a symlink), not
+writable, or group-/world-writable.
 
 There is deliberately no token key: the bearer token is a secret and stays in
 `$HRDR_HUB_TOKEN` or the file named by `token_file`. `$HRDR_HUB_TOKEN` outranks
