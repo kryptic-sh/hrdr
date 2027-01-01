@@ -5,27 +5,40 @@
 Owner request (2027-01-01, for the next batch): clear up the older hrdr session
 files so we don't keep so many on disk.
 
-State on this machine (checked 2027-01-01, from the earlier real-file probe):
-883 `*.json` files and their `.jsonl` trails under
-`~/.local/share/hrdr/sessions/`, across project slugs (hrdr, infr, pikr, hjkl,
-tmxr, …): four session files carry 249 legacy sub-agent runs, and
-`subagent_runs` directories hold hundreds of per-run `.json`/`.jsonl` pairs.
+## Survey (2027-01-01, read-only; nothing deleted)
 
-hrdr already has a retention sweep (`docs/sessions.md`, the `retention_*` config
-keys, `crates/hrdr-agent/src/session/retention.rs`): idle sessions are
-compressed to `.jsonl.zst`/`.json.zst` and then purged. The pile suggests either
-the retention window is loose/off here, or the stored sub-agent transcripts and
-jsonl trails are outside what it sweeps.
+`~/.local/share/hrdr/sessions` is **1.5 GiB** (29 project slugs, 133 sessions).
+**Sub-agent transcripts are 84.8%** of it (1245.9 MiB: 533M `.json` snapshots +
+689M plaintext `.jsonl` + 24M `.jsonl.zst`); session snapshots 56M, session
+trails 166M. Bulk: hrdr slugs 621M, hjkl 291M, infr 283M, crcbl 155M; 5 slugs
+hold 1.14G. 77 sessions are >90 days old (649M), 20 are 7-30d (184M), 36 are <7d
+(611M). Retention config is at defaults (no `retention_*` keys set).
 
-## What it would take
+Two gaps in the retention sweep explain the pile:
 
-- Survey first (read-only): per slug, how many sessions, sizes, ages, which are
-  compressed, which are sub-agent transcripts; report what dominates.
-- Decide the policy with the owner before deleting anything: what to keep (the
-  active/recent sessions per project), whether to compress older ones instead,
-  and whether the retention config should be tightened so it does not pile up
-  again (sweep on startup?).
-- Then prune deliberately: no blind `rm`; keep the running sessions' files, the
-  hub's live sessions and anything the hub/remote nodes still reference.
-- If the sweep misses sub-agent transcripts or older jsonl trails, fix the sweep
-  so the cleanup is policy, not a one-off.
+1. **Legacy sub-agent transcripts with no `ts` are skipped forever.**
+   `sweep_subagents_dir` (`crates/hrdr-agent/src/session/retention.rs`, the
+   `let Some(last_ts) = info.last_ts else { continue; }`) cannot age a
+   transcript written before `ts` existed (pre 2026-12-04): ~600 files / 434
+   MiB, whose ~287 MiB of sibling `.json` snapshots go with them — ~720 MiB the
+   sweep never touches.
+2. **20 unnamed sessions older than 30 days still keep plaintext `.jsonl`**
+   (dates 2026-07-31..08-04, 33 MiB) although the default 30-day purge and
+   top-10 protection say they should go; their named neighbours got compressed.
+   Unexplained from reading — needs a trace/fix, not a guess.
+
+Must not be touched: the two live sessions (`session-5` hrdr, `session-4` infr,
+open-locks), hub-registered sessions, and anything the policy below keeps.
+
+## Decision (owner) — options
+
+- **A (recommended): fix the sweep, then let it run.** Age a ts-less transcript
+  by its sibling `.json` `updated` (or mtime) instead of skipping; also fix the
+  unnamed >30d purge. Frees **~726 MiB**, reproducibly, no manual deletes.
+- **B: same fix but compress** the old ts-less sub-agent files instead of
+  deleting (zstd ~4x: ~720 MiB to ~175 MiB, frees ~547 MiB, keeps everything).
+- **D: also purge user-named sessions**
+  (`retention_purge_named_sessions = true`, 30d): deletes the 77 >30d sessions
+  (649M; 424M of it named history).
+- Thresholds: leave the defaults unless asked (they bound steady state once A
+  lands).
