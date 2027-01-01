@@ -67,7 +67,7 @@ fn session_id_change_resets_producer_epoch_seq_and_drops_stale_events() {
         .unwrap()
         .events
         .iter()
-        .map(|pending| pending.upload.clone())
+        .map(queued_upload)
         .collect();
     assert_eq!(old_events.len(), 2);
     assert!(
@@ -114,7 +114,7 @@ fn session_id_change_resets_producer_epoch_seq_and_drops_stale_events() {
         .unwrap()
         .events
         .iter()
-        .map(|pending| pending.upload.clone())
+        .map(queued_upload)
         .collect();
     assert_eq!(uploads.len(), 2);
     assert_eq!(uploads[0].seq, 1);
@@ -137,7 +137,7 @@ fn session_id_change_resets_producer_epoch_seq_and_drops_stale_events() {
         .unwrap()
         .events
         .back()
-        .map(|pending| pending.upload.seq);
+        .map(|pending| pending.seq);
     assert_eq!(last, Some(3));
 }
 
@@ -395,11 +395,13 @@ fn outbox_snapshot_captures_registration_epoch_and_events_consistently() {
         let snapshot = outbox_snapshot(&shared, 0, None, 64);
         for pending in &snapshot.events {
             assert_eq!(
-                pending.upload.session_id, snapshot.registration.session_id,
+                queued_upload(pending).session_id,
+                snapshot.registration.session_id,
                 "snapshot event session must match its registration"
             );
             assert_eq!(
-                pending.upload.producer_epoch, snapshot.producer_epoch,
+                queued_upload(pending).producer_epoch,
+                snapshot.producer_epoch,
                 "snapshot event epoch must match the snapshot epoch"
             );
             observed_events += 1;

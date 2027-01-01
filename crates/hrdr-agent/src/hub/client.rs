@@ -455,10 +455,14 @@ impl Drop for VerifiedHubCommand {
     }
 }
 
+/// One queued upload, already encoded as the `HubFrame::Event` frame it will be
+/// sent as, so the byte total the outbox cap keeps is the length of what goes
+/// on the wire and the flush encodes nothing a second time.
 #[derive(Debug, Clone)]
 struct PendingHubEvent {
-    upload: HubEventUpload,
-    bytes: usize,
+    seq: u64,
+    session_id: String,
+    frame: Vec<u8>,
 }
 
 struct ClientOutbox {
@@ -754,7 +758,7 @@ fn outbox_snapshot(
     for pending in outbox
         .events
         .iter()
-        .filter(|pending| pending.upload.seq > after_seq)
+        .filter(|pending| pending.seq > after_seq)
     {
         if events.len() >= limit {
             has_more = true;
@@ -776,13 +780,10 @@ fn outbox_snapshot(
 /// lock so `metrics()` observes the removal and counter atomically together.
 fn skip_poison_event(shared: &SharedClientState, seq: u64) {
     let mut outbox = shared.outbox.lock().unwrap();
-    if let Some(pos) = outbox
-        .events
-        .iter()
-        .position(|pending| pending.upload.seq == seq)
+    if let Some(pos) = outbox.events.iter().position(|pending| pending.seq == seq)
         && let Some(removed) = outbox.events.remove(pos)
     {
-        outbox.total_bytes = outbox.total_bytes.saturating_sub(removed.bytes);
+        outbox.total_bytes = outbox.total_bytes.saturating_sub(removed.frame.len());
     }
     shared.poison_skipped.fetch_add(1, Ordering::Relaxed);
 }
@@ -797,8 +798,9 @@ const HUB_CLIENT_FLUSH_BATCH_MAX_DURATION: Duration = Duration::from_millis(100)
 
 /// Write a snapshot batch of retained outbox events, advancing the cursor past
 /// each one. Returns `true` when the time budget ran out before the batch was
-/// finished. A local serialization/framing failure skips only that poison
-/// event; I/O and timeout failures abort the write with an error.
+/// finished. A frame that cannot be written locally (over `HUB_FRAME_MAX_BYTES`)
+/// skips only that poison event; I/O and timeout failures abort the write with
+/// an error.
 async fn flush_outbox(
     writer: &mut super::protocol::HubNoiseWriter,
     shared: &SharedClientState,
@@ -812,8 +814,8 @@ async fn flush_outbox(
             timed_out = true;
             break;
         }
-        let seq = event.upload.seq;
-        match write_hub_frame(writer, &HubFrame::Event(event.upload), HUB_IO_DEADLINE).await {
+        let seq = event.seq;
+        match writer.write_bytes(&event.frame, HUB_IO_DEADLINE).await {
             Ok(()) => {
                 *last_sent_seq = seq;
             }
@@ -1298,10 +1300,10 @@ fn update_registration_state(shared: &SharedClientState, reg: HubSessionRegistra
         let mut freed_bytes = 0usize;
         let mut pruned = 0u64;
         outbox.events.retain(|pending| {
-            if pending.upload.session_id == new_session_id {
+            if pending.session_id == new_session_id {
                 true
             } else {
-                freed_bytes = freed_bytes.saturating_add(pending.bytes);
+                freed_bytes = freed_bytes.saturating_add(pending.frame.len());
                 pruned += 1;
                 false
             }
@@ -1391,7 +1393,7 @@ fn enqueue_upload_event(
     let upload = HubEventUpload {
         seq,
         ts: unix_now_secs(),
-        session_id,
+        session_id: session_id.clone(),
         producer_epoch: outbox.producer_epoch.clone(),
         event,
         child_id,
@@ -1400,18 +1402,22 @@ fn enqueue_upload_event(
     if validate_hub_event_upload(&upload).is_err() {
         return false;
     }
-    let Ok(serialized) = serde_json::to_vec(&upload) else {
+    let Ok(frame) = serde_json::to_vec(&HubFrame::Event(upload)) else {
         return false;
     };
-    let bytes = serialized.len();
-    outbox.events.push_back(PendingHubEvent { upload, bytes });
+    let bytes = frame.len();
+    outbox.events.push_back(PendingHubEvent {
+        seq,
+        session_id,
+        frame,
+    });
     outbox.total_bytes = outbox.total_bytes.saturating_add(bytes);
     outbox.next_seq = seq + 1;
     while outbox.events.len() > HUB_REPLAY_CAPACITY || outbox.total_bytes > HUB_REPLAY_MAX_BYTES {
         let Some(oldest) = outbox.events.pop_front() else {
             break;
         };
-        outbox.total_bytes = outbox.total_bytes.saturating_sub(oldest.bytes);
+        outbox.total_bytes = outbox.total_bytes.saturating_sub(oldest.frame.len());
         outbox.dropped = outbox.dropped.saturating_add(1);
     }
     shared.queued.fetch_add(1, Ordering::Relaxed);

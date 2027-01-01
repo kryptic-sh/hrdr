@@ -53,6 +53,58 @@ async fn hub_client_bounds_oversized_events_before_enqueue() {
     assert!(text.ends_with("…[truncated]"));
 }
 
+/// The outbox keeps the encoded frame it sends: the bytes it counts are the
+/// bytes on the wire, so a queued event is serialized once.
+#[tokio::test]
+async fn outbox_bytes_are_the_length_of_the_frame_that_is_sent() {
+    let hub_key = InstallKey::generate();
+    let node_key = InstallKey::generate();
+    let expected_node_noise = node_key.noise_keypair().public;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let config = HubClientConfig::for_install_key(addr.to_string(), &hub_key);
+
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let (mut stream, _) = noise_accept_node(
+            sock,
+            &hub_key.noise_keypair(),
+            |k| *k == expected_node_noise,
+            HANG_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let reg = stream.read_frame(HANG_TIMEOUT).await.unwrap();
+        assert!(matches!(reg, HubFrame::Register(_)));
+        accept_registration(&mut stream).await;
+        expect_child_sync_complete(&mut stream).await;
+        let HubFrame::Event(upload) = stream.read_frame(HANG_TIMEOUT).await.unwrap() else {
+            panic!("expected Event frame");
+        };
+        upload
+    });
+
+    let handle = HubClient::start(node_key, config, sample_registration("sess-frame-bytes"));
+    wait_until_connected(&handle).await;
+    handle.send_event(HubEvent::TextDelta {
+        text: "counted once".to_string(),
+    });
+    let upload = timeout(HANG_TIMEOUT, server)
+        .await
+        .expect("event delivered")
+        .expect("server task");
+    let frame_len = serde_json::to_vec(&HubFrame::Event(upload))
+        .expect("serialize received frame")
+        .len();
+    let metrics = handle.metrics();
+    assert_eq!(metrics.outbox_events, 1);
+    assert_eq!(
+        metrics.outbox_bytes, frame_len,
+        "the outbox must count the frame bytes it sends, not a second encoding"
+    );
+}
+
 #[test]
 fn concurrent_send_event_allocates_contiguous_ordered_sequences() {
     const THREADS: usize = 8;
@@ -86,7 +138,7 @@ fn concurrent_send_event_allocates_contiguous_ordered_sequences() {
         .unwrap()
         .events
         .iter()
-        .map(|pending| pending.upload.clone())
+        .map(queued_upload)
         .collect();
     let total = THREADS * PER_THREAD;
     assert_eq!(uploads.len(), total);
@@ -182,18 +234,18 @@ fn outbox_bounds_event_count_and_bytes_and_counts_drops() {
     assert_eq!(metrics.outbox_events, HUB_REPLAY_CAPACITY);
     {
         let outbox = shared.outbox.lock().unwrap();
-        let seqs: Vec<u64> = outbox
-            .events
-            .iter()
-            .map(|pending| pending.upload.seq)
-            .collect();
+        let seqs: Vec<u64> = outbox.events.iter().map(|pending| pending.seq).collect();
         let first_retained = (total - HUB_REPLAY_CAPACITY + 1) as u64;
         assert_eq!(
             seqs,
             (first_retained..=total as u64).collect::<Vec<_>>(),
             "oldest events must be evicted from the front"
         );
-        let sum: usize = outbox.events.iter().map(|pending| pending.bytes).sum();
+        let sum: usize = outbox
+            .events
+            .iter()
+            .map(|pending| pending.frame.len())
+            .sum();
         assert_eq!(outbox.total_bytes, sum);
     }
 
@@ -225,7 +277,11 @@ fn outbox_bounds_event_count_and_bytes_and_counts_drops() {
         metrics.outbox_bytes
     );
     let outbox = shared.outbox.lock().unwrap();
-    let sum: usize = outbox.events.iter().map(|pending| pending.bytes).sum();
+    let sum: usize = outbox
+        .events
+        .iter()
+        .map(|pending| pending.frame.len())
+        .sum();
     assert_eq!(outbox.total_bytes, sum);
 }
 
@@ -468,8 +524,13 @@ async fn poison_replay_event_is_skipped_while_later_events_deliver() {
             child_id: None,
             truncated: false,
         };
-        let bytes = serde_json::to_vec(&upload).unwrap().len();
-        outbox.events.push_back(PendingHubEvent { upload, bytes });
+        let frame = serde_json::to_vec(&HubFrame::Event(upload)).unwrap();
+        let bytes = frame.len();
+        outbox.events.push_back(PendingHubEvent {
+            seq,
+            session_id: "sess-poison".to_string(),
+            frame,
+        });
         outbox.total_bytes += bytes;
         seq
     };

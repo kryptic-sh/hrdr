@@ -522,7 +522,7 @@ fn client_child_events_share_bounds_truncation_and_producer_stream() {
     let upload = {
         let outbox = shared.outbox.lock().unwrap();
         assert_eq!(outbox.events.len(), 1);
-        outbox.events[0].upload.clone()
+        queued_upload(&outbox.events[0])
     };
     let metrics = shared.metrics();
     assert_eq!(upload.child_id.as_deref(), Some("child-1"));
@@ -554,19 +554,19 @@ fn client_child_events_share_bounds_truncation_and_producer_stream() {
         outbox
             .events
             .iter()
-            .all(|pending| pending.upload.child_id.as_deref() == Some("child-1"))
+            .all(|pending| queued_upload(pending).child_id.as_deref() == Some("child-1"))
     );
     let total_created = (1 + extra) as u64;
-    assert_eq!(outbox.events.back().unwrap().upload.seq, total_created);
+    assert_eq!(outbox.events.back().unwrap().seq, total_created);
     assert_eq!(
-        outbox.events.front().unwrap().upload.seq,
+        outbox.events.front().unwrap().seq,
         total_created - HUB_REPLAY_CAPACITY as u64 + 1
     );
     assert_eq!(
         outbox
             .events
             .iter()
-            .map(|pending| pending.bytes)
+            .map(|pending| pending.frame.len())
             .sum::<usize>(),
         outbox.total_bytes
     );
@@ -575,7 +575,7 @@ fn client_child_events_share_bounds_truncation_and_producer_stream() {
         outbox
             .events
             .iter()
-            .filter(|pending| pending.upload.producer_epoch == upload.producer_epoch)
+            .filter(|pending| queued_upload(pending).producer_epoch == upload.producer_epoch)
             .count(),
         HUB_REPLAY_CAPACITY
     );
@@ -604,7 +604,7 @@ fn client_child_events_require_registered_child_and_keep_queued_sequence_after_r
         .unwrap()
         .events
         .iter()
-        .map(|pending| pending.upload.clone())
+        .map(queued_upload)
         .collect();
     assert_eq!(uploads.len(), 2);
     assert_eq!(uploads[0].seq, 1);

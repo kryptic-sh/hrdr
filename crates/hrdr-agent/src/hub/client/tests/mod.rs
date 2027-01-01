@@ -62,3 +62,11 @@ async fn expect_child_sync_complete(stream: &mut crate::hub::protocol::HubNoiseS
     let frame = stream.read_frame(HANG_TIMEOUT).await.unwrap();
     assert_eq!(frame, HubFrame::ChildSyncComplete);
 }
+
+/// Decode the frame the outbox stores for one queued event.
+fn queued_upload(pending: &PendingHubEvent) -> HubEventUpload {
+    match serde_json::from_slice::<HubFrame>(&pending.frame).expect("decode stored frame") {
+        HubFrame::Event(upload) => upload,
+        other => panic!("expected Event frame, got {other:?}"),
+    }
+}

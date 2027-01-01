@@ -28,7 +28,9 @@ and is in Hub under several sessions below: per-event cost stayed flat from 1 to
 32 sessions, pages cost linearly in what they subscribe to and nothing was
 quadratic, so no fix was sliced and no backlog item was filed; the next
 candidate is the node-side per-event upload path, named at the end of that
-section.
+section. The fifth, that node-side upload path, was measured the same day and is
+in Node upload path below: it named one double serialization, which is fixed,
+and one zeroed Noise buffer per frame, left for the next slot.
 
 ## Frame cost
 
@@ -595,6 +597,127 @@ are about five times apart and were not reconciled — the earlier probe drove o
 node with its own 200 events, this one ten nodes uploading at once with few-byte
 texts, and its timing window includes the sequential enqueue loop (0.82–1.22ms
 of each row).
+
+## Node upload path
+
+The performance slot's next candidate, named by Hub under several sessions
+above: the node-side path between the hub's `record_event` and the loopback
+round trip. Measured on 2027-01-01 in `--release` on Linux x86_64 (32 cores, AMD
+Ryzen 9 9950X3D) with a throwaway probe (deleted), each run under the
+`gatr perf` lock with no other job running: a `#[test]` under
+`hub/client/tests/` timing the stages of `enqueue_upload_event`,
+`outbox_snapshot` and `flush_outbox` on a bare `SharedClientState`,
+`write_bytes` and `read_hub_frame` over a real loopback Noise stream, and a
+whole node → hub run with a real `HubServer` + `HubClient` over loopback. Events
+are `TextDelta` with 48-byte and `HUB_EVENT_TEXT_MAX_BYTES` text; each stage is
+the median of five samples of 400 events and each loopback row the median of
+three runs of 200 events.
+
+Timed before the fix below:
+
+| stage                                          | 48B   | 16KB  |
+| ---------------------------------------------- | ----- | ----- |
+| `bound_hub_event`                              | 0.021 | 0.103 |
+| `validate_hub_event_upload`                    | 0.022 | 0.022 |
+| counting `serde_json::to_vec` (enqueue)        | 0.126 | 3.186 |
+| `enqueue_upload_event` whole (incl. the above) | 0.327 | 3.477 |
+| `outbox_snapshot`, per 8-event batch           | 0.27  | 1.52  |
+| `HubFrame::Event` serialization at flush       | 0.128 | 3.178 |
+| `write_bytes` (206B / 16,542B frame)           | 1.92  | 12.76 |
+| `read_hub_frame` (hub side, median)            | 2.18  | 13.43 |
+| zeroed `vec![0u8; NOISE_MESSAGE_MAX_BYTES]`    | 0.283 | 0.278 |
+
+All figures are µs per event. The rows above the last two were taken before the
+fix below; `read_hub_frame` and the allocation are not changed by it.
+`write_bytes` is encryption, the copies and the two socket writes of one frame,
+so it scales with the payload; `read_hub_frame` is the hub's decrypt plus the
+JSON parse, and it is the larger half. A whole node → hub loopback run of 200
+events was 0.96ms (4.80µs an event, 0.37µs of it the enqueue) for 48B and 5.18ms
+(25.91µs an event, 3.83µs the enqueue) for 16KB; 8 events took 71.0µs and
+323.3µs, which puts the fixed cost of a session's first flush at about 34µs and
+121µs once the per-event cost is taken out. The loopback wall is therefore the
+Noise AEAD both ways plus the hub's parse or the socket writes, and the node's
+own CPU is 2.41µs of the 4.80 for a small event and 19.6µs of the 25.9 for a
+16KB one: `enqueue_upload_event`, the snapshot clone's share of a batch, the
+flush's `HubFrame::Event` serialization and `write_bytes` — 0.327, 0.034, 0.128
+and 1.92 at 48B, 3.477, 0.19, 3.178 and 12.76 at 16KB.
+
+- **Fixed: each queued upload was serialized twice.** `enqueue_upload_event`
+  encoded the whole upload to bytes only to count them for the outbox cap and
+  threw the buffer away, and `flush_outbox` encoded the same upload again as its
+  `HubFrame::Event`. `PendingHubEvent` now keeps the encoded frame bytes with
+  the event's `seq` and `session_id`, so the enqueue encodes once, the outbox
+  byte total counts the frame bytes it will send, and the flush writes them with
+  `write_bytes` and encodes nothing. The flush's serialization
+  (`HubFrame::Event` in the table) is gone, so the node's own CPU per event is
+  2.31–2.33µs at 48B (enqueue plus `write_bytes`, the frame clone too small to
+  separate) against 2.41µs, and 16.7–17.4µs at 16KB (those runs' enqueue,
+  12.48–12.83µs `write_bytes`, and the snapshot and clone together, which the
+  drain below gives at 0.26–0.37µs) against 19.6µs. The enqueue now owns the
+  frame's serialization: 0.38µs (48B) and 3.91–4.30µs (16KB) in the two
+  after-fix runs, against 0.327µs and 3.477µs before. Those after-fix runs are
+  separate runs, not interleaved with the before one, and the frame is 15 bytes
+  longer than the upload it replaced, so the 0.04–0.05µs and 0.43–0.82µs by
+  which they read higher is not attributed to the change. Draining a retained
+  backlog on the outbox side alone — the snapshot plus the encoding the flush
+  used to do, with no `write_bytes` — is 0.26–0.37µs an event against
+  3.60–3.93µs before; a real drain also writes each frame, 12.76µs of
+  `write_bytes` for a 16KB one. The loopback wall did not move measurably (48B
+  4.39 and 5.62µs an event in two runs, 16KB 24.51 and 28.84µs), because the
+  AEAD dominates it and the run-to-run spread is larger than the saving. The red
+  proof is `outbox_bytes_are_the_length_of_the_frame_that_is_sent`
+  (`hub/client/tests/outbox.rs`): an upload of `"counted once"` counted 161B
+  while its frame is 176B.
+- **The outbox is flat in backlog, not quadratic.** `outbox_snapshot` is
+  0.26–0.32µs (48B) and 1.43–1.67µs (16KB) per 8-event batch whether the outbox
+  holds 8 or `HUB_REPLAY_CAPACITY` entries, and the same from the head or the
+  tail of the queue, because it stops at the batch limit — no per-event cost
+  grows with the backlog. Draining a whole backlog in batches of
+  `HUB_CLIENT_FLUSH_BATCH_MAX_EVENTS` cost 4.01 / 3.93 / 3.60µs an event at 64 /
+  128 / 256 retained 16KB events (before the fix) — flat, not growing with the
+  backlog, and the batch's own serialization is that cost. The outbox caps the
+  backlog anyway: `HUB_REPLAY_CAPACITY` entries, and with 16KB events
+  `HUB_REPLAY_MAX_BYTES` bites first — 256 enqueued 16KB events left 253
+  retained (seq 4..256) in 4,181,735 bytes, and at the table's 16,542B a 254th
+  would need that much again, 4,198,277, over `HUB_REPLAY_MAX_BYTES`.
+- **The clone of a pending upload is negligible.** 0.02µs (48B) and 0.07–0.11µs
+  (16KB) per event, so nothing was changed for it.
+
+`record_event` (Hub cost under load's 0.40–0.49µs an event) was not re-measured
+here. One node on loopback is 4.80µs an event against Hub under several
+sessions' 1.95–2.90µs: that row is the wall for ten nodes sending 200 events
+each divided by all 2,000 events, so those nodes run in parallel and each still
+pays about what one node pays. Hub cost under load's own 200-event row (2.21ms,
+11.06µs an event for 64B events, 0 subscribers) does not reproduce: 0.96ms and
+4.80µs here. A 20µs sleep in the probe's completion poll rounds up to tokio's
+1ms timer tick, and this probe measured 9.78µs an event with such a poll against
+4.80µs with a `yield_now` loop, which is where a ~1ms difference like that comes
+from; the earlier probe was not re-run to confirm it.
+
+**Verdict: no bottleneck, and the one waste the measurement named is fixed.** A
+streaming session uploads tens of events a second, so 4.80µs an event for a
+small one is 0.24ms a second at 50 a second, and the node's own CPU is half of
+that. The worst per-event cost measured here is a 16KB text delta at 25.9µs,
+12.8µs of it encrypting and 13.4µs decrypting at the hub. Not measured here: a
+separate `hrdr hub` process (the loopback probe ran the server in-process), a
+loaded machine, real network latency, child-session uploads, and a disconnected
+node older than the outbox cap.
+
+- **Left for the next slot: a zeroed 64KiB buffer per frame.** Both
+  `HubNoiseWriter::write_bytes` and `HubNoiseReader::read_bytes` allocate
+  `vec![0u8; NOISE_MESSAGE_MAX_BYTES]` for every frame, 0.28µs each, so about
+  0.56µs of the 4.80µs small-event loopback (11%) and of every peer stream frame
+  as well. A scratch buffer reused across frames would clear it, but the framing
+  lives in `messaging/network/noise.rs`, shared with the peer transport, so it
+  is a slice of its own rather than part of this one: filed as
+  [hub-noise-per-frame-zeroed-buffer](backlog/hub-noise-per-frame-zeroed-buffer.md).
+- **Declined: batching several events into one frame.** Unchanged from Hub cost
+  under load and the hub sections: it rewrites the live stream's framing to save
+  the per-frame fixed costs measured above.
+- **Declined: a cheaper byte count than serializing at enqueue.** Estimating the
+  JSON length would leave the outbox's byte cap counting an estimate rather than
+  what is retained; with the fix nothing is serialized twice, so there is
+  nothing left to avoid.
 
 ## Known per-frame costs
 
