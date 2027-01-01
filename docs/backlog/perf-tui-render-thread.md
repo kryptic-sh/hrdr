@@ -15,6 +15,27 @@ same app object (`crates/hrdr-tui/src/app.rs`, `ui/mod.rs`). The core
 (`hrdr-transcript`) already separates folding from drawing, so the split exists
 in the model but not in the thread.
 
+## Variant: one worker per transcript (owner, 2027-01-01)
+
+"Maybe we run 1 thread handling each transcript?" — each pane already owns its
+own transcript state and revision (`Pane` in `crates/hrdr-agent/src/pane.rs`,
+`PaneSet::sync`), and the core's fold is pure CPU, so every transcript (main +
+each sub-agent) could be an actor on its own thread/task: it folds its own
+events and computes its layout snapshot, and the UI loop only draws the active
+pane's latest snapshot and routes input/hit tests. That keeps a slow or busy
+transcript (a 10k-entry main session, a streaming sub-agent) from stalling the
+frame for the others.
+
+Questions the measurement must answer before building it: how much of a frame
+under load is per-pane fold/sync/layout rather than the active pane's draw
+(`PaneSet::sync` + `transcript_chunks`), and whether the cost is one hot pane (a
+render thread is enough) or many panes updating at once (per-transcript workers
+pay off). Design notes if it is built: threads park on a channel (cheap when
+idle), the UI keeps the last-good snapshot per pane and checks
+`transcript_revision` before swapping one in, hit-test rects come from the same
+snapshot that was drawn, and no per-frame clone of a transcript crosses a thread
+boundary.
+
 ## What it would take
 
 - **Measure first, as the perf slot requires** how a frame's time is spent under
