@@ -249,6 +249,68 @@ describe("hub queued prompts", () => {
     expect(queuedItems()).toEqual([]);
   });
 
+  it("draws one row when the same text is sent in another session", async () => {
+    capturePollTimer();
+    const first = controllableSse();
+    const second = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        return jsonResponse([
+          makeSession({ session_name: "alpha" }),
+          makeSession({
+            hub_session_id: "hs_b",
+            session_id: "sess-b",
+            session_name: "beta",
+          }),
+        ]);
+      }
+      if (path === "/api/sessions/hs_a/stream") return first.response;
+      if (path === "/api/sessions/hs_b/stream") return second.response;
+      if (
+        path === "/api/sessions/hs_a/prompt" ||
+        path === "/api/sessions/hs_b/prompt"
+      ) {
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+    render(App);
+    await ready();
+
+    // (1) Queued behind alpha's running turn: the claim on its row is undrawn
+    // and bound to alpha.
+    first.push(sseFrame(1, "turn_start"));
+    first.push(sseFrame(2, "status_update", { run_state: "running", queued: [] }));
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "fix the tests" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    first.push(
+      sseFrame(3, "status_update", {
+        run_state: "running",
+        queued: [{ text: "fix the tests", origin: "user" }],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems()).toEqual([
+        { text: "fix the tests", badge: "Queued", user: true },
+      ]),
+    );
+
+    // (2) Switch to beta before alpha drains: alpha's claim cannot follow.
+    await fireEvent.click(screen.getByRole("button", { name: /beta/ }));
+    await waitFor(() => expect(queuedItems()).toEqual([]));
+
+    // (3) The same text sent in beta draws its own row once its echo lands.
+    await fireEvent.input(input, { target: { value: "fix the tests" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(userMessages()).toEqual(["fix the tests"]));
+    second.push(sseFrame(4, "user_message", { text: "fix the tests" }));
+    second.push(sseFrame(5, "text_delta", { text: "on it" }));
+    await waitFor(() => expect(screen.getByText("on it")).toBeInTheDocument());
+    expect(userMessages()).toEqual(["fix the tests"]);
+  });
+
   it("shows no queued item for a status that carries no queue at all", async () => {
     const stream = controllableSse();
     installPage(stream);

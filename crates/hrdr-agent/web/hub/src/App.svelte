@@ -1111,7 +1111,10 @@
     }
     return (
       sentPrompts.find(
-        (entry) => !entry.echoed && entry.text === prompt.text,
+        (entry) =>
+          !entry.echoed &&
+          entry.text === prompt.text &&
+          entry.hubSessionId === selectedHubSessionId,
       ) || null
     );
   }
@@ -1155,25 +1158,22 @@
   // discarded it — and the ones it still lists keep their items. A prompt this
   // page sent and the status reports queued is drawn as its queued item alone.
   function setQueuedPrompts(prompts) {
-    const wanted = prompts.map((prompt) => ({
-      prompt,
-      sent: queuedSentFor(prompt),
-    }));
     let keep = 0;
     while (
       keep < queuedItems.length &&
-      keep < wanted.length &&
-      queuedItems[keep].item.text === wanted[keep].prompt.text &&
-      queuedItems[keep].item.badge === wanted[keep].prompt.badge &&
-      queuedItems[keep].item.user === wanted[keep].prompt.user
+      keep < prompts.length &&
+      queuedItems[keep].item.text === prompts[keep].text &&
+      queuedItems[keep].item.badge === prompts[keep].badge &&
+      queuedItems[keep].item.user === prompts[keep].user
     ) {
       keep += 1;
     }
     while (queuedItems.length > keep) {
       dropQueuedEntry(queuedItems.length - 1);
     }
-    for (let index = keep; index < wanted.length; index += 1) {
-      const { prompt, sent } = wanted[index];
+    for (let index = keep; index < prompts.length; index += 1) {
+      const prompt = prompts[index];
+      const sent = queuedSentFor(prompt);
       const item = addItem({ type: "queued", ...prompt });
       queuedItems.push({ item, sent });
       if (sent) {
@@ -1554,7 +1554,10 @@
 
   function addUserEntryItem(index, text) {
     const sent = sentPrompts.find(
-      (entry) => !entry.echoed && entry.text === text,
+      (entry) =>
+        !entry.echoed &&
+        entry.text === text &&
+        entry.hubSessionId === selectedHubSessionId,
     );
     if (sent) {
       sent.echoed = true;
@@ -1962,6 +1965,9 @@
     }
     stopStream();
     changeSelectedSession(hubSessionId);
+    // A claim on an undrawn send belongs to the session it was sent to: the
+    // session being left can never replay its echo onto this stream.
+    sentPrompts = sentPrompts.filter((sent) => sent.hubSessionId === hubSessionId);
     showToast("");
     resetTranscript();
     syncSelectedSession();
@@ -1997,6 +2003,7 @@
     // instead until that echo arrives (`setQueuedPrompts`).
     const sent = {
       text,
+      hubSessionId,
       turnStartsBefore: turnStartCount,
       drawn: false,
       queuedItemId: undefined,
