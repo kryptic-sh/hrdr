@@ -539,7 +539,7 @@ by choosing an id. The `session_id` stamped on a same-session sender's identity
 - **Retired:** a sub-agent must be running, or settled with its own turn still
   waiting on its retention `linger` (`Retired`). The session's own agent has no
   retention and is never refused this way. The rule is `router::steerable`,
-  which `Router::deliver_prompt` also uses.
+  which `Router::deliver_prompt_to` also uses.
 - **Sibling sender:** a `SiblingToSibling` envelope needs its sender to hold
   `peer_access` (`NoPeerAccess`) and not to be the recipient (`SelfMessage`,
   compared by task id), read under the same lock as the delivery and checked
@@ -655,10 +655,10 @@ The in-session paths:
 
 `session_message` leaves the body rule to the route it takes, with one
 exception: its `target` route to the caller's own sub-agent is a prompt, which
-`deliver_prompt` does not hold to the peer body rule (a user's pane message is
-bounded only by `MAX_INBOX_BYTES`), so the tool applies `router::require_body`
-itself there. A sub-agent's tool refuses cross-session fields and attachments
-before it reaches the registry.
+`deliver_prompt_to` does not hold to the peer body rule (a user's pane message
+is bounded only by `MAX_INBOX_BYTES`), so the tool applies
+`router::require_body` itself there. A sub-agent's tool refuses cross-session
+fields and attachments before it reaches the registry.
 
 ### Cross-session: the session router
 

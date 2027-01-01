@@ -623,6 +623,33 @@ async fn an_idle_agent_is_left_alone() {
     );
 }
 
+/// A prompt is `Envelope::user` or `Envelope::orchestrator`: `send_prompt`
+/// carries only its `from` and `body`, so an envelope with a content type or
+/// peer attachments (a peer delivery) is refused rather than stripped.
+#[test]
+fn a_non_prompt_envelope_is_declined_and_not_stripped() {
+    let live = AgentRegistry::new();
+    live.register(entry(1)); // running, so only this guard stands in the way
+    live.update(1, |e| e.bg_id = Some(1));
+    let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
+
+    let mut attached = crate::Envelope::user(crate::Steer::plain("with a file"));
+    attached.peer_attachments.push(crate::PeerAttachment {
+        filename: "log.txt".into(),
+        media_type: "text/plain".into(),
+        byte_len: 3,
+        sha256: "0".repeat(64),
+        path: std::path::PathBuf::from("/tmp/log.txt"),
+    });
+    for envelope in [peer_envelope("peer", "not a prompt"), attached] {
+        assert!(matches!(
+            live.send_prompt(1, envelope),
+            Some(PromptDelivery::Declined)
+        ));
+    }
+    assert!(mailbox.is_empty(), "nothing was queued");
+}
+
 /// A finished run that is still inside its window is steerable: the prompt is
 /// queued on the same agent and the wait the run's task is sitting in wakes up,
 /// which is how a second turn runs with the context the first one built.

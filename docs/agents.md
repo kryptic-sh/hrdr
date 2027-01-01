@@ -46,7 +46,7 @@ list are built in `delegation/activity.rs`.
 
 **The reply to a steer is an activity snapshot, not an answer.** The instruction
 is queued to the running sub-agent as a normal user-like prompt
-(`AgentRegistry::send_prompt` / `Router::deliver_prompt`); the tool reply the
+(`AgentRegistry::send_prompt` / `Router::deliver_prompt_to`); the tool reply the
 parent gets says only what the task is doing now. The sub-agent answers at its
 next model turn or in its final report unless the parent asks for a mid-run
 answer — tell it to reply through the message seam (`session_message` with

@@ -70,14 +70,20 @@ enum Receipt { Delivered(Admitted), Pending(DeliveryTicket) }
 ```
 
 `Message` carries the sender's `Origin` and a `Steer` (sent text, display text
-and attachments), in-session and cross-session alike. The in-session receipt
-carries admission (`Started`/`Queued`) for [agent-seam](agent-seam.md)'s
-`SessionCommand::Submit`.
+and attachments), in-session and cross-session alike. The in-session receipt is
+meant to carry admission (`Started`/`Queued`) for [agent-seam](agent-seam.md)'s
+`SessionCommand::Submit`; slice 1 answers the mailbox's `SendStatus` instead,
+because the front does not cover the input queue yet. As built, `Message` also
+carries `frames: Vec<OutgoingAttachment>` — the cross-session routes' prepared
+chunked attachment frames, which are not `Steer` attachments yet — and
+`Destination::Peer`'s `session_id: Option<String>` has no `None` route (its
+ticket refuses it). [messaging.md](../messaging.md#decided-one-message-router)
+records the built shape.
 
 - **`send` is synchronous and non-blocking.** An in-session delivery is done
   before it returns (`Receipt::Delivered(Admitted)`); a cross-session one
-  returns `Receipt::Pending(DeliveryTicket)`, which a caller that needs the
-  outcome awaits (the local-IPC, peer and outbox routes).
+  returns `Receipt::Pending(DeliveryTicket)`, which the caller awaits for the
+  outcome (`Receipt::pending`, over the local-IPC, peer and outbox routes).
 - **Policy is checked once, in `send`:** byte limit, empty-body refusal, trust
   tier and `Origin` framing, sibling-access gating, view-only and retired
   refusal, attachment support for the recipient's model, and the idle wake. The
@@ -123,9 +129,12 @@ carries admission (`Started`/`Queued`) for [agent-seam](agent-seam.md)'s
 2. **Local-IPC and network inbound through the router.** `admit_envelope` (local
    IPC) and the network inbound path call
    `MessageRouter::send(Destination::Agent(..), ..)` instead of a transport's
-   own send method. **Done:** a cross-session message and a peer message reach
-   the agent only through `MessageRouter::send`; neither path calls a transport
-   directly; the existing inbound tests stay green.
+   own send method. **Not started** (2027-01-01): no inbound path calls
+   `MessageRouter::send` yet; the only `send` callers are outbound
+   (`session_message` and the MCP peer adapter). Done means: a cross-session
+   message and a peer message reach the agent only through
+   `MessageRouter::send`, neither path calls a transport directly, and the
+   existing inbound tests stay green.
 3. **Attachments on in-session messages.** A sub-agent's `session_message` (and
    later `agent_message`) accepts `attachments`; `relay_subagent_to_main` and
    `relay_sibling_dm` carry them; the recipient model's media check and the
@@ -135,8 +144,10 @@ carries admission (`Started`/`Queued`) for [agent-seam](agent-seam.md)'s
    `impl Transport for Messaging`, `impl Transport for NetworkTransport` and
    `NetworkTransport::register_route` / `unregister_route` go with their tests;
    `Router` and `SessionRouter` become private internals of `MessageRouter`.
-   **Done:** `Transport`, `InProcess`, `Address` and their tests are gone and
-   the workspace builds; the two old routers are private to `MessageRouter`.
+   **Not started** (2027-01-01): `Transport`, `InProcess`, `Address` and their
+   tests are still in the tree (`crates/hrdr-agent/src/seam.rs`, the messaging
+   transports), though slice 1 already put `Router` and `SessionRouter` behind
+   `MessageRouter`. Done means: they are gone and the workspace builds.
 
 ## Open decisions
 

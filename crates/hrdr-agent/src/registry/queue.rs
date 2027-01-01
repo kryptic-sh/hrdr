@@ -242,9 +242,12 @@ impl AgentRegistry {
     ///
     /// The envelope is a prompt — [`Envelope::user`] or
     /// [`Envelope::orchestrator`] — and takes the router's owner-prompt rule,
-    /// addressed by the agent id the key names. A row no agent id names (a
-    /// view-only restored run) has no agent to run a turn over it and is
-    /// declined; a key with no row at all is a released sub-agent (`None`).
+    /// addressed by the agent id the key names. Only its `from` and `body`
+    /// travel: a prompt carries no content type and no peer attachments, so an
+    /// envelope with either is a peer delivery, not a prompt, and is declined.
+    /// Any row no agent id names (in practice the view-only restored run) has
+    /// no agent to run a turn over it and is declined too; a key with no row at
+    /// all is a released sub-agent (`None`).
     ///
     /// * a turn is **in flight** → the prompt is *steering*. It goes into the very
     ///   queue that agent's `run` is draining, so the model reads it before its next
@@ -270,14 +273,22 @@ impl AgentRegistry {
     /// `None` when the sub-agent has already been released (finished, delivered and
     /// pruned), so a caller can say so rather than swallow the prompt.
     pub fn send_prompt(&self, key: u64, envelope: Envelope) -> Option<PromptDelivery> {
+        // A prompt is `Envelope::user` or `Envelope::orchestrator`, neither of
+        // which sets a content type or carries peer attachments; nothing here
+        // would send them, so an envelope that has them is refused rather than
+        // silently stripped.
+        if envelope.content_type.is_some() || !envelope.peer_attachments.is_empty() {
+            return Some(PromptDelivery::Declined);
+        }
         let router = self.router();
         let delivery = match router.agent_id_for_key(key) {
             Some(id) => router.send(
                 Destination::Agent(id),
                 Message::new(envelope.from, envelope.body),
             ),
-            // A row no agent id names — a view-only restored run — has no agent
-            // to steer: `Retired`, as for a run that is no longer retained.
+            // A row no agent id names — in practice the view-only restored run —
+            // has no agent to steer: `Retired`, as for a run that is no longer
+            // retained.
             None if self.with(|v| v.iter().any(|e| e.key == key)) => Err(Refused::Retired),
             None => return None,
         };

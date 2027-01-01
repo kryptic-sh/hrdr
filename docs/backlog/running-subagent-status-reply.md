@@ -6,12 +6,12 @@
 convention is documented in the delegation prompt and `docs/agents.md`: a steer
 through `session_message` with `target: "task#<id>"` is queued to the sub-agent
 as a normal user-like prompt (`AgentRegistry::send_prompt` /
-`Router::deliver_prompt`), the parent's tool reply is only an activity snapshot
-(`delegation/steer.rs`), and to get a mid-run answer the parent must tell the
-sub-agent to reply through `session_message` with `target: "main"` and then
-continue its task. Otherwise the sub-agent answers at its next model turn or
-final report. Owner decision (2026-12-31): document the convention now, design
-the dedicated path later.
+`Router::deliver_prompt_to`), the parent's tool reply is only an activity
+snapshot (`delegation/steer.rs`), and to get a mid-run answer the parent must
+tell the sub-agent to reply through `session_message` with `target: "main"` and
+then continue its task. Otherwise the sub-agent answers at its next model turn
+or final report. Owner decision (2026-12-31): document the convention now,
+design the dedicated path later.
 
 **What it takes:** choose how a running sub-agent's status reaches its parent
 mid-run without relying on the parent instructing it to reply through the seam,

@@ -171,6 +171,7 @@ impl Message {
 
 /// What a synchronous [`MessageRouter::send`] answers.
 #[derive(Debug)]
+#[must_use = "dropping a pending Receipt sends nothing; await Receipt::pending"]
 pub enum Receipt<'a> {
     /// An in-session destination's message reached the agent's mailbox before
     /// `send` returned: the mailbox's own answer (`Accepted`, `QueueFull`, or
@@ -209,6 +210,7 @@ impl<'a> Receipt<'a> {
 
 /// A cross-session message the router accepted, to await for its route's
 /// outcome.
+#[must_use = "dropping a pending DeliveryTicket sends nothing; await DeliveryTicket::deliver"]
 pub struct DeliveryTicket<'a> {
     router: SessionRouter<'a>,
     to: Destination,
@@ -293,10 +295,12 @@ impl<'a> MessageRouter<'a> {
     /// this returns, answering [`Receipt::Delivered`] with the mailbox's own
     /// status: an `Origin::Peer` message takes the peer rule, and every other
     /// origin the owner-prompt rule, each addressed by [`AgentId`]. A
-    /// cross-session destination is checked — a non-empty body within
+    /// cross-session destination is checked — no in-session attachments on the
+    /// [`Steer`] ([`Refused::MismatchedAttachments`]), and a non-empty body within
     /// [`MAX_MESSAGE_BYTES`] — and answered as [`Receipt::Pending`], whose
-    /// awaited [`DeliveryTicket`] is the route's outcome; those routes ignore
-    /// `from`, since the receiver stamps provenance from the authenticated
+    /// awaited [`DeliveryTicket`] is the route's outcome. Those routes send
+    /// `steer.sent` only: `steer.display` is the reader's text and `from` adds
+    /// nothing, since the receiver stamps provenance from the authenticated
     /// sender.
     pub fn send(&self, to: Destination, msg: Message) -> Result<Receipt<'a>, Refused> {
         match to {
@@ -513,24 +517,17 @@ impl Router<'_> {
 
     /// Deliver a prompt to `to` (this session's agent, or a delegated
     /// sub-agent by its task id), addressed by [`AgentId`]. The `resolve` rule
-    /// answers an unregistered id and a view-only restored run.
+    /// answers an unregistered id and a view-only restored run; the entry must
+    /// then pass the `steerable` rule, and the envelope must fit the recipient's
+    /// whole queue budget even when it is empty (`TooLarge`). Once the mailbox
+    /// accepts it, a retained run's waiting turn is woken. No body rule applies:
+    /// a prompt is not a peer message.
     fn deliver_prompt_to(&self, to: AgentId, envelope: Envelope) -> Result<SendStatus, Refused> {
-        self.deliver_prompt_where(|entries| resolve(entries, to), envelope)
-    }
-
-    /// Deliver a prompt to the entry `find` names, under one lock: `find`'s
-    /// own refusal, then the `steerable` rule, then the whole-queue size
-    /// bound, then the queue and the wake.
-    fn deliver_prompt_where(
-        &self,
-        find: impl FnOnce(&[AgentEntry]) -> Result<usize, Refused>,
-        envelope: Envelope,
-    ) -> Result<SendStatus, Refused> {
         // Decided and queued under the same entry lock the worker takes in
         // `continue_or_finish`, so a prompt can't be pushed into the queue after
         // the worker has read it empty and marked the turn finished.
         self.live.with(move |entries| {
-            let e = &entries[find(entries)?];
+            let e = &entries[resolve(entries, to)?];
             let linger = steerable(e)?;
             if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
                 return Err(Refused::TooLarge);
@@ -561,11 +558,15 @@ fn check_body(body: &str) -> Result<(), Refused> {
     Ok(())
 }
 
-/// [`check_body`]'s refusal as the error a send path reports: the body rule's
-/// own two messages. A cross-session send can be refused no other way.
+/// A refusal as the error a send path reports: the body rule's two messages
+/// and the attachment-kind refusal's own.
 pub(crate) fn body_error(refused: Refused) -> anyhow::Error {
     match refused {
         Refused::EmptyBody => anyhow!(EMPTY_MESSAGE),
+        Refused::MismatchedAttachments => anyhow!(
+            "attachments of the wrong kind for this route: in-session attachments ride on \
+             the message itself, cross-session ones as prepared frames"
+        ),
         _ => anyhow!(over_limit_message()),
     }
 }
@@ -1595,5 +1596,20 @@ mod tests {
             Refused::Unregistered
         );
         assert_eq!(router.sender(0), Err(Refused::SenderUnregistered));
+    }
+
+    #[test]
+    fn each_cross_session_refusal_reports_its_own_message() {
+        // A cross-session send is refused for its body or for in-session
+        // attachments; each refusal carries its own words rather than the
+        // over-limit text.
+        assert_eq!(body_error(Refused::EmptyBody).to_string(), EMPTY_MESSAGE);
+        assert_eq!(
+            body_error(Refused::OverLimit).to_string(),
+            over_limit_message()
+        );
+        let attachments = body_error(Refused::MismatchedAttachments).to_string();
+        assert_ne!(attachments, over_limit_message());
+        assert!(attachments.contains("attachments"), "{attachments}");
     }
 }
