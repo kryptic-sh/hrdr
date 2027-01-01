@@ -15,6 +15,7 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [Nudge the model to save memories before it compacts](pre-compaction-memory-nudge.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Transcript core S4-B: serve the wasm module to the PWA (CSP, MIME, service-worker versioning, loader, browser tests)](../plan/transcript-core.md)
 - [Transcript core Slice 6: the PWA renders from the shared core view model (the hub FE stays a shell)](../plan/transcript-core.md)
