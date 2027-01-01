@@ -72,8 +72,9 @@ the build order below gives dependencies.
   [agent-seam](agent-seam.md) slice 1. Slice 1 remains: the command
   classification, the ordered `QueuedCommand` variants with `AgentRef` and line
   splitting; it is a prerequisite for [agent-seam](agent-seam.md) slice 4.4
-- [hrdr acp](hrdr-acp.md) — **in progress** — slices 1–2 (shared v1 wire, then
-  the minimal server on the seam) shipped 2026-12-30; slices 3–6 remain. Its
+- [hrdr acp](hrdr-acp.md) — **in progress** — slices 1–3 (shared v1 wire, the
+  minimal server on the seam, then tools, plans, usage and guardrail
+  permissions) shipped 2026-12-30 and 2027-01-01; slices 4–6 remain. Its
   prerequisites all landed: [agent-seam](agent-seam.md) slice 2, the shared MCP
   protocol module from `hrdr mcp`, and [transcript-core](transcript-core.md)
   display Slice B

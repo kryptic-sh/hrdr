@@ -99,16 +99,18 @@ load can widen what `hrdr mcp` started.
    and stdout containing only JSON-RPC. **Depends:** slice 1,
    [agent-seam](agent-seam.md) slice 2 and
    [transcript-core](transcript-core.md)'s display Slice B.
-3. **Tools, plans, usage, guardrail permissions, budget and policy gate.**
-   `acp/server/{translate,permission}.rs`, the ACP `Narrowing` policy gate in
-   `hrdr-agent`'s `ToolContext`, `AskQueue` bridge. **Done:**
-   `tool_call`/`tool_call_update` id and state transitions, `plan`,
+3. **Tools, plans, usage, guardrail permissions, budget and policy gate.** —
+   **done** (2027-01-01). `acp/server/{translate,permission}.rs`, the ACP
+   `Narrowing` policy gate in `hrdr-agent`'s `ToolContext`, `AskQueue` bridge.
+   **Done:** `tool_call`/`tool_call_update` id and state transitions, `plan`,
    `usage_update`, `allow_once`/`reject_once` (no `allow_always`, no permission
    on a hard block), `max_turn_requests` and `-32900` budget cap, image prompt
    conversion, client `_meta`/`configId` changes nothing, background shell and
-   watches fail closed, cross-session messaging absent. **Depends:** slice 2.
-   `Ask`, `AskClosed`, `Answer` and `AskPolicy::Interactive` are added by this
-   slice or [agent-seam](agent-seam.md) slice 4.1, whichever lands first.
+   watches fail closed, cross-session messaging absent, and an ask raised
+   outside a prompt or still pending when one starts is answered cancelled.
+   **Depends:** slice 2. `Ask`, `AskClosed`, `Answer` and
+   `AskPolicy::Interactive` are added by this slice or
+   [agent-seam](agent-seam.md) slice 4.1, whichever lands first.
 4. **Persisted sessions, load/list/close/resume and replay.**
    `acp/server/{session,replay}.rs` on `SessionHandle::history` and
    `SessionService::resume`. **Done:** a session started by `hrdr mcp` (closed

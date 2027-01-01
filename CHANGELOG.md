@@ -28,6 +28,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`hrdr acp` tools, plans, usage and guardrail approvals:** the ACP server
+  streams `tool_call` and `tool_call_update` (ACP kinds mapped from hrdr's tool
+  names, `rawInput`, file locations, accumulated display-clean output) and
+  `plan` from the main agent's todo list, and sends `usage_update` per main
+  model call with the context window and a complete cost. A guardrail `Ask`
+  reaches the client as `session/request_permission` with only `reject_once` and
+  `allow_once` (never `allow_always`); a hard `Block`, any other ask kind, an
+  ask raised while no prompt is in flight and an ask still pending when a prompt
+  starts are all answered cancelled with no request, so a detached sub-agent
+  never waits on a client that is not listening. Image prompt blocks are
+  accepted (`promptCapabilities.image`), a turn hitting `max_cost` returns
+  `-32900` with `spent_usd` and `cap_usd`, and a sub-agent's ask names itself
+  (`crates/hrdr-agent`, `apps/hrdr`).
 - **Queued prompts on the hub page:** a prompt queued behind a running turn is
   drawn at the transcript's tail labelled per origin (`Queued`, `Queued peer`,
   `Queued tool result`) and cleared when its turn starts or a cancel discards
