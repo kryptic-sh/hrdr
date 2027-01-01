@@ -35,9 +35,12 @@ use crate::transcript::{
 use crate::{
     Event,
     EventBody,
+    RetryNotice,
     SessionSnapshot,
+    SubagentId,
     TurnEndReason,
 };
+use hrdr_transcript::ERROR_NOTICE_MARKER;
 use hrdr_transcript::wrapper::{
     opens_wrapper_block,
     strip_for_display,
@@ -59,6 +62,10 @@ pub(super) enum OutgoingUpdate {
     Plan(Vec<PlanEntry>),
     /// Context use and spend after a main-agent model call (`usage_update`).
     Usage(UsageState),
+    /// Live user information (`notice`), from a typed hrdr notice event.
+    Notice(NoticeUpdate),
+    /// A child sub-agent session announced on its parent (`subagent_update`).
+    Subagent(SubagentAnnouncement),
 }
 
 /// The fields of a `tool_call` update for one started hrdr tool call.
@@ -86,6 +93,23 @@ pub(super) struct UsageState {
     pub(super) used: u64,
     pub(super) size: u64,
     pub(super) cost: Option<AcpCost>,
+}
+
+/// The fields of a `notice` update: ACP's severity, title and optional detail.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NoticeUpdate {
+    pub(super) severity: &'static str,
+    pub(super) title: String,
+    pub(super) description: Option<String>,
+}
+
+/// The fields of a `subagent_update` announcing a child session: the child's
+/// ACP session id, the parent's display title for it and its work state.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SubagentAnnouncement {
+    pub(super) session_id: String,
+    pub(super) title: Option<String>,
+    pub(super) state: Option<Value>,
 }
 
 impl OutgoingUpdate {
@@ -133,6 +157,19 @@ impl OutgoingUpdate {
                 size: Some(usage.size),
                 cost: usage.cost.clone(),
                 meta: None,
+            },
+            Self::Notice(notice) => SessionUpdate::Notice {
+                severity: notice.severity.to_string(),
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+            },
+            Self::Subagent(child) => SessionUpdate::SubagentUpdate {
+                session_id: child.session_id.clone(),
+                title: child.title.clone(),
+                description: None,
+                cwd: None,
+                state: child.state.clone(),
+                capabilities: None,
             },
         };
         json!({
@@ -264,6 +301,73 @@ pub(super) fn usage_state(prompt_tokens: u32, snapshot: &SessionSnapshot) -> Opt
     })
 }
 
+/// Build the `notice` update for one of hrdr's typed notice records.
+///
+/// An error notice (the shared [`ERROR_NOTICE_MARKER`] prefix) keeps severity
+/// `error` and loses the marker; anything else is `info`. ACP requires a
+/// non-empty plain-text title, so the notice's first line is the title and any
+/// following text its description; a notice with no text at all sends nothing.
+pub(super) fn notice_update(text: &str) -> Option<NoticeUpdate> {
+    let (severity, body) = match text.trim_start().strip_prefix(ERROR_NOTICE_MARKER) {
+        Some(rest) => ("error", rest.trim()),
+        None => ("info", text.trim()),
+    };
+    let (title, rest) = body.split_once('\n').unwrap_or((body, ""));
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let description = Some(rest.trim())
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_string);
+    Some(NoticeUpdate {
+        severity,
+        title: title.to_string(),
+        description,
+    })
+}
+
+/// Build the `notice` update for a typed retry notice: the whole wait the
+/// agent announced, as a warning.
+pub(super) fn retry_notice(retry: &RetryNotice) -> NoticeUpdate {
+    NoticeUpdate {
+        severity: "warning",
+        title: retry.message(),
+        description: None,
+    }
+}
+
+/// Build the `subagent_update` announcing the child session for `id`.
+///
+/// The child's ACP session id is its durable [`SubagentId`] — never the
+/// ephemeral `task#N` — and the id's slug (the flattened task label hrdr
+/// minted it from) is its display title. The child is announced as running,
+/// the work state its events show. hrdr grants the client no child mutations
+/// (no cancel), so `capabilities` stays unset, and the seam carries neither
+/// the child's own description nor its working directory, so both are left
+/// unset too: a client falls back to its own presentation and the child
+/// inherits its parent's `cwd`.
+pub(super) fn subagent_update(id: &SubagentId) -> OutgoingUpdate {
+    OutgoingUpdate::Subagent(SubagentAnnouncement {
+        session_id: id.as_str().to_string(),
+        title: child_title(id),
+        state: Some(json!({ "state": "running" })),
+    })
+}
+
+/// The display title of a child session from its `NNN-<slug>` id: the run
+/// number hrdr minted it with is dropped and the slug reads as words.
+fn child_title(id: &SubagentId) -> Option<String> {
+    let stem = id.as_str();
+    let slug = match stem.split_once('-') {
+        Some((run, slug)) if !run.is_empty() && run.chars().all(|c| c.is_ascii_digit()) => slug,
+        _ => stem,
+    };
+    let title = slug.replace('-', " ");
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
 /// Convert the prompt content blocks (`text`, `resource_link` and `image`) into
 /// the prompt text and image attachments submitted through the session seam.
 pub(super) fn prompt_content(blocks: &[ContentBlock]) -> Result<(String, Vec<Attachment>), String> {
@@ -363,6 +467,9 @@ pub(super) struct UpdateTranslator {
     wrapper: Option<WrapperHold>,
     cwd: PathBuf,
     unix_style_paths: bool,
+    /// Whether the client advertised `session.notices`, so typed notice
+    /// records translate into `notice` updates.
+    notices: bool,
     open_tools: Vec<OpenTool>,
 }
 
@@ -400,7 +507,8 @@ impl BlockKind {
 
 impl UpdateTranslator {
     /// Create an empty translator for a session whose working directory is
-    /// `cwd`.
+    /// `cwd`. Notices stay off until [`Self::with_notices`] turns them on: a
+    /// client that did not advertise `session.notices` receives none.
     pub(super) fn new(cwd: PathBuf, unix_style_paths: bool) -> Self {
         Self {
             kind: None,
@@ -409,8 +517,16 @@ impl UpdateTranslator {
             wrapper: None,
             cwd,
             unix_style_paths,
+            notices: false,
             open_tools: Vec::new(),
         }
+    }
+
+    /// Emit `notice` updates for hrdr's typed notice records, which only a
+    /// client that advertised `session.notices` may receive.
+    pub(super) fn with_notices(mut self, notices: bool) -> Self {
+        self.notices = notices;
+        self
     }
 
     /// The id of the tool call most recently opened and not yet ended, so a
@@ -485,6 +601,13 @@ impl UpdateTranslator {
                     status: Some(if *ok { "completed" } else { "failed" }),
                     content: (!shown.is_empty()).then(|| text_content(&shown)),
                 }));
+                updates
+            }
+            EventBody::Notice(text) if self.notices => {
+                let mut updates = self.flush();
+                if let Some(notice) = notice_update(text) {
+                    updates.push(OutgoingUpdate::Notice(notice));
+                }
                 updates
             }
             _ => self.flush(),
@@ -1376,5 +1499,162 @@ mod tests {
         let unpriced = usage_state(120, &snapshot_with(usage, 0.0, false))
             .expect("usage update for an unpriced model");
         assert_eq!(unpriced.cost, None);
+    }
+
+    fn notice_record(seq: u64, text: &str) -> Event {
+        Event {
+            seq,
+            at_ms: 0,
+            body: EventBody::Notice(text.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_notice_record_becomes_a_notice_update_only_for_a_client_that_advertised_it() {
+        let record = notice_record(1, "heads up");
+        assert!(
+            UpdateTranslator::new(PathBuf::from("/repo"), true)
+                .push_record(&record)
+                .is_empty(),
+            "the default translator sends no notices"
+        );
+
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true).with_notices(true);
+        let updates = translator.push_record(&record);
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        let frame = updates[0].notification("sess-1");
+        assert_eq!(frame["method"], METHOD_SESSION_UPDATE);
+        assert_eq!(frame["params"]["sessionId"], "sess-1");
+        assert_eq!(
+            frame["params"]["update"],
+            json!({
+                "sessionUpdate": "notice",
+                "severity": "info",
+                "title": "heads up"
+            })
+        );
+        let parsed: SessionUpdate =
+            serde_json::from_value(frame["params"]["update"].clone()).expect("an ACP notice");
+        assert_eq!(
+            parsed,
+            SessionUpdate::Notice {
+                severity: "info".to_string(),
+                title: "heads up".to_string(),
+                description: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_notice_record_flushes_the_open_message_block_before_it() {
+        let mut translator = UpdateTranslator::new(PathBuf::from("/repo"), true).with_notices(true);
+        assert_eq!(
+            translator.push_record(&text_record(1, "before")),
+            vec![OutgoingUpdate::Message("before".to_string())]
+        );
+        let updates = translator.push_record(&notice_record(2, "heads up"));
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        assert!(matches!(
+            updates[0],
+            OutgoingUpdate::Notice(NoticeUpdate { .. })
+        ));
+    }
+
+    #[test]
+    fn an_error_notice_keeps_its_severity_and_loses_the_marker() {
+        let update = notice_update("[error] provider down").expect("an error notice");
+        assert_eq!(update.severity, "error");
+        assert_eq!(update.title, "provider down");
+        assert_eq!(update.description, None);
+    }
+
+    #[test]
+    fn a_multiline_notice_splits_its_first_line_from_the_detail() {
+        let update = notice_update("compacted\nread 12 of 30 messages").expect("a notice");
+        assert_eq!(update.severity, "info");
+        assert_eq!(update.title, "compacted");
+        assert_eq!(
+            update.description.as_deref(),
+            Some("read 12 of 30 messages")
+        );
+    }
+
+    #[test]
+    fn a_notice_with_no_text_sends_nothing() {
+        for empty in ["", "   \n\n  ", "[error] ", "[error]   "] {
+            assert_eq!(notice_update(empty), None, "{empty:?}");
+        }
+        let detail = notice_update("[error] \n  provider down").expect("an error notice");
+        assert_eq!(detail.severity, "error");
+        assert_eq!(detail.title, "provider down");
+        assert_eq!(detail.description, None);
+    }
+
+    #[test]
+    fn a_retry_live_event_renders_as_a_warning_notice() {
+        let retry = RetryNotice {
+            cause: "rate limited (HTTP 429)".to_string(),
+            delay: std::time::Duration::from_secs(5),
+            attempt: 2,
+            max_attempts: 10,
+        };
+        let update = retry_notice(&retry);
+        assert_eq!(update.severity, "warning");
+        assert_eq!(update.title, retry.message());
+        assert!(
+            update.title.contains("rate limited (HTTP 429)"),
+            "{}",
+            update.title
+        );
+        assert!(update.title.contains("attempt 2/10"), "{}", update.title);
+        assert_eq!(update.description, None);
+    }
+
+    #[test]
+    fn a_subagent_update_announces_the_durable_id_on_its_parent() {
+        let id = SubagentId::new("003-explore-the-parser");
+        let frame = subagent_update(&id).notification("parent-1");
+        assert_eq!(frame["method"], METHOD_SESSION_UPDATE);
+        assert_eq!(frame["params"]["sessionId"], "parent-1");
+        assert_eq!(
+            frame["params"]["update"],
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "003-explore-the-parser",
+                "title": "explore the parser",
+                "state": { "state": "running" }
+            })
+        );
+        let parsed: SessionUpdate =
+            serde_json::from_value(frame["params"]["update"].clone()).expect("an ACP update");
+        assert_eq!(
+            parsed,
+            SessionUpdate::SubagentUpdate {
+                session_id: "003-explore-the-parser".to_string(),
+                title: Some("explore the parser".to_string()),
+                description: None,
+                cwd: None,
+                state: Some(json!({ "state": "running" })),
+                capabilities: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_child_title_drops_only_a_numeric_run_prefix() {
+        assert_eq!(
+            child_title(&SubagentId::new("003-edit")),
+            Some("edit".to_string())
+        );
+        assert_eq!(
+            child_title(&SubagentId::new("task-edit")),
+            Some("task edit".to_string()),
+            "a stem with no run number keeps its whole text"
+        );
+        assert_eq!(
+            child_title(&SubagentId::new("edit")),
+            Some("edit".to_string())
+        );
+        assert_eq!(child_title(&SubagentId::new("001-")), None);
     }
 }

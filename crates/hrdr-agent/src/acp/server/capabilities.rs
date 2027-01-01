@@ -1,12 +1,28 @@
 //! `initialize` result: protocol version, agent identity and the capabilities
-//! this server advertises.
+//! this server advertises, plus the client capabilities the request carries.
 
 use serde_json::{
     Value,
     json,
 };
 
-use crate::acp::ACP_PROTOCOL_VERSION;
+use super::ServerState;
+use crate::acp::{
+    ACP_PROTOCOL_VERSION,
+    ClientCapabilities,
+};
+
+/// Record the client capabilities an `initialize` request advertised.
+///
+/// An absent or malformed `clientCapabilities` reads as none advertised, so
+/// every capability-gated update and request stays unsent.
+pub(super) fn record_client_capabilities(state: &ServerState, params: &Value) {
+    let capabilities = params
+        .get("clientCapabilities")
+        .and_then(|raw| serde_json::from_value::<ClientCapabilities>(raw.clone()).ok())
+        .unwrap_or_default();
+    state.set_client_capabilities(capabilities);
+}
 
 /// The `initialize` result this server returns.
 pub(super) fn initialize_result() -> Value {

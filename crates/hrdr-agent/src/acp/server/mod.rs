@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 
 use crate::acp::{
     AcpError,
+    ClientCapabilities,
     SharedWriter,
     write_json_line_shared,
 };
@@ -56,11 +57,15 @@ pub(super) struct ServerState {
     pub(in crate::acp::server) writer: SharedWriter,
     pub(in crate::acp::server) sessions: session::SessionStore,
     pub(in crate::acp::server) in_flight: Mutex<HashMap<String, String>>,
+    /// The capabilities the client advertised in `initialize`. What it
+    /// advertises decides which capability-gated updates and client requests
+    /// this server may send; nothing advertised means none of them.
+    pub(in crate::acp::server) client_capabilities: Mutex<ClientCapabilities>,
     pub(in crate::acp::server) tasks: Mutex<Vec<JoinHandle<()>>>,
-    /// `session/request_permission` requests awaiting a client response,
-    /// keyed by the canonical request id key.
-    pub(in crate::acp::server) permission_requests:
-        Mutex<HashMap<String, permission::PendingPermission>>,
+    /// Agent-to-client requests awaiting a client response, keyed by the
+    /// canonical request id key: `session/request_permission` offers and
+    /// `elicitation/create` forms alike.
+    pub(in crate::acp::server) pending_requests: Mutex<HashMap<String, permission::PendingRequest>>,
     /// The next id for an agent-to-client JSON-RPC request.
     pub(in crate::acp::server) next_request_id: AtomicU64,
 }
@@ -113,6 +118,22 @@ impl ServerState {
     pub(super) async fn send_checked(&self, value: &Value) -> Result<(), AcpError> {
         write_json_line_shared(&self.writer, value).await
     }
+
+    /// The capabilities the client advertised in `initialize`.
+    pub(super) fn client_capabilities(&self) -> ClientCapabilities {
+        self.client_capabilities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the capabilities the client advertised in `initialize`.
+    pub(super) fn set_client_capabilities(&self, capabilities: ClientCapabilities) {
+        *self
+            .client_capabilities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = capabilities;
+    }
 }
 
 /// Run the ACP server on stdin/stdout until stdin closes.
@@ -137,8 +158,9 @@ pub async fn run(options: ServerOptions) -> Result<(), AcpError> {
         writer,
         sessions: session::SessionStore::default(),
         in_flight: Mutex::new(HashMap::new()),
+        client_capabilities: Mutex::new(ClientCapabilities::default()),
         tasks: Mutex::new(Vec::new()),
-        permission_requests: Mutex::new(HashMap::new()),
+        pending_requests: Mutex::new(HashMap::new()),
         next_request_id: AtomicU64::new(1),
     });
     let served = rpc::serve(&state).await;

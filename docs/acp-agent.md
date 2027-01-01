@@ -24,7 +24,8 @@ Current server scope:
 | `session/prompt`                              | Converts `text`, `resource_link` and `image` content blocks into the submitted prompt, streams `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) incrementally with display-clean text, waits for delegated sub-agent report turns, and returns `stopReason`: `end_turn`, `cancelled`, or `max_turn_requests` (`max_steps`). A failed turn returns JSON-RPC error `-32603`; a turn that hits `max_cost` returns `-32900` with `spent_usd` and `cap_usd` in `error.data`. |
 | `session/cancel`                              | Cancels the main turn and settles the in-flight prompt response with `stopReason: "cancelled"`. Detached sub-agents are not cancelled and may still finish and deliver their reports.                                                                                                                                                                                                                                                                                                                                                           |
 | `$/cancel_request`                            | Cancels the pending `session/prompt` request named by `requestId`. Unknown ids are ignored.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `session/request_permission` (agent → client) | Sent for a guardrail `Ask` on a shell command: options `reject_once` (`Deny`) and `allow_once` (`Allow once`), never `allow_always`. A selected `allow_once` approves that one command; `reject_once`, a cancelled outcome, an error reply or no reply leaves the command blocked. Other ask kinds fail closed without a request.                                                                                                                                                                                                               |
+| `session/request_permission` (agent → client) | Sent for a guardrail `Ask` on a shell command: options `reject_once` (`Deny`) and `allow_once` (`Allow once`), never `allow_always`. A selected `allow_once` approves that one command; `reject_once`, a cancelled outcome, an error reply or no reply leaves the command blocked. An ask of any other kind fails closed without a request (a queued question goes through `elicitation/create`).                                                                                                                                               |
+| `elicitation/create` (agent → client)         | Sent for a queued `ask` question, and only when the client advertised `elicitation.form`: a `form` elicitation whose one required single-select field (`answer`) offers the question's options. An accepted option answers the question with that option; any other reply — decline, cancel, an error, a value outside the options — leaves it dismissed. A client without the capability is sent no request and the question is dismissed.                                                                                                     |
 
 Streamed assistant text and reasoning have hrdr's model-facing wrapper framing
 (`<untrusted-content-…>`, `<verified-agent-message-…>`, `<session_lists>`)
@@ -71,6 +72,29 @@ started by `hrdr mcp` loads here and replays its history.
   prompt tokens, `size` the model's configured context window (sent only once it
   is known), and `cost` the session's spend in USD when it is a complete,
   non-zero figure (a partial cost is a floor, so it is omitted).
+- `notice` carries hrdr's typed notice records and nothing else, and reaches
+  only a client that advertised `session.notices`. An error notice (hrdr's
+  shared `[error] ` prefix) is severity `error` with the marker removed; any
+  other is `info`; a retry the agent is waiting out is `warning`. The notice's
+  first line is the title and any following text its description, since ACP
+  requires a non-empty title. Nothing is fabricated from assistant text, and
+  `session/load` replays no notices: ACP notices are live events, not history.
+- Each delegated sub-agent becomes an ACP child session for a client that
+  advertised `subagents`, announced on the parent by a `subagent_update` before
+  any update on the child. The child's session id is hrdr's durable sub-agent id
+  (`NNN-<slug>`, never the ephemeral `task#N`), its title is that id's slug read
+  as words, and its state is `running`. hrdr grants the client no child
+  mutations, so no `capabilities` are advertised, and the seam carries neither
+  the child's description nor its own working directory, so both are left unset
+  (the child inherits the parent's `cwd`). The child's own records stream as
+  `session/update`s on the child session id: text, thoughts, tool calls, plans
+  and notices. Without the capability no child is announced and the parent's
+  `task` tool call carries progress and result only.
+- No `compaction_update` is ever sent: hrdr's seam carries no typed compaction
+  data, only free-form notice text, which is never turned into a typed
+  compaction. The `session.compaction` capability therefore has nothing to gate
+  yet, and compaction's own notices reach a client as `notice` updates like any
+  other notice.
 
 ## Permissions and refusals
 
@@ -79,8 +103,19 @@ Guardrail `Ask` rules (the destructive-git approvals) reach the client as
 only `reject_once` and `allow_once` options. Nothing is ever offered as
 `allow_always`: each approval covers the one command, and the host's guardrail
 policy is never relaxed. A hard `Block` guardrail fails with no permission
-request at all, and an ask of any other kind fails closed, because this server
-offers no `elicitation` capability yet.
+request at all, and an ask of any other kind fails closed.
+
+A queued `ask` question reaches a client that advertised `elicitation.form` as
+an `elicitation/create` form: one required single-select field (`answer`)
+listing the question's options. Accepting one of them delivers that option to
+the asking agent as the answer to `question#N`. A decline, a cancel, an error
+reply, an answer that is not one of the offered options and a client that never
+answers all leave the question dismissed, so the agent is never told the user
+chose something they did not. A client that did not advertise form elicitation
+is sent no request at all; the question is dismissed at once. Unlike a
+permission offer, a question's elicitation is not tied to the prompt turn that
+raised it: the answer arrives whenever the user gives it, often after that turn
+has ended, and still reaches the asking agent.
 
 A sub-agent's guardrail ask names itself (`Approve sub-agent shell command`) and
 uses its own ask id for `toolCallId`, never the parent's open tool call. An ask
@@ -113,6 +148,14 @@ Image prompt blocks are decoded into attachments on the submitted prompt; audio,
 embedded resources and `ContentBlock::Unknown` are refused with `-32602`. A
 client's `_meta` and `configId` fields are ignored: they change no session
 policy, model or configuration.
+
+The client's own `clientCapabilities` from `initialize` decide what the server
+sends it; nothing unadvertised is sent, and a malformed or absent field counts
+as not advertised:
+
+- `subagents`: child sessions, `subagent_update` and child `session/update`s
+- `session.notices`: `notice` updates
+- `elicitation.form`: `elicitation/create` for a queued question
 
 ## Trust, sandbox and refusals
 

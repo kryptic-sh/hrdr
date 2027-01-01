@@ -28,7 +28,9 @@ use super::translate::{
     UpdateTranslator,
     plan_entries,
     prompt_content,
+    retry_notice,
     stop_reason,
+    subagent_update,
     usage_state,
 };
 use super::{
@@ -63,6 +65,7 @@ use crate::{
     SessionSpec,
     SessionStatus,
     Steer,
+    SubagentId,
     TrustMode,
 };
 
@@ -441,6 +444,9 @@ pub(super) async fn close_session(
     let Some(session) = state.sessions.remove(session_id) else {
         return Ok(json!({}));
     };
+    // Nothing more of this session's asks can be answered by the client once
+    // it is closing, so no request of its own stays awaiting a reply.
+    permission::close_session_requests(state, session_id);
     // The entry is gone before the host closes, so a failing final persist
     // reports its error here but a retry of the same `session/close` answers
     // `{}` without retrying the save; the session's own persisted state is
@@ -520,7 +526,12 @@ pub(super) async fn run_prompt(
     answer_cancelled(handle, &start.pending_asks).await;
     let swept: Vec<AskId> = start.pending_asks.iter().map(|ask| ask.id).collect();
     let mut cursor = start.event_head;
-    let mut translator = UpdateTranslator::new(start.cwd.clone(), state.unix_style_paths);
+    let caps = state.client_capabilities();
+    let notices = caps.session.notices;
+    let cwd = start.cwd.clone();
+    let mut translator =
+        UpdateTranslator::new(cwd.clone(), state.unix_style_paths).with_notices(notices);
+    let mut children = ChildSessions::new(&session.id, cwd, state.unix_style_paths, notices);
     let steer = Steer::plain(text).with_labelled_attachments(attachments);
     match handle
         .command(SessionCommand::Submit {
@@ -574,21 +585,45 @@ pub(super) async fn run_prompt(
         cursor = page.next;
         for event in page.events {
             match event.body {
-                SessionEventBody::Record {
-                    agent: AgentRef::Main,
-                    record,
-                } => {
-                    let updates = translator.push_record(&record);
-                    for update in updates {
-                        send_update(state, &session.id, &update).await?;
+                SessionEventBody::Record { agent, record } => match &agent {
+                    AgentRef::Main => {
+                        let updates = translator.push_record(&record);
+                        for update in &updates {
+                            send_update(state, &session.id, update).await?;
+                        }
                     }
-                }
-                SessionEventBody::Live {
-                    agent: AgentRef::Main,
-                    event,
-                } => {
-                    if let Some(update) = live_update(&event, handle) {
-                        send_update(state, &session.id, &update).await?;
+                    // A child session exists only for a client that advertised
+                    // `subagents`: without it the parent's `task` tool call is
+                    // all the client sees, carrying progress and result.
+                    AgentRef::Sub(id) if caps.subagents => {
+                        let updates = children
+                            .translator_for(state, id)
+                            .await?
+                            .push_record(&record);
+                        for update in &updates {
+                            send_update(state, id.as_str(), update).await?;
+                        }
+                    }
+                    AgentRef::Sub(_) => {}
+                },
+                SessionEventBody::Live { agent, event } => {
+                    let update = live_update(&event, &agent, handle, notices);
+                    match &agent {
+                        AgentRef::Main => {
+                            if let Some(update) = update {
+                                send_update(state, &session.id, &update).await?;
+                            }
+                        }
+                        AgentRef::Sub(id) if caps.subagents => {
+                            // The child is announced before anything it emits
+                            // reaches the client, even when this event maps to
+                            // no update of its own.
+                            let _ = children.translator_for(state, id).await?;
+                            if let Some(update) = update {
+                                send_update(state, id.as_str(), &update).await?;
+                            }
+                        }
+                        AgentRef::Sub(_) => {}
                     }
                 }
                 SessionEventBody::Ask { ask } => {
@@ -646,15 +681,72 @@ pub(super) async fn run_prompt(
     }
 }
 
-/// Translate one main-agent live event into its `session/update`, if it maps
-/// to one the server emits.
-fn live_update(event: &AgentEvent, handle: &SessionHandle) -> Option<OutgoingUpdate> {
+/// Translate one live event into its `session/update`, if it maps to one the
+/// server emits: a todo change to a `plan`, a retry to a `notice` when the
+/// client advertised notices, and — for the main agent alone — a model call's
+/// `usage_update`.
+fn live_update(
+    event: &AgentEvent,
+    agent: &AgentRef,
+    handle: &SessionHandle,
+    notices: bool,
+) -> Option<OutgoingUpdate> {
     match event {
         AgentEvent::TodoUpdated(todos) => Some(OutgoingUpdate::Plan(plan_entries(todos))),
-        AgentEvent::Usage { prompt_tokens, .. } => {
+        AgentEvent::Retry(retry) if notices => Some(OutgoingUpdate::Notice(retry_notice(retry))),
+        AgentEvent::Usage { prompt_tokens, .. } if matches!(agent, AgentRef::Main) => {
             usage_state(*prompt_tokens, &handle.snapshot()).map(OutgoingUpdate::Usage)
         }
         _ => None,
+    }
+}
+
+/// The ACP child sessions one prompt turn streams: each hrdr sub-agent is an
+/// ACP child session named by its durable [`SubagentId`], announced on the
+/// parent with a `subagent_update` before any update on the child.
+struct ChildSessions {
+    /// The parent ACP session id a child is announced on.
+    parent_id: String,
+    cwd: PathBuf,
+    unix_style_paths: bool,
+    notices: bool,
+    /// The children this turn has announced, each with its own translator so
+    /// its tool calls keep their start and end in its own session.
+    children: HashMap<SubagentId, UpdateTranslator>,
+}
+
+impl ChildSessions {
+    fn new(parent_id: &str, cwd: PathBuf, unix_style_paths: bool, notices: bool) -> Self {
+        Self {
+            parent_id: parent_id.to_string(),
+            cwd,
+            unix_style_paths,
+            notices,
+            children: HashMap::new(),
+        }
+    }
+
+    /// The translator for `id`, announcing the child on the parent session the
+    /// first time this turn sees it so the announcement always precedes any
+    /// update on the child.
+    async fn translator_for(
+        &mut self,
+        state: &Arc<ServerState>,
+        id: &SubagentId,
+    ) -> Result<&mut UpdateTranslator, RpcError> {
+        if !self.children.contains_key(id) {
+            send_update(state, &self.parent_id, &subagent_update(id)).await?;
+        }
+        let Self {
+            cwd,
+            unix_style_paths,
+            notices,
+            children,
+            ..
+        } = self;
+        Ok(children.entry(id.clone()).or_insert_with(|| {
+            UpdateTranslator::new(cwd.clone(), *unix_style_paths).with_notices(*notices)
+        }))
     }
 }
 
@@ -966,8 +1058,9 @@ mod tests {
             writer,
             sessions: SessionStore::default(),
             in_flight: Mutex::new(HashMap::new()),
+            client_capabilities: Mutex::new(crate::acp::ClientCapabilities::default()),
             tasks: Mutex::new(Vec::new()),
-            permission_requests: Mutex::new(HashMap::new()),
+            pending_requests: Mutex::new(HashMap::new()),
             next_request_id: std::sync::atomic::AtomicU64::new(1),
         });
         let error = runtime
@@ -1093,8 +1186,9 @@ mod tests {
             writer: shared,
             sessions: SessionStore::default(),
             in_flight: Mutex::new(HashMap::new()),
+            client_capabilities: Mutex::new(crate::acp::ClientCapabilities::default()),
             tasks: Mutex::new(Vec::new()),
-            permission_requests: Mutex::new(HashMap::new()),
+            pending_requests: Mutex::new(HashMap::new()),
             next_request_id: std::sync::atomic::AtomicU64::new(1),
         });
         let created = create_session(
@@ -1341,8 +1435,9 @@ mod tests {
             writer: shared,
             sessions: SessionStore::default(),
             in_flight: Mutex::new(HashMap::new()),
+            client_capabilities: Mutex::new(crate::acp::ClientCapabilities::default()),
             tasks: Mutex::new(Vec::new()),
-            permission_requests: Mutex::new(HashMap::new()),
+            pending_requests: Mutex::new(HashMap::new()),
             next_request_id: std::sync::atomic::AtomicU64::new(1),
         });
         let created = create_session(
@@ -1465,6 +1560,246 @@ mod tests {
         );
         drop(guard);
         reader_task.abort();
+        let _ = service.shutdown().await;
+    }
+
+    /// A queued question reaches a client that advertised form elicitation as
+    /// an `elicitation/create` form offering the ask's options, and the option
+    /// the client accepts is delivered to the asking agent as its answer.
+    #[tokio::test]
+    async fn a_question_ask_is_answered_through_elicitation_when_advertised() {
+        use crate::mock_server::{
+            MockResp,
+            MockServer,
+            stop_chunk,
+            test_cfg,
+            text_chunk,
+        };
+        use tokio::io::{
+            AsyncBufReadExt,
+            AsyncWriteExt,
+            BufReader,
+        };
+
+        fn turn(id: &str, text: &str) -> MockResp {
+            MockResp::Sse(vec![
+                text_chunk(id, text),
+                stop_chunk(id),
+                "[DONE]".to_string(),
+            ])
+        }
+
+        let ask_args = json!({
+            "question": "Which DB?",
+            "options": ["SQLite", "Postgres"],
+        })
+        .to_string();
+        let ask_call = MockResp::Sse(vec![
+            json!({
+                "id": "ask",
+                "choices": [{"index": 0, "delta": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                    "function": {"name": "ask", "arguments": ""}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "ask",
+                "choices": [{"index": 0, "delta": {
+                    "tool_calls": [{"index": 0, "function": {"arguments": ask_args}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "ask",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]
+            })
+            .to_string(),
+            "[DONE]".to_string(),
+        ]);
+        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hook_bodies = Arc::clone(&bodies);
+        let server = MockServer::start_with_body_hook(
+            vec![
+                ask_call,
+                turn("waiting", "waiting on the user"),
+                turn("noted", "noted"),
+            ],
+            move |_idx, body| {
+                hook_bodies
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(body.to_string());
+            },
+        )
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_cfg(server.base_url(), dir.path());
+        cfg.context_window = Some(8192);
+        let service = Arc::new(crate::SessionService::new(crate::SessionServiceConfig {
+            config: cfg,
+            trust: TrustMode::Trusted,
+            ask_policy: crate::AskPolicy::Interactive,
+        }));
+        crate::trust::trust_for_process(dir.path());
+        let (server_io, client) = tokio::io::duplex(128 * 1024);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let shared: crate::acp::SharedWriter =
+            Arc::new(tokio::sync::Mutex::new(Box::new(server_write)));
+        let state = Arc::new(ServerState {
+            service: Arc::clone(&service),
+            confined_launch: false,
+            unix_style_paths: true,
+            writer: shared,
+            sessions: SessionStore::default(),
+            in_flight: Mutex::new(HashMap::new()),
+            client_capabilities: Mutex::new(crate::acp::ClientCapabilities {
+                elicitation: crate::acp::ElicitationCapabilities { form: true },
+                ..Default::default()
+            }),
+            tasks: Mutex::new(Vec::new()),
+            pending_requests: Mutex::new(HashMap::new()),
+            next_request_id: std::sync::atomic::AtomicU64::new(1),
+        });
+        // What the server's stdin read loop does with a client reply: hand it
+        // to the pending request it answers.
+        let responses = Arc::clone(&state);
+        let response_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if frame.get("method").is_none()
+                    && let Some(id) = frame.get("id")
+                {
+                    permission::resolve_response(&responses, id, &frame);
+                }
+            }
+        });
+        let created = create_session(
+            &state,
+            SessionNewRequest {
+                cwd: dir.path().to_string_lossy().into_owned(),
+                mcp_servers: Vec::new(),
+            },
+        )
+        .await
+        .expect("session/new creates a session");
+        let session_id = created["sessionId"]
+            .as_str()
+            .expect("session/new returns an id")
+            .to_string();
+        let session = state.sessions.get(&session_id).expect("session stored");
+        let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let frame_sink = Arc::clone(&frames);
+        let reader_task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(client);
+            let mut lines = BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if frame["method"] == json!("elicitation/create") {
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": frame["id"].clone(),
+                        "result": {
+                            "action": "accept",
+                            "content": { "answer": "Postgres" },
+                        },
+                    });
+                    let _ = write_half.write_all(format!("{reply}\n").as_bytes()).await;
+                }
+                frame_sink
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(frame);
+            }
+        });
+        let state_for = Arc::clone(&state);
+        let session_for = Arc::clone(&session);
+        let prompt_session_id = session_id.clone();
+        let prompt_task = tokio::spawn(async move {
+            let _guard = begin_prompt(&session_for).expect("the prompt begins");
+            run_prompt(
+                &state_for,
+                &session_for,
+                SessionPromptParams {
+                    session_id: prompt_session_id,
+                    prompt: vec![crate::acp::ContentBlock::text("ask-please")],
+                },
+            )
+            .await
+        });
+        let result = tokio::time::timeout(Duration::from_secs(30), prompt_task)
+            .await
+            .expect("the prompt settles")
+            .expect("prompt task")
+            .expect("run_prompt");
+        assert_eq!(result["stopReason"], json!("end_turn"));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let elicited = loop {
+            let found = {
+                let guard = frames.lock().unwrap_or_else(PoisonError::into_inner);
+                guard
+                    .iter()
+                    .find(|frame| frame["method"] == json!("elicitation/create"))
+                    .cloned()
+            };
+            if let Some(frame) = found {
+                break frame;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no elicitation/create request reached the client: {:?}; bodies: {:?}",
+                *frames.lock().unwrap_or_else(PoisonError::into_inner),
+                *bodies.lock().unwrap_or_else(PoisonError::into_inner)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(elicited["params"]["message"], json!("Which DB?"));
+        assert_eq!(elicited["params"]["mode"], json!("form"));
+        assert_eq!(elicited["params"]["sessionId"], json!(session_id));
+        assert_eq!(
+            elicited["params"]["requestedSchema"]["properties"]["answer"]["oneOf"],
+            json!([
+                { "const": "SQLite", "title": "SQLite" },
+                { "const": "Postgres", "title": "Postgres" }
+            ])
+        );
+        assert_eq!(
+            elicited["params"]["requestedSchema"]["required"],
+            json!(["answer"])
+        );
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let answered = bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|body| body.contains("they chose option 2 of 2: \\\"Postgres\\\""));
+            if answered {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the accepted option never reached the asking agent: {:?}",
+                *bodies.lock().unwrap_or_else(PoisonError::into_inner)
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            session.handle.snapshot().pending_asks.is_empty(),
+            "the question was answered: {:?}",
+            session.handle.snapshot().pending_asks
+        );
+        reader_task.abort();
+        response_task.abort();
         let _ = service.shutdown().await;
     }
 

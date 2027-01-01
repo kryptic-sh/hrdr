@@ -28,7 +28,9 @@ use hrdr_agent::acp::{
     AcpClient,
     AcpError,
     ClientCapabilities,
+    ClientSessionCapabilities,
     ContentBlock,
+    ElicitationCapabilities,
     PermissionOutcome,
     SessionUpdate,
     SessionUpdateNotification,
@@ -1896,6 +1898,412 @@ fn a_loaded_session_prompt_waits_for_a_delegated_subagent_report_turn() {
                 .await
                 .expect("session/load");
             assert_prompt_waits_for_delegated_report(&process, &session.session_id, &script).await;
+            process.finish().await;
+        });
+    });
+}
+
+/// The scripted model turns of one queued-question ask: the main turn calls
+/// `ask`, answers the tool result, then answers the delivered question answer.
+fn question_script() -> MockServer {
+    let ask_args = json!({
+        "question": "Which database?",
+        "options": ["SQLite", "Postgres"],
+    })
+    .to_string();
+    MockServer::start(vec![
+        Chat::When {
+            matches: Box::new(|body| body.contains("dismissed question#")),
+            lines: turn_lines("dismissed", "noted"),
+        },
+        Chat::When {
+            matches: Box::new(|body| {
+                body.contains("is queued for the user — there is no answer yet")
+            }),
+            lines: turn_lines("waiting", "waiting on the user"),
+        },
+        Chat::Sse(vec![
+            tool_start_chunk("ask-1", "call_1", "ask"),
+            tool_args_chunk("ask-1", &ask_args),
+            tool_calls_stop_chunk("ask-1"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+}
+
+fn turn_lines(id: &str, text: &str) -> Vec<String> {
+    vec![text_chunk(id, text), stop_chunk(id), "[DONE]".to_string()]
+}
+
+async fn wait_for_chat_body(server: &MockServer, needle: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if server
+            .chat_bodies()
+            .iter()
+            .any(|body| body.to_string().contains(needle))
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no model request carried {needle:?}: {:?}",
+            server
+                .chat_bodies()
+                .iter()
+                .map(|body| {
+                    let text = body.to_string();
+                    let start = text
+                        .char_indices()
+                        .rev()
+                        .nth(399)
+                        .map_or(0, |(index, _)| index);
+                    text[start..].to_string()
+                })
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// With `subagents` advertised, each hrdr sub-agent is an ACP child session
+/// named by its durable `SubagentId`, announced by a `subagent_update` on the
+/// parent before any update on the child, and carrying its own updates.
+#[test]
+fn subagent_updates_announce_a_child_session_for_a_client_with_the_capability() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let script = delegated_report_script();
+        let project = setup_project(tmp.path(), &script.server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process
+                .client
+                .initialize_with_capabilities(&ClientCapabilities {
+                    subagents: true,
+                    ..Default::default()
+                })
+                .await
+                .expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            assert_prompt_waits_for_delegated_report(&process, &session.session_id, &script).await;
+
+            let frames = stdout_frames(&process);
+            let parent = json!(session.session_id);
+            let announcements: Vec<&Value> = frames
+                .iter()
+                .filter(|frame| {
+                    frame["method"] == json!("session/update")
+                        && frame["params"]["sessionId"] == parent
+                        && frame["params"]["update"]["sessionUpdate"] == json!("subagent_update")
+                })
+                .collect();
+            assert_eq!(
+                announcements.len(),
+                1,
+                "one child session announced: {announcements:?}"
+            );
+            let update = &announcements[0]["params"]["update"];
+            let child = update["sessionId"]
+                .as_str()
+                .expect("the child session id")
+                .to_string();
+            assert!(
+                child.starts_with(|c: char| c.is_ascii_digit()) && child.ends_with("-probe"),
+                "the child id is the durable SubagentId, never the ephemeral task#N: {child}"
+            );
+            assert!(!child.contains("task#"), "{child}");
+            assert_eq!(update["title"], json!("probe"));
+            assert_eq!(update["state"], json!({ "state": "running" }));
+
+            let announced_at = frames
+                .iter()
+                .position(|frame| {
+                    frame["params"]["update"]["sessionUpdate"] == json!("subagent_update")
+                })
+                .expect("the announcement position");
+            let first_child_update = frames
+                .iter()
+                .position(|frame| {
+                    frame["method"] == json!("session/update")
+                        && frame["params"]["sessionId"] == json!(child)
+                })
+                .expect("the child session carried updates");
+            assert!(
+                announced_at < first_child_update,
+                "the child is announced before any update on it"
+            );
+            let child_text: String = frames
+                .iter()
+                .filter(|frame| {
+                    frame["method"] == json!("session/update")
+                        && frame["params"]["sessionId"] == json!(child)
+                        && frame["params"]["update"]["sessionUpdate"]
+                            == json!("agent_message_chunk")
+                })
+                .filter_map(|frame| frame["params"]["update"]["content"]["text"].as_str())
+                .collect();
+            assert!(
+                child_text.contains("subagent final report"),
+                "the child's own records stream on its session: {child_text}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+/// Without `subagents`, the parent's `task` tool call carries progress and
+/// result only: no child is announced and no update names a child session.
+#[test]
+fn child_session_updates_are_absent_without_the_subagents_capability() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let script = delegated_report_script();
+        let project = setup_project(tmp.path(), &script.server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            assert_prompt_waits_for_delegated_report(&process, &session.session_id, &script).await;
+
+            let frames = stdout_frames(&process);
+            assert!(
+                !frames.iter().any(|frame| {
+                    frame["params"]["update"]["sessionUpdate"] == json!("subagent_update")
+                }),
+                "no child session is announced without the capability"
+            );
+            assert!(
+                frames
+                    .iter()
+                    .filter(|frame| frame["method"] == json!("session/update"))
+                    .all(|frame| frame["params"]["sessionId"] == json!(session.session_id)),
+                "no update arrives on a child session without the capability"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+/// hrdr's typed notice records reach a client that advertised
+/// `session.notices` as ACP `notice` updates.
+#[test]
+fn notice_updates_reach_a_client_that_advertises_session_notices() {
+    hrdr_test_support::with_test_env(|tmp| {
+        // A reply that looks like a tool call the endpoint failed to parse is
+        // hrdr's typed "endpoint returned a tool call as plain text" notice.
+        let prose_call =
+            "<tool_call>{\"name\":\"read\",\"arguments\":{\"path\":\"notes.txt\"}}</tool_call>";
+        let server = MockServer::start(vec![Chat::Sse(turn_lines("prose", prose_call))]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process
+                .client
+                .initialize_with_capabilities(&ClientCapabilities {
+                    session: ClientSessionCapabilities {
+                        notices: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .await
+                .expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("hello")],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+
+            let frames = stdout_frames(&process);
+            let notices: Vec<&Value> = frames
+                .iter()
+                .filter(|frame| {
+                    frame["method"] == json!("session/update")
+                        && frame["params"]["update"]["sessionUpdate"] == json!("notice")
+                })
+                .collect();
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert_eq!(notices[0]["params"]["sessionId"], json!(session.session_id));
+            assert_eq!(notices[0]["params"]["update"]["severity"], json!("info"));
+            let title = notices[0]["params"]["update"]["title"]
+                .as_str()
+                .expect("notice title");
+            assert!(
+                title.contains("returned a tool call as plain text"),
+                "{title}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+/// A client that did not advertise `session.notices` receives no `notice`
+/// update, even when hrdr's agent raised one.
+#[test]
+fn no_notice_update_reaches_a_client_without_the_session_notices_capability() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let prose_call =
+            "<tool_call>{\"name\":\"read\",\"arguments\":{\"path\":\"notes.txt\"}}</tool_call>";
+        let server = MockServer::start(vec![Chat::Sse(turn_lines("prose", prose_call))]);
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("hello")],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+
+            let raw = String::from_utf8_lossy(
+                &process
+                    .stdout
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            )
+            .into_owned();
+            assert!(
+                !raw.contains("\"sessionUpdate\":\"notice\""),
+                "no notice update was sent without the capability: {raw}"
+            );
+            process.finish().await;
+        });
+    });
+}
+
+/// A queued question reaches a client that advertised form elicitation as an
+/// `elicitation/create` form; the client declines it here (its reply is a
+/// method-not-found error), which fails closed as a dismissed question.
+#[test]
+fn a_question_ask_is_elicited_from_a_client_that_advertises_form_elicitation() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let server = question_script();
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process
+                .client
+                .initialize_with_capabilities(&ClientCapabilities {
+                    elicitation: ElicitationCapabilities { form: true },
+                    ..Default::default()
+                })
+                .await
+                .expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("ask-please")],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            // An error reply to the elicitation fails closed: the asking agent
+            // is told the user dismissed the question.
+            wait_for_chat_body(&server, "dismissed question#").await;
+
+            let frames = stdout_frames(&process);
+            let elicitations: Vec<&Value> = frames
+                .iter()
+                .filter(|frame| frame["method"] == json!("elicitation/create"))
+                .collect();
+            assert_eq!(elicitations.len(), 1, "{elicitations:?}");
+            let params = &elicitations[0]["params"];
+            assert_eq!(params["message"], json!("Which database?"));
+            assert_eq!(params["mode"], json!("form"));
+            assert_eq!(params["sessionId"], json!(session.session_id));
+            assert_eq!(
+                params["requestedSchema"]["properties"]["answer"]["oneOf"],
+                json!([
+                    { "const": "SQLite", "title": "SQLite" },
+                    { "const": "Postgres", "title": "Postgres" }
+                ])
+            );
+            assert_eq!(params["requestedSchema"]["required"], json!(["answer"]));
+            process.finish().await;
+        });
+    });
+}
+
+/// A client that did not advertise form elicitation is never sent an
+/// `elicitation/create`; a queued question fails closed as dismissed.
+#[test]
+fn a_question_ask_is_dismissed_without_an_elicitation_when_not_advertised() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let server = question_script();
+        let project = setup_project(tmp.path(), &server);
+        runtime().block_on(async {
+            let process = spawn_acp(tmp.path(), &project).await;
+            process.client.initialize().await.expect("initialize");
+            let session = process
+                .client
+                .session_new(&project)
+                .await
+                .expect("session/new");
+            let mut updates = Vec::new();
+            let result = process
+                .client
+                .session_prompt(
+                    &session.session_id,
+                    vec![ContentBlock::text("ask-please")],
+                    |notification| updates.push(notification),
+                    |_| async { PermissionOutcome::Cancelled },
+                )
+                .await
+                .expect("session/prompt");
+            assert_eq!(result.stop_reason, "end_turn");
+            wait_for_chat_body(&server, "dismissed question#").await;
+
+            let raw = String::from_utf8_lossy(
+                &process
+                    .stdout
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            )
+            .into_owned();
+            assert!(
+                !raw.contains("elicitation/create"),
+                "no elicitation was requested without the capability: {raw}"
+            );
             process.finish().await;
         });
     });

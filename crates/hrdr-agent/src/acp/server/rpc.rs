@@ -189,6 +189,7 @@ async fn handle_line(state: &Arc<ServerState>, text: &str) {
     // registered (setting up a session and opening it cannot interleave).
     match method.as_str() {
         METHOD_INITIALIZE => {
+            capabilities::record_client_capabilities(state, &params);
             state
                 .send(&jsonrpc_result(id, capabilities::initialize_result()))
                 .await;
