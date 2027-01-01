@@ -2,7 +2,7 @@
 
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import { highlightBlock } from "./highlight.js";
+import { highlightBlock, onCodeHighlighterChange } from "./highlight.js";
 
 export const STREAM_MARKDOWN_INTERVAL_MS = 60;
 export const MARKDOWN_CACHE_LIMIT = 200;
@@ -245,6 +245,10 @@ export function resetMarkdownStats() {
 export function clearMarkdownCache() {
   cache.clear();
 }
+
+// A block rendered before the shared highlighter is installed is plain, so the
+// cache must not keep serving that plain HTML once one is installed.
+onCodeHighlighterChange(() => clearMarkdownCache());
 
 export function resetMarkdownState() {
   clearMarkdownCache();

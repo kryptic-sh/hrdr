@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { render, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import MarkdownText from "../src/lib/MarkdownText.svelte";
 import { highlight_code, initSync } from "../wasm/transcript_core.js";
 import {
   HIGHLIGHT_THEME,
@@ -9,7 +11,11 @@ import {
   highlightBlock,
   setCodeHighlighter,
 } from "../src/lib/highlight.js";
-import { renderMarkdown, resetMarkdownState } from "../src/lib/markdown.js";
+import {
+  renderMarkdown,
+  renderMarkdownCached,
+  resetMarkdownState,
+} from "../src/lib/markdown.js";
 
 const HUB_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const WASM_PATH = path.join(HUB_ROOT, "wasm", "transcript_core_bg.wasm");
@@ -129,6 +135,28 @@ describe("hub code-block highlighting", () => {
     } finally {
       console.warn = warn;
     }
+  });
+
+  it("recolours a block rendered plain once a highlighter is installed", async () => {
+    setCodeHighlighter(null);
+    // The markdown cache must not keep serving the plain HTML either.
+    expect(renderMarkdownCached("late-block", fenced("rust", RUST))).not.toContain(
+      "<span",
+    );
+
+    const { container } = render(MarkdownText, {
+      props: { text: fenced("rust", RUST), entryKey: "late-message" },
+    });
+    expect(container.querySelector("pre > code span")).toBeNull();
+    expect(container.querySelector("pre > code").textContent).toBe(RUST);
+
+    setCodeHighlighter(highlight_code);
+    await waitFor(() => {
+      expect(container.querySelector("pre > code span")).not.toBeNull();
+    });
+    expect(renderMarkdownCached("late-block", fenced("rust", RUST))).toContain(
+      'class="hl-',
+    );
   });
 
   it("keeps a streamed block's text identical as it grows", () => {

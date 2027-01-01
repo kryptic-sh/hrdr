@@ -5,6 +5,10 @@
     renderMarkdown,
     renderMarkdownCached,
   } from "./markdown.js";
+  import {
+    codeHighlighterGeneration,
+    onCodeHighlighterChange,
+  } from "./highlight.js";
 
   let { text = "", streaming = false, entryKey = "markdown" } = $props();
 
@@ -24,6 +28,15 @@
   let renderedStreaming = false;
   let timer = null;
   let destroyed = false;
+  // Bumped when the shared code highlighter is installed or removed, so a block
+  // rendered before that is rendered again with the new highlighter. Subscribed
+  // here, during setup, so an install cannot fall between the first render and
+  // the subscription.
+  let highlighterRevision = $state(codeHighlighterGeneration());
+  let renderedHighlighterRevision = codeHighlighterGeneration();
+  const unsubscribeHighlighter = onCodeHighlighterChange(() => {
+    highlighterRevision = codeHighlighterGeneration();
+  });
 
   function parseStreamingNow() {
     timer = null;
@@ -35,15 +48,18 @@
     renderedText = current;
     renderedKey = entryKey;
     renderedStreaming = true;
+    renderedHighlighterRevision = highlighterRevision;
   }
 
   $effect(() => {
     const nextText = String(text ?? "");
     const nextKey = entryKey;
+    const nextHighlighterRevision = highlighterRevision;
     if (streaming) {
       if (
         nextText !== renderedText ||
         nextKey !== renderedKey ||
+        nextHighlighterRevision !== renderedHighlighterRevision ||
         !renderedStreaming
       ) {
         if (timer === null) {
@@ -59,17 +75,20 @@
     if (
       renderedStreaming ||
       nextText !== renderedText ||
-      nextKey !== renderedKey
+      nextKey !== renderedKey ||
+      nextHighlighterRevision !== renderedHighlighterRevision
     ) {
       html = renderMarkdownCached(nextKey, nextText);
       renderedText = nextText;
       renderedKey = nextKey;
       renderedStreaming = false;
+      renderedHighlighterRevision = nextHighlighterRevision;
     }
   });
 
   onDestroy(() => {
     destroyed = true;
+    unsubscribeHighlighter();
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;

@@ -16,7 +16,7 @@ const SHELL_PATHS = [
   "/icon-180.png",
   "/icon-192.png",
   "/icon-512.png",
-  "/assets/index-BxFra_8n.js",
+  "/assets/index-Cj-yxlQ-.js",
   "/assets/style-C3L_M4PE.css"
 ];
 const ORIGIN = self.location.origin;

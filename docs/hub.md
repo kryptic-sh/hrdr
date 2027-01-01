@@ -123,16 +123,18 @@ harness.
   first line matches no grammar either; [transcript-core](transcript-core.md)
   lists the info strings the bundled set does not claim) renders as plain
   escaped text, and both paths keep the block's text byte for byte, so a
-  streaming block grows without reflowing. Until a highlighter is installed —
-  the PWA loader that installs it is [transcript-core](transcript-core.md) Slice
-  4 S4-B — blocks render plain. Markdown renders for
-  assistant/user/reasoning/notice/error entries; tool args/output/result, usage,
-  turn dividers, ask cards and `transcript-notice` stay preformatted. Closed
-  entries parse through a per-entry LRU cache (`MARKDOWN_CACHE_LIMIT = 200`); a
-  streaming entry coalesces deltas onto one `STREAM_MARKDOWN_INTERVAL_MS = 60`
-  timer (first pending delta schedules, later deltas do not reschedule, final
-  close parses immediately through the cache) and only the active entry
-  reparses.
+  streaming block grows without reflowing. A block rendered before a highlighter
+  is installed is recoloured when one is installed: `setCodeHighlighter` clears
+  the markdown cache and mounted `MarkdownText` blocks render again under the
+  new highlighter. Until the PWA loader installs it —
+  [transcript-core](transcript-core.md) Slice 4 S4-B — blocks render plain.
+  Markdown renders for assistant/user/reasoning/notice/error entries; tool
+  args/output/result, usage, turn dividers, ask cards and `transcript-notice`
+  stay preformatted. Closed entries parse through a per-entry LRU cache
+  (`MARKDOWN_CACHE_LIMIT = 200`); a streaming entry coalesces deltas onto one
+  `STREAM_MARKDOWN_INTERVAL_MS = 60` timer (first pending delta schedules, later
+  deltas do not reschedule, final close parses immediately through the cache)
+  and only the active entry reparses.
 - **Windowing and benchmark.** `src/lib/window.js` mounts a bounded window with
   per-row `ResizeObserver` heights, prefix sums/binary search and scroll
   anchoring (`WINDOW_ESTIMATE_HEIGHT = 72`, `WINDOW_OVERSCAN = 8`,

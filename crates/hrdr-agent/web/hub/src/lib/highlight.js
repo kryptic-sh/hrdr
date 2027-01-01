@@ -11,14 +11,39 @@ export const HIGHLIGHT_THEME = "dark";
 
 let highlighter = null;
 let reportedFailure = false;
+let generation = 0;
+const changeListeners = new Set();
 
 /**
  * Install the shared highlighter: `highlight_code(lang, code, theme)`, which
- * returns the rows of styled spans as JSON. Anything else uninstalls it.
+ * returns the rows of styled spans as JSON. Anything else uninstalls it, and
+ * every listener subscribed with `onCodeHighlighterChange` then runs so a view
+ * that already rendered plain blocks can recolour them.
  */
 export function setCodeHighlighter(fn) {
   highlighter = typeof fn === "function" ? fn : null;
   reportedFailure = false;
+  generation += 1;
+  for (const listener of Array.from(changeListeners)) {
+    listener();
+  }
+}
+
+/**
+ * Run `listener` whenever the installed highlighter changes; returns the
+ * unsubscribe function.
+ */
+export function onCodeHighlighterChange(listener) {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+/**
+ * A counter that changes every time `setCodeHighlighter` runs, so a view can
+ * tell whether the highlighter it rendered with is still the installed one.
+ */
+export function codeHighlighterGeneration() {
+  return generation;
 }
 
 /** Whether a shared highlighter is installed. */
