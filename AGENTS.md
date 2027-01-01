@@ -450,17 +450,19 @@ the topic.
 **Only when hrdr runs the reviews** (`hrdr run --agent reviewer`): every change
 needs two independent ones. With any other reviewer, one is enough.
 
-### Five parallel slices: one always-on, four per batch
+### Ten parallel slices: one always-on, nine per batch
 
-Work the backlog and plans in **5 parallel slices** at a time, repeating until
-they are exhausted — not one slice at a time:
+**From the moment the per-provider rate-limit gate lands** (owner, 2027-01-01;
+until then batches stay at five slices): work the backlog and plans in **10
+parallel slices** at a time, repeating until they are exhausted — not one slice
+at a time:
 
 - **One slot is permanent: the bugs and UX slot.** It always holds the
   highest-priority bug or UX item from the backlog. When that slice lands,
   refill the slot with the next bug/UX item; it never idles and never drains. It
   is paused only for a rebirth, and resumed in the reborn session.
-- **The other four slots are a batch.** They take the next four items by
-  importance and drain after each batch: once those four land, run the batch
+- **The other nine slots are a batch.** They take the next nine items by
+  importance and drain after each batch: once those nine land, run the batch
   boundary, then refill them from the top of the backlog.
 
 Each slice gets its own worktree (`.worktrees/<name>`, branch `wt/<name>`) and
@@ -470,12 +472,15 @@ touched — never a workspace-wide command) and lands on `main` by rebase +
 fast-forward. Coders leave `CHANGELOG.md` and `docs/backlog/README.md` to the
 main session so parallel slices do not collide on them.
 
-At the batch boundary, on the combined `main` tree: the **full local gate**,
-then `cargo clean`, the crusty hub update for any user-facing slice, and a local
-`cargo install --locked --path apps/hrdr --force` + rebirth. Do not wait on
-GitHub CI per batch: full CI is verified at release cuts. Batch the `CHANGELOG`
-`[Unreleased]` entries and the `docs/backlog/README.md` lines in the main
-session.
+At the **local boundary — every 2 batches (20 slices)**: on the combined `main`
+tree the **full local gate**, then `cargo clean`, the crusty hub update for any
+user-facing slice (still as soon as one lands), and a local
+`cargo install --locked --path apps/hrdr --force` + rebirth. A single batch's
+drain runs only the light gates on its landed slices and the batched
+`CHANGELOG`/`docs/backlog/README.md` commits. Do not wait on GitHub CI per
+batch: full CI is verified at release cuts. Batch the `CHANGELOG` `[Unreleased]`
+entries and the `docs/backlog/README.md` lines in the main session, and cut a
+release (`BCTP`) every 2 batches.
 
 ### Worktrees
 
