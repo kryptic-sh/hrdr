@@ -69,6 +69,14 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   earlier, so the walk reaches the first prompt and stays put there; the band
   keeps its own rule and names the last message that has ended wholly above the
   viewport.
+- **A summary block carries its own bottom pad row** (owner, 2027-01-01). Every
+  untinted block wears one blank pad row above and below (`render_block_padded`,
+  `BlockRole` in `ui/block.rs`); two untinted blocks share a single gap row, so
+  a block that follows an untinted summary drops its top pad and the summary
+  keeps its own bottom pad — the hover highlight covers the summary's text and
+  both of its pad rows. Model text blocks stay on the page background (no tint,
+  no left bar), and a zero-row block is transparent to the rule: the block after
+  it sees the same predecessor.
 - **Jail is said out loud** (owner, 2026-12-27): when the effective sandbox mode
   is [`jail`](sandbox.md#what-jail-does), the session header carries
   `sandbox  jail (read-only, no shell)` beside the other detail rows, `/status`

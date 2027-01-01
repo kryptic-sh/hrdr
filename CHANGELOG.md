@@ -54,6 +54,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sibling snapshot's `updated` time (falling back to their own mtime), so the
   retention sweep compresses and purges them like the rest instead of skipping
   them (`crates/hrdr-agent`).
+- A summary block's hover highlight now covers the block's own bottom pad row as
+  well as its top: a block that follows an untinted summary drops its top pad
+  instead, so the rendered layout is unchanged and model text blocks no longer
+  carry padding (`crates/hrdr-tui`).
 - The pre-compaction memory nudge no longer fires when compaction would do
   nothing (a two-message history, or a compaction whose projected gain is below
   the retry headroom) (`crates/hrdr-agent`).

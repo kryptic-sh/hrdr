@@ -16,7 +16,6 @@ shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
 - [Make the hub PWA work well on a phone](hub-mobile-ux.md)
-- [A summary line's hover highlight has no bottom pad row](summary-line-bottom-padding.md)
 - [TUI layout style: comfy and compact](tui-layout-style-comfy-compact.md)
 - [Colour schemes modelled on the big AI harnesses, and following the focused model](harness-themes.md)
 - [The hudr status row shows no cost or balance](hudr-status-bar-usage.md)
