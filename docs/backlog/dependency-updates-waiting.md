@@ -12,9 +12,10 @@ Raised 2026-12-26, while cutting v0.36.0; re-checked at the v0.41.0 cut
   `scripts/build-wasm.mjs` matches (`WASM_BINDGEN_VERSION`). Bumping it means
   bumping both and rebuilding the checked-in wasm artifact in the same change;
 - the hub page (`crates/hrdr-agent/web/hub/package.json`): `jsdom` 28 to 31, and
-  the exact pins `dompurify` 3.5.2, `marked` 18.4.4, `svelte` 5.63.0, `vite`
-  8.4.6 and `@sveltejs/vite-plugin-svelte` 7.4.0. All but `jsdom` can change the
-  checked-in build, so rebuild it in the same change.
+  the exact pins `dompurify` 3.5.1, `marked` 18.4.2, `svelte` 5.62.0, `vite`
+  8.4.4, `vitest` 5.1.2 and `@sveltejs/vite-plugin-svelte` 7.3.3. All but
+  `jsdom` and `vitest` can change the checked-in build, so rebuild it in the
+  same change.
 
 `windows-sys` ([windows-sys-major-upgrade](windows-sys-major-upgrade.md)) has an
 item of its own.
