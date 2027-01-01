@@ -83,8 +83,9 @@ harness.
   hub's replay delta-run fold stamps a merged run with its last event's
   envelope, so a reload can settle a thought to a different duration than the
   live stream showed. The hub's own events (`turn_start`, `turn_end`,
-  `status_update`, `ask_prompt`, `usage`) are page state, not records, and stay
-  where they are. The same path serves a child session's transcript.
+  `status_update`, `ask_prompt`, `ask_queue`, `usage`) are page state, not
+  records, and stay where they are. The same path serves a child session's
+  transcript.
 - **Activity sections.** The core's unified sections come over the bridge with
   their summary line (`summary_text`, `ActivitySection::text()`) and
   `ActivitySection.svelte` renders each one: the core's summary over its member
@@ -332,23 +333,28 @@ harness.
   a notice, so a delivery the user did not write never reads as their own words.
   A prompt past its byte cap shows the truncation marker, and a queue past the
   cap shows its head — the prompts past it still run on the node.
-- **Ask cards and composer drafts.** A question is open only while it is the
-  session's latest ask and the run state is `waiting_ask` — a status the TUI
-  sends before the next `ask_prompt` and also when something else changes while
-  a question is open; `settleAskCards` in `src/lib/stream-core.js` closes the
-  card as soon as a run state shows the session moved on, disabling its buttons
-  and labelling it "Answered here: …" (answered on this page), "Answered
-  elsewhere" or "No longer open". Who closed decides what reopens it: an answer
-  from this page and a close by the stream are final, a close by the session
-  list may be reopened by a later `waiting_ask` because the list can be stale,
-  and a stream event makes a list-closed card final at any definite state but
-  `waiting_ask` — so two pages on one session both settle correctly. A reply
-  that fails settles the cards again, so the failed card closes at once when a
-  newer question opened while the reply was in flight. The composer keeps one
-  in-memory draft per session id (`createDraftStore` in `src/lib/drafts.js`):
-  switching stores and restores it, a sent prompt clears only its own session's
-  draft, and a draft lives until sign-out — a session missing from one list (a
-  hub restart, an evicted offline entry) keeps its draft for when it returns.
+- **Ask cards, the open queue and composer drafts.** A question is open while
+  the session's `ask_queue` snapshot lists it: the node states the whole open
+  queue (`HubEvent::AskQueue`, sent when it changes and when the link comes up,
+  empty when nothing waits) because a queued question outlives the turn that
+  asked it, so a run state cannot say it — it drops to `idle` when that turn
+  ends. `settleAskCards` in `src/lib/stream-core.js` keeps a card open while its
+  request id is in the queue, and closes it as soon as it leaves: "Answered
+  here: …" (answered on this page), "Answered elsewhere" when the session moved
+  on, or "No longer open" when it did not. An answer from this page and a card
+  whose reply is on its way own themselves until the answer lands, a card the
+  queue states again is reopened, and an unknown queue — before the first
+  `ask_queue` — leaves every card as it is. The queue view above the composer
+  (`src/lib/AskQueue.svelte`) lists every open question in arrival order with
+  the TUI's `· N open` count once a second one waits, and answers any of them by
+  its own request id; `openAsksFrom` in `src/lib/ask-queue.js` reads the
+  snapshot. Where the page cannot answer — a view-only child session, an offline
+  node — the entry and one line say so in place of the buttons. The composer
+  keeps one in-memory draft per session id (`createDraftStore` in
+  `src/lib/drafts.js`): switching stores and restores it, a sent prompt clears
+  only its own session's draft, and a draft lives until sign-out — a session
+  missing from one list (a hub restart, an evicted offline entry) keeps its
+  draft for when it returns.
 - **Sessions waiting for you come first.** `groupSessions` puts every session
   with an open question the page can answer — never a child session, which is
   view-only (and a sub-agent has no `ask` tool) — into one first block labelled
@@ -475,7 +481,7 @@ evicted, a skip means they were folded into the next one. The node's own resend
 outbox (`HUB_REPLAY_CAPACITY`) does not fold; see the
 [backlog item](backlog/hub-client-outbox-evicts-tool-events.md).
 
-Protocol `HUB_PROTOCOL_VERSION = 6` carries `stream_epoch`/`seq` cursors so a
+Protocol `HUB_PROTOCOL_VERSION = 7` carries `stream_epoch`/`seq` cursors so a
 reconnecting client detects a restarted log and sends `Last-Event-ID`; event
 uploads carry their own producer epoch/sequence and a `truncated` flag when a
 field was bounded (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`), and child

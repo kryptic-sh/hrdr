@@ -10,7 +10,7 @@ durable store), and deferred sub-agent prompt/cancel control (view-only since
 switches between the main transcript and its children. 6a-2 TUI forwarding is
 deleted by [agent-seam](../plan/agent-seam.md) slice 5.1: the host streams every
 agent's canonical records. Child identity is the durable `SubagentId`, not
-`task#N`. The protocol is v6 (`HUB_PROTOCOL_VERSION = 6`); re-plan on the
+`task#N`. The protocol is v7 (`HUB_PROTOCOL_VERSION = 7`); re-plan on the
 [transcript-core](../plan/transcript-core.md) transcript core and
 [agent-seam](../plan/agent-seam.md) seam.
 

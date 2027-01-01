@@ -17,7 +17,7 @@ is tracked in [speech-stt-tts.md](backlog/speech-stt-tts.md).
   headless frontend is `apps/hrdr/src/headless.rs`, the hub server is
   `crates/hrdr-agent/src/hub/server/` and the Svelte 5 PWA is
   `crates/hrdr-agent/web/hub/`.
-- The hub wire protocol is `HUB_PROTOCOL_VERSION = 6` with serde
+- The hub wire protocol is `HUB_PROTOCOL_VERSION = 7` with serde
   `deny_unknown_fields`; adding speech capabilities/commands/audio frames is a
   protocol change (see [hub.md](hub.md) and
   [hub-tui-parity](plan/hub-tui-parity.md)).

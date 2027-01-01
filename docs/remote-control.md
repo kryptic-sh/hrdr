@@ -142,21 +142,31 @@ carrying `Authorization` or `Tailscale-User-Login` headers. The PWA CSP is
 (no inline script/style, zero external origins; `'wasm-unsafe-eval'` allows only
 WebAssembly compilation, for the shared transcript core).
 
-Hub protocol v6: nodes and hubs speak `HUB_PROTOCOL_VERSION = 6`, the Noise IK
-prologue `hrdr-hub-v6`, and the Ed25519 command signing domain
-`hrdr-hub-command-v6`; nodes and hubs of every older version, v5 builds from
-main included, are incompatible and are refused at the handshake. v6 differs
-from v5 in one field: `HubEvent::StatusUpdate` also states what is queued behind
-the session's running turn (`queued: Vec<HubQueuedPrompt>`) — each prompt's
-display `text`, bounded by `HUB_EVENT_QUEUED_PROMPT_MAX_BYTES`, and its `origin`
-(`user`, `orchestrator`, `peer`, `tool` or `system`), with at most
-`HUB_EVENT_QUEUED_PROMPTS_MAX` of them, bounded like every other event field
-(`bound_hub_event`) so the widest status stays under `HUB_EVENT_MAX_BYTES`. It
-is a whole-queue snapshot carried beside `detail` and omitted from the JSON when
-empty. A field cannot be added within a version: `deny_unknown_fields` makes an
-unread field a decode error, and the node's reader would drop the whole link
-over it, so a bump makes a mismatched pair refuse each other at the handshake
-instead. What the page draws from the queue is [hub.md](hub.md#pwa-stack).
+Hub protocol v7: nodes and hubs speak `HUB_PROTOCOL_VERSION = 7`, the Noise IK
+prologue `hrdr-hub-v7`, and the Ed25519 command signing domain
+`hrdr-hub-command-v7`; nodes and hubs of every older version, v6 builds from
+main included, are incompatible and are refused at the handshake. v7 differs
+from v6 in one event: `HubEvent::AskQueue` states the session's open ask queue
+(`asks: Vec<HubOpenAsk>`) — each open question's `request_id`, its `question`
+(bounded by `HUB_EVENT_OPEN_ASK_QUESTION_MAX_BYTES`) and its `options` (at most
+`HUB_EVENT_OPTIONS_MAX` of `HUB_EVENT_OPEN_ASK_OPTION_MAX_BYTES` each), with at
+most `HUB_EVENT_OPEN_ASKS_MAX` of them, bounded like every other event field
+(`bound_hub_event`) so the widest queue stays under `HUB_EVENT_MAX_BYTES`. It is
+a whole-queue snapshot, sent when the queue changes and when the link comes up,
+and omitted from the JSON when empty, which drains the page's queue view. A
+`HubCommand::AskReply` now names any open ask by that `request_id` rather than
+only the page's front. A field cannot be added within a version:
+`deny_unknown_fields` makes an unread field a decode error, and the node's
+reader would drop the whole link over it, so a bump makes a mismatched pair
+refuse each other at the handshake instead. What the page draws from the queue
+is [hub.md](hub.md#pwa-stack).
+
+v6 added the queued prompts: `HubEvent::StatusUpdate` also states what is queued
+behind the session's running turn (`queued: Vec<HubQueuedPrompt>`) — each
+prompt's display `text`, bounded by `HUB_EVENT_QUEUED_PROMPT_MAX_BYTES`, and its
+`origin` (`user`, `orchestrator`, `peer`, `tool` or `system`), with at most
+`HUB_EVENT_QUEUED_PROMPTS_MAX` of them. It is a whole-queue snapshot carried
+beside `detail` and omitted from the JSON when empty.
 
 Each node handle uploads events with a random `producer_epoch` and a `seq`
 starting at `1`, and the hub deduplicates replayed `(producer_epoch, seq)`
@@ -165,7 +175,7 @@ uploads, detects producer gaps (inserting a hub `Notice`
 each accepted event its own contiguous per-session log `seq` (starting at `1`)
 and random 32-hex `stream_epoch`. The hub keeps bounded producer epoch cursors
 per session so a reconnecting node reusing an old epoch/seq cannot reset the
-stream. v5's commands are unchanged in v6: `prompt`, `cancel` and `ask_reply`,
+stream. v5's commands are unchanged in v7: `prompt`, `cancel` and `ask_reply`,
 with no `steer`.
 
 Protocol v4 adds minimal view-only child (sub-agent) sessions. Nodes send

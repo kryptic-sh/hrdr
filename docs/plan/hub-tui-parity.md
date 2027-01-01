@@ -13,7 +13,7 @@ decisions are at the end of the plan.
 **Hub on the session seam (owner, 2026-12-26).** [agent-seam](agent-seam.md)
 replaces TUI forwarding with one `SessionService`/`SessionHandle` seam:
 canonical stamped records with `AgentRef`, coalesced `State`, `Ask`/`AskClosed`
-and `Disconnected`, carried in one breaking hub protocol bump (after v6). The
+and `Disconnected`, carried in one breaking hub protocol bump (after v7). The
 hub is a network stack and a `SessionClient`; it never hosts agent sessions.
 Slices 3–5 (projection echoes, live state, stamps), 6a-2 TUI forwarding, most of
 Slice 9 TUI backfill and Slice 12 TUI command forwarding are replaced by the
@@ -31,15 +31,15 @@ transcript storage, backfill, complete entry rendering, Markdown, sub-agent
 transcripts, remote command execution and the live defect recorded in the
 backlog ([hub transcript not backfilled](../backlog/hub-durable-history.md)).
 
-The tree today (protocol v6, `HUB_PROTOCOL_VERSION = 6`, prologue `hrdr-hub-v6`,
-command domain `hrdr-hub-command-v6`; the variant lists below were checked
-against the tree on 2027-01-01):
+The tree today (protocol v7, `HUB_PROTOCOL_VERSION = 7`, prologue `hrdr-hub-v7`,
+command domain `hrdr-hub-command-v7`; the variant lists below were checked
+against the tree on 2027-01-02):
 
 - `HubEvent` has `UserMessage`, `TextDelta`, `ReasoningDelta`, `ToolStart`,
-  `ToolOutput`, `ToolEnd`, `Notice`, `StatusUpdate`, `AskPrompt`, `TurnStart`,
-  `TurnEnd`, `Usage`. `HubCommand` has `Prompt`, `Cancel`, `AskReply`. Serde
-  uses `deny_unknown_fields`, so adding variants or fields is a wire break and
-  needs the next protocol version bump (v6).
+  `ToolOutput`, `ToolEnd`, `Notice`, `StatusUpdate`, `AskPrompt`, `AskQueue`,
+  `TurnStart`, `TurnEnd`, `Usage`. `HubCommand` has `Prompt`, `Cancel`,
+  `AskReply`. Serde uses `deny_unknown_fields`, so adding variants or fields is
+  a wire break and needs the next protocol version bump (v8).
 - `HubServer` keeps a per-session memory-only replay ring (default 500 events /
   8 MiB, `DEFAULT_HUB_REPLAY_CAPACITY`, `DEFAULT_HUB_REPLAY_MAX_BYTES`), evicts
   offline records past `HUB_MAX_OFFLINE_SESSIONS`, mints a new `stream_epoch`
@@ -89,7 +89,7 @@ tests; the coder–reviewer loop and full verification gate apply to each slice.
 ### Slice 3 — Superseded by the seam's hub protocol bump
 
 **Replaced:** protocol v4's canonical-entry events, per-field chunking and
-`HubEvent` projection are gone. One breaking bump after v6 carries canonical
+`HubEvent` projection are gone. One breaking bump after v7 carries canonical
 stamped `hrdr_transcript::Record` frames with `AgentRef`/child ids, coalesced
 `State`, `Ask`/`AskClosed` and `Disconnected`, with large tool payloads split
 into continuation records; hub `EventCursor` stays separate from `Event.seq`.
@@ -128,7 +128,8 @@ Slices 7/8/9. The implementation is split:
   session-switch clearing and shared outbox bounds. Tested in
   `crates/hrdr-agent/src/hub/{protocol,server,client}.rs`; README/changelog
   updated. The v4 bump landed under 6a-1 ahead of Slice 3's full entry wire; the
-  tree is now at v6 (v6 added the queued-prompt status field only).
+  tree is now at v7 (v6 added the queued-prompt status field, v7 the open
+  ask-queue event).
 - **6a-2 (deleted, 2026-12-26):** TUI forwarding is replaced by the host's
   all-agent `Record` stream with `AgentRef` and durable `SubagentId`
   ([agent-seam](agent-seam.md) slice 5.1). Child register/retire is driven by
@@ -441,7 +442,7 @@ lifecycle. The rules below are shared by all three.
   IPC refuses `Steer.attachments` outright
   (`crates/hrdr-agent/src/session_host/ipc.rs`), so a hub node client that
   reached the host over that IPC could not deliver them.
-- **The hub wire and HTTP surface.** `HUB_PROTOCOL_VERSION = 6`,
+- **The hub wire and HTTP surface.** `HUB_PROTOCOL_VERSION = 7`,
   `deny_unknown_fields` on every frame, event and command,
   `HubCommand::Prompt { text }` with no attachment field, `HubFrame` with no
   bulk or binary frame, caps `HUB_FRAME_MAX_BYTES` (2 MiB) and
@@ -496,11 +497,12 @@ lifecycle. The rules below are shared by all three.
   change. Carrying references on a prompt does: `HubCommand::Prompt` gains them
   in the seam's next breaking bump ([agent-seam](agent-seam.md) slice 5.1),
   never as a field on the current version — `deny_unknown_fields` makes that a
-  wire break by definition, which is why v6 was spent on the queued-prompt
-  status field alone. If 5.1 lands without prompt attachments, 15a adds the
-  field inside that same bump; a second bump is not planned. Bulk delivery is a
-  new frame family (`HubFrame` attachment begin / chunk / end and the node's
-  per-attachment ack), never a field stretched past `HUB_EVENT_MAX_BYTES`.
+  wire break by definition, which is why each bump carries only what it was cut
+  for (v6 the queued-prompt status field, v7 the open ask-queue event). If 5.1
+  lands without prompt attachments, 15a adds the field inside that same bump; a
+  second bump is not planned. Bulk delivery is a new frame family (`HubFrame`
+  attachment begin / chunk / end and the node's per-attachment ack), never a
+  field stretched past `HUB_EVENT_MAX_BYTES`.
 - **Limits, named once.** `HUB_UPLOAD_MAX_BYTES` (per file, raw bytes),
   `HUB_UPLOAD_MAX_FILES` (per prompt), `HUB_UPLOAD_MAX_TOTAL_BYTES` (per session
   staging) and `HUB_UPLOAD_TTL_SECS` (staging sweep). The hub publishes them in
@@ -552,18 +554,19 @@ lifecycle. The rules below are shared by all three.
 - Prompt submission carries the references: `PromptRequest` gains
   `attachments: Vec<AttachmentRef>` (`default` empty, `deny_unknown_fields`
   kept); the route checks every digest is staged and within the caps;
-  `HubCommand::Prompt` gains the same list in v6. The prompt route **admits an
-  empty `text` when `attachments` is non-empty** — today it answers 400
-  `text must not be empty` (`hub/server/http.rs`) and that refusal stays for
+  `HubCommand::Prompt` gains the same list in the next bump. The prompt route
+  **admits an empty `text` when `attachments` is non-empty** — today it answers
+  400 `text must not be empty` (`hub/server/http.rs`) and that refusal stays for
   empty text with no attachments — so the route's emptiness check becomes
   text-empty _and_ attachments-empty.
-- Hub→node bulk delivery in v6: bounded `HubFrame` variants for attachment begin
-  / chunk / end and the node's per-attachment ack, chunked well under
-  `HUB_FRAME_MAX_BYTES`; node-side reassembly verifying `len` and `sha256` with
-  a bounded, TTL-evicting reassembler (the `messaging::attachments` pattern). A
-  failed verification acks an error and the hub refuses the prompt instead of
-  delivering it. The node client must be in-process in the host (agent-seam
-  5.1/5.3), not on `session_host/ipc.rs`, which refuses attachments today.
+- Hub→node bulk delivery in the next bump: bounded `HubFrame` variants for
+  attachment begin / chunk / end and the node's per-attachment ack, chunked well
+  under `HUB_FRAME_MAX_BYTES`; node-side reassembly verifying `len` and `sha256`
+  with a bounded, TTL-evicting reassembler (the `messaging::attachments`
+  pattern). A failed verification acks an error and the hub refuses the prompt
+  instead of delivering it. The node client must be in-process in the host
+  (agent-seam 5.1/5.3), not on `session_host/ipc.rs`, which refuses attachments
+  today.
 - The host builds `Steer::with_labelled_attachments` and submits
   `SessionCommand::Submit { to: AgentRef::Main, steer }`; the router's
   `check_attachments`/modality refusal ([messaging-router](messaging-router.md)
@@ -574,7 +577,7 @@ lifecycle. The rules below are shared by all three.
 `crates/hrdr-agent/src/hub/server/{http.rs,http_util.rs,state.rs}` (the routes,
 the per-route body cap, the `/api/auth` limits), a new hub attachment staging
 module under `crates/hrdr-agent/src/hub/server/`,
-`crates/hrdr-agent/src/hub/{protocol.rs,client.rs,client/*}` (the v6 prompt
+`crates/hrdr-agent/src/hub/{protocol.rs,client.rs,client/*}` (the prompt
 references, the bulk frames, the node-side reassembler),
 `crates/hrdr-agent/src/hub/server/config.rs` (`HubServerConfig` gains the upload
 knobs) with the hub flags in `apps/hrdr/src/hub_cli.rs`, the host-side node
@@ -613,8 +616,8 @@ client's command handler and its `SessionCommand::Submit` hand-off
   back as a route error; the serialized record/SSE frame for an attachment
   prompt contains no base64 and no hub filesystem path.
 
-**Depends:** [agent-seam](agent-seam.md) slice 5.1 (v6 wire and the node client
-as `SessionClient`) and slice 5.3 (remote commands reach the host as
+**Depends:** [agent-seam](agent-seam.md) slice 5.1 (the seam's wire and the node
+client as `SessionClient`) and slice 5.3 (remote commands reach the host as
 `SessionCommand::Submit`); [transcript-core](transcript-core.md) Slice 5 through
 agent-seam 5.2 (`--state-dir` for the hub-only staging root);
 [messaging-router](messaging-router.md) slice 3 (attachments on in-session
@@ -822,8 +825,8 @@ show in history, within the bounds, and are tested; an image and a PDF both work
 end to end through 15a, 15b and 15c.
 
 **Depends:** [agent-seam](agent-seam.md) slice 1's `SessionCommand::Submit` with
-`Steer` attachments (done), slices 5.1 and 5.3 for the hub protocol bump (v6,
-carrying prompt attachment references and the bulk frame family) and remote
+`Steer` attachments (done), slices 5.1 and 5.3 for the hub protocol bump (the
+one carrying prompt attachment references and the bulk frame family) and remote
 commands on the seam, slice 5.2 with [transcript-core](transcript-core.md) Slice
 5 for the hub store, `--state-dir` staging root and the history API that renders
 attachments read-only, [messaging-router](messaging-router.md) slice 3

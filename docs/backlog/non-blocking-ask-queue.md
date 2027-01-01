@@ -1,4 +1,4 @@
-# `ask` question queue: hub view, persistence and status
+# `ask` question queue: a status on each entry
 
 2027-01-01
 
@@ -7,14 +7,10 @@ carries on; the answer reaches the asking agent later as a user message naming
 the question, and the TUI question page (`crates/hrdr-tui/src/app/ask.rs`) is
 the front of the open queue, answerable at any time, whether or not a turn is in
 flight. Guardrail approvals and ACP provider permissions still block the tool
-call that needs them. What is still open about the queue:
+call that needs them. The hub draws the same queue — `HubEvent::AskQueue`
+(protocol v7) and the PWA's queue view above the composer, which answers any
+open question by its request id. What is still open about the queue:
 
-- **Hub PWA queue view.** The hub protocol carries one open prompt
-  (`HubEvent::AskPrompt`, `HubCommand::AskReply`) and no list of the open queue,
-  so a user on the hub answers one question at a time and cannot see how many
-  are waiting. It would take the queue in the hub protocol — the page's
-  `· N open` count already reads live from `App::pending_asks` — and a queue
-  view in the PWA.
 - **A status on each queue entry.** An ask is open until the host emits
   `SessionEventBody::AskClosed`; the entry carries no answered or dismissed
   state, so nothing can show, recount or report a question that was settled.

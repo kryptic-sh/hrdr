@@ -402,7 +402,7 @@ slices 4 and 5; its cross-load test also waits for `hrdr mcp`'s saved sessions.
 5. **Hub on the seam**, as three slices. Here are the protocol and the host
    side; [hub-tui-parity](hub-tui-parity.md) owns what the PWA shows and does,
    and [transcript-core](transcript-core.md) Slice 6 its WASM rendering.
-   - 5.1: one breaking protocol bump after v6 carrying canonical stamped
+   - 5.1: one breaking protocol bump after v7 carrying canonical stamped
      records, `AgentRef`/child ids, `State`, `SessionEventBody::Ask`/
      `SessionEventBody::AskClosed` and `Disconnected`, with large tool payloads
      as continuation records; the node client is a `SessionClient`; child
