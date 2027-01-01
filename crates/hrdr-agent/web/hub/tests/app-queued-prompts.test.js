@@ -1,0 +1,164 @@
+import { render, screen, waitFor } from "@testing-library/svelte";
+import { describe, expect, it } from "vitest";
+import App from "../src/App.svelte";
+import {
+  authResponse,
+  capturePollTimer,
+  controllableSse,
+  installFetch,
+  jsonResponse,
+  makeSession,
+  sseFrame,
+} from "./helpers.js";
+
+// One session, `hs_a`, whose stream the test pushes frames into.
+function installPage(stream) {
+  capturePollTimer();
+  installFetch((path) => {
+    if (path === "/api/auth") return authResponse("bearer");
+    if (path === "/api/sessions") return jsonResponse([makeSession()]);
+    if (path === "/api/sessions/hs_a/stream") return stream.response;
+    if (path === "/api/sessions/hs_a/prompt") return jsonResponse({ ok: true });
+    throw new Error("unexpected fetch " + path);
+  });
+}
+
+// The queued prompts on the page: each one's text and its badge.
+function queuedItems() {
+  return Array.from(document.querySelectorAll(".msg-queued")).map((el) => {
+    const badge = el.querySelector(".queued-badge")?.textContent.trim() ?? "";
+    const whole = (el.textContent ?? "").trim();
+    return {
+      text: whole.slice(0, whole.length - badge.length).trim(),
+      badge,
+      user: el.classList.contains("queued-user"),
+    };
+  });
+}
+
+async function ready() {
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+  );
+}
+
+describe("hub queued prompts", () => {
+  it("draws a queued prompt from the status, and takes it away as its turn drains it", async () => {
+    const stream = controllableSse();
+    installPage(stream);
+    render(App);
+    await ready();
+
+    // Sent into a running turn: the session reports it queued, before its turn.
+    stream.push(sseFrame(1, "turn_start"));
+    stream.push(
+      sseFrame(2, "status_update", {
+        run_state: "running",
+        queued: [{ text: "typed mid-turn", origin: "user" }],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems()).toEqual([
+        { text: "typed mid-turn", badge: "Queued", user: true },
+      ]),
+    );
+    // It is a queued item, not the user prompt of a turn that has not begun.
+    expect(document.querySelectorAll(".msg-user")).toHaveLength(0);
+
+    // The turn drains it at its next round boundary: the prompt is history now
+    // and the status that says so clears the queued item.
+    stream.push(sseFrame(3, "user_message", { text: "typed mid-turn" }));
+    stream.push(sseFrame(4, "status_update", { run_state: "running", queued: [] }));
+    await waitFor(() => expect(queuedItems()).toEqual([]));
+    await waitFor(() =>
+      expect(Array.from(document.querySelectorAll(".msg-user")).map((el) => el.textContent.trim())).toEqual([
+        "typed mid-turn",
+      ]),
+    );
+  });
+
+  it("labels each origin its own way and keeps a peer or tool report out of the prompt look", async () => {
+    const stream = controllableSse();
+    installPage(stream);
+    render(App);
+    await ready();
+
+    stream.push(
+      sseFrame(1, "status_update", {
+        run_state: "running",
+        queued: [
+          { text: "from a peer", origin: "peer" },
+          { text: "a task report", origin: "tool" },
+          { text: "The user set the goal: ship", origin: "system" },
+        ],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems()).toEqual([
+        { text: "from a peer", badge: "Queued peer", user: false },
+        { text: "a task report", badge: "Queued tool result", user: false },
+        { text: "The user set the goal: ship", badge: "Queued", user: false },
+      ]),
+    );
+  });
+
+  it("keeps one item per prompt while the queue only grows, and drops the tail a cancel discarded", async () => {
+    const stream = controllableSse();
+    installPage(stream);
+    render(App);
+    await ready();
+
+    stream.push(
+      sseFrame(1, "status_update", {
+        run_state: "running",
+        queued: [{ text: "first", origin: "user" }],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems().map((item) => item.text)).toEqual(["first"]),
+    );
+    stream.push(
+      sseFrame(2, "status_update", {
+        run_state: "running",
+        queued: [
+          { text: "first", origin: "user" },
+          { text: "second", origin: "user" },
+        ],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems().map((item) => item.text)).toEqual(["first", "second"]),
+    );
+
+    // A cancel discards the user's queued prompts: the status says the queue is
+    // empty and both go.
+    stream.push(
+      sseFrame(3, "status_update", {
+        run_state: "idle",
+        detail: "cancelled active model turn; discarded 2 queued message(s)",
+        queued: [],
+      }),
+    );
+    await waitFor(() => expect(queuedItems()).toEqual([]));
+  });
+
+  it("shows no queued item for a status that carries no queue at all", async () => {
+    const stream = controllableSse();
+    installPage(stream);
+    render(App);
+    await ready();
+
+    stream.push(
+      sseFrame(1, "status_update", {
+        run_state: "running",
+        queued: [{ text: "typed mid-turn", origin: "user" }],
+      }),
+    );
+    await waitFor(() => expect(queuedItems()).toHaveLength(1));
+
+    // A node that never reports a queue (an older build) sends the field not at
+    // all; the status still clears what an earlier one put up.
+    stream.push(sseFrame(2, "status_update", { run_state: "running" }));
+    await waitFor(() => expect(queuedItems()).toEqual([]));
+  });
+});

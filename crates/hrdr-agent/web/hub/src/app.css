@@ -529,6 +529,37 @@
       color: var(--text-dim);
     }
 
+    /* A prompt queued behind the running turn: the prompt the TUI draws with a
+       Queued badge before its turn starts. The user's own takes the prompt look
+       and a peer's message or a tool's report the notice surface, so a delivery
+       the user did not write never reads as their own prompt. */
+    .msg-queued {
+      border-radius: var(--radius);
+      padding: 9px 13px;
+    }
+
+    .queued-user {
+      align-self: flex-end;
+      background: rgba(88, 166, 255, 0.14);
+      border: 1px dashed rgba(88, 166, 255, 0.45);
+      max-width: 85%;
+    }
+
+    .queued-notice {
+      background: rgba(210, 153, 34, 0.09);
+      border: 1px dashed rgba(210, 153, 34, 0.45);
+      font-size: 13px;
+      color: #e3b341;
+      word-break: break-word;
+    }
+
+    .queued-badge {
+      margin-top: 7px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--amber);
+    }
+
     .reasoning-card {
       background: rgba(188, 140, 255, 0.06);
       border: 1px solid rgba(188, 140, 255, 0.28);
@@ -1168,6 +1199,7 @@
       .tool-badge,
       .tool-error-tail,
       .tool-label,
+      .queued-badge,
       .usage-pill,
       .interactive-title {
         font-size: 12px;

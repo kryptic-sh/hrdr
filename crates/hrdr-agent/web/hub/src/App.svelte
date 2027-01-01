@@ -52,6 +52,7 @@
   import { markTranscriptCoreFailed } from "./lib/transcript-core-status.svelte.js";
   import { CoreTranscript } from "./lib/transcript-core-view.js";
   import { createTranscriptItems } from "./lib/transcript-items.js";
+  import { queuedPromptsFrom } from "./lib/queued-prompts.js";
   import { createPendingCoreEvents } from "./lib/pending-core-events.js";
   import { holdRowFocus } from "./lib/row-focus.js";
   import {
@@ -199,6 +200,10 @@
   // send (`sendPrompt`) or by the core's `user` entry for the `user_message`
   // echo, whichever arrives first.
   let sentPrompts = [];
+  // The render items of the prompts queued behind the running turn, as the last
+  // status reported them: the transcript's tail, each drawn with its badge
+  // (`setQueuedPrompts`).
+  let queuedItems = [];
   let measureEpoch = $state(0);
   let measuredViewportWidth = 0;
   let lastObservedScrollTop = 0;
@@ -1083,10 +1088,35 @@
     clearTranscriptNotice();
   }
 
+  // The queued prompts as the status just reported them: the tail of the
+  // transcript, one `queued` item each. The node states the whole queue every
+  // time, so a prompt it no longer lists is gone — its turn started, or a cancel
+  // discarded it — and the ones it still lists keep their items.
+  function setQueuedPrompts(prompts) {
+    let keep = 0;
+    while (
+      keep < queuedItems.length &&
+      keep < prompts.length &&
+      queuedItems[keep].text === prompts[keep].text &&
+      queuedItems[keep].badge === prompts[keep].badge &&
+      queuedItems[keep].user === prompts[keep].user
+    ) {
+      keep += 1;
+    }
+    for (let index = queuedItems.length - 1; index >= keep; index -= 1) {
+      dropItem(queuedItems[index]);
+    }
+    queuedItems.length = keep;
+    for (let index = keep; index < prompts.length; index += 1) {
+      queuedItems.push(addItem({ type: "queued", ...prompts[index] }));
+    }
+  }
+
   function resetTranscript() {
     failedTurn = "";
     clearTranscriptNotice();
     transcriptItems = [];
+    queuedItems = [];
     showPlaceholder = false;
     clearStreamCursor(streamCursor);
     turnErrorShown = false;
@@ -1551,6 +1581,9 @@
           settleAskCards(transcriptItems, sess.run_state, "stream");
         }
         failedTurn = failedTurnNote(ev);
+        // The queue the session states: what is drawn under the transcript
+        // until its turn drains it, or a cancel discards it.
+        setQueuedPrompts(queuedPromptsFrom(ev));
         if (ev.detail && !failedTurn) {
           addItem({
             type: "notice",

@@ -118,6 +118,11 @@
   <div class="error-card">
     <MarkdownText text={item.text} {streaming} entryKey={item.id} />
   </div>
+{:else if item.type === "queued"}
+  <div class={item.user ? "msg-queued queued-user" : "msg-queued queued-notice"}>
+    <MarkdownText text={item.text} {streaming} entryKey={item.id} />
+    <div class="queued-badge">{item.badge}</div>
+  </div>
 {:else if item.type === "transcript-notice"}
   <div class="notice-card" data-kind={item.noticeKind}>{item.text}</div>
 {:else if item.type === "notice"}

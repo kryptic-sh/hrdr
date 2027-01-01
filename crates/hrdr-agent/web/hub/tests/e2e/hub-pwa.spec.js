@@ -194,6 +194,48 @@ test("says that a failed turn waits and stops the retries", async ({ page }) => 
   await expect.poll(() => cancels).toEqual(["POST"]);
 });
 
+test("marks a queued prompt and clears it when its turn starts", async ({ page }) => {
+  let streamCalls = 0;
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession({ run_state: "running" })]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body:
+          streamCalls === 1
+            ? sseFrame(1, "status_update", {
+                run_state: "running",
+                queued: [
+                  { text: "typed mid-turn", origin: "user" },
+                  { text: "from a peer", origin: "peer" },
+                ],
+              })
+            : sseFrame(2, "status_update", { run_state: "running", queued: [] }),
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  const queued = page.locator(".msg-queued");
+  await expect(queued).toHaveCount(2);
+  await expect(queued.nth(0).locator(".queued-badge")).toHaveText("Queued");
+  await expect(queued.nth(0)).toContainText("typed mid-turn");
+  await expect(queued.nth(1).locator(".queued-badge")).toHaveText("Queued peer");
+  // A prompt the user did not write never wears the prompt look.
+  await expect(queued.nth(0)).toHaveClass(/queued-user/);
+  await expect(queued.nth(1)).toHaveClass(/queued-notice/);
+  // The reconnect carries the status that drains them: the turn started.
+  await expect(queued).toHaveCount(0);
+});
+
 test("preserves the transcript across offline and resumes the stream with Last-Event-ID", async ({
   page,
 }) => {
