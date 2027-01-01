@@ -115,8 +115,9 @@ fn popup_title_and_body(text: &str) -> (&str, &str) {
 /// fixed "Chat about this" row as clickable rows, and publishes their
 /// [`HitRect`]s into `app.ask_hits` for click and hover handling.
 ///
-/// The title names the ask (`question#N`) and how many asks are open, so a
-/// reader can see the queue the page is the front of.
+/// The title names the ask — `question#N` for a queued question, `approval` for
+/// a blocking approval, which has no id the model saw — and how many asks are
+/// open, so a reader can see the queue the page is the front of.
 ///
 /// Returns `None` when `modal_frame` cannot lay out the page (terminal too
 /// small), leaving `app.ask_hits` empty while keeping the request answerable
@@ -124,7 +125,13 @@ fn popup_title_and_body(text: &str) -> (&str, &str) {
 pub(super) fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option<HitRect> {
     let ask = app.ask.as_ref()?;
     let theme = &app.theme;
-    let mut title = format!("question#{}", ask.ask_id);
+    // A queued question's title names it by the id the model was told; a
+    // blocking approval has no id the model saw, so it is named by kind.
+    let mut title = if ask.blocking {
+        "approval".to_string()
+    } else {
+        format!("question#{}", ask.ask_id)
+    };
     // How many asks are open, read live from the queue the page is the front
     // of, so a question queued while the page is open is counted too.
     let open = app.pending_asks.lock().map_or(1, |queue| queue.len());

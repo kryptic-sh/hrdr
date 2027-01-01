@@ -1,7 +1,7 @@
 //! End-to-end TUI tests for the interactive `ask` question page: rendering,
 //! hover, selection via keys and clicks, composer preservation, chord
 //! swallowing, covered-selector isolation, Ctrl+C abort, `interrupt_and_flush`
-//! parking, and too-small terminal fallback.
+//! leaving a queued question open, and too-small terminal fallback.
 
 use ratatui::style::Modifier;
 use serde_json::json;

@@ -340,12 +340,13 @@ queue:
   turn is in flight, and stays open across the end of the turn that asked it.
   Only a blocking ask — a guardrail approval or an ACP provider permission,
   whose tool call is waiting — needs a live turn.
-- **It is the queue's front.** The title names the ask (`question#N`) and how
-  many asks are open (`· 2 open`), read live from the queue. Answering one pops
-  it and moves the page to the next open ask; answering the last closes the
-  page. Only the main agent is asked questions — a delegated agent registers no
-  `ask` tool — so the title names no asking agent (`AskModal::new` takes no
-  asker).
+- **It is the queue's front.** The title names the ask — `question#N` for a
+  queued question, `approval` for a blocking approval, which has no id the model
+  saw — and how many asks are open (`· 2 open`), read live from the queue.
+  Answering one pops it and moves the page to the next open ask; answering the
+  last closes the page. Only the main agent is asked questions — a delegated
+  agent registers no `ask` tool — so the title names no asking agent
+  (`AskModal::new` takes no asker).
 - **Esc or `[X]` settles the front ask.** For a queued question that is a
   dismissal: the asking agent is told the user dismissed `question#N` without an
   answer, and no option is assumed. A blocking ask's Esc still cancels the tool

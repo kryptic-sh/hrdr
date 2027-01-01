@@ -811,6 +811,90 @@ async fn queued_question_answer_is_delivered_to_the_asking_agent() {
     handle.close().await.expect("close succeeds");
 }
 
+/// An answer to a question a delegated agent asked cannot be delivered back to
+/// it: the user is told, so the answer is never dropped in silence.
+#[tokio::test]
+async fn a_question_owned_by_a_delegated_agent_is_reported_undeliverable() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = interactive_service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let owner = AgentRef::Sub(SubagentId::new("001-scan"));
+    handle
+        .inner
+        .ask
+        .queue()
+        .with_owner(owner.clone())
+        .send(hrdr_tools::AskRequest::new(
+            hrdr_tools::AskKind::Question,
+            "Which DB?".to_string(),
+            vec!["SQLite".to_string(), "Postgres".to_string()],
+            None,
+        ))
+        .expect("the question is queued");
+    let mut cursor = EventCursor::new(0);
+    wait_for_event(&handle, &mut cursor, |event| {
+        matches!(event.body, SessionEventBody::Ask { .. })
+    })
+    .await;
+    let ask = handle
+        .snapshot()
+        .pending_asks
+        .into_iter()
+        .next()
+        .expect("the question is pending");
+    assert_eq!(ask.agent, owner, "the ask carries the asking agent");
+
+    let ack = handle
+        .command(SessionCommand::Answer {
+            id: ask.id,
+            reply: AskReply::Chosen {
+                option: 1,
+                text: "ignored".to_string(),
+            },
+        })
+        .await
+        .expect("answer returns");
+    assert_eq!(ack, CommandAck::Answered);
+    let undelivered = |event: &SessionEvent| match &event.body {
+        SessionEventBody::Record { record, .. } => match &record.body {
+            EventBody::Notice(text) => text.contains(&format!("question#{}", ask.id)),
+            _ => false,
+        },
+        _ => false,
+    };
+    let events = wait_for_event(&handle, &mut cursor, undelivered).await;
+    let notice = events
+        .iter()
+        .find_map(|event| match &event.body {
+            SessionEventBody::Record { record, .. } => match &record.body {
+                EventBody::Notice(text) if text.contains(&format!("question#{}", ask.id)) => {
+                    Some(text.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the answer that could not be delivered is reported");
+    assert!(
+        notice.contains("could not be delivered"),
+        "the notice says the answer was not delivered: {notice}"
+    );
+    assert!(
+        notice.contains("a delegated agent is never asked a question"),
+        "the notice names the reason: {notice}"
+    );
+    assert!(
+        delivered_answer_text(&events, &ask).is_none(),
+        "no answer message reaches the main agent: {events:?}"
+    );
+    assert!(handle.snapshot().pending_asks.is_empty());
+    handle.close().await.expect("close succeeds");
+}
+
 #[tokio::test]
 async fn fail_closed_policy_records_no_pending_ask_and_refuses_immediately() {
     let server = empty_server().await;

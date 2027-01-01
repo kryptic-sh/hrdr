@@ -556,7 +556,8 @@ impl App {
     /// queued user envelopes and drop queued commands; special deliveries
     /// (peers, tool reports, harness notes, orchestrator instructions) stay
     /// queued in both cases and are reported as kept. Let go of a failed turn
-    /// that waits, cancel a running `!command`, and drain pending asks. Emits a
+    /// that waits, cancel a running `!command`, and settle blocking pending
+    /// asks, leaving a queued question open. Emits a
     /// transcript summary and a `Notice` when anything was stopped, discarded or
     /// kept; it is a no-op only when nothing is active, queued, or awaiting
     /// delivery and no failed turn waits (a finished `!command` output still owed
