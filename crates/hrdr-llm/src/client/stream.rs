@@ -6,7 +6,10 @@ use anyhow::{
     Context,
     Result,
 };
-use futures_util::Stream;
+use futures_util::{
+    Stream,
+    StreamExt,
+};
 
 use super::errors::{
     CHAT_ENDPOINT_PHRASE,
@@ -76,6 +79,15 @@ impl Client {
     /// the native Anthropic Messages API or the OpenAI chat-completions shape
     /// based on the detected [`Backend`].
     ///
+    /// Every request passes the provider's shared admission gate first (see
+    /// [`crate::pacing`]): it waits out a cool-down another request's 429
+    /// recorded, any spacing a previous admission reserved, and the provider's
+    /// concurrency cap — then holds its slot until the response headers arrive
+    /// (or the call fails), and does not consume a retry attempt while waiting.
+    /// Whichever provider this client targets has its own gate; a local one is
+    /// never throttled. A 429 the stream delivers mid-body records the same
+    /// shared cool-down as one returned over HTTP.
+    ///
     /// Takes slices to avoid cloning the full history on every retry. The
     /// request body is serialized before any network I/O, so the borrow does
     /// not extend into the returned [`ChatStream`] future.
@@ -83,6 +95,41 @@ impl Client {
         &self,
         messages: &[ChatMessage],
         tools: &[ToolDef],
+    ) -> Result<ChatStream> {
+        let gate = self.provider_gate();
+        // Held only for the request/response-headers phase: the gate caps and
+        // paces requests, and a long stream must not sit on a slot that a
+        // later request could use. Dropping the future (a cancelled turn)
+        // drops the guard with it.
+        let _admission = gate.acquire().await;
+        match self.chat_stream_raw(messages, tools, &gate).await {
+            Ok(stream) => {
+                // A rate limit delivered inside a 200 is only visible as a
+                // stream error, so the cool-down is recorded here, at the one
+                // seam every backend's stream leaves through.
+                let gate = std::sync::Arc::clone(&gate);
+                Ok(Box::pin(stream.map(move |item| {
+                    if let Err(error) = &item {
+                        gate.record_error(error);
+                    }
+                    item
+                })))
+            }
+            Err(error) => {
+                gate.record_error(&error);
+                Err(error)
+            }
+        }
+    }
+
+    /// [`Self::chat_stream`] without the admission gate: the backend dispatch
+    /// and response streaming for one request. `gate` is passed down so each
+    /// backend reports the response's own rate-limit headers on arrival.
+    async fn chat_stream_raw(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolDef],
+        gate: &crate::ProviderGate,
     ) -> Result<ChatStream> {
         // Before anything is built or sent, and ahead of the backend split so
         // all three dialects answer identically.
@@ -94,6 +141,7 @@ impl Client {
             return crate::anthropic::chat_stream(
                 &self.http,
                 &self.rate_limits,
+                gate,
                 &self.base_url,
                 self.api_key.as_deref(),
                 &self.model,
@@ -126,6 +174,7 @@ impl Client {
             return crate::codex::chat_stream(
                 &self.http,
                 &self.quota,
+                gate,
                 &self.base_url,
                 self.api_key.as_deref(),
                 &self.model,
@@ -181,6 +230,9 @@ impl Client {
         };
         let resp =
             super::timeouts::send_with_ttfb(self.post_bytes(body), self.timeouts.ttfb).await?;
+        // The provider's own rate-limit headers pace this provider's gate
+        // before the status is read: an exhausted window blocks on a 200 too.
+        gate.record_response_headers(resp.headers());
         if !resp.status().is_success() {
             return Err(if self.opencode_go {
                 self.opencode_go_error_from_response(resp).await
@@ -288,14 +340,26 @@ impl Client {
                             } else {
                                 ChatErrorKind::Other
                             };
+                            // The type/code is part of the message so a caller —
+                            // and the shared cool-down the stream wrapper
+                            // records — can tell a rate limit from another
+                            // transient error with the same bare wording.
+                            let message = if type_str.is_empty() {
+                                format!(
+                                    "mid-stream error: {}",
+                                    crate::client::truncate_error_text(msg)
+                                )
+                            } else {
+                                format!(
+                                    "mid-stream error ({type_str}): {}",
+                                    crate::client::truncate_error_text(msg)
+                                )
+                            };
                             Err(ChatError {
                                 status: code,
                                 retry_after,
                                 kind,
-                                message: format!(
-                                    "mid-stream error: {}",
-                                    crate::client::truncate_error_text(msg)
-                                ),
+                                message,
                             })?;
                         }
                         let parsed: ChatChunk = serde_json::from_value(value)

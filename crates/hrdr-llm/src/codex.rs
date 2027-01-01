@@ -374,10 +374,15 @@ fn split_instructions_and_input(messages: &[ChatMessage]) -> (String, Vec<Value>
 /// response's `x-codex-*` headers replace it before the body is consumed, and
 /// each `codex.rate_limits` event in the stream is folded into it as it
 /// arrives (see [`crate::codex_quota`]).
+///
+/// `gate` is the client's admission gate for this provider: the response's
+/// rate-limit headers are reported to it on arrival so it paces the requests
+/// that follow.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn chat_stream(
     http: &reqwest::Client,
     quota: &std::sync::Arc<std::sync::Mutex<Option<crate::QuotaReport>>>,
+    gate: &crate::ProviderGate,
     base_url: &str,
     api_key: Option<&str>,
     model: &str,
@@ -428,6 +433,9 @@ pub(crate) async fn chat_stream(
     // header, and `build_body` never sees it.
     crate::client::log_wire("request", || json!({"url": url, "body": body}));
     let resp = crate::client::timeouts::send_with_ttfb(req, timeouts.ttfb).await?;
+    // The provider's own rate-limit headers pace this provider's gate before
+    // the status is read: an exhausted window blocks on a 200 too.
+    gate.record_response_headers(resp.headers());
     if !resp.status().is_success() {
         return Err(crate::client::error_from_response(resp).await);
     }

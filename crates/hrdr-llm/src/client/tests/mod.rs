@@ -55,6 +55,7 @@ mod construction;
 mod errors;
 mod fuzz;
 mod models;
+mod pacing;
 mod quota;
 mod request;
 mod retry_after;

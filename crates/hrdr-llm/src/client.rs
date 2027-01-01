@@ -190,6 +190,15 @@ pub struct Client {
     /// picking one would be a guess). Shared across clones and reset by
     /// [`Client::set_base_url`], since the answer is a property of the endpoint.
     resolved_model: std::sync::Arc<std::sync::Mutex<Option<Option<String>>>>,
+    /// The canonical provider name this client talks to, used with the
+    /// endpoint and key to key the shared admission gate
+    /// ([`Self::provider_gate`]). `None` keys the gate by `""` — a probe or a
+    /// test client that never named its provider still shares one gate per
+    /// endpoint.
+    provider_name: Option<String>,
+    /// The admission policy applied to the provider's shared gate, set from
+    /// the `[providers.*]` table by [`Self::set_provider_pacing`].
+    gate_policy: crate::GatePolicy,
 }
 
 impl Client {
@@ -273,6 +282,8 @@ impl Client {
             rate_limits: std::sync::Arc::new(std::sync::Mutex::new(None)),
             quota: std::sync::Arc::new(std::sync::Mutex::new(None)),
             opencode_go,
+            provider_name: None,
+            gate_policy: crate::GatePolicy::UNLIMITED,
         })
     }
 
@@ -651,6 +662,32 @@ impl Client {
     /// Replace the API key (or clear it with `None`).
     pub fn set_api_key(&mut self, api_key: Option<String>) {
         self.api_key = api_key;
+    }
+
+    /// Identify the provider this client talks to and the admission policy for
+    /// its shared gate. Called from the single writer of the agent's identity
+    /// ([`crate::Client::set_base_url`]'s callers in hrdr-agent), so the gate a
+    /// request resolves follows a mid-session provider switch at once.
+    ///
+    /// The gate itself is looked up per request from the provider name,
+    /// endpoint and key in force (`self.provider_gate`), so a switched client
+    /// talks through the new provider's gate without carrying any old state.
+    pub fn set_provider_pacing(&mut self, provider: Option<String>, policy: crate::GatePolicy) {
+        self.provider_name = provider;
+        self.gate_policy = policy;
+    }
+
+    /// The shared admission gate for the provider this client currently
+    /// targets: keyed by provider name, endpoint and a digest of the key, so
+    /// every agent on one provider — main, sub-agents, compaction — queues
+    /// through one gate while another provider is untouched.
+    pub fn provider_gate(&self) -> std::sync::Arc<crate::ProviderGate> {
+        let key = crate::ProviderKey::new(
+            self.provider_name.as_deref().unwrap_or(""),
+            &self.base_url,
+            self.api_key.as_deref(),
+        );
+        crate::gate_for(key, self.gate_policy)
     }
 }
 
