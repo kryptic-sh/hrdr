@@ -26,7 +26,6 @@ TUI front-end/UI polish mixed in.
 - [Transcript core Slice 2 rest: hub on `SessionStore`](../plan/transcript-core.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
-- [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
 - [grok-acp preset and the ACP `authenticate` handshake](grok-acp-preset.md)
