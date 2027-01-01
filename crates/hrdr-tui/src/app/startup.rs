@@ -402,6 +402,8 @@ impl App {
             idle_nudge_deadline: None,
             turn_retry: Default::default(),
             row_hits: Vec::new(),
+            sticky_hit: None,
+            user_marks: Vec::new(),
             show_done_todos: false,
             show_all_todos: false,
             quit_armed: false,

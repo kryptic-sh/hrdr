@@ -700,6 +700,13 @@ pub(crate) struct App {
     /// each one does. They scroll with the transcript, so the frame recomputes
     /// them every draw, exactly like [`Self::tool_hits`].
     pub(crate) row_hits: Vec<(HitRect, crate::ui::RowHit)>,
+    /// The sticky excerpt band's screen row → the message clicking it jumps to
+    /// (see `pending_goto`). `None` while the band is hidden: following the
+    /// newest output, or no user message scrolled wholly above the viewport.
+    pub(crate) sticky_hit: Option<(HitRect, usize)>,
+    /// Where each user message sits in the framed transcript, from the last
+    /// draw — what `Shift+Up`/`Shift+Down` resolve their jump against.
+    pub(crate) user_marks: Vec<crate::ui::UserMark>,
     /// Screen rect of the transcript, set during draw: the region a drag may
     /// select from, and the frame the selected text is read back out of.
     pub(crate) transcript_rect: HitRect,

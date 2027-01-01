@@ -61,6 +61,7 @@ mod modals;
 mod panels;
 mod peer;
 mod status;
+mod sticky;
 mod tool_group;
 mod tool_render;
 
@@ -113,6 +114,11 @@ pub(crate) use panels::todo_is_finished;
 pub(crate) use status::{
     splash_lines,
     status_inputs,
+};
+pub(crate) use sticky::{
+    UserMark,
+    next_user_message,
+    previous_user_message,
 };
 #[cfg(test)]
 pub(crate) use tool_group::tool_call_id;
@@ -470,6 +476,8 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) -> bool {
     app.max_scroll = frame.max_scroll;
     app.tool_hits = frame.tool_hits;
     app.row_hits = frame.row_hits;
+    app.sticky_hit = frame.sticky_hit;
+    app.user_marks = frame.user_marks;
     draw_scrollbar(f, app, area, frame.max_scroll, frame.scroll_offset);
     frame.logo_visible
 }
@@ -510,6 +518,10 @@ struct TranscriptFrame {
     tool_hits: Vec<(HitRect, ChunkTarget)>,
     /// Visible live-panel rows → what clicking one does.
     row_hits: Vec<(HitRect, RowHit)>,
+    /// The sticky excerpt band's row → the message clicking it jumps to.
+    sticky_hit: Option<(HitRect, usize)>,
+    /// Where each user message sits in the framed transcript.
+    user_marks: Vec<UserMark>,
 }
 
 /// Lay the transcript out, place the viewport in it, and paint the rows it lands
@@ -723,12 +735,42 @@ fn draw_chunks(
     let para = Paragraph::new(visible).wrap(Wrap { trim: false });
     f.render_widget(para, text_area);
 
+    // The user messages of the framed transcript, and the sticky excerpt: the
+    // last one scrolled wholly above the viewport, painted over the transcript's
+    // first row rather than given a row of its own — the viewport height, and
+    // every row and hit rect placed against it, stays put. It is hidden while
+    // following the newest output (the prompt being answered is the newest one)
+    // and whenever no user message has ended above the viewport's first row.
+    let marks = sticky::user_marks(&assembly.user_msgs, &msg_at, &cum);
+    let sticky_mark = if offset > 0 && text_area.height > 0 && text_area.width > 0 {
+        sticky::excerpt_target(&marks, scroll_us)
+    } else {
+        None
+    };
+    let sticky_hit = sticky_mark.and_then(|mark| {
+        let transcript = app.panes.active_transcript();
+        let DisplayEntry::User(text) = transcript.get(mark.entry)?.display() else {
+            return None;
+        };
+        let band = Rect {
+            height: 1,
+            ..text_area
+        };
+        f.render_widget(
+            Paragraph::new(sticky::band_line(&text, band.width as usize, &app.theme)),
+            band,
+        );
+        Some((HitRect::from(band), mark.number))
+    });
+
     TranscriptFrame {
         logo_visible,
         scroll_offset: offset as usize,
         max_scroll: max_scroll as usize,
         tool_hits,
         row_hits,
+        sticky_hit,
+        user_marks: marks,
     }
 }
 

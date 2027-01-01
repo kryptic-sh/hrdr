@@ -333,6 +333,18 @@ pub(super) struct TranscriptAssembly {
     /// position before this finalized block.
     leading_msgs: Vec<(usize, usize)>,
     panel_above: Option<Color>,
+    /// The user's own messages, in order: their 1-based message number and the
+    /// entry holding the text. The sticky excerpt picks from these, so it never
+    /// re-scans the transcript to find them.
+    pub(super) user_msgs: Vec<UserMsg>,
+}
+
+/// One user message: the 1-based number `/goto` takes for it, and the
+/// transcript index of the entry holding its text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct UserMsg {
+    pub(super) number: usize,
+    pub(super) entry: usize,
 }
 
 struct CachedAssembly {
@@ -341,7 +353,12 @@ struct CachedAssembly {
     assembly: Rc<TranscriptAssembly>,
 }
 
-type AssemblyPrefix = (usize, Vec<FinalizedBlock>, Vec<(usize, usize)>);
+type AssemblyPrefix = (
+    usize,
+    Vec<FinalizedBlock>,
+    Vec<(usize, usize)>,
+    Vec<UserMsg>,
+);
 
 /// Inputs that determine an assembled transcript before dynamic frame state is
 /// materialized. Theme changes clear the cache globally.
@@ -676,6 +693,7 @@ fn assemble_transcript(
     start: usize,
     mut blocks: Vec<FinalizedBlock>,
     mut leading_msgs: Vec<(usize, usize)>,
+    mut user_msgs: Vec<UserMsg>,
 ) -> TranscriptAssembly {
     let theme = &app.theme;
     let md_theme = theme.md_theme();
@@ -684,6 +702,16 @@ fn assemble_transcript(
     let inner = inner_width(w);
     let mut pending: Option<PendingBlock> = None;
     let transcript = app.panes.active_transcript();
+    // Messages are numbered as `/find` and `/goto` number them: every entry
+    // holding a message takes the next 1-based number, whether or not it renders
+    // a block of its own (`message_text` is the one predicate for that).
+    // Counting from the entries before `start` gives a suffix restart the
+    // numbers a whole-transcript assembly would have handed out.
+    let mut msg_num = transcript
+        .iter()
+        .take(start)
+        .filter(|entry| entry.message_text().is_some())
+        .count();
     // One activity section covers its members (thoughts and groupable tool
     // calls) and the invisible entries between them; `section_end` is one past
     // the section while its members are skipped.
@@ -691,6 +719,10 @@ fn assemble_transcript(
     for (i, entry) in transcript.iter().enumerate().skip(start) {
         #[cfg(test)]
         ASSEMBLY_ENTRY_VISITS.with(|visits| visits.set(visits.get() + 1));
+        let number = entry.message_text().map(|_| {
+            msg_num += 1;
+            msg_num
+        });
         if section_end.is_some_and(|end| i >= end) {
             section_end = None;
         }
@@ -840,6 +872,9 @@ fn assemble_transcript(
             // the lines to the width. The model's own reply stays markdown.
             DisplayEntry::User(text) => {
                 msg_here += 1;
+                if let Some(number) = number {
+                    user_msgs.push(UserMsg { number, entry: i });
+                }
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     text_lines(&text, Style::default().fg(md_theme.text))
                 });
@@ -996,6 +1031,7 @@ fn assemble_transcript(
         blocks,
         leading_msgs,
         panel_above,
+        user_msgs,
     }
 }
 
@@ -1090,6 +1126,12 @@ fn suffix_restart(
         restart_idx,
         assembly.blocks[..keep_len].to_vec(),
         assembly.leading_msgs.clone(),
+        assembly
+            .user_msgs
+            .iter()
+            .filter(|msg| msg.entry < restart_idx)
+            .copied()
+            .collect(),
     ))
 }
 
@@ -1137,7 +1179,7 @@ pub(super) fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<Tra
             .panes
             .active_pane()
             .transcript_dirty_since(observed_revision)
-            && let Some((start, blocks, leading_msgs)) =
+            && let Some((start, blocks, leading_msgs, user_msgs)) =
                 suffix_restart(&assembly, app.panes.active_transcript(), dirty_from)
         {
             let assembly = Rc::new(assemble_transcript(
@@ -1147,6 +1189,7 @@ pub(super) fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<Tra
                 start,
                 blocks,
                 leading_msgs,
+                user_msgs,
             ));
             ASSEMBLY_CACHE.with(|cache| {
                 *cache.borrow_mut() = Some(CachedAssembly {
@@ -1167,6 +1210,7 @@ pub(super) fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<Tra
         width,
         queued,
         0,
+        Vec::new(),
         Vec::new(),
         Vec::new(),
     ));

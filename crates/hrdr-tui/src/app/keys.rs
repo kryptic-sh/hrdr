@@ -265,6 +265,38 @@ impl App {
             return Action::None;
         }
 
+        // Jump between the user messages (any mode, like PageUp/PageDown below):
+        // Shift+Up goes to the newest user message that starts above the
+        // viewport's first row — at the bottom, the newest prompt, or the newest
+        // one hidden above the viewport when the last prompt still sits on
+        // screen — so each press lands strictly earlier until the first message,
+        // and Shift+Down to the next one after it, or back to following the
+        // newest output when none lies below. Both ride `pending_goto`, the jump
+        // a click on the excerpt band takes.
+        if key.modifiers == KeyModifiers::SHIFT {
+            match key.code {
+                KeyCode::Up => {
+                    if let Some(mark) =
+                        crate::ui::previous_user_message(&self.user_marks, self.viewport_top())
+                    {
+                        self.pending_goto = Some(mark.number);
+                    }
+                    return Action::None;
+                }
+                KeyCode::Down => {
+                    // Following the newest output, nothing lies below the view.
+                    if self.scroll_offset > 0 {
+                        match crate::ui::next_user_message(&self.user_marks, self.viewport_top()) {
+                            Some(mark) => self.pending_goto = Some(mark.number),
+                            None => self.scroll_offset = 0,
+                        }
+                    }
+                    return Action::None;
+                }
+                _ => {}
+            }
+        }
+
         // Transcript scroll: PageUp/PageDown (any mode); End follows the output
         // when scrolled up (otherwise End falls through to the editor's line-end).
         if key.modifiers.is_empty() {
@@ -336,5 +368,11 @@ impl App {
     pub(super) fn disarm(&mut self) {
         self.quit_armed = false;
         self.cancel_armed = false;
+    }
+
+    /// The from-top row the viewport's first visible row sits on, from the last
+    /// draw's scroll position (`scroll_offset` counts rows up from the bottom).
+    fn viewport_top(&self) -> usize {
+        self.max_scroll.saturating_sub(self.scroll_offset)
     }
 }

@@ -46,7 +46,8 @@ switches the view to that agent.
 | `Up` / `Down`             | Recall previous inputs (single-line); drive the `/` menu                                                                                                                                                                                                                                                                              |
 | `@name` / `@path`         | Mention a sub-agent (routes to it), attach a file (an image or PDF goes as the file, not its bytes), or attach a directory's listing                                                                                                                                                                                                  |
 | `Ctrl+G`                  | Edit the input in `$EDITOR` / `$VISUAL`                                                                                                                                                                                                                                                                                               |
-| `PageUp/Down`, mouse      | Scroll the transcript — wheel, or click/drag a scrollbar position; `End` follows the newest output                                                                                                                                                                                                                                    |
+| `PageUp/Down`, mouse      | Scroll the transcript — wheel, or click/drag a scrollbar position; `End` follows the newest output. Scrolled up, an excerpt on the transcript's top row names the last user message above the viewport; clicking it jumps back to that message                                                                                        |
+| `Shift+Up` / `Shift+Down` | Jump between user messages: `Shift+Up` to the newest prompt that starts above the viewport (at the bottom, the last prompt, or the newest one still hidden above it), `Shift+Down` to the next prompt, or back to following the newest output past the last one                                                                       |
 | Drag in the transcript    | Select text; releasing copies it to the clipboard (a toast confirms)                                                                                                                                                                                                                                                                  |
 | `Ctrl+]`                  | Paste the clipboard: text into the input, image or PDF bytes as an attachment, a copied file (`text/uri-list`) read from disk and attached                                                                                                                                                                                            |
 | `Ctrl+L`                  | Clear + repaint the screen                                                                                                                                                                                                                                                                                                            |
@@ -74,9 +75,10 @@ of the default plain input. It starts in Normal mode, and:
   bringing back what was typed.
 - Every yank and delete goes to the OS clipboard; a failed write raises a toast.
 - hrdr keeps some keys in every mode: `Up`/`Down` (history, or the selection
-  while the completion popup is open), `Ctrl+C`, `Ctrl+S`, `Ctrl+Enter` (send
-  now, in Insert too), `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and `Ctrl+]` as in the table
-  above. `Ctrl+U`/`Ctrl+D` scroll the transcript from idle Normal mode.
+  while the completion popup is open), `Shift+Up`/`Shift+Down` (the user-message
+  jumps), `Ctrl+C`, `Ctrl+S`, `Ctrl+Enter` (send now, in Insert too), `Ctrl+G`,
+  `Ctrl+L`, `Ctrl+Q` and `Ctrl+]` as in the table above. `Ctrl+U`/`Ctrl+D`
+  scroll the transcript from idle Normal mode.
 - There is no `:` command line. hrdr's `/name` and `:name` commands are typed as
   text, in Insert mode.
 

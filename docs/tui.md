@@ -51,6 +51,24 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   body carries a message (`error_display_text`, `hrdr-app`); `/verbose` draws
   the whole text without the marker. The turn's `Done` pushes no second copy —
   the turn driver's notice (`AgentRegistry::start_turn`) is the one entry.
+- **A sticky excerpt names the last user message above the viewport** (owner,
+  2027-01-01). Scrolled away from the bottom, the transcript's top row carries a
+  one-row band on the user's own surface — the prompt bar, a `↑` marker and the
+  message's first non-empty line, trimmed, cut to the text area's width — and
+  clicking it jumps to that message through the `pending_goto` path `/goto` and
+  `/find` use. It is an overlay on the first visible row, never a reserved row,
+  so the viewport height and every row and hit rect placed against it stay put —
+  a wrapped transcript, a status line wrapped over several rows and the
+  queued-message panel alike. It is hidden while following the newest output
+  (the prompt being answered is the newest one) and whenever no user message has
+  ended above the viewport's first row. `Shift+Up` jumps to the newest user
+  message that starts above the viewport's first row — at the bottom, the newest
+  prompt, or the newest one hidden above the viewport when the last prompt still
+  sits on screen — and `Shift+Down` to the next user message, or back to the
+  newest output past the last one, on the same jump. Every press lands strictly
+  earlier, so the walk reaches the first prompt and stays put there; the band
+  keeps its own rule and names the last message that has ended wholly above the
+  viewport.
 - **Jail is said out loud** (owner, 2026-12-27): when the effective sandbox mode
   is [`jail`](sandbox.md#what-jail-does), the session header carries
   `sandbox  jail (read-only, no shell)` beside the other detail rows, `/status`

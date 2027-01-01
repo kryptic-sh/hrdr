@@ -75,6 +75,14 @@ impl App {
         {
             return Some(rect);
         }
+        // The sticky excerpt band is painted over the transcript's first row, so
+        // it sits above whatever block or panel row that row would otherwise
+        // have been.
+        if let Some((rect, _)) = self.sticky_hit
+            && rect.contains(col, row)
+        {
+            return Some(rect);
+        }
         if let Some((rect, _)) = self.row_hits.iter().find(|(r, _)| r.contains(col, row)) {
             return Some(*rect);
         }
@@ -239,6 +247,14 @@ impl App {
                         && rect.contains(m.column, m.row)
                     {
                         self.scroll_offset = self.max_scroll; // jump to the top
+                        return true;
+                    }
+                    // The sticky excerpt band: jump the transcript to the user
+                    // message it names, the same jump `/goto` takes.
+                    if let Some((rect, msg)) = self.sticky_hit
+                        && rect.contains(m.column, m.row)
+                    {
+                        self.pending_goto = Some(msg);
                         return true;
                     }
                     // A press on the scrollbar starts a scroll drag; the column
