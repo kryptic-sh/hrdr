@@ -245,8 +245,11 @@ The durable contract every writer of session files has to match
   `Session::fork` copies the stamped transcript.
 - **`Start`, `Error` and `End` also carry `ts`** (unix seconds; `0` means
   absent), the agent's own activity. The sub-agent sweep takes a run's age from
-  it (`inspect_transcript_retention`), for old and new files alike, and a
-  restored sub-agent seeds its stamp source above the log's highest `seq`.
+  it (`inspect_transcript_retention`); a legacy transcript written before `ts`
+  existed ages by its sibling snapshot's `updated`, falling back to its own
+  mtime when the snapshot is missing, unreadable or carries no usable `updated`
+  (`subagent_transcript_age_ts`), so the compress/purge thresholds reach it too.
+  A restored sub-agent seeds its stamp source above the log's highest `seq`.
 - **Records carry no entry ids or sequence field**, and `Record::Cost` carries
   the session total. The sequence and time live on the line beside the record:
   entries opened by stamped lines carry their `seq`, `first_at_ms` and wire
@@ -263,7 +266,15 @@ The durable contract every writer of session files has to match
 - **Compression:** retention zstd-compresses (level 3, atomic) an idle
   `<id>.json` and `<id>.jsonl` to `<…>.zst`; readers resolve plaintext first,
   then `.zst` (`resolve_transcript_path`), and `TranscriptLog::append`
-  decompresses a `.jsonl.zst` back into place before appending.
+  decompresses a `.jsonl.zst` back into place before appending. The session
+  sweep re-reads a session's own snapshot before acting on it and leaves one the
+  reader refuses untouched rather than ageing it from mtime — so a session's own
+  snapshot an old persisted spelling breaks is never compressed or purged until
+  that spelling loads again (one reason `MessageOrigin`'s removed `Steering` and
+  `BackgroundResult` names carry aliases). A sub-agent's sibling snapshot gets
+  no such re-read: the sweep takes only its `updated`, so an old spelling there
+  does not stop the aging, and the purge removes the snapshot with its
+  transcript.
 - **Sub-agents:** `<cwd-slug>/subagents/<sanitize_name(session-id)>/`
   (`SessionStore::subagent_dir`), one `<NNN-label>.jsonl` per run
   (`child_transcript_id`: a zero-padded id from the session counter plus a slug

@@ -166,14 +166,16 @@ impl Default for RetentionPolicy {
 /// - Sub-agent transcripts under `subagents/<session-id>/` are compressed past
 ///   `policy.subagent_compress_after` and purged past
 ///   `policy.subagent_purge_after` based on their latest stored interaction
-///   timestamp. Because a live parent session can still retain and steer a
-///   settled sub-agent after `Record::End`, every compression or purge acquires
-///   the parent session's open-lock and re-inspects the transcript under it
-///   first; if the parent session is open in any process, its sub-agent
-///   transcripts are skipped. Transcripts named by `keep` are also left alone
-///   entirely — see [`sweep_sessions_with_policy_keeping`].
-/// - Files that cannot be parsed or carry no stored timestamp (`0` / absent)
-///   are skipped rather than judged from filesystem mtime.
+///   timestamp, or — for a legacy transcript that records none — the sibling
+///   snapshot's `updated`, else the transcript's own mtime. Because a live
+///   parent session can still retain and steer a settled sub-agent after
+///   `Record::End`, every compression or purge acquires the parent session's
+///   open-lock and re-inspects the transcript under it first; if the parent
+///   session is open in any process, its sub-agent transcripts are skipped.
+///   Transcripts named by `keep` are also left alone entirely — see
+///   [`sweep_sessions_with_policy_keeping`].
+/// - Session files that cannot be parsed or carry no stored timestamp (`0` /
+///   absent) are skipped rather than judged from filesystem mtime.
 ///
 /// Best-effort throughout: acquires `sessions/.sweep.lock` for the entire pass
 /// (skipping immediately if another live instance is sweeping), and any
@@ -444,9 +446,11 @@ fn sweep_dir(
 ///
 /// Compresses `.jsonl` transcripts older than `compress_after` to `.jsonl.zst`
 /// and purges `.jsonl` / `.jsonl.zst` transcripts older than `purge_after`,
-/// based solely on their latest stored interaction timestamp (`Record::Start`,
-/// `Record::Error`, `Record::End`). Legacy transcripts with no stored timestamp
-/// are skipped.
+/// based on their latest stored interaction timestamp (`Record::Start`,
+/// `Record::Error`, `Record::End`). A legacy transcript that records no
+/// timestamp at all is aged by its sibling `.json` snapshot's `updated`, or by
+/// its own mtime when that snapshot is missing or unreadable — see
+/// [`subagent_transcript_age_ts`].
 ///
 /// Live-writer safety: a transcript's `Record::End` is not final while its
 /// parent session is open — a retained run can still be steered and append
@@ -509,7 +513,7 @@ fn sweep_subagents_dir(
             let Some(info) = crate::transcript_log::inspect_transcript_retention(&file_path) else {
                 continue;
             };
-            let Some(last_ts) = info.last_ts else {
+            let Some(last_ts) = subagent_transcript_age_ts(&file_path, stem, &info) else {
                 continue;
             };
             let age = now.saturating_sub(last_ts);
@@ -529,7 +533,7 @@ fn sweep_subagents_dir(
             else {
                 continue;
             };
-            let Some(fresh_ts) = fresh.last_ts else {
+            let Some(fresh_ts) = subagent_transcript_age_ts(&file_path, stem, &fresh) else {
                 continue;
             };
             let fresh_age = hrdr_tools::unix_now().saturating_sub(fresh_ts);
@@ -551,6 +555,48 @@ fn sweep_subagents_dir(
             let _ = std::fs::remove_dir(&session_sub_dir);
         }
     }
+}
+
+/// The timestamp a sub-agent transcript's retention clock runs from.
+///
+/// A transcript ages by the latest interaction timestamp it records
+/// (`TranscriptRetentionInfo::last_ts`). One written before `ts` existed
+/// (2026-12-04) records none, so it ages by its sibling `<stem>.json` snapshot's
+/// `updated` — the session clock the main sweep reads too — and by its own
+/// mtime when that snapshot is missing, unreadable or carries no usable
+/// `updated`. `None` when neither yields a timestamp: the snapshot has none
+/// and the transcript either cannot be stat'ed or its mtime is epoch `0` or
+/// pre-epoch — which leaves the transcript alone rather than judging it from a
+/// timestamp it does not have.
+fn subagent_transcript_age_ts(
+    transcript_path: &Path,
+    stem: Option<&str>,
+    info: &crate::transcript_log::TranscriptRetentionInfo,
+) -> Option<u64> {
+    if let Some(ts) = info.last_ts {
+        return Some(ts);
+    }
+    stem.and_then(|stem| {
+        let dir = transcript_path.parent()?;
+        // A snapshot the sweep already compressed is read from its `.zst`.
+        [format!("{stem}.json"), format!("{stem}.json.zst")]
+            .iter()
+            .find_map(|name| read_sweep_meta(&dir.join(name)))
+            .map(|meta| meta.updated)
+            .filter(|&updated| updated > 0)
+    })
+    .or_else(|| file_mtime_secs(transcript_path))
+}
+
+/// `path`'s modification time in unix seconds, when it is readable and
+/// non-zero.
+fn file_mtime_secs(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let secs = modified
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    (secs > 0).then_some(secs)
 }
 
 /// Delete the attachment blobs in `dir` that no session left in `dir` still

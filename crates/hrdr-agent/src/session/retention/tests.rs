@@ -1195,48 +1195,6 @@ fn a_retained_runs_transcript_is_not_purged() {
     });
 }
 
-#[test]
-fn sweep_subagents_skips_legacy_transcript_without_ts_even_with_ancient_mtime() {
-    with_test_env(|_tmp| {
-        let cwd = std::env::current_dir()
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
-        let dir = session_dir(&cwd);
-        let sub_dir = dir.join("subagents").join("legacy-parent");
-        std::fs::create_dir_all(&sub_dir).unwrap();
-        let legacy = sub_dir.join("000-legacy.jsonl");
-        std::fs::write(
-            &legacy,
-            "{\"t\":\"start\",\"model\":\"m\",\"label\":\"l\",\"prompt\":\"p\"}\n\
-             {\"t\":\"end\",\"status\":\"ok\",\"bytes\":0}\n",
-        )
-        .unwrap();
-        let day = 24 * 60 * 60;
-        let week = 7 * day;
-        age_file(&legacy, 365 * day);
-
-        sweep_sessions_with_policy(&RetentionPolicy {
-            session_compress_after: None,
-            session_purge_after: None,
-            subagent_compress_after: Some(day),
-            subagent_purge_after: Some(week),
-            purge_named_sessions: false,
-            keep_recent: 0,
-            command_purge_after: None,
-        });
-
-        assert!(
-            legacy.exists(),
-            "legacy sub-agent transcript without stored ts must never be purged from mtime"
-        );
-        assert!(
-            !sub_dir.join("000-legacy.jsonl.zst").exists(),
-            "legacy sub-agent transcript without stored ts must never be compressed from mtime"
-        );
-    });
-}
-
 /// The GC is exclusive. While a peer holds the store lock it may be mid-save
 /// — writing a blob, not yet the session file that names it — so a mark set
 /// built now can miss a live digest. The collection is skipped whole.
@@ -1267,4 +1225,251 @@ fn the_blob_gc_skips_a_locked_store() {
         !blobs.join(&orphan).exists(),
         "an unlocked store is collected as before"
     );
+}
+
+/// A sub-agent transcript written before interaction timestamps existed: a
+/// `Start`/`End` pair carrying no `ts`.
+fn legacy_transcript_text() -> &'static str {
+    "{\"t\":\"start\",\"model\":\"m\",\"label\":\"l\",\"prompt\":\"p\"}\n\
+     {\"t\":\"end\",\"status\":\"ok\",\"bytes\":0}\n"
+}
+
+/// A legacy transcript records no `ts`, so its age comes from the sibling
+/// snapshot's `updated` — the sweep must act on it instead of skipping it
+/// forever. A transcript that does carry `ts` still ages by that, whatever the
+/// snapshot says.
+#[test]
+fn a_timestampless_subagent_transcript_ages_by_its_snapshot() {
+    use crate::transcript_log::{
+        EndStatus,
+        Record,
+        TranscriptLog,
+    };
+
+    with_test_env(|_tmp| {
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let dir = session_dir(&cwd);
+        let sub_dir = dir.join("subagents").join("legacy-parent");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let now = hrdr_tools::unix_now();
+        let day = 24 * 60 * 60;
+        let week = 7 * day;
+
+        // (a) Snapshot settled two days ago: past the compress threshold only.
+        let comp = sub_dir.join("000-legacy-compress.jsonl");
+        std::fs::write(&comp, legacy_transcript_text()).unwrap();
+        let comp_snap = sub_dir.join("000-legacy-compress.json");
+        std::fs::write(&comp_snap, format!("{{\"updated\":{}}}", now - 2 * day)).unwrap();
+        // (b) Snapshot settled ten days ago: past the purge threshold.
+        let purge = sub_dir.join("001-legacy-purge.jsonl");
+        std::fs::write(&purge, legacy_transcript_text()).unwrap();
+        let purge_snap = sub_dir.join("001-legacy-purge.json");
+        std::fs::write(&purge_snap, format!("{{\"updated\":{}}}", now - 10 * day)).unwrap();
+        // (c) Snapshot settled just now: under every threshold, left alone.
+        let fresh = sub_dir.join("002-legacy-fresh.jsonl");
+        std::fs::write(&fresh, legacy_transcript_text()).unwrap();
+        let fresh_snap = sub_dir.join("002-legacy-fresh.json");
+        std::fs::write(&fresh_snap, format!("{{\"updated\":{now}}}")).unwrap();
+        // (d) Already-compressed transcript and snapshot, ten days old.
+        let zst_plain = sub_dir.join("003-legacy-zst.jsonl");
+        std::fs::write(&zst_plain, legacy_transcript_text()).unwrap();
+        let zst_transcript = compress_file_zst(&zst_plain).unwrap();
+        let zst_snap_plain = sub_dir.join("003-legacy-zst.json");
+        std::fs::write(
+            &zst_snap_plain,
+            format!("{{\"updated\":{}}}", now - 10 * day),
+        )
+        .unwrap();
+        let zst_snap = compress_file_zst(&zst_snap_plain).unwrap();
+        // (e) A timestamped transcript settled two days ago whose snapshot was
+        // updated just now: the stored `ts` wins over the snapshot.
+        {
+            let mut t = TranscriptLog::create(&sub_dir, "004-stamped").unwrap();
+            t.write_framing(&Record::Start {
+                model: "m".into(),
+                label: "s".into(),
+                prompt: "p".into(),
+                ts: now.saturating_sub(2 * day + 100),
+            });
+            t.write_framing(&Record::End {
+                status: EndStatus::Ok,
+                bytes: 0,
+                ts: now.saturating_sub(2 * day),
+            });
+        }
+        let stamped = sub_dir.join("004-stamped.jsonl");
+        let stamped_snap = sub_dir.join("004-stamped.json");
+        std::fs::write(&stamped_snap, format!("{{\"updated\":{now}}}")).unwrap();
+
+        sweep_sessions_with_policy(&RetentionPolicy {
+            session_compress_after: None,
+            session_purge_after: None,
+            subagent_compress_after: Some(day),
+            subagent_purge_after: Some(week),
+            purge_named_sessions: false,
+            keep_recent: 0,
+            command_purge_after: None,
+        });
+
+        let comp_zst = sub_dir.join("000-legacy-compress.jsonl.zst");
+        assert!(
+            !comp.exists() && comp_zst.exists() && comp_snap.exists(),
+            "legacy transcript past compress_after, aged by its snapshot, is compressed"
+        );
+        assert!(
+            !purge.exists() && !purge_snap.exists(),
+            "legacy transcript past purge_after, aged by its snapshot, is purged with its snapshot"
+        );
+        assert!(
+            fresh.exists() && !sub_dir.join("002-legacy-fresh.jsonl.zst").exists(),
+            "legacy transcript with a fresh snapshot is left alone"
+        );
+        assert!(
+            fresh_snap.exists(),
+            "the fresh legacy transcript's snapshot is left alone too"
+        );
+        assert!(
+            !zst_transcript.exists() && !zst_snap.exists(),
+            "legacy .jsonl.zst transcript and its .json.zst snapshot past purge_after are purged"
+        );
+        assert!(
+            !stamped.exists() && sub_dir.join("004-stamped.jsonl.zst").exists(),
+            "a timestamped transcript still ages by its stored ts, not the snapshot"
+        );
+        assert!(
+            stamped_snap.exists(),
+            "the timestamped transcript's snapshot survives its compression"
+        );
+    });
+}
+
+/// With no snapshot to read a legacy transcript's age from, its own mtime is
+/// the clock — including when the snapshot is present but unreadable.
+#[test]
+fn a_timestampless_subagent_transcript_without_a_snapshot_ages_by_its_mtime() {
+    with_test_env(|_tmp| {
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let dir = session_dir(&cwd);
+        let sub_dir = dir.join("subagents").join("legacy-mtime-parent");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let day = 24 * 60 * 60;
+        let week = 7 * day;
+
+        // (a) No snapshot, mtime two days ago: past compress_after only.
+        let comp = sub_dir.join("000-mtime-compress.jsonl");
+        std::fs::write(&comp, legacy_transcript_text()).unwrap();
+        age_file(&comp, 2 * day);
+        // (b) Snapshot present but unreadable, mtime ten days ago.
+        let purge = sub_dir.join("001-broken-snap.jsonl");
+        std::fs::write(&purge, legacy_transcript_text()).unwrap();
+        let purge_snap = sub_dir.join("001-broken-snap.json");
+        std::fs::write(&purge_snap, "not a session snapshot").unwrap();
+        age_file(&purge, 10 * day);
+        // (c) No snapshot, fresh mtime: under every threshold.
+        let fresh = sub_dir.join("002-mtime-fresh.jsonl");
+        std::fs::write(&fresh, legacy_transcript_text()).unwrap();
+
+        sweep_sessions_with_policy(&RetentionPolicy {
+            session_compress_after: None,
+            session_purge_after: None,
+            subagent_compress_after: Some(day),
+            subagent_purge_after: Some(week),
+            purge_named_sessions: false,
+            keep_recent: 0,
+            command_purge_after: None,
+        });
+
+        assert!(
+            !comp.exists() && sub_dir.join("000-mtime-compress.jsonl.zst").exists(),
+            "legacy transcript with no snapshot is compressed on its mtime"
+        );
+        assert!(
+            !purge.exists() && !purge_snap.exists(),
+            "legacy transcript whose snapshot is unreadable is purged on its mtime"
+        );
+        assert!(
+            fresh.exists() && !sub_dir.join("002-mtime-fresh.jsonl.zst").exists(),
+            "a fresh legacy transcript is left alone"
+        );
+    });
+}
+
+/// A session snapshot written before `MessageOrigin` settled on its current
+/// variants spells the origin with a name that no longer exists
+/// (`"Steering"`, `"BackgroundResult"`). The sweep re-reads the session before
+/// purging or compressing it, so a read that refused those names left the
+/// snapshot and its plaintext `.jsonl` sitting there for good.
+#[test]
+fn an_unnamed_legacy_session_with_removed_origin_names_is_purged() {
+    with_test_env(|_tmp| {
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let now = hrdr_tools::unix_now();
+        let day = 24 * 60 * 60;
+        let week = 7 * day;
+        let month = 30 * day;
+
+        // Ten newer sessions fill `keep_recent`, so the legacy ones sit outside
+        // the protection the policy computes.
+        for i in 0..10 {
+            let id = format!("recent-{i}");
+            Session::new(state(&id, &cwd)).save(&id, true).unwrap();
+        }
+
+        // An old-format snapshot (pre-349feec origin names), unnamed, with a
+        // plaintext transcript beside it.
+        let write_legacy = |id: &str, age: u64| {
+            let json_path = session_file_path(&cwd, id);
+            let snapshot = serde_json::json!({
+                "version": 2,
+                "created": now.saturating_sub(age),
+                "updated": now.saturating_sub(age),
+                "name": "legacy",
+                "named_by_user": false,
+                "model": "local://model",
+                "cwd": cwd,
+                "messages": [
+                    {"role": "user", "content": "steered mid-turn", "origin": "Steering"},
+                    {"role": "user", "content": "bg report", "origin": "BackgroundResult"},
+                ],
+            });
+            std::fs::write(&json_path, serde_json::to_string(&snapshot).unwrap()).unwrap();
+            let jsonl_path = session_transcript_path(&cwd, id);
+            std::fs::write(&jsonl_path, "{\"t\":\"steered\",\"text\":\"hi\"}\n").unwrap();
+            (json_path, jsonl_path)
+        };
+        let (purge_json, purge_jsonl) = write_legacy("legacy-origin-purge", month + 10 * day);
+        let (comp_json, comp_jsonl) = write_legacy("legacy-origin-compress", 10 * day);
+
+        sweep_sessions_with_policy(&RetentionPolicy {
+            session_compress_after: Some(week),
+            session_purge_after: Some(month),
+            subagent_compress_after: None,
+            subagent_purge_after: None,
+            purge_named_sessions: false,
+            keep_recent: 10,
+            command_purge_after: None,
+        });
+
+        assert!(
+            !purge_json.exists() && !purge_jsonl.exists(),
+            "legacy-origin unnamed session past purge_after is purged with its plaintext .jsonl"
+        );
+        assert!(
+            !comp_json.exists() && comp_json.with_extension("json.zst").exists(),
+            "legacy-origin session past compress_after only is compressed"
+        );
+        assert!(
+            !comp_jsonl.exists() && comp_jsonl.with_extension("jsonl.zst").exists(),
+            "legacy-origin session's plaintext .jsonl is compressed alongside its snapshot"
+        );
+    });
 }
