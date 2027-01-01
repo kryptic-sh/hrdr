@@ -125,8 +125,18 @@ impl SessionRelativePath {
     }
 
     /// `path` relative to `base`, which must contain it.
+    ///
+    /// Both sides are compared in their comparable spelling (`comparable`
+    /// below), because on Windows `std::fs::canonicalize` spells a path
+    /// `\\?\C:\…` while a process reports the same directory as `C:\…`: `Path`
+    /// gives the two different `Prefix` components, so a child recorded in one
+    /// spelling and a base in the other would strip no suffix and be refused.
+    /// The reduction is syntactic and applied to both sides, so it can only
+    /// line two spellings of one path up — never make two different paths
+    /// compare equal.
     pub fn relative_to(base: &Path, path: &Path) -> Result<Self, InvalidSessionPath> {
-        let relative = path.strip_prefix(base).map_err(|_| {
+        let (cmp_base, cmp_path) = (comparable(base), comparable(path));
+        let relative = cmp_path.strip_prefix(&cmp_base).map_err(|_| {
             InvalidSessionPath::new(format!(
                 "{} is not under {}",
                 path.display(),
@@ -183,6 +193,89 @@ impl SessionRelativePath {
 fn is_drive_prefix(component: &str) -> bool {
     let bytes = component.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// `path` in the spelling the containment check compares: on Windows the
+/// verbatim prefix `std::fs::canonicalize` adds is dropped when the path has a
+/// plain spelling, so `\\?\C:\x` compares as `C:\x` and
+/// `\\?\UNC\server\share\x` as `\\server\share\x`.
+///
+/// A path that is not UTF-8 has no string spelling to reduce, so it is
+/// compared as written — the conservative side: a non-UTF-8 verbatim child of a
+/// plain base is still refused.
+///
+/// Component and drive-letter case and `/` versus `\` are left to `Path`'s own
+/// component comparison.
+#[cfg(windows)]
+fn comparable(path: &Path) -> PathBuf {
+    path.to_str()
+        .and_then(plain_verbatim_spelling)
+        .map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
+/// Off Windows a path has one spelling: there is no verbatim prefix to drop.
+#[cfg(not(windows))]
+fn comparable(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// The plain spelling of a Windows path written with a verbatim prefix:
+/// `\\?\C:\x` is `C:\x`, and `\\?\UNC\server\share\x` is `\\server\share\x`.
+///
+/// `None` for anything else — a path with no verbatim prefix, and a verbatim
+/// path that has no plain spelling at all (`\\?\Volume{GUID}\…`, `\\?\C:`),
+/// which keeps the spelling it was given.
+#[cfg(any(windows, test))]
+fn plain_verbatim_spelling(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    // `\\?\` exactly: in a verbatim path `/` is an ordinary character, not a
+    // separator, so a prefix spelled with one names something else entirely.
+    if bytes.len() < 4
+        || bytes[0] != b'\\'
+        || bytes[1] != b'\\'
+        || bytes[2] != b'?'
+        || bytes[3] != b'\\'
+    {
+        return None;
+    }
+    let after = raw.get(4..)?;
+    if let Some(rest) = strip_unc_designator(after) {
+        let mut parts = rest.splitn(3, '\\');
+        let server = parts.next().filter(|part| !part.is_empty())?;
+        let share = parts.next().filter(|part| !part.is_empty())?;
+        let tail = parts.next().unwrap_or_default();
+        let mut plain = format!("\\\\{server}\\{share}");
+        if !tail.is_empty() {
+            plain.push('\\');
+            plain.push_str(tail);
+        }
+        return Some(plain);
+    }
+    // A drive letter with its root, the only other prefix with a plain form.
+    let after_bytes = after.as_bytes();
+    if after_bytes.len() >= 3
+        && after_bytes[0].is_ascii_alphabetic()
+        && after_bytes[1] == b':'
+        && after_bytes[2] == b'\\'
+    {
+        return Some(after.to_string());
+    }
+    None
+}
+
+/// The rest of a `\\?\UNC\…` path after its `UNC` designator, which Windows
+/// spells in either case.
+#[cfg(any(windows, test))]
+fn strip_unc_designator(after: &str) -> Option<&str> {
+    let designator = after.get(..3)?;
+    if !designator.eq_ignore_ascii_case("UNC") {
+        return None;
+    }
+    let rest = after.get(3..)?;
+    if !rest.as_bytes().first().is_some_and(|&b| b == b'\\') {
+        return None;
+    }
+    rest.get(1..)
 }
 
 impl fmt::Display for SessionRelativePath {

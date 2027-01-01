@@ -274,9 +274,16 @@ The durable contract every writer of session files has to match
   on write): `transcript_dir` is relative to the owning session's directory
   (`subagents/<sanitize_name(session-id)>`) and `cwd` is relative to the
   session's stored `SessionState.cwd` (empty for the session's own tree, which
-  stays a machine path itself). A run's transcript and snapshot resolve from
-  `transcript_dir`/`transcript_stem` through the session directory the file is
-  read in, so another store root — the hub's per-node `--state-dir`
+  stays a machine path itself). The containment check is a `Path::strip_prefix`
+  over components, run on both sides reduced to their comparable spelling: on
+  Windows a base `std::fs::canonicalize` spelled `\\?\C:\…` and a child spelled
+  `C:\…` name one directory, so the verbatim prefix is dropped from both
+  (`plain_verbatim_spelling` in `crates/hrdr-agent/src/session/relative.rs`,
+  with `\\?\UNC\server\share` reading as `\\server\share`) and a verbatim path
+  with no plain spelling, or one that is not UTF-8, is compared as written. A
+  run's transcript and snapshot resolve from `transcript_dir`/`transcript_stem`
+  through the session directory the file is read in, so another store root — the
+  hub's per-node `--state-dir`
   ([transcript-core.md](transcript-core.md#hub-state-directory)) — reads the
   same tree; `PersistedSubagentRun::{resolve_transcript,load}` take that session
   directory. A record with an absolute path, `..`, a drive prefix or a `\` in a
