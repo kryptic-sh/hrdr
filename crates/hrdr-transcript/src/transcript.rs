@@ -83,6 +83,14 @@ pub struct Entry {
     /// Stable process-local identity, regenerated when a persisted entry is restored.
     #[serde(skip, default)]
     pub(crate) id: EntryId,
+    /// Whether this entry's assistant block is closed: the stream that was
+    /// writing it broke off, so the next text delta opens a block of its own
+    /// rather than appending to the partial one ([`close_open_text`]).
+    ///
+    /// Process-local and never persisted, like `id`: a restored transcript has
+    /// no stream left to continue.
+    #[serde(skip, default)]
+    pub(crate) closed: bool,
 }
 
 impl PartialEq for Entry {
@@ -169,6 +177,7 @@ impl Entry {
             first_at_ms: None,
             content_hash,
             id: EntryId::fresh(),
+            closed: false,
         }
     }
 
@@ -182,6 +191,7 @@ impl Entry {
             first_at_ms: None,
             content_hash,
             id: EntryId::fresh(),
+            closed: false,
         }
     }
 
@@ -646,11 +656,16 @@ fn apply_body(
     match body {
         EventBody::Text(t) => {
             if !t.is_empty()
-                && let Some((index, last)) = transcript
-                    .iter_mut()
-                    .enumerate()
-                    .last()
-                    .filter(|(_, entry)| matches!(entry.kind, EntryKind::Assistant(_)))
+                && let Some((index, last)) =
+                    transcript
+                        .iter_mut()
+                        .enumerate()
+                        .last()
+                        .filter(|(_, entry)| {
+                            // A closed block is the partial of a stream that broke
+                            // off: the restreamed reply is a block of its own.
+                            !entry.closed && matches!(entry.kind, EntryKind::Assistant(_))
+                        })
             {
                 if let EntryKind::Assistant(s) = &mut last.kind {
                     s.push_str(t);
@@ -854,6 +869,28 @@ fn settle_open_reasoning_at(transcript: &mut [Entry], at_ms: Option<i64>) -> Opt
     let duration = end.saturating_sub(start).max(0) as u64;
     *took = Some(duration);
     Some((index, duration))
+}
+
+/// Close the assistant block at the tail of the transcript, if one is open, so
+/// the next streamed text opens a block of its own. `true` when it closed one.
+///
+/// For the stream that breaks off mid-reply and is retried: the partial reply
+/// is left as the tail entry, and text deltas coalesce into whichever assistant
+/// block is last, so without closing it the restreamed reply is appended to the
+/// partial one. Nothing is rendered differently by the close — the flag only
+/// decides where the next delta lands.
+///
+/// The tail is the whole search, for the same reason [`finish_open_reasoning_at`]
+/// searches no further: only the block at the tail can be the one a stream is
+/// still writing.
+pub fn close_open_text(transcript: &mut [Entry]) -> bool {
+    match transcript.last_mut() {
+        Some(entry) if !entry.closed && matches!(entry.kind, EntryKind::Assistant(_)) => {
+            entry.closed = true;
+            true
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1192,6 +1229,50 @@ mod apply_event_tests {
 
     fn ev(seq: u64, at_ms: i64, body: EventBody) -> Event {
         Event { seq, at_ms, body }
+    }
+
+    /// A stream that breaks off mid-reply leaves its partial reply as the tail
+    /// block; `close_open_text` closes it, so the restreamed reply is a block of
+    /// its own rather than an append to the partial — while a stream that does
+    /// not break keeps coalescing into one block.
+    #[test]
+    fn a_closed_reply_block_takes_no_more_text() {
+        let mut transcript = Vec::new();
+        apply_event(
+            &mut transcript,
+            &ev(1, 1_000, EventBody::Text("Half an ans".into())),
+        );
+        apply_event(
+            &mut transcript,
+            &ev(2, 1_100, EventBody::Text("wer".into())),
+        );
+        assert_eq!(transcript.len(), 1, "one stream, one block");
+
+        assert!(close_open_text(&mut transcript), "the tail reply is open");
+        assert!(!close_open_text(&mut transcript), "and it closes only once");
+        apply_event(
+            &mut transcript,
+            &ev(3, 1_200, EventBody::Text("The whole answer".into())),
+        );
+
+        let replies: Vec<&str> = transcript
+            .iter()
+            .map(|entry| match &entry.kind {
+                EntryKind::Assistant(text) => text.as_str(),
+                other => panic!("not a reply block: {other:?}"),
+            })
+            .collect();
+        assert_eq!(replies, ["Half an answer", "The whole answer"]);
+
+        // A system line is no reply block, so there is nothing to close.
+        apply_event(
+            &mut transcript,
+            &ev(4, 1_300, EventBody::Notice("note".into())),
+        );
+        assert!(
+            !close_open_text(&mut transcript),
+            "a system line is not a reply block"
+        );
     }
 
     fn tool_start(seq: u64, at_ms: i64, id: &str, name: &str) -> Event {
