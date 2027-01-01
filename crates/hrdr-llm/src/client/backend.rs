@@ -15,7 +15,7 @@ pub enum Backend {
     Anthropic,
     /// OpenAI **Responses API** — the ChatGPT/Codex OAuth endpoint
     /// (`https://chatgpt.com/backend-api/codex/responses`). See [`crate::codex`].
-    Codex,
+    Responses,
 }
 
 /// Whether `base_url` points at a server on this machine.
@@ -141,7 +141,7 @@ pub(super) fn detect_backend(base_url: &str) -> Backend {
     } else if (host == "chatgpt.com" || host.ends_with(".chatgpt.com"))
         && base_url.contains("/codex")
     {
-        Backend::Codex
+        Backend::Responses
     } else {
         Backend::OpenAi
     }

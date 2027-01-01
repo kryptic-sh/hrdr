@@ -116,7 +116,7 @@ impl Client {
     /// may perfectly well be a vLLM box behind private DNS rather than on
     /// `localhost` — or a gateway that has no reason to understand the field.
     fn consumes_prompt_cache_key(&self) -> bool {
-        if self.backend == Backend::Codex || self.api_version.is_some() {
+        if self.backend == Backend::Responses || self.api_version.is_some() {
             return true;
         }
         let host = url_host(&self.base_url);

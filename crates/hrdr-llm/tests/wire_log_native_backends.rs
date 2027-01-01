@@ -159,7 +159,7 @@ async fn native_backends_log_each_raw_sse_line() {
              data: {\"type\":\"message_stop\"}\n\n",
         ),
         (
-            Backend::Codex,
+            Backend::Responses,
             "cod-sse-prompt",
             "cod-sse-key",
             "cod-sse-marker",
@@ -281,7 +281,7 @@ async fn native_backends_log_error_responses() {
             r#"{"error":{"message":"ant-401-marker"}}"#,
         ),
         (
-            Backend::Codex,
+            Backend::Responses,
             "cod-401-prompt",
             "cod-401-key",
             "cod-401-marker",

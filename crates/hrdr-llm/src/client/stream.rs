@@ -170,7 +170,7 @@ impl Client {
             )
             .await;
         }
-        if self.backend == Backend::Codex {
+        if self.backend == Backend::Responses {
             return crate::codex::chat_stream(
                 &self.http,
                 &self.quota,

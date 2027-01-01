@@ -2054,7 +2054,7 @@ mod tests {
         let base_url =
             crate::client::serve_response_with_headers("HTTP/1.1 200 OK", headers, body).await;
         let mut client = crate::Client::new(base_url, Some("test-token".to_string()), "gpt-5.5");
-        client.set_backend_for_test(crate::client::Backend::Codex);
+        client.set_backend_for_test(crate::client::Backend::Responses);
         let mut stream = client
             .chat_stream(&[user("hi")], &[])
             .await

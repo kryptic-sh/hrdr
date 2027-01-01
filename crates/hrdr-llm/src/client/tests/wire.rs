@@ -69,7 +69,7 @@ const MINIMAL_CODEX_STREAM: &str = "event: response.completed\n\
 async fn responses_lite_flag_sets_codex_header_and_wire_framing() {
     let (url, request) = serve_once_capturing(MINIMAL_CODEX_STREAM).await;
     let mut client = Client::new(url, Some("token".to_string()), "gpt-6-astra");
-    client.set_backend_for_test(Backend::Codex);
+    client.set_backend_for_test(Backend::Responses);
     client.set_responses_lite(true);
     client.set_effort(Some("ultra".to_string()));
     client.set_ultra_effort_override(Some("xhigh".to_string()));
@@ -312,7 +312,7 @@ fn body_builders_omit_tools_and_tool_choice_for_tool_free_requests() {
 async fn codex_responses_lite_empty_tools_envelope_carries_no_functions() {
     let (base_url, request) = serve_once_capturing(MINIMAL_CODEX_STREAM).await;
     let mut client = Client::new(base_url, Some("key".to_string()), "gpt-5.5");
-    client.set_backend_for_test(Backend::Codex);
+    client.set_backend_for_test(Backend::Responses);
     client.set_responses_lite(true);
     let mut stream = client
         .chat_stream(&[ChatMessage::user("summarize")], &[])

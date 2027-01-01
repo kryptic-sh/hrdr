@@ -111,7 +111,7 @@ impl Client {
                 // Codex (Responses API) uses the same Bearer auth; the streaming
                 // path builds its own request (see `crate::codex::chat_stream`),
                 // this only covers the best-effort `/models` + `/props` GETs.
-                Backend::OpenAi | Backend::Codex => req.bearer_auth(key),
+                Backend::OpenAi | Backend::Responses => req.bearer_auth(key),
             };
         }
         // The OpenCode gateway (Zen and Go) wants the conversation's id on

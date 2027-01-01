@@ -122,7 +122,7 @@ pub struct Client {
     extra_headers: Vec<(String, String)>,
     /// OpenAI's `prompt_cache_key`: a caller-chosen routing hint combined with
     /// the prompt-prefix hash when OpenAI looks for a cache entry. Sent on the
-    /// two OpenAI-shaped backends only ([`Backend::OpenAi`], [`Backend::Codex`]);
+    /// two OpenAI-shaped backends only ([`Backend::OpenAi`], [`Backend::Responses`]);
     /// the native Anthropic Messages API has no such field and would 400 on it.
     /// See [`Client::set_prompt_cache_key`] for why it must be set.
     prompt_cache_key: Option<String>,
@@ -577,7 +577,7 @@ impl Client {
     pub fn token_target(&self) -> crate::media::TokenTarget {
         match self.backend {
             Backend::Anthropic => crate::media::TokenTarget::Anthropic,
-            Backend::OpenAi | Backend::Codex => crate::media::TokenTarget::OpenAi,
+            Backend::OpenAi | Backend::Responses => crate::media::TokenTarget::OpenAi,
         }
     }
 

@@ -13,7 +13,7 @@ use crate::{
     is_transient,
 };
 
-const BACKENDS: [Backend; 3] = [Backend::OpenAi, Backend::Anthropic, Backend::Codex];
+const BACKENDS: [Backend; 3] = [Backend::OpenAi, Backend::Anthropic, Backend::Responses];
 
 /// One SSE event that yields a `"hi"` text chunk on `backend`.
 fn first_event_sse(backend: Backend) -> &'static str {
@@ -23,7 +23,7 @@ fn first_event_sse(backend: Backend) -> &'static str {
             "event: content_block_delta\n\
              data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"
         }
-        Backend::Codex => {
+        Backend::Responses => {
             "event: response.output_text.delta\n\
              data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"
         }

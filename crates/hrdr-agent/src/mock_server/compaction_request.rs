@@ -766,7 +766,7 @@ async fn manual_compaction_uses_each_backends_ordinary_native_request_shape() {
     for backend in [
         hrdr_llm::Backend::OpenAi,
         hrdr_llm::Backend::Anthropic,
-        hrdr_llm::Backend::Codex,
+        hrdr_llm::Backend::Responses,
     ] {
         let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = bodies.clone();
@@ -884,7 +884,7 @@ async fn manual_compaction_uses_each_backends_ordinary_native_request_shape() {
                 );
                 assert!(body.get("stream_options").is_none());
             }
-            hrdr_llm::Backend::Codex => {
+            hrdr_llm::Backend::Responses => {
                 assert!(
                     body["instructions"].is_string(),
                     "Codex hoists system: {body}"

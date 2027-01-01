@@ -40,7 +40,7 @@ pub(super) fn preflight_unnamed_model(resolved: &ResolvedModel) -> Result<()> {
 
     let backend = match Client::backend_for(resolved.base_url()) {
         Backend::Anthropic => "Anthropic Messages",
-        Backend::Codex => "ChatGPT/Codex Responses",
+        Backend::Responses => "OpenAI Responses",
         Backend::OpenAi => return Ok(()),
     };
     bail!(

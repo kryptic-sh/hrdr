@@ -13,7 +13,7 @@ fn backend_detected_from_host() {
     // ChatGPT/Codex OAuth endpoint → the Responses API backend.
     assert_eq!(
         detect_backend("https://chatgpt.com/backend-api/codex"),
-        Backend::Codex
+        Backend::Responses
     );
     // chatgpt.com without a `/codex/` path is not the Responses backend.
     assert_eq!(
@@ -112,7 +112,7 @@ fn command_code_backend_follows_the_model() {
             "claude-sonnet-4-5"
         )
         .backend,
-        Backend::Codex
+        Backend::Responses
     );
 
     // Switching base URL re-detects the backend for the current model.

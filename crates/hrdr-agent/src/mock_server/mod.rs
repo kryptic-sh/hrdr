@@ -395,7 +395,7 @@ fn native_summary_response(backend: hrdr_llm::Backend) -> MockResp {
              data: {\"type\":\"message_stop\"}\n\n"
                 .to_string(),
         ),
-        hrdr_llm::Backend::Codex => MockResp::RawSse(
+        hrdr_llm::Backend::Responses => MockResp::RawSse(
             "event: response.output_text.delta\n\
              data: {\"type\":\"response.output_text.delta\",\"delta\":\"Native summary.\"}\n\n\
              event: response.completed\n\

@@ -179,7 +179,9 @@ pub(crate) async fn codex_turn_counters(resp: MockResp) -> crate::AgentUsage {
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     // Detection keys on the host, so a loopback mock is OpenAI-shaped unless the
     // backend is forced.
-    agent.client.set_backend_for_test(hrdr_llm::Backend::Codex);
+    agent
+        .client
+        .set_backend_for_test(hrdr_llm::Backend::Responses);
     let mut counters = crate::AgentUsage::default();
     agent
         .run_input("hi", |event| counters.record_event(event.event()))
@@ -218,7 +220,7 @@ async fn codex_quota_headers_and_event_reach_the_usage_counters() {
 /// so the test above cannot pass on a report from anywhere else.
 #[tokio::test]
 async fn a_codex_response_without_quota_reports_none() {
-    let counters = codex_turn_counters(native_summary_response(hrdr_llm::Backend::Codex)).await;
+    let counters = codex_turn_counters(native_summary_response(hrdr_llm::Backend::Responses)).await;
     assert_eq!(counters.quota, None);
     assert!(counters.tokens_in > 0, "the turn really ran");
 }

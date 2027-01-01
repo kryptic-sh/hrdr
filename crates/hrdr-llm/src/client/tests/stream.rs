@@ -296,7 +296,7 @@ async fn one_failure_classifies_the_same_on_all_three_backends() {
         ),
         (
             "rate limit",
-            Backend::Codex,
+            Backend::Responses,
             "event: error\n\
                  data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"rate limit reached\"}\n\n",
             ChatErrorKind::Transient,
@@ -316,7 +316,7 @@ async fn one_failure_classifies_the_same_on_all_three_backends() {
         ),
         (
             "server overload",
-            Backend::Codex,
+            Backend::Responses,
             "event: error\n\
                  data: {\"type\":\"error\",\"code\":\"server_is_overloaded\",\"message\":\"upstream overloaded\"}\n\n",
             ChatErrorKind::Transient,
@@ -336,7 +336,7 @@ async fn one_failure_classifies_the_same_on_all_three_backends() {
         ),
         (
             "bad credential",
-            Backend::Codex,
+            Backend::Responses,
             "event: error\n\
                  data: {\"type\":\"error\",\"code\":\"invalid_api_key\",\"message\":\"Incorrect API key\"}\n\n",
             ChatErrorKind::Other,
@@ -360,7 +360,7 @@ async fn one_failure_classifies_the_same_on_all_three_backends() {
         ),
         (
             "rate limit named only by HTTP status",
-            Backend::Codex,
+            Backend::Responses,
             // Terminal for a second, different reason: the code is read with
             // `as_str`, so a JSON *number* is not a code at all.
             "event: error\n\
@@ -390,7 +390,7 @@ async fn one_failure_classifies_the_same_on_all_three_backends() {
         // insufficient_quota marker) is a rate limit, not a spent cap.
         (
             "rate limit with quota wording",
-            Backend::Codex,
+            Backend::Responses,
             "event: error\n\
                  data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"you have reached your usage quota\"}\n\n",
             ChatErrorKind::Transient,

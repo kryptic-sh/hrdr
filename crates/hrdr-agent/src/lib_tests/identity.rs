@@ -127,7 +127,7 @@ fn unnamed_model_rejects_native_backends_but_not_openai_compatible_ones() {
             "chatgpt",
             "openai",
             "https://chatgpt.com/backend-api/codex",
-            "ChatGPT/Codex Responses",
+            "OpenAI Responses",
         ),
     ] {
         let error = Agent::new(AgentConfig {
