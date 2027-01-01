@@ -83,7 +83,8 @@ the build order below gives dependencies.
   shipped record below, and the lasting facts and decisions in
   [nurture.md](../nurture.md)
 - [Memory redesign: plain files, native edits, harness-held metadata](memory-redesign.md)
-  — **planned** (owner, 2027-01-02) — nothing started. Files stay plain
+  — **in progress** (owner, 2027-01-02) — Slice 1 (frontmatter schema and the
+  derived index) landed 2027-01-02; Slices 2–5 are open. Files stay plain
   Markdown; the memory roots become writable by the ordinary `read`/`write`/
   `edit` tools, the harness holds the frontmatter and regenerates the index, and
   write-time guards (type, duplicates, index cap, scope, secrets) replace the
