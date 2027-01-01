@@ -1100,13 +1100,16 @@ fn fatal_failure_mid_loop_settles_the_row_with_an_error_and_releases_the_lock() 
                 watch_runs(&ctx, watch_id).is_empty(),
                 "a fatal stop is the row's own report, not a WatchRun"
             );
-            wait_until("the stopped watcher releases its lock", || {
-                lock_holder(&state_dir, "fatal").is_none()
+            // `finish_watcher` drops the file lock before it marks the watcher
+            // stopped, so the registration outlives the lock: wait on the
+            // registration, which is the later step.
+            wait_until("the stopped watcher drops its registration", || {
+                armed_state(&state_dir, "fatal").is_none()
             })
             .await;
             assert!(
-                armed_state(&state_dir, "fatal").is_none(),
-                "registration is gone"
+                lock_holder(&state_dir, "fatal").is_none(),
+                "the stopped watcher released its lock"
             );
             let state = load_watch(&state_dir, "fatal").unwrap().unwrap();
             assert!(
