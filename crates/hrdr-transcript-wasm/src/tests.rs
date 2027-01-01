@@ -501,7 +501,7 @@ fn a_change_in_an_early_section_resends_it_and_the_sections_after_it() {
     );
     assert_eq!(
         patch["sections_from"], 0,
-        "the earliest changed section heads the replaced tail"
+        "the first section that may have changed heads the replaced tail"
     );
     let sections = patch["sections"].as_array().expect("sections");
     assert_eq!(

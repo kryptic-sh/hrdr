@@ -8,8 +8,8 @@
 //!   `wasm-bindgen`);
 //! - `apply(event_json)` folds one stamped [`Event`] and returns an incremental
 //!   patch: the entry operations the fold made, the earliest entry index it
-//!   touched and the activity sections to replace from the earliest changed one
-//!   on (contract below);
+//!   touched and the activity sections replacing the cached tail from the first
+//!   section that may have changed (contract below);
 //! - `fold(jsonl, fallback_time_ms)` folds a JSONL log into a fresh state and
 //!   returns the full view;
 //! - `view()` returns the current full view: every entry, every activity section,
@@ -54,8 +54,8 @@
 //!     tool call ended).
 //! - `sections_from` and `sections`: the consumer truncates its cached section
 //!   list to `sections_from` entries and appends `sections`. Sections before
-//!   `sections_from` are unchanged; only the tail from the earliest changed
-//!   section on is sent.
+//!   `sections_from` are unchanged; only the tail from the first section that
+//!   may have changed is sent.
 //!
 //! A streamed text, reasoning or tool-output chunk therefore arrives as its
 //! `delta` alone, never as a re-sent entry. After every patch is applied the
@@ -210,16 +210,11 @@ impl TranscriptState {
     /// Fold one stamped event JSON into the state and return the patch JSON.
     ///
     /// Only what the event changed crosses the boundary: the entry operations
-    /// the reducer reported and the activity sections from the earliest changed
-    /// one on. See the crate doc for the patch contract.
+    /// the reducer reported and the activity sections from the first section
+    /// that may have changed. See the crate doc for the patch contract.
     pub fn apply(&mut self, event_json: &str) -> Result<String, BridgeError> {
         let event: Event = serde_json::from_str(event_json).map_err(BridgeError::EventJson)?;
         let mutation = apply_event(&mut self.entries, &event);
-        let entry_ops = mutation
-            .ops
-            .iter()
-            .map(|op| patch_op(op, &self.entries))
-            .collect::<Result<Vec<_>, _>>()?;
         let sections_from = match mutation.earliest_dirty {
             Some(earliest_dirty) => {
                 let delta = activity_sections_delta(&self.entries, &self.sections, earliest_dirty);
@@ -231,6 +226,14 @@ impl TranscriptState {
             // sends no section.
             None => self.sections.len(),
         };
+        // The cache is patched before the ops are mapped, so the `State` error
+        // `patch_op` can return leaves `sections` equal to
+        // `activity_sections(&entries)` like every other return.
+        let entry_ops = mutation
+            .ops
+            .iter()
+            .map(|op| patch_op(op, &self.entries))
+            .collect::<Result<Vec<_>, _>>()?;
         let patch = Patch {
             earliest_dirty: mutation.earliest_dirty,
             entry_ops,

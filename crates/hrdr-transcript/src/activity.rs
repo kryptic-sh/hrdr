@@ -285,8 +285,7 @@ pub struct ActivitySectionDelta {
 /// every entry before it is unchanged, and any entry the change appended sits
 /// after them. Sections ending before `earliest_dirty` are left out of the
 /// returned tail, so a change at the tail of a long transcript re-serialises
-/// only the affected sections; a section that began at or before the change is
-/// rebuilt whole.
+/// only the affected sections; a section straddling the change is rebuilt whole.
 pub fn activity_sections_delta(
     transcript: &[Entry],
     previous: &[ActivitySection],

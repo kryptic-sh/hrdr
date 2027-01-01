@@ -761,12 +761,12 @@ fn apply_replayed(
             .map(|(_, d)| d.clone())
     };
     match ev.event() {
-        AgentEvent::ToolOutput { id, .. } if delegated(id).is_some() => TranscriptMutation {
-            earliest_dirty: crate::transcript::finish_open_reasoning_at(
+        AgentEvent::ToolOutput { id, .. } if delegated(id).is_some() => {
+            TranscriptMutation::settle_open_reasoning(
                 transcript,
                 Some(crate::transcript::event_at_ms(ev)),
-            ),
-        },
+            )
+        }
         AgentEvent::ToolEnd { id, name, ok, .. } if delegated(id).is_some() => {
             let rewritten = ev.clone().with_event(AgentEvent::ToolEnd {
                 id: id.clone(),
@@ -968,6 +968,21 @@ mod tests {
         );
 
         assert_eq!(mutation.earliest_dirty, Some(0));
+        let EntryKind::Reasoning {
+            took_ms: Some(took_ms),
+            ..
+        } = &transcript[0].kind
+        else {
+            panic!("the thought settled");
+        };
+        assert_eq!(
+            mutation.ops,
+            vec![hrdr_transcript::EntryOp::SettleThought {
+                index: 0,
+                took_ms: *took_ms,
+            }],
+            "the suppressed output reports the settle it applied"
+        );
         assert!(matches!(
             transcript[0].kind,
             EntryKind::Reasoning {
