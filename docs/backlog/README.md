@@ -186,6 +186,7 @@ goes into the work queue or its area section at the right priority position.
 
 ## Tools and capabilities
 
+- [A linked todo is not closed when the agent it waits on is released](agent-release-closes-linked-todo.md)
 - [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
 - [The CI gate command is cut at a `|` inside quotes](gate-command-split-at-quoted-pipe.md)
