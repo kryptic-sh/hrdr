@@ -40,7 +40,6 @@ TUI front-end/UI polish mixed in.
 - [Session metadata and lifetime stats](../plan/session-stats.md)
 - [Sub-agent report context after main compaction](../plan/subagent-compaction-context.md)
 - [Prompt on demand: move procedural guidance into built-in skills](../plan/prompt-on-demand.md)
-- [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
 - [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
 
 ## CI and dependencies

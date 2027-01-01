@@ -8,6 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **Sessions written before `provider://model` no longer load:** `SessionState`
+  derives `Deserialize` with `model` as one `provider://model` string, so the v1
+  split `model`+`provider` pair — and a bare model id, with or without a
+  `provider` key — is refused at load. `provider_unset` and the TUI's handling
+  of it are gone, and a `transcript` key in the `.json` is ignored: the sibling
+  `.jsonl` is the only source (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **`session_message` no longer takes an `agent` argument:** only another
+  session's main agent is reachable cross-session, and a call passing `agent` is
+  refused as an unknown key (`crates/hrdr-agent`).
+- **An agent file's `provider:` key is ignored** like any other unknown
+  frontmatter key — the identity is its `model:` alone, and the bespoke refusal
+  of the old split keys is gone (`crates/hrdr-agent`).
+- **`auth_token` reads only the canonical `auth_key`:** a credential stored
+  under a raw alias spelling is no longer read (`crates/hrdr-agent`).
+- **The session sweep no longer walks the sessions root itself:** only the
+  directories directly under the root are swept, so the legacy flat layout
+  (snapshots at the root, `subagents/` directly under it) is left alone
+  (`crates/hrdr-agent`).
 - The hub wire protocol is now **v6** (`HUB_PROTOCOL_VERSION = 6`, prologue
   `hrdr-hub-v6`, command domain `hrdr-hub-command-v6`): a node and a hub of
   different protocol versions refuse each other at the handshake instead of
