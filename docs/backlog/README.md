@@ -11,7 +11,6 @@ goes into the work queue or its area section at the right priority position.
 
 ## Next
 
-- [File-watcher notices flood on git checkout and bulk working-dir changes](file-watch-git-checkout-flood.md)
 - [Messages sent in the TUI do not reach the hub](tui-messages-not-reaching-hub.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub desktop composer: match the TUI key bindings](hub-desktop-enter-sends.md)
