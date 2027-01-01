@@ -124,6 +124,9 @@ impl Agent {
         self.servers.hold_acp(&client);
         let init = client.initialize().await?;
         let auth_methods = init.parsed_auth_methods();
+        acp::authenticate_acp_client(&client, spec, &init)
+            .await
+            .map_err(|err| acp::acp_auth_required_error(spec, &auth_methods, err))?;
         // The reply lands in the connection's quota snapshot; the session does
         // not wait for it. Sent only when the agent advertised `quota`.
         client.request_quota_status().await?;

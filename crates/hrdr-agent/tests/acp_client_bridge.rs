@@ -642,6 +642,106 @@ fn expect_auth_required(err: &anyhow::Error) -> (&str, &str, &[AcpAuthMethod]) {
 }
 
 #[tokio::test]
+async fn grok_acp_authenticates_with_an_allowlisted_method_before_creating_the_session() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("grok-acp://grok-4.6", SandboxMode::Write))
+        .expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({}),
+            json!([
+                { "id": "grok.com", "name": "Grok", "description": "Sign in with Grok" },
+                { "id": "cached_token", "name": "Cached token" }
+            ]),
+        )
+        .await;
+        let auth = read_json_line(&mut server_in).await.expect("authenticate");
+        assert_eq!(auth["method"], "authenticate");
+        assert_eq!(
+            auth["params"],
+            json!({ "methodId": "cached_token", "_meta": { "headless": true } }),
+            "the interactive grok.com method is skipped for the allowlisted one"
+        );
+        send_json_line(
+            &mut server_out,
+            &json!({ "jsonrpc": "2.0", "id": auth["id"], "result": {} }),
+        )
+        .await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-grok",
+                    "models": {
+                        "currentModelId": "grok-4.6",
+                        "availableModels": [{ "modelId": "grok-4.6", "name": "Grok 4.6" }]
+                    }
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect("the turn authenticates and completes");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn grok_acp_fails_the_turn_when_no_allowlisted_auth_method_is_advertised() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("grok-acp://grok-4.6", SandboxMode::Write))
+        .expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({}),
+            json!([{ "id": "grok.com", "name": "Grok" }]),
+        )
+        .await;
+        // Nothing follows: the turn fails before any session/new, so the
+        // transport either times out waiting or closes with no request written.
+        let next = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            read_json_line(&mut server_in),
+        )
+        .await;
+        assert!(
+            !matches!(next, Ok(Some(_))),
+            "no request follows the refused authenticate: {next:?}"
+        );
+    });
+
+    let mut events = Vec::new();
+    let err = run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect_err("an agent advertising only an interactive login fails the turn");
+    let rendered = err.to_string();
+    assert!(rendered.contains("'grok-acp'"), "{rendered}");
+    assert!(
+        rendered.contains("(xai.api_key, cached_token)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("it advertised: grok.com"), "{rendered}");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
 async fn session_new_auth_required_surfaces_the_provider_and_advertised_methods() {
     let (client, mut server_in, mut server_out) = make_duplex_pair();
     let mut agent =

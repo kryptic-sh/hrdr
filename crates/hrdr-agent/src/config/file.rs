@@ -358,12 +358,12 @@ impl FileConfig {
         for name in provider_names {
             let p = &self.providers[name];
             if p.is_preset_override(name) {
-                for field in p.fields_beyond_billing() {
+                for field in p.fields_beyond_preset() {
                     errors.push(format!(
                         "providers.{name}.{field} cannot be set here: an entry without `command` \
-                         overrides the built-in `{name}` preset and takes only `billing`; set \
-                         `command` to replace the preset, or `kind = \"openai\"` for an HTTP \
-                         provider under this name"
+                         overrides the built-in `{name}` preset and takes only `billing` and \
+                         `auth_methods`; set `command` to replace the preset, or `kind = \"openai\"` \
+                         for an HTTP provider under this name"
                     ));
                 }
                 continue;
@@ -393,6 +393,11 @@ impl FileConfig {
                     if p.billing.is_some() {
                         errors.push(format!(
                             "providers.{name}.billing is only valid for kind = \"acp\""
+                        ));
+                    }
+                    if p.auth_methods.is_some() {
+                        errors.push(format!(
+                            "providers.{name}.auth_methods is only valid for kind = \"acp\""
                         ));
                     }
                     if p.rate_limit_requests_per_minute == Some(0) {

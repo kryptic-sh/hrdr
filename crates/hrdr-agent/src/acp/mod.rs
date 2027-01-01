@@ -430,6 +430,10 @@ impl AcpClient {
     /// advertised in `initialize` (`authMethods`), via the ACP `authenticate`
     /// request.
     ///
+    /// The request carries a headless `_meta` (`{"headless": true}`): hrdr is a
+    /// headless client with no interactive login to offer, and an agent that
+    /// does not know the key ignores it.
+    ///
     /// # Errors
     ///
     /// Returns [`AcpError::Rpc`] when the server refuses the method or the
@@ -438,6 +442,7 @@ impl AcpClient {
     pub async fn authenticate(&self, method_id: &str) -> Result<(), AcpError> {
         let params = AuthenticateParams {
             method_id: method_id.to_string(),
+            meta: Some(json!({ "headless": true })),
         };
         let _: Option<Value> = self.call("authenticate", &params).await?;
         Ok(())
@@ -1176,6 +1181,16 @@ async fn drain_trailing_updates<F>(
     }
 }
 
+/// The env `grok-acp` gets: Grok Build CLI's background updater must not run
+/// inside an ACP session hrdr owns.
+const GROK_ACP_ENV: &[(&str, &str)] = &[("GROK_DISABLE_AUTOUPDATER", "1")];
+
+/// The auth methods the `grok-acp` preset may invoke non-interactively, in
+/// preference order: the API key from the environment, then a cached login
+/// token. Grok also advertises interactive `grok.com`/`oidc` logins, which
+/// hrdr never drives — the user runs `grok login` themselves.
+const GROK_ACP_AUTH_METHODS: &[&str] = &["xai.api_key", "cached_token"];
+
 /// Built-in ACP server presets supported out of the box, each with its
 /// default billing ([`AcpBilling::default_for`]).
 pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
@@ -1192,6 +1207,7 @@ pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
         billing: AcpBilling::default_for(Some(name)),
         billing_configured: false,
         reports_cost,
+        auth_methods: Vec::new(),
     };
     vec![
         preset("agy", "agy", &["acp"], false),
@@ -1200,6 +1216,17 @@ pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
         preset("claude-acp", "claude-agent-acp", &[], true),
         preset("codex-acp", "codex-acp", &[], false),
         preset("command-code-acp", command_code_bin, &["acp"], true),
+        AcpServerSpec {
+            env: GROK_ACP_ENV
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect(),
+            auth_methods: GROK_ACP_AUTH_METHODS
+                .iter()
+                .map(|method| (*method).to_string())
+                .collect(),
+            ..preset("grok-acp", "grok", &["agent", "stdio"], true)
+        },
     ]
 }
 
@@ -1228,15 +1255,50 @@ pub fn detect_installed_acp_presets_in_path(path: Option<&OsStr>) -> Vec<AcpServ
         .collect()
 }
 
-/// Probe an already-connected [`AcpClient`] by running `initialize` and
+/// Authenticate an ACP connection after its `initialize` handshake: invoke the
+/// first method in `spec.auth_methods` that `init` advertised in
+/// `authMethods`.
+///
+/// A spec with an empty allowlist sends no `authenticate` request (every preset
+/// but `grok-acp`, and any custom provider that configures none). Otherwise an
+/// agent that advertised none of the allowlisted methods fails with
+/// [`AcpError::AuthMethodUnavailable`]: hrdr never falls back to a method it
+/// was not allowed to invoke, such as a browser login it cannot drive.
+pub async fn authenticate_acp_client(
+    client: &AcpClient,
+    spec: &AcpServerSpec,
+    init: &InitializeResult,
+) -> Result<(), AcpError> {
+    if spec.auth_methods.is_empty() {
+        return Ok(());
+    }
+    let advertised = init.parsed_auth_methods();
+    let Some(method_id) = spec
+        .auth_methods
+        .iter()
+        .find(|allowed| advertised.iter().any(|method| method.id == **allowed))
+    else {
+        return Err(AcpError::AuthMethodUnavailable {
+            provider: spec.name.clone(),
+            allowed: spec.auth_methods.clone(),
+            advertised: advertised.into_iter().map(|method| method.id).collect(),
+        });
+    };
+    client.authenticate(method_id).await
+}
+
+/// Probe an already-connected [`AcpClient`] by running `initialize`, the
+/// provider's `authenticate` handshake ([`authenticate_acp_client`]) and
 /// `session/new` within `timeout_duration`.
 pub async fn probe_acp_client(
     client: &AcpClient,
+    spec: &AcpServerSpec,
     cwd: &Path,
     timeout_duration: Duration,
 ) -> Result<AcpProbeResult, AcpError> {
     timeout(timeout_duration, async {
         let init = client.initialize().await?;
+        authenticate_acp_client(client, spec, &init).await?;
         let session = client.session_new(cwd).await?;
         let models = session
             .models
@@ -1276,7 +1338,7 @@ pub async fn probe_acp_models(
     timeout_duration: Duration,
 ) -> Result<AcpProbeResult, AcpError> {
     let client = AcpClient::spawn(spec, cwd, sandbox_mode)?;
-    let result = probe_acp_client(&client, cwd, timeout_duration).await;
+    let result = probe_acp_client(&client, spec, cwd, timeout_duration).await;
     client.shutdown().await;
     result
 }
@@ -1312,6 +1374,21 @@ mod tests {
         (client, BufReader::new(server_read), server_write)
     }
 
+    /// A spec for a probe over a duplex pair: it is never spawned, so the
+    /// command names nothing on `PATH`.
+    fn probe_spec(name: &str) -> AcpServerSpec {
+        AcpServerSpec {
+            name: name.to_string(),
+            command: "never-spawned".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            billing: AcpBilling::default_for(Some(name)),
+            billing_configured: false,
+            reports_cost: true,
+            auth_methods: Vec::new(),
+        }
+    }
+
     async fn read_json_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Option<Value> {
         let mut line = String::new();
         let n = reader.read_line(&mut line).await.expect("read line");
@@ -1341,6 +1418,7 @@ mod tests {
             billing: AcpBilling::Metered,
             billing_configured: true,
             reports_cost: true,
+            auth_methods: Vec::new(),
         };
         let err = match AcpClient::spawn(&spec, Path::new("."), SandboxMode::Jail) {
             Ok(_) => panic!("a jailed spawn must be refused"),
@@ -1418,6 +1496,7 @@ mod tests {
             billing: AcpBilling::Metered,
             billing_configured: true,
             reports_cost: true,
+            auth_methods: Vec::new(),
         };
         let client = AcpClient::spawn(&spec, dir.path(), SandboxMode::Write)
             .expect("the launcher is found on the env PATH");
@@ -1476,6 +1555,7 @@ mod tests {
             billing: AcpBilling::Metered,
             billing_configured: true,
             reports_cost: true,
+            auth_methods: Vec::new(),
         };
         let err = probe_acp_models(
             &spec,
@@ -1639,9 +1719,14 @@ mod tests {
             .await;
         });
 
-        let probed = probe_acp_client(&client, Path::new("/tmp"), Duration::from_secs(5))
-            .await
-            .expect("probe");
+        let probed = probe_acp_client(
+            &client,
+            &probe_spec("agy"),
+            Path::new("/tmp"),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("probe");
         assert_eq!(
             probed.agent_info.as_ref().map(|a| a.name.as_str()),
             Some("agy")
@@ -2045,7 +2130,11 @@ mod tests {
             let server = tokio::spawn(async move {
                 let req = read_json_line(&mut server_in).await.expect("authenticate");
                 assert_eq!(req["method"], "authenticate");
-                assert_eq!(req["params"], json!({ "methodId": "oauth" }));
+                assert_eq!(
+                    req["params"],
+                    json!({ "methodId": "oauth", "_meta": { "headless": true } }),
+                    "the request marks hrdr as a headless client"
+                );
                 send_json_line(
                     &mut server_out,
                     &json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }),
@@ -2088,6 +2177,222 @@ mod tests {
             }
             other => panic!("expected AcpError::Rpc, got: {other}"),
         }
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    /// The `grok-acp` preset runs Grok Build CLI's ACP server with its updater
+    /// off and authenticates only with non-interactive methods; every other
+    /// preset leaves the allowlist empty, so hrdr sends it no `authenticate`.
+    #[test]
+    fn grok_acp_preset_runs_grok_agent_stdio_headless() {
+        let spec = builtin_acp_preset("grok-acp").expect("grok-acp preset");
+        assert_eq!(spec.command, "grok");
+        assert_eq!(spec.args, vec!["agent".to_string(), "stdio".to_string()]);
+        assert_eq!(
+            spec.env,
+            BTreeMap::from([("GROK_DISABLE_AUTOUPDATER".to_string(), "1".to_string())])
+        );
+        assert_eq!(
+            spec.auth_methods,
+            vec!["xai.api_key".to_string(), "cached_token".to_string()]
+        );
+        assert_eq!(spec.billing, AcpBilling::Subscription);
+        assert!(!spec.billing_configured);
+        for other in builtin_acp_presets()
+            .into_iter()
+            .filter(|preset| preset.name != "grok-acp")
+        {
+            assert!(
+                other.auth_methods.is_empty(),
+                "{} must send no authenticate request",
+                other.name
+            );
+        }
+    }
+
+    fn initialize_with_auth_methods(ids: &[&str]) -> InitializeResult {
+        serde_json::from_value(json!({
+            "protocolVersion": 1,
+            "authMethods": ids
+                .iter()
+                .map(|id| json!({ "id": id, "name": id }))
+                .collect::<Vec<_>>(),
+        }))
+        .expect("initialize result")
+    }
+
+    #[tokio::test]
+    async fn authenticate_acp_client_invokes_the_first_allowlisted_method_advertised() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let req = read_json_line(&mut server_in).await.expect("authenticate");
+            assert_eq!(req["method"], "authenticate");
+            assert_eq!(
+                req["params"],
+                json!({ "methodId": "xai.api_key", "_meta": { "headless": true } }),
+                "the allowlist order picks the method, not the advertised order"
+            );
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": null }),
+            )
+            .await;
+        });
+        let spec = builtin_acp_preset("grok-acp").expect("grok-acp preset");
+        let init = initialize_with_auth_methods(&["grok.com", "cached_token", "xai.api_key"]);
+        authenticate_acp_client(&client, &spec, &init)
+            .await
+            .expect("the allowlisted method authenticates");
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn authenticate_acp_client_refuses_when_no_allowlisted_method_is_advertised() {
+        let (client, _server_in, _server_out) = make_duplex_pair();
+        let spec = builtin_acp_preset("grok-acp").expect("grok-acp preset");
+        let init = initialize_with_auth_methods(&["grok.com", "oidc"]);
+        let err = authenticate_acp_client(&client, &spec, &init)
+            .await
+            .expect_err("no allowlisted method is advertised");
+        match &err {
+            AcpError::AuthMethodUnavailable {
+                provider,
+                allowed,
+                advertised,
+            } => {
+                assert_eq!(provider, "grok-acp");
+                assert_eq!(
+                    allowed,
+                    &vec!["xai.api_key".to_string(), "cached_token".to_string()]
+                );
+                assert_eq!(
+                    advertised,
+                    &vec!["grok.com".to_string(), "oidc".to_string()]
+                );
+            }
+            other => panic!("expected AcpError::AuthMethodUnavailable, got: {other}"),
+        }
+        let rendered = err.to_string();
+        assert!(rendered.contains("'grok-acp'"), "{rendered}");
+        assert!(
+            rendered.contains("(xai.api_key, cached_token)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("it advertised: grok.com, oidc"),
+            "{rendered}"
+        );
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn authenticate_acp_client_sends_nothing_without_an_allowlist() {
+        let (client, mut server_in, _server_out) = make_duplex_pair();
+        let init = initialize_with_auth_methods(&["oauth", "api-key"]);
+        authenticate_acp_client(&client, &probe_spec("agy"), &init)
+            .await
+            .expect("an empty allowlist sends nothing");
+        assert!(
+            timeout(Duration::from_millis(150), read_json_line(&mut server_in))
+                .await
+                .is_err(),
+            "an empty allowlist must not send an authenticate request"
+        );
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn probe_acp_client_authenticates_after_initialize_and_before_session_new() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let init_req = read_json_line(&mut server_in).await.expect("init");
+            assert_eq!(init_req["method"], "initialize");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": init_req["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentInfo": { "name": "grok", "version": "1.0.0" },
+                        "authMethods": [
+                            { "id": "grok.com", "name": "Grok" },
+                            { "id": "cached_token", "name": "Cached token" }
+                        ]
+                    }
+                }),
+            )
+            .await;
+
+            let auth_req = read_json_line(&mut server_in).await.expect("authenticate");
+            assert_eq!(auth_req["method"], "authenticate");
+            assert_eq!(
+                auth_req["params"],
+                json!({ "methodId": "cached_token", "_meta": { "headless": true } })
+            );
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": auth_req["id"], "result": {} }),
+            )
+            .await;
+
+            let new_req = read_json_line(&mut server_in).await.expect("session/new");
+            assert_eq!(new_req["method"], "session/new");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": new_req["id"],
+                    "result": {
+                        "sessionId": "sess-grok",
+                        "models": {
+                            "currentModelId": "grok-4.6",
+                            "availableModels": [
+                                { "modelId": "grok-4.6", "name": "Grok 4.6" }
+                            ]
+                        }
+                    }
+                }),
+            )
+            .await;
+        });
+        let spec = builtin_acp_preset("grok-acp").expect("grok-acp preset");
+        let probed = probe_acp_client(&client, &spec, Path::new("/tmp"), Duration::from_secs(5))
+            .await
+            .expect("the probe authenticates before creating the session");
+        assert_eq!(probed.current_model_id.as_deref(), Some("grok-4.6"));
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn probe_acp_client_fails_when_the_agent_advertises_no_allowlisted_method() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let init_req = read_json_line(&mut server_in).await.expect("init");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": init_req["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "authMethods": [{ "id": "grok.com", "name": "Grok" }]
+                    }
+                }),
+            )
+            .await;
+        });
+        let spec = builtin_acp_preset("grok-acp").expect("grok-acp preset");
+        let err = probe_acp_client(&client, &spec, Path::new("/tmp"), Duration::from_secs(5))
+            .await
+            .expect_err("an agent with no allowlisted method fails the probe");
+        assert!(
+            matches!(err, AcpError::AuthMethodUnavailable { .. }),
+            "{err}"
+        );
         client.shutdown().await;
         server.await.expect("server task");
     }
@@ -3611,9 +3916,14 @@ mod tests {
             .await;
         });
 
-        let probed = probe_acp_client(&client, Path::new("/tmp"), Duration::from_secs(5))
-            .await
-            .expect("probe");
+        let probed = probe_acp_client(
+            &client,
+            &probe_spec("agy"),
+            Path::new("/tmp"),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("probe");
         assert_eq!(probed.current_model_id.as_deref(), Some("m-2"));
         let model_ids: Vec<&str> = probed
             .available_models

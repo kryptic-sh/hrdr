@@ -462,10 +462,10 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   `_auth/status_update` carries `authStatus.kind`; the ACP `auth/status` reply
   and `auth/status_update` notification carry the active account's
   `_meta.claudeCode.kind`.
-- Whether `agy`, `gemini-acp`, `codex-acp`, `opencode-acp` or `command-code-acp`
-  advertise `quota` was not checked. The RFD's own survey lists OpenCode as
-  having no structured quota, and its plan names Claude Code, Codex and Gemini
-  CLI adapters as the ones to map.
+- Whether `agy`, `gemini-acp`, `codex-acp`, `opencode-acp`, `command-code-acp`
+  or `grok-acp` advertise `quota` was not checked. The RFD's own survey lists
+  OpenCode as having no structured quota, and its plan names Claude Code, Codex
+  and Gemini CLI adapters as the ones to map.
 
 ### ACP cost and billing
 
@@ -483,20 +483,21 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   `agentCapabilities.auth.status`; a `-32601` refusal, another error or a
   timeout is treated as no detected kind. There is no environment-variable or
   credential-file heuristic. With nothing detected, it is the preset default
-  (source `default`): `AcpBilling::default_for` gives `claude-acp` and `agy`
-  `subscription`, `opencode-acp` and `command-code-acp` `metered`, and
-  `gemini-acp`, `codex-acp` and a custom `kind = "acp"` provider
+  (source `default`): `AcpBilling::default_for` gives `claude-acp`, `agy` and
+  `grok-acp` `subscription`, `opencode-acp` and `command-code-acp` `metered`,
+  and `gemini-acp`, `codex-acp` and a custom `kind = "acp"` provider
   `PROVISIONAL_ACP_BILLING`, which is `metered`. That last default is decided
   (owner, 2026-12-21; [decisions](#decisions-owner-2026-12-21)).
 - **A preset override.** A `[providers.<name>]` entry under a built-in preset's
   canonical name with no `command`, and no `kind` other than `acp`, is a preset
   override (`ProviderConfig::is_preset_override`): `FileConfig::validate` lets
-  it set `billing` and nothing else, and `resolve_provider_in` and
-  `acp_server_specs_in_path` start from the preset and take only its `billing`
-  instead of shadowing it; an override does not make an uninstalled preset
-  appear. An entry with `command` still replaces the preset, as a custom
-  provider. `ProviderConfig::kind` is an `Option` so an absent `kind` can be
-  told from `kind = "openai"`; `ProviderConfig::protocol` is how it is read.
+  it set `billing` and `auth_methods` and nothing else, and
+  `resolve_provider_in` and `acp_server_specs_in_path` start from the preset and
+  take only those two instead of shadowing it; an override does not make an
+  uninstalled preset appear. An entry with `command` still replaces the preset,
+  as a custom provider. `ProviderConfig::kind` is an `Option` so an absent
+  `kind` can be told from `kind = "openai"`; `ProviderConfig::protocol` is how
+  it is read.
 - **Deltas.** The ACP session keeps the last cumulative cost per currency
   (`acp::cost::AcpCostTracker`, on `AcpSession`). A new session starts from
   nothing; a loaded or resumed one starts from the totals saved with its binding
@@ -610,10 +611,10 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   cost and the spend ledger. Only a subscription run's figure is
   "API-equivalent", shown separately and not counted.
 - **A per-provider config key, `billing = "subscription" | "metered"`, says how
-  an ACP provider bills.** `claude-acp` and `grok-acp` (once its preset exists)
-  default to `subscription`. Decided with them: `agy` `subscription`,
-  `command-code-acp` and `opencode-acp` `metered`, and a non-USD cost shown and
-  never summed with USD; the owner confirmed those 2026-12-21.
+  an ACP provider bills.** `claude-acp`, `agy` and `grok-acp` default to
+  `subscription`. Decided with them: `command-code-acp` and `opencode-acp`
+  `metered`, and a non-USD cost shown and never summed with USD; the owner
+  confirmed those 2026-12-21.
 - **ACP billing defaults** (2026-12-21): `gemini-acp` and `codex-acp` default to
   `metered`, and a custom `kind = "acp"` provider without `billing` counts as
   metered — a wrong `metered` stops a subscription run at the cap, while a wrong

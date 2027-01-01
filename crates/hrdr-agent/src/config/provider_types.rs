@@ -68,6 +68,12 @@ pub struct ProviderConfig {
     /// ([`crate::acp::AcpBilling::default_for`]).
     #[serde(default)]
     pub billing: Option<crate::acp::AcpBilling>,
+    /// The ACP `authenticate` methods hrdr may invoke non-interactively, in
+    /// preference order (`auth_methods`). ACP only. Absent or empty sends no
+    /// `authenticate` request; under a built-in preset's name it replaces the
+    /// preset's allowlist.
+    #[serde(default)]
+    pub auth_methods: Option<Vec<String>>,
     /// Most requests to this provider in flight at once
     /// (`max_concurrent_requests`). Absent means the default: a concurrency cap
     /// of [`hrdr_llm::DEFAULT_MAX_CONCURRENT_REQUESTS`] for a hosted provider,
@@ -88,8 +94,8 @@ pub struct ProviderConfig {
 impl ProviderConfig {
     /// Whether this entry, under `name`, only overrides a built-in ACP
     /// preset: `name` is a preset's, and the entry sets no `command` and no
-    /// `kind` other than `acp`. Such an entry may set only `billing`, and it
-    /// changes the preset rather than replacing it.
+    /// `kind` other than `acp`. Such an entry may set only `billing` and
+    /// `auth_methods`, and it changes the preset rather than replacing it.
     pub fn is_preset_override(&self, name: &str) -> bool {
         self.kind != Some(ProviderProtocol::Openai)
             && self.command.is_none()
@@ -108,7 +114,7 @@ impl ProviderConfig {
 
     /// The fields a preset override (see [`Self::is_preset_override`]) may
     /// not set, by their config names.
-    pub(super) fn fields_beyond_billing(&self) -> Vec<&'static str> {
+    pub(super) fn fields_beyond_preset(&self) -> Vec<&'static str> {
         let set = [
             ("base_url", !self.base_url.is_empty()),
             ("args", !self.args.is_empty()),
@@ -159,10 +165,12 @@ impl ProviderConfig {
                 .unwrap_or_else(|| crate::acp::AcpBilling::default_for(None)),
             billing_configured: self.billing.is_some(),
             reports_cost: true,
+            auth_methods: self.auth_methods.clone().unwrap_or_default(),
         }
     }
 
-    /// `preset` with this override's `billing` applied, when it sets one.
+    /// `preset` with this override's `billing` and `auth_methods` applied, when
+    /// it sets them.
     pub(super) fn override_preset(
         &self,
         mut preset: crate::acp::AcpServerSpec,
@@ -170,6 +178,9 @@ impl ProviderConfig {
         if let Some(billing) = self.billing {
             preset.billing = billing;
             preset.billing_configured = true;
+        }
+        if let Some(auth_methods) = &self.auth_methods {
+            preset.auth_methods = auth_methods.clone();
         }
         preset
     }

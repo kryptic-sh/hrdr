@@ -1598,6 +1598,7 @@ bogus_key = true
             ("gemini-acp", "gemini", vec!["--acp"]),
             ("claude-acp", "claude-agent-acp", vec![]),
             ("codex-acp", "codex-acp", vec![]),
+            ("grok-acp", "grok", vec!["agent", "stdio"]),
         ] {
             let p = cfg
                 .resolve_provider(name)
@@ -1673,6 +1674,7 @@ bogus_key = true
         for (name, billing) in [
             ("claude-acp", AcpBilling::Subscription),
             ("agy", AcpBilling::Subscription),
+            ("grok-acp", AcpBilling::Subscription),
             ("command-code-acp", AcpBilling::Metered),
             ("opencode-acp", AcpBilling::Metered),
             ("gemini-acp", PROVISIONAL_ACP_BILLING),
@@ -1732,6 +1734,67 @@ billing = "metered"
     }
 
     #[test]
+    fn auth_methods_is_acp_only_and_reaches_the_resolved_spec() {
+        // A custom ACP provider carries its allowlist; one without it carries
+        // none.
+        let doc = r#"
+[providers.mine]
+kind = "acp"
+command = "my-acp"
+auth_methods = ["xai.api_key", "cached_token"]
+
+[providers.plain]
+kind = "acp"
+command = "plain-acp"
+"#;
+        let fc: FileConfig = toml::from_str(doc).unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(
+            cfg.resolve_acp_provider("mine").unwrap().auth_methods,
+            vec!["xai.api_key".to_string(), "cached_token".to_string()]
+        );
+        assert!(
+            cfg.resolve_acp_provider("plain")
+                .unwrap()
+                .auth_methods
+                .is_empty()
+        );
+
+        // The grok-acp preset has its own, and an override replaces it.
+        let cfg = AgentConfig::default();
+        assert_eq!(
+            cfg.resolve_acp_provider("grok-acp").unwrap().auth_methods,
+            vec!["xai.api_key".to_string(), "cached_token".to_string()]
+        );
+        let fc: FileConfig =
+            toml::from_str("[providers.grok-acp]\nauth_methods = [\"cached_token\"]\n").unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        let spec = cfg.resolve_acp_provider("grok-acp").expect("preset");
+        assert_eq!(spec.command, "grok", "still the built-in preset");
+        assert_eq!(
+            spec.auth_methods,
+            vec!["cached_token".to_string()],
+            "the override replaces the preset's allowlist"
+        );
+
+        // An HTTP provider may not set it.
+        let fc: FileConfig = toml::from_str(
+            "[providers.http]\nbase_url = \"https://example.invalid/v1\"\nauth_methods = [\"x\"]\n",
+        )
+        .unwrap();
+        let errs = fc.validate(true);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("providers.http.auth_methods")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
     fn a_billing_only_entry_overrides_a_preset_and_nothing_else() {
         for doc in [
             "[providers.claude-acp]\nbilling = \"metered\"\n",
@@ -1759,7 +1822,16 @@ billing = "metered"
             "{errs:?}"
         );
 
-        // An override takes only `billing`.
+        // An override takes only `billing` and `auth_methods`.
+        let fc: FileConfig = toml::from_str(
+            "[providers.claude-acp]\nbilling = \"metered\"\nauth_methods = [\"api-key\"]\n",
+        )
+        .unwrap();
+        assert!(
+            fc.validate(true).is_empty(),
+            "an override may set auth_methods: {:?}",
+            fc.validate(true)
+        );
         let fc: FileConfig = toml::from_str(
             "[providers.claude-acp]\nbilling = \"metered\"\nmodel = \"opus\"\nargs = [\"-v\"]\n",
         )

@@ -429,9 +429,11 @@ for line in sys.stdin:
         });
 
         let cwd = tempfile::tempdir().unwrap();
-        let probe = hrdr_agent::acp::probe_acp_client(&client, cwd.path(), Duration::from_secs(5))
-            .await
-            .expect("fake ACP probe succeeds");
+        let spec = hrdr_agent::acp::builtin_acp_preset("agy").expect("agy preset");
+        let probe =
+            hrdr_agent::acp::probe_acp_client(&client, &spec, cwd.path(), Duration::from_secs(5))
+                .await
+                .expect("fake ACP probe succeeds");
         server.await.unwrap();
         client.shutdown().await;
 

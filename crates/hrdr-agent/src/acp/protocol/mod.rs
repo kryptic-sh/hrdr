@@ -110,7 +110,7 @@ impl AcpBilling {
     /// [`PROVISIONAL_ACP_BILLING`]. `None` is a custom provider.
     pub fn default_for(preset: Option<&str>) -> Self {
         match preset {
-            Some("claude-acp" | "agy") => Self::Subscription,
+            Some("claude-acp" | "agy" | "grok-acp") => Self::Subscription,
             Some("command-code-acp" | "opencode-acp") => Self::Metered,
             Some(_) | None => PROVISIONAL_ACP_BILLING,
         }
@@ -212,6 +212,13 @@ pub struct AcpServerSpec {
     /// and true for every other provider.
     #[serde(default = "reports_cost_default")]
     pub reports_cost: bool,
+    /// The ACP `authenticate` methods hrdr may invoke non-interactively, in
+    /// preference order (the config's `auth_methods` allowlist). After
+    /// `initialize`, hrdr authenticates with the first one the agent advertised
+    /// in `authMethods` and fails clearly when the agent advertised none of
+    /// them; empty sends no `authenticate` request at all.
+    #[serde(default)]
+    pub auth_methods: Vec<String>,
 }
 
 fn reports_cost_default() -> bool {
@@ -282,6 +289,16 @@ pub enum AcpError {
     /// A jailed agent tried to use an ACP provider: the ACP server runs its own
     /// agent binary and tools outside hrdr's in-process jail.
     JailRefused(String),
+    /// The agent advertised none of the auth methods its provider allows hrdr
+    /// to invoke non-interactively ([`AcpServerSpec::auth_methods`]), so it
+    /// cannot be authenticated without an interactive login hrdr does not run.
+    AuthMethodUnavailable {
+        provider: String,
+        /// The configured allowlist, in preference order.
+        allowed: Vec<String>,
+        /// The auth method ids the agent advertised in `initialize`.
+        advertised: Vec<String>,
+    },
 }
 
 /// Whether `c` is an invisible/bidi formatting mark that must never reach an
@@ -374,6 +391,32 @@ impl fmt::Display for AcpError {
                 f,
                 "ACP provider '{provider}' runs its own agent outside hrdr's jail — pick another model."
             ),
+            Self::AuthMethodUnavailable {
+                provider,
+                allowed,
+                advertised,
+            } => {
+                let labels = |ids: &[String]| {
+                    ids.iter()
+                        .map(|id| hrdr_tools::sanitize_display_label(id))
+                        .filter(|id| !id.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let advertised = labels(advertised);
+                write!(
+                    f,
+                    "ACP provider '{}' advertises none of the auth methods hrdr may use ({}){} \
+                     — sign in with the agent's own login or set its API key, then retry",
+                    hrdr_tools::sanitize_display_label(provider),
+                    labels(allowed),
+                    if advertised.is_empty() {
+                        "; it advertised none".to_string()
+                    } else {
+                        format!("; it advertised: {advertised}")
+                    }
+                )
+            }
         }
     }
 }
@@ -389,7 +432,8 @@ impl std::error::Error for AcpError {
             | Self::Timeout { .. }
             | Self::Protocol(_)
             | Self::AuthRequired { .. }
-            | Self::JailRefused(_) => None,
+            | Self::JailRefused(_)
+            | Self::AuthMethodUnavailable { .. } => None,
         }
     }
 }
@@ -487,6 +531,11 @@ pub struct AcpAuthMethod {
 pub struct AuthenticateParams {
     /// The `id` of the auth method the server advertised in `initialize`.
     pub method_id: String,
+    /// Optional vendor `_meta` extension object. hrdr sends
+    /// `{"headless": true}`: it is a headless client with no interactive login
+    /// to offer, and an agent that does not know the key ignores it.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 /// Result of the `initialize` handshake.

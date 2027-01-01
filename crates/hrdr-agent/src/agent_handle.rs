@@ -698,6 +698,7 @@ mod tests {
                 billing: crate::acp::AcpBilling::Subscription,
                 billing_configured: true,
                 reports_cost: true,
+                auth_methods: Vec::new(),
             },
             cwd: std::env::current_dir().expect("cwd"),
             client,

@@ -322,6 +322,7 @@ async fn a_closed_acp_client_leaves_no_process_behind() {
         billing: crate::acp::PROVISIONAL_ACP_BILLING,
         billing_configured: false,
         reports_cost: true,
+        auth_methods: Vec::new(),
     };
     let spawn = || {
         crate::acp::AcpClient::spawn(&spec, held.dir.path(), hrdr_tools::SandboxMode::Write)

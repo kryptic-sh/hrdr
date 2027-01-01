@@ -286,6 +286,7 @@ mod tests {
             billing,
             billing_configured,
             reports_cost: true,
+            auth_methods: Vec::new(),
         }
     }
 

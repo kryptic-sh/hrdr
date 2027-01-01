@@ -192,6 +192,7 @@ fn effective_billing_prefers_configured_then_detected_then_default() {
         billing,
         billing_configured,
         reports_cost: true,
+        auth_methods: Vec::new(),
     };
     assert_eq!(
         spec(AcpBilling::Metered, true).effective_billing(Some(AcpBilling::Subscription)),
@@ -342,9 +343,27 @@ fn parsed_auth_methods_keeps_valid_entries_and_defaults_blank_names() {
 fn authenticate_params_serialize_the_method_id_as_camel_case() {
     let params = serde_json::to_value(AuthenticateParams {
         method_id: "oauth".to_string(),
+        meta: None,
     })
     .expect("serialize AuthenticateParams");
-    assert_eq!(params, json!({ "methodId": "oauth" }));
+    assert_eq!(
+        params,
+        json!({ "methodId": "oauth" }),
+        "no meta is sent when none is set"
+    );
+}
+
+#[test]
+fn authenticate_params_serialize_the_headless_meta() {
+    let params = serde_json::to_value(AuthenticateParams {
+        method_id: "xai.api_key".to_string(),
+        meta: Some(json!({ "headless": true })),
+    })
+    .expect("serialize AuthenticateParams");
+    assert_eq!(
+        params,
+        json!({ "methodId": "xai.api_key", "_meta": { "headless": true } })
+    );
 }
 
 #[test]

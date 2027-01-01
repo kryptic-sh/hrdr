@@ -279,6 +279,7 @@ Built-in presets are auto-detected when their binary is on `PATH`:
 | `claude-acp`       | `claude-agent-acp`        | `subscription`    |
 | `codex-acp`        | `codex-acp`               | `metered`\*       |
 | `command-code-acp` | `cmd acp` (`cmdc` on Win) | `metered`         |
+| `grok-acp`         | `grok agent stdio`        | `subscription`    |
 
 To configure a custom ACP binary (or replace a built-in preset), add a
 `[providers.<name>]` table with `kind = "acp"` and a `command`:
@@ -312,6 +313,38 @@ billing = "metered"            # this Claude login bills per use
 An entry under a preset's name with no `command` and no `kind = "openai"` is
 such an override, so an HTTP provider under a preset's name needs
 `kind = "openai"`.
+
+### ACP authentication
+
+Some ACP agents must be told which auth method to use right after `initialize`.
+`auth_methods` is that allowlist, in preference order:
+
+```toml
+[providers.my-acp]
+kind = "acp"
+command = "my-agent-acp"
+auth_methods = ["xai.api_key", "cached_token"]
+```
+
+After the `initialize` handshake hrdr sends one `authenticate` request for the
+first method in `auth_methods` the agent advertised in `authMethods`, and fails
+clearly when the agent advertised none of them: it never invokes a method
+outside the allowlist, such as a browser login it cannot drive. With no
+`auth_methods` (the default, and every built-in preset but `grok-acp`) hrdr
+sends no `authenticate`. The request carries a headless `_meta`
+(`{"headless": true}`), and an agent that does not know the key ignores it. The
+`grok-acp` preset ships the allowlist `["xai.api_key", "cached_token"]`, so a
+Grok session uses `XAI_API_KEY` or a token from `grok login` and never opens a
+login flow; the user signs in with `grok login` themselves when neither exists.
+hrdr never forwards its own saved `xai` key into an ACP child's environment.
+
+Under a built-in preset's name an override may set `auth_methods` too, which
+replaces the preset's list:
+
+```toml
+[providers.grok-acp]
+auth_methods = ["cached_token"]
+```
 
 An ACP provider runs its own agent binary and its own tools outside hrdr's
 sandbox, so it cannot run in `jail`: a jailed session (effective mode `jail`)

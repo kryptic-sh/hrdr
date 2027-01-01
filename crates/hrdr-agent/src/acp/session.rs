@@ -437,6 +437,7 @@ mod tests {
                 billing: crate::acp::AcpBilling::Subscription,
                 billing_configured: false,
                 reports_cost: true,
+                auth_methods: Vec::new(),
             },
             cwd: PathBuf::from("/"),
             client,

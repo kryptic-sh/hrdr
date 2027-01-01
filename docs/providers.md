@@ -466,8 +466,8 @@ expected cost was stated (about $0.01 in all):
 
 ## Grok (xAI) support
 
-Requested 2026-12-20. The `xai` provider (alias `grok`) is built; the `grok-acp`
-preset and the ACP `authenticate` handshake it needs are not.
+Requested 2026-12-20. The `xai` provider (alias `grok`), the `grok-acp` ACP
+preset and the generic ACP `authenticate` handshake it needs are built.
 
 - **No third-party OAuth was found for xAI inference APIs.** xAI documents
   API-key auth (`XAI_API_KEY`), not an OpenAI/ChatGPT-style OAuth login. Grok
@@ -501,19 +501,27 @@ preset and the ACP `authenticate` handshake it needs are not.
   what xAI's endpoint returns for these fields rests on the owner's decision
   plus the vendor documentation, not on a request made from this machine; the
   first live run is where it is confirmed.
-- **Still open: a built-in ACP preset `grok-acp`** running `grok agent stdio`
-  (ACP v1 JSON-RPC, listed in the ACP registry/Zed catalog), using Grok Build's
-  own `grok login`/`grok login --device-auth` or `XAI_API_KEY` in the
-  environment; hrdr never forwards its saved `xai` key into the child env. This
-  needs a generic ACP `authenticate` handshake (hrdr never sends it today):
-  `AcpServerSpec.auth_methods` plus `ProviderConfig.auth_methods` allowlist,
-  `AcpClient::authenticate`, called after `initialize()` in `ensure_acp_session`
-  and `probe_acp_client`; Grok advertises `xai.api_key`, `cached_token`,
-  `grok.com` and `oidc`, so invoke the non-interactive allowlist
-  `["xai.api_key", "cached_token"]` with headless `_meta`, set
-  `GROK_DISABLE_AUTOUPDATER=1`, and fail clearly if none is advertised.
-  Follow-ups: `_meta.grokShell.availableCommands` and unverified live-binary
-  capabilities/platform behavior (Windows via PowerShell/WSL).
+- **The built-in ACP preset `grok-acp` and the ACP `authenticate` handshake are
+  built (2027-01-02).** The preset runs `grok agent stdio` (ACP v1 JSON-RPC,
+  listed in the ACP registry/Zed catalog) with `GROK_DISABLE_AUTOUPDATER=1`,
+  bills as `subscription`, and carries the non-interactive auth allowlist
+  `["xai.api_key", "cached_token"]`. hrdr authenticates an ACP connection with
+  Grok Build's own `grok login`/`grok login --device-auth` or `XAI_API_KEY` in
+  the child's environment; hrdr never forwards its saved `xai` key into the
+  child env. The generic handshake behind it: `AcpServerSpec.auth_methods` (the
+  config's `auth_methods` allowlist, ACP providers only),
+  `AcpClient::authenticate` with a headless `_meta` (`{"headless": true}`), and
+  `authenticate_acp_client` — the first allowlisted method the agent advertised
+  in `authMethods`, called after `initialize()` in `ensure_acp_session` and
+  `probe_acp_client`. An agent advertising none of the allowlisted methods fails
+  the turn with `AcpError::AuthMethodUnavailable` (naming the allowlist and what
+  the agent did advertise) rather than hrdr driving `grok.com`/`oidc`, the
+  interactive browser logins. **Not verified live:** the `_meta` key and the
+  advertised `authMethods` were not confirmed against a signed-in `grok` binary
+  on this machine (an unauthenticated `grok 1.0.121` advertises only
+  `grok.com`); an agent that does not know the `_meta` key ignores it per ACP's
+  extension rule. Follow-ups: `_meta.grokShell.availableCommands` and unverified
+  live-binary capabilities/platform behavior (Windows via PowerShell/WSL).
 
 ## Usage sources
 
