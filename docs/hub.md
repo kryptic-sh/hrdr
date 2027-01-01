@@ -134,11 +134,18 @@ harness.
   label sanitizer `toolHeadline` uses, and an arg row is clipped to one line
   rather than dumping raw JSON.
 - **What stays bespoke.** Markdown parsing, sanitization and cache, scroll
-  windowing and retention, scroll anchoring, the turn dividers, usage pills, ask
-  cards, the `transcript-notice` item, the queued-prompt marker, the sent-prompt
-  echo claim and command note, the error-card memory, auth and offline UI, and
-  every transcript item component: `TranscriptItem.svelte` draws one entry from
-  the fields the core's entry kind gives it.
+  windowing and retention, scroll anchoring, the turn dividers, the usage status
+  strip, ask cards, the `transcript-notice` item, the queued-prompt marker, the
+  sent-prompt echo claim and command note, the error-card memory, auth and
+  offline UI, and every transcript item component: `TranscriptItem.svelte` draws
+  one entry from the fields the core's entry kind gives it.
+- **One usage readout.** A `usage` event (`HubEvent::Usage`) states the tokens
+  and costs after every model round. The TUI draws them once in its bottom
+  status row, and the hub draws the same readout once in `#usage-status`, a
+  strip under the composer: `in: … · out: … · turn: $… · session: $…`, the cost
+  parts present only when the event carries them. Each round replaces that one
+  line instead of the transcript gaining an item, and the strip is cleared with
+  the transcript a session switch or stream `Reset` clears.
 - **Folding a batch.** `CoreTranscript.foldHubEvents` folds a batch of hub
   events into a full view (each event as the durable record line it stands for)
   for a history page or an offline cache. The hub still has neither — no

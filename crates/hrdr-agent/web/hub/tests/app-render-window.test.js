@@ -212,8 +212,11 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
     expect(document.querySelector(".interactive-question")).toHaveTextContent("Pick **one**");
     expect(document.querySelector(".interactive-question strong")).toBeNull();
     expect(screen.getByRole("button", { name: "1. **A**" })).toBeInTheDocument();
-    expect(document.querySelector(".usage-pill")).toHaveTextContent("in: 1 · out: 2");
-    expect(document.querySelector(".usage-pill strong")).toBeNull();
+    // The usage readout is one status strip under the composer, not a
+    // transcript item, and it is plain text.
+    expect(document.querySelector("#usage-status")).toHaveTextContent("in: 1 · out: 2");
+    expect(document.querySelector("#usage-status strong")).toBeNull();
+    expect(document.querySelector("#transcript #usage-status")).toBeNull();
 
     const promptInput = document.querySelector("#prompt-input");
     await fireEvent.input(promptInput, { target: { value: "**user request**" } });

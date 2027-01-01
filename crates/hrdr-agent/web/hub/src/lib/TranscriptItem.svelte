@@ -56,8 +56,6 @@
     </div>
     <div class="interactive-status">{item.status}</div>
   </div>
-{:else if item.type === "usage"}
-  <div class="usage-pill">{item.text}</div>
 {:else if item.type === "user"}
   <div class="msg-user">
     <MarkdownText text={item.text} {streaming} entryKey={item.id} />

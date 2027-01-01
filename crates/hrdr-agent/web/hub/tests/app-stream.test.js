@@ -124,6 +124,46 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(document.querySelector(".session-state-pill")).toHaveTextContent("running");
   });
 
+  it("keeps one usage readout outside the transcript, replaced by each model round", async () => {
+    capturePollTimer();
+    const stream = controllableSse();
+    let streamCalls = 0;
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      sseFrame(1, "usage", {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        cost_usd: 0.01234,
+        session_cost_usd: 0.5,
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("#usage-status")).toHaveTextContent(
+        "in: 10 · out: 5 · turn: $0.0123 · session: $0.5000",
+      ),
+    );
+    // A later model round states the session's usage again: the one readout
+    // moves on and the transcript gains no item for it.
+    stream.push(sseFrame(2, "usage", { prompt_tokens: 20, completion_tokens: 8 }));
+    await waitFor(() =>
+      expect(document.querySelector("#usage-status")).toHaveTextContent("in: 20 · out: 8"),
+    );
+    expect(document.querySelectorAll("#usage-status")).toHaveLength(1);
+    expect(document.querySelector("#transcript #usage-status")).toBeNull();
+    expect(document.querySelector(".transcript-item")).toBeNull();
+    stream.close();
+  });
+
   it("does not refresh sessions immediately after a successful ask reply", async () => {
     let sessionFetches = 0;
     installFetch((path) => {
@@ -336,7 +376,10 @@ describe("Svelte hub PWA stream rendering and actions", () => {
         alphaCalls += 1;
         streamHeaders["hs_a:" + alphaCalls] = Object.assign({}, init.headers || {});
         if (alphaCalls === 1) {
-          return sseResponse([sseFrame(1, "text_delta", { text: "alpha text" })]);
+          return sseResponse([
+            sseFrame(1, "text_delta", { text: "alpha text" }),
+            sseFrame(2, "usage", { prompt_tokens: 7, completion_tokens: 3 }),
+          ]);
         }
         return hangingStreamResponse();
       }
@@ -352,6 +395,9 @@ describe("Svelte hub PWA stream rendering and actions", () => {
 
     render(App);
     await waitFor(() => expect(screen.getByText("alpha text")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(document.querySelector("#usage-status")).toHaveTextContent("in: 7 · out: 3"),
+    );
     const alphaButton = screen.getByRole("button", { name: /alpha/ });
     await fireEvent.click(alphaButton);
     expect(screen.getByText("alpha text")).toBeInTheDocument();
@@ -362,6 +408,8 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     );
     expect(streamHeaders["hs_b:1"]["Last-Event-ID"]).toBeUndefined();
     expect(screen.queryByText("alpha text")).not.toBeInTheDocument();
+    // The usage readout is the session's too: it goes with the transcript.
+    expect(document.querySelector("#usage-status")).toBeNull();
     expect(document.querySelector(".placeholder")).toBeNull();
 
     await fireEvent.click(screen.getByRole("button", { name: /alpha/ }));

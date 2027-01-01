@@ -75,7 +75,7 @@ describe("TranscriptItem render matrix", () => {
     error.unmount();
   });
 
-  it("keeps tool, usage, turn-divider, transcript-notice and ask entries plain", () => {
+  it("keeps tool, turn-divider, transcript-notice and ask entries plain", () => {
     const tool = render(TranscriptItem, {
       props: {
         item: makeItem({
@@ -102,16 +102,6 @@ describe("TranscriptItem render matrix", () => {
     expect(tool.container.querySelector(".tool-card h1")).toBeNull();
     expect(tool.container.querySelector(".tool-card code")).toBeNull();
     tool.unmount();
-
-    const usage = render(TranscriptItem, {
-      props: {
-        item: makeItem({ id: "us1", type: "usage", text: "**usage**" }),
-        onAskReply: vi.fn(),
-      },
-    });
-    expect(usage.container.querySelector(".usage-pill")).toHaveTextContent("**usage**");
-    expect(usage.container.querySelector(".usage-pill strong")).toBeNull();
-    usage.unmount();
 
     const divider = render(TranscriptItem, {
       props: {

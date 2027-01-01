@@ -169,6 +169,9 @@
   let sending = $state(false);
   let canceling = $state(false);
   let failedTurn = $state("");
+  // The session's latest usage readout, drawn in the status strip under the
+  // composer (the TUI's bottom status row) instead of one item per model round.
+  let usageText = $state("");
   let transcriptItems = $state([]);
   let showPlaceholder = $state(true);
   let toastMessage = $state("");
@@ -1211,6 +1214,7 @@
   // clears it, a stream `Reset` keeps the epoch the control frame named.
   function resetTranscriptState() {
     failedTurn = "";
+    usageText = "";
     clearTranscriptNotice();
     transcriptItems = [];
     queuedItems = [];
@@ -1747,6 +1751,8 @@
         break;
       }
       case "usage": {
+        // One readout for the whole session, kept current: the status strip
+        // replaces its text instead of the transcript gaining an item a round.
         const parts = [
           "in: " + String(ev.prompt_tokens || 0),
           "out: " + String(ev.completion_tokens || 0),
@@ -1757,7 +1763,7 @@
         if (typeof ev.session_cost_usd === "number") {
           parts.push("session: $" + ev.session_cost_usd.toFixed(4));
         }
-        addItem({ type: "usage", text: parts.join(" · ") });
+        usageText = parts.join(" · ");
         break;
       }
       default: {
@@ -2619,6 +2625,11 @@
           </div>
         </div>
       </form>
+      <!-- The TUI's bottom status row: the session's usage readout, one strip
+           kept current rather than one transcript item per model round. -->
+      {#if usageText !== ""}
+        <div id="usage-status" class="usage-status">{usageText}</div>
+      {/if}
     </footer>
   </main>
 </div>

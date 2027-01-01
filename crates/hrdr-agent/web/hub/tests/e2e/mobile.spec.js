@@ -698,7 +698,7 @@ test("secondary text is at least 12px on a phone", async ({ page, context }) => 
   await expect(page.locator(".activity-summary")).toHaveCount(1);
   await page.locator(".activity-summary").click();
   await expect(page.getByText("Pick")).toBeVisible();
-  await expect(page.locator(".usage-pill")).toBeVisible();
+  await expect(page.locator(".usage-status")).toBeVisible();
   await expect(page.locator(".tool-error-tail")).toHaveText("boom");
   await expect(page.locator(".wait-badge")).toBeVisible();
 
@@ -716,7 +716,7 @@ test("secondary text is at least 12px on a phone", async ({ page, context }) => 
     ".tool-badge",
     ".tool-label",
     ".tool-error-tail",
-    ".usage-pill",
+    ".usage-status",
     ".interactive-title",
   ];
   for (const viewport of PHONE_VIEWPORTS) {
