@@ -16,7 +16,11 @@ Current server scope:
 | Method                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `initialize`                                  | Returns protocol version 1, `agentInfo`, the capabilities below, and `authMethods: []`.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `session/new`                                 | Validates an absolute `cwd` and the trust gate, starts a saved session with a fresh opaque ACP session id, and returns it. Refuses non-empty client `mcpServers` with `-32602`; ignores `systemPrompt` and `additionalDirectories`.                                                                                                                                                                                                                                                                                                             |
+| `session/new`                                 | Validates an absolute `cwd` and the trust gate, starts a saved session, and returns its opaque ACP session id. Refuses non-empty client `mcpServers` with `-32602`; ignores `systemPrompt` and `additionalDirectories`.                                                                                                                                                                                                                                                                                                                         |
+| `session/load`                                | Re-opens a saved session in the given `cwd` and replays its history as `session/update` notifications (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`), without re-running any tool or model call. A tool call the transcript left open is replayed as failed. Refuses an untrusted `cwd`, a `sessionId` that belongs to another directory, a session another process holds, and non-empty client `mcpServers` with `-32602`.                                                                                    |
+| `session/resume`                              | Re-opens a saved session exactly as `session/load` does, and sends no replay updates.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `session/list`                                | Lists the sessions hrdr can see (live and saved), newest first, optionally filtered by an absolute `cwd`. Pages carry an opaque `cursor` / `nextCursor`; a listing is not a session start, so an untrusted `cwd` is listed like any other directory. A relative or unresolvable `cwd` filter, and a malformed cursor, are refused with `-32602`.                                                                                                                                                                                                |
+| `session/close`                               | Cancels an active turn, saves, releases the session's lock and returns `{}`. Idempotent: closing an id this process holds no session for also returns `{}`. A missing `sessionId` is refused with `-32602`.                                                                                                                                                                                                                                                                                                                                     |
 | `session/prompt`                              | Converts `text`, `resource_link` and `image` content blocks into the submitted prompt, streams `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) incrementally with display-clean text, waits for delegated sub-agent report turns, and returns `stopReason`: `end_turn`, `cancelled`, or `max_turn_requests` (`max_steps`). A failed turn returns JSON-RPC error `-32603`; a turn that hits `max_cost` returns `-32900` with `spent_usd` and `cap_usd` in `error.data`. |
 | `session/cancel`                              | Cancels the main turn and settles the in-flight prompt response with `stopReason: "cancelled"`. Detached sub-agents are not cancelled and may still finish and deliver their reports.                                                                                                                                                                                                                                                                                                                                                           |
 | `$/cancel_request`                            | Cancels the pending `session/prompt` request named by `requestId`. Unknown ids are ignored.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -27,6 +31,21 @@ Streamed assistant text and reasoning have hrdr's model-facing wrapper framing
 removed before they reach ACP; the persisted transcript keeps the raw records.
 `ContentBlock::Unknown` (audio, embedded resources and other unsupported blocks)
 is refused with `-32602`.
+
+## Session ids
+
+An ACP session id is opaque, stable across reconnects and processes, and bound
+to both the session's working directory and its hrdr session id, since hrdr
+session ids are unique only within their directory. `session/new`,
+`session/list` and `session/load` therefore hand a client an id a later
+`hrdr acp` process resolves back to the same saved session; `session/load` and
+`session/resume` refuse a `sessionId` that was not issued by `hrdr acp` or that
+belongs to another directory.
+
+A client-driven session is a `Persistence::Save` session, so it can be resumed
+later from a process of hrdr's own (`hrdr mcp`, another `hrdr acp`, the TUI)
+with its model, agent profile, sandbox mode and working directory, and a session
+started by `hrdr mcp` loads here and replays its history.
 
 ## Streamed updates
 
@@ -79,33 +98,39 @@ those come from hrdr's config and launch flags.
 
 `initialize` advertises only the implemented capabilities:
 
-- `loadSession: false`
+- `loadSession: true`
 - `promptCapabilities`: `image: true`, `audio: false`, `embeddedContext: false`
 - `mcpCapabilities`: `http: false`, `sse: false` (hrdr-configured MCP servers
   still connect internally)
-- `sessionCapabilities: {}` (ACP v1 marker objects; no session-lifecycle methods
-  are advertised)
+- `sessionCapabilities`: `list`, `close`, `resume` (ACP v1 marker objects);
+  `delete`, `options`, `title`, `additionalDirectories` and `systemPrompt` stay
+  unadvertised
 - `authMethods: []`
 
 Image prompt blocks are decoded into attachments on the submitted prompt; audio,
-embedded resources and `ContentBlock::Unknown` are refused with `-32602`.
-`session/load`, `session/list`, `session/close` and `session/resume` are not
-implemented yet. A client's `_meta` and `configId` fields are ignored: they
-change no session policy, model or configuration.
+embedded resources and `ContentBlock::Unknown` are refused with `-32602`. A
+client's `_meta` and `configId` fields are ignored: they change no session
+policy, model or configuration.
 
 ## Trust, sandbox and refusals
 
-- `session/new` requires an absolute, existing directory. A relative, missing or
-  non-directory `cwd` is refused with `-32602`.
+- `session/new`, `session/load`, `session/resume` and `session/list` require an
+  absolute, existing directory. A relative, missing or non-directory `cwd` is
+  refused with `-32602`.
 - Directory trust is hrdr's exact-path trust store plus the launch's `--trust` /
   `--trust-always`. An untrusted `cwd` is refused with `-32602` and a message
   naming how to trust it (`cd <dir> && hrdr --trust-always`, or
   `hrdr acp --trust-always` / `--trust` launched there, or
-  `hrdr acp --sandbox jail` to open untrusted directories confined).
+  `hrdr acp --sandbox jail` to open untrusted directories confined). A
+  `session/list` filter opens no session, so it lists an untrusted directory
+  like any other.
 - A launch that is explicitly jailed or read-only opens an untrusted `cwd`
   confined (`TrustMode::Untrusted`) instead of refusing.
 - Client-provided `mcpServers` are refused with `-32602`; MCP servers come from
   hrdr's own configuration, never from the client.
+- `session/load` and `session/resume` re-check trust and re-apply a saved agent
+  profile and read-only posture only where they narrow the launching config, so
+  no load can widen what another frontend started a session with.
 - ACP sessions narrow hrdr's tools to disallow detached background shell
   commands, recurring watches and cross-session messaging; sub-agent delegation
   remains available and its report turns are awaited. Sandbox policy, `max_cost`

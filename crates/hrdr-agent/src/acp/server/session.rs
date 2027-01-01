@@ -1,5 +1,6 @@
-//! ACP session lifecycle: `session/new`, `session/prompt`, `session/cancel`
-//! and the per-session prompt/cancel state over [`SessionHandle`].
+//! ACP session lifecycle: `session/new`, `session/load`, `session/resume`,
+//! `session/close`, `session/prompt`, `session/cancel` and the per-session
+//! prompt/cancel state over [`SessionHandle`].
 
 use std::collections::HashMap;
 use std::path::{
@@ -13,12 +14,15 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use serde_json::{
     Value,
     json,
 };
 
+use super::replay;
 use super::translate::{
     OutgoingUpdate,
     UpdateTranslator,
@@ -36,6 +40,7 @@ use crate::acp::{
     ACP_BUDGET_EXCEEDED_CODE,
     SessionNewResult,
     SessionPromptParams,
+    SessionResumeResult,
     StopReason,
 };
 use crate::session_host::TurnOutcome;
@@ -49,10 +54,12 @@ use crate::{
     Narrowing,
     PendingAsk,
     Persistence,
+    ResumeOptions,
     SessionCommand,
     SessionError,
     SessionEventBody,
     SessionHandle,
+    SessionId,
     SessionSpec,
     SessionStatus,
     Steer,
@@ -73,6 +80,17 @@ const ASK_WATCH_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SessionNewRequest {
+    pub(super) cwd: String,
+    #[serde(default)]
+    pub(super) mcp_servers: Vec<Value>,
+}
+
+/// Parameters accepted by `session/load` and `session/resume`. Extra ACP
+/// fields such as `_meta` are ignored.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SessionRestoreRequest {
+    pub(super) session_id: String,
     pub(super) cwd: String,
     #[serde(default)]
     pub(super) mcp_servers: Vec<Value>,
@@ -225,16 +243,24 @@ pub(super) fn begin_prompt(session: &Arc<AcpSession>) -> Option<PromptGuard> {
     })
 }
 
-/// Sessions this server process has started, keyed by ACP session id.
+/// Sessions live in this server process, keyed by ACP session id.
 #[derive(Default)]
 pub(super) struct SessionStore {
     sessions: Mutex<HashMap<String, Arc<AcpSession>>>,
 }
 
 impl SessionStore {
-    /// Register a newly started handle under a fresh opaque ACP session id.
+    /// Register a started handle under the ACP session id its working directory
+    /// and hrdr session id derive.
     pub(super) fn insert(&self, handle: SessionHandle) -> Arc<AcpSession> {
-        let session = Arc::new(AcpSession::new(handle, mint_acp_session_id()));
+        let snapshot = handle.snapshot();
+        let id = acp_session_id(&snapshot.cwd, snapshot.id.as_str());
+        self.insert_with_id(id, handle)
+    }
+
+    /// Register a started handle under the ACP session id `id`.
+    pub(super) fn insert_with_id(&self, id: String, handle: SessionHandle) -> Arc<AcpSession> {
+        let session = Arc::new(AcpSession::new(handle, id));
         self.sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -250,6 +276,42 @@ impl SessionStore {
             .get(id)
             .cloned()
     }
+
+    /// Remove an ACP session by id, returning it when it was registered.
+    pub(super) fn remove(&self, id: &str) -> Option<Arc<AcpSession>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id)
+    }
+}
+
+/// The ACP session id for the hrdr session `id` in `cwd`: opaque, stable
+/// across reconnects, and bound to both.
+///
+/// ACP session ids are the only handle a client keeps, and a later process
+/// must resolve one back to the saved session it names, so the id cannot be a
+/// random token this process minted. hrdr session ids are unique only within
+/// their working directory, so the id carries both, as base64url segments
+/// joined by `.` (which the base64url alphabet never contains).
+pub(super) fn acp_session_id(cwd: &Path, id: &str) -> String {
+    format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(cwd.to_string_lossy().as_bytes()),
+        URL_SAFE_NO_PAD.encode(id.as_bytes())
+    )
+}
+
+/// The working directory and hrdr session id an ACP session id was built from,
+/// or `None` when `acp_id` is not one [`acp_session_id`] produced.
+pub(super) fn parse_acp_session_id(acp_id: &str) -> Option<(PathBuf, String)> {
+    let (cwd, id) = acp_id.split_once('.')?;
+    let cwd = String::from_utf8(URL_SAFE_NO_PAD.decode(cwd).ok()?).ok()?;
+    let id = String::from_utf8(URL_SAFE_NO_PAD.decode(id).ok()?).ok()?;
+    if cwd.is_empty() || id.is_empty() {
+        return None;
+    }
+    Some((PathBuf::from(cwd), id))
 }
 
 /// Start a saved session for `session/new` and return its result.
@@ -258,12 +320,9 @@ pub(super) async fn create_session(
     request: SessionNewRequest,
 ) -> Result<Value, RpcError> {
     if !request.mcp_servers.is_empty() {
-        return Err(RpcError::invalid_params(
-            "client-provided mcpServers are not supported; configure MCP servers in hrdr's \
-             config.toml",
-        ));
+        return Err(client_mcp_servers_refused());
     }
-    let cwd = resolve_session_cwd(&request.cwd)?;
+    let cwd = resolve_session_cwd("session/new", &request.cwd)?;
     let trust = trust_for_cwd(&cwd, state.confined_launch)?;
     let handle = state
         .service
@@ -274,12 +333,7 @@ pub(super) async fn create_session(
                 name: None,
                 profile: None,
                 persistence: Persistence::Save,
-                narrowing: Narrowing {
-                    no_background_shell: true,
-                    no_watches: true,
-                    no_messaging: true,
-                    ..Default::default()
-                },
+                narrowing: acp_narrowing(),
                 wait_for_subagents: true,
             },
             trust,
@@ -294,6 +348,96 @@ pub(super) async fn create_session(
     };
     serde_json::to_value(result)
         .map_err(|error| RpcError::internal(format!("failed to encode session/new: {error}")))
+}
+
+/// Re-open a saved session for `session/load` (with history replay) or
+/// `session/resume` (without) and return the load result.
+///
+/// `method` only names the request in refusals, so a client sees which of the
+/// two it was that failed.
+pub(super) async fn restore_session(
+    state: &Arc<ServerState>,
+    method: &str,
+    request: SessionRestoreRequest,
+    replay_history: bool,
+) -> Result<Value, RpcError> {
+    if !request.mcp_servers.is_empty() {
+        return Err(client_mcp_servers_refused());
+    }
+    let cwd = resolve_session_cwd(method, &request.cwd)?;
+    let trust = trust_for_cwd(&cwd, state.confined_launch)?;
+    let session_id = session_id_for(method, &request.session_id, &cwd)?;
+    if state.sessions.get(&request.session_id).is_some() {
+        return Err(RpcError::invalid_params(format!(
+            "{method}: session {:?} is already open in this process",
+            request.session_id
+        )));
+    }
+    let handle = match state
+        .service
+        .resume(&session_id, &cwd, restore_options(trust))
+        .await
+    {
+        Ok(handle) => handle,
+        Err(SessionError::Unknown) => {
+            return Err(RpcError::invalid_params(format!(
+                "{method}: no saved session {session_id:?} in {}",
+                cwd.display()
+            )));
+        }
+        Err(error) => return Err(session_error_to_rpc(error)),
+    };
+    let updates = if replay_history {
+        match handle.history(&AgentRef::Main) {
+            Ok(records) => {
+                let snapshot = handle.snapshot();
+                replay::replay_updates(&records, snapshot.cwd, state.unix_style_paths)
+            }
+            Err(error) => {
+                // A history that cannot be read leaves nothing to replay, and a
+                // half-open session would keep holding the session's open lock:
+                // close it before refusing.
+                for note in handle.close().await.unwrap_or_default() {
+                    eprintln!("hrdr acp: {note}");
+                }
+                return Err(session_error_to_rpc(error));
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let session = state
+        .sessions
+        .insert_with_id(request.session_id.clone(), handle);
+    spawn_ask_watcher(state, &session);
+    for update in &updates {
+        send_update(state, &session.id, update).await?;
+    }
+    serde_json::to_value(SessionResumeResult::default())
+        .map_err(|error| RpcError::internal(format!("failed to encode {method}: {error}")))
+}
+
+/// Cancel and close the session `session_id` names, returning `{}`.
+///
+/// Idempotent: an id this process holds no session for — already closed, or
+/// never opened here — succeeds with `{}` like a close that had work to do.
+pub(super) async fn close_session(
+    state: &Arc<ServerState>,
+    session_id: &str,
+) -> Result<Value, RpcError> {
+    if session_id.trim().is_empty() {
+        return Err(RpcError::invalid_params(
+            "session/close requires a sessionId",
+        ));
+    }
+    let Some(session) = state.sessions.remove(session_id) else {
+        return Ok(json!({}));
+    };
+    let notes = session.handle.close().await.map_err(session_error_to_rpc)?;
+    for note in notes {
+        eprintln!("hrdr acp: {note}");
+    }
+    Ok(json!({}))
 }
 
 /// Watch a session's asks for its whole life and fail closed every ask that
@@ -547,19 +691,6 @@ pub(super) fn spawn_cancel_command(session: Arc<AcpSession>) {
     });
 }
 
-fn mint_acp_session_id() -> String {
-    use rand::RngExt as _;
-    use std::fmt::Write as _;
-
-    let mut bytes = [0u8; 16];
-    rand::rng().fill(&mut bytes);
-    let mut id = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(id, "{byte:02x}");
-    }
-    id
-}
-
 fn prompt_result(reason: StopReason) -> Value {
     json!({ "stopReason": reason.as_str() })
 }
@@ -575,21 +706,68 @@ async fn send_update(
         .map_err(|error| RpcError::internal(format!("failed to write session/update: {error}")))
 }
 
-fn resolve_session_cwd(raw: &str) -> Result<PathBuf, RpcError> {
+/// The tool narrowing every ACP session runs under.
+fn acp_narrowing() -> Narrowing {
+    Narrowing {
+        no_background_shell: true,
+        no_watches: true,
+        no_messaging: true,
+        ..Default::default()
+    }
+}
+
+/// The options `session/load` and `session/resume` hand the seam: hrdr's own
+/// model and profile, the ACP narrowing (which only ever narrows what the
+/// session saved) and this session's trust decision.
+fn restore_options(trust: TrustMode) -> ResumeOptions {
+    ResumeOptions {
+        model: None,
+        profile: None,
+        narrowing: acp_narrowing(),
+        trust: Some(trust),
+    }
+}
+
+fn client_mcp_servers_refused() -> RpcError {
+    RpcError::invalid_params(
+        "client-provided mcpServers are not supported; configure MCP servers in hrdr's config.toml",
+    )
+}
+
+/// Decode the ACP session id a client passed to `session/load` or
+/// `session/resume` and check that it is bound to the requested `cwd`.
+fn session_id_for(method: &str, raw: &str, cwd: &Path) -> Result<SessionId, RpcError> {
+    let Some((bound_cwd, id)) = parse_acp_session_id(raw) else {
+        return Err(RpcError::invalid_params(format!(
+            "{method}: sessionId {raw:?} was not issued by hrdr acp"
+        )));
+    };
+    let bound_cwd = std::fs::canonicalize(&bound_cwd).unwrap_or(bound_cwd);
+    if bound_cwd != cwd {
+        return Err(RpcError::invalid_params(format!(
+            "{method}: sessionId {raw:?} belongs to {}, not {}",
+            bound_cwd.display(),
+            cwd.display()
+        )));
+    }
+    Ok(SessionId::new(id))
+}
+
+/// Validate an ACP request's `cwd` (absolute, an existing directory) and return
+/// its canonical path. `method` names the request in refusals.
+pub(super) fn resolve_session_cwd(method: &str, raw: &str) -> Result<PathBuf, RpcError> {
     let path = Path::new(raw);
     if !path.is_absolute() {
         return Err(RpcError::invalid_params(format!(
-            "session/new cwd must be an absolute path, got {raw:?}"
+            "{method} cwd must be an absolute path, got {raw:?}"
         )));
     }
     let canonical = std::fs::canonicalize(path).map_err(|error| {
-        RpcError::invalid_params(format!(
-            "session/new cwd {raw:?} cannot be resolved: {error}"
-        ))
+        RpcError::invalid_params(format!("{method} cwd {raw:?} cannot be resolved: {error}"))
     })?;
     if !canonical.is_dir() {
         return Err(RpcError::invalid_params(format!(
-            "session/new cwd {raw:?} is not a directory"
+            "{method} cwd {raw:?} is not a directory"
         )));
     }
     Ok(canonical)
@@ -613,9 +791,12 @@ fn trust_for_cwd(cwd: &Path, confined_launch: bool) -> Result<TrustMode, RpcErro
 
 fn session_error_to_rpc(error: SessionError) -> RpcError {
     match error {
-        SessionError::Untrusted | SessionError::Config(_) => {
+        SessionError::Unknown | SessionError::Untrusted | SessionError::Config(_) => {
             RpcError::invalid_params(error.to_string())
         }
+        // A session another live instance holds cannot be opened here, so the
+        // request's sessionId cannot be served rather than the server failing.
+        SessionError::Busy { .. } => RpcError::invalid_params(error.to_string()),
         other => RpcError::internal(format!("session error: {other}")),
     }
 }
@@ -627,9 +808,15 @@ mod tests {
 
     #[test]
     fn a_relative_cwd_is_refused_with_invalid_params() {
-        let error = resolve_session_cwd("relative/path").expect_err("relative cwd is refused");
+        let error =
+            resolve_session_cwd("session/new", "relative/path").expect_err("relative cwd refuses");
         assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
         assert!(error.message.contains("absolute"), "{}", error.message);
+        assert!(
+            error.message.starts_with("session/new"),
+            "the refusing method is named: {}",
+            error.message
+        );
     }
 
     #[test]
@@ -637,7 +824,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = dir.path().join("file.txt");
         std::fs::write(&file, "x").expect("write file");
-        let error = resolve_session_cwd(&file.to_string_lossy()).expect_err("a file is refused");
+        let error = resolve_session_cwd("session/new", &file.to_string_lossy())
+            .expect_err("a file is refused");
         assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
         assert!(
             error.message.contains("not a directory"),
@@ -646,13 +834,71 @@ mod tests {
         );
 
         let missing = dir.path().join("missing");
-        let error =
-            resolve_session_cwd(&missing.to_string_lossy()).expect_err("missing is refused");
+        let error = resolve_session_cwd("session/new", &missing.to_string_lossy())
+            .expect_err("missing is refused");
         assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
         assert!(
             error.message.contains("cannot be resolved"),
             "{}",
             error.message
+        );
+    }
+
+    #[test]
+    fn an_acp_session_id_round_trips_its_working_directory_and_hrdr_id() {
+        let cwd = PathBuf::from("/repo/project");
+        let id = acp_session_id(&cwd, "sess-1");
+        assert_eq!(
+            parse_acp_session_id(&id),
+            Some((cwd, "sess-1".to_string())),
+            "{id}"
+        );
+        // The same pair always yields the same id, and a different directory
+        // yields a different one.
+        assert_eq!(acp_session_id(Path::new("/repo/project"), "sess-1"), id);
+        assert_ne!(acp_session_id(Path::new("/repo/other"), "sess-1"), id);
+        // Opaque: the ids ride inside base64url segments, not as the paths.
+        assert!(!id.contains("/repo"));
+    }
+
+    #[test]
+    fn an_id_that_is_not_an_acp_session_id_does_not_parse() {
+        for bad in [
+            "",
+            "plain-hex",
+            "not.*base64",
+            "L3JlcG8=.",
+            ".c2Vzcy0x",
+            "L3JlcG8.c2Vzcy0x.extra",
+        ] {
+            assert_eq!(parse_acp_session_id(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_id_bound_to_another_directory_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = std::fs::canonicalize(dir.path()).expect("canonical cwd");
+        let other = cwd.join("other");
+        std::fs::create_dir_all(&other).expect("other dir");
+
+        let error = session_id_for("session/load", "not-an-id", &cwd)
+            .expect_err("an id hrdr did not issue is refused");
+        assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
+        assert!(error.message.contains("session/load"), "{}", error.message);
+
+        let elsewhere = acp_session_id(&other, "sess-1");
+        let error = session_id_for("session/load", &elsewhere, &cwd)
+            .expect_err("an id bound to another directory is refused");
+        assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
+        assert!(error.message.contains("belongs to"), "{}", error.message);
+
+        let id = acp_session_id(&cwd, "sess-1");
+        assert_eq!(
+            session_id_for("session/load", &id, &cwd)
+                .expect("a matching id resolves")
+                .as_str(),
+            "sess-1"
         );
     }
 

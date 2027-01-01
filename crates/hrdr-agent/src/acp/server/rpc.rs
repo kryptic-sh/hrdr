@@ -13,9 +13,11 @@ use serde_json::{
 use tokio::io::BufReader;
 
 use super::capabilities;
+use super::list;
 use super::session::{
     self,
     SessionNewRequest,
+    SessionRestoreRequest,
 };
 use super::{
     RpcError,
@@ -27,9 +29,15 @@ use crate::acp::{
     METHOD_CANCEL_REQUEST,
     METHOD_INITIALIZE,
     METHOD_SESSION_CANCEL,
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_LIST,
+    METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
     METHOD_SESSION_PROMPT,
+    METHOD_SESSION_RESUME,
     SessionCancelParams,
+    SessionCloseParams,
+    SessionListParams,
     SessionPromptParams,
     read_acp_line,
 };
@@ -180,6 +188,14 @@ async fn handle_line(state: &Arc<ServerState>, text: &str) {
                 .await;
         }
         METHOD_SESSION_NEW => handle_session_new(state, id, params).await,
+        METHOD_SESSION_LOAD => {
+            handle_session_restore(state, id, params, METHOD_SESSION_LOAD, true).await;
+        }
+        METHOD_SESSION_RESUME => {
+            handle_session_restore(state, id, params, METHOD_SESSION_RESUME, false).await;
+        }
+        METHOD_SESSION_LIST => handle_session_list(state, id, params).await,
+        METHOD_SESSION_CLOSE => handle_session_close(state, id, params).await,
         METHOD_SESSION_PROMPT => handle_session_prompt(state, id, params).await,
         other => {
             state
@@ -208,6 +224,72 @@ async fn handle_session_new(state: &Arc<ServerState>, id: Value, params: Value) 
         }
     };
     match session::create_session(state, request).await {
+        Ok(result) => state.send(&jsonrpc_result(id, result)).await,
+        Err(error) => state.send(&error.into_response(id)).await,
+    }
+}
+
+async fn handle_session_restore(
+    state: &Arc<ServerState>,
+    id: Value,
+    params: Value,
+    method: &str,
+    replay: bool,
+) {
+    let request: SessionRestoreRequest = match serde_json::from_value(params) {
+        Ok(request) => request,
+        Err(error) => {
+            state
+                .send(&jsonrpc_error(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    &format!("invalid params: {error}"),
+                ))
+                .await;
+            return;
+        }
+    };
+    match session::restore_session(state, method, request, replay).await {
+        Ok(result) => state.send(&jsonrpc_result(id, result)).await,
+        Err(error) => state.send(&error.into_response(id)).await,
+    }
+}
+
+async fn handle_session_list(state: &Arc<ServerState>, id: Value, params: Value) {
+    let params: SessionListParams = match serde_json::from_value(params) {
+        Ok(params) => params,
+        Err(error) => {
+            state
+                .send(&jsonrpc_error(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    &format!("invalid params: {error}"),
+                ))
+                .await;
+            return;
+        }
+    };
+    match list::list_sessions(state, params) {
+        Ok(result) => state.send(&jsonrpc_result(id, result)).await,
+        Err(error) => state.send(&error.into_response(id)).await,
+    }
+}
+
+async fn handle_session_close(state: &Arc<ServerState>, id: Value, params: Value) {
+    let request: SessionCloseParams = match serde_json::from_value(params) {
+        Ok(request) => request,
+        Err(error) => {
+            state
+                .send(&jsonrpc_error(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    &format!("invalid params: {error}"),
+                ))
+                .await;
+            return;
+        }
+    };
+    match session::close_session(state, &request.session_id).await {
         Ok(result) => state.send(&jsonrpc_result(id, result)).await,
         Err(error) => state.send(&error.into_response(id)).await,
     }

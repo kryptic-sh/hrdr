@@ -17,7 +17,7 @@ pub(super) fn initialize_result() -> Value {
             "version": env!("CARGO_PKG_VERSION"),
         },
         "agentCapabilities": {
-            "loadSession": false,
+            "loadSession": true,
             "promptCapabilities": {
                 "image": true,
                 "audio": false,
@@ -27,7 +27,11 @@ pub(super) fn initialize_result() -> Value {
                 "http": false,
                 "sse": false,
             },
-            "sessionCapabilities": {},
+            "sessionCapabilities": {
+                "list": {},
+                "close": {},
+                "resume": {},
+            },
         },
         "authMethods": [],
     })
@@ -38,12 +42,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initialize_result_advertises_protocol_one_and_only_image_prompts() {
+    fn initialize_result_advertises_the_implemented_session_capabilities() {
         let result = initialize_result();
         assert_eq!(result["protocolVersion"], ACP_PROTOCOL_VERSION);
         assert_eq!(result["agentInfo"]["name"], "hrdr");
         assert_eq!(result["agentInfo"]["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(result["agentCapabilities"]["loadSession"], json!(false));
+        assert_eq!(result["agentCapabilities"]["loadSession"], json!(true));
         assert_eq!(
             result["agentCapabilities"]["promptCapabilities"],
             json!({ "image": true, "audio": false, "embeddedContext": false })
@@ -54,13 +58,13 @@ mod tests {
         );
         assert_eq!(
             result["agentCapabilities"]["sessionCapabilities"],
-            json!({})
+            json!({ "list": {}, "close": {}, "resume": {} })
         );
         assert_eq!(result["authMethods"], json!([]));
         let parsed: crate::acp::AgentCapabilities =
             serde_json::from_value(result["agentCapabilities"].clone())
                 .expect("agent capabilities parse");
-        assert!(!parsed.load_session);
+        assert!(parsed.load_session);
         assert!(parsed.prompt_capabilities.image);
         assert!(!parsed.prompt_capabilities.audio);
         assert!(!parsed.prompt_capabilities.embedded_context);
@@ -68,9 +72,13 @@ mod tests {
             parsed.mcp_capabilities,
             crate::acp::McpCapabilities::default()
         );
-        assert_eq!(
-            parsed.session_capabilities,
-            crate::acp::SessionCapabilities::default()
-        );
+        let sessions = parsed.session_capabilities;
+        assert!(sessions.list && sessions.close && sessions.resume);
+        // The lifecycle methods this server does not implement stay unadvertised.
+        assert!(!sessions.delete);
+        assert!(!sessions.options);
+        assert!(!sessions.title);
+        assert!(!sessions.additional_directories);
+        assert!(!sessions.system_prompt);
     }
 }

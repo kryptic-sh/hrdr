@@ -1,11 +1,14 @@
 //! ACP v1 server: a stdio translator over the session seam.
 //!
-//! Exposes `initialize`, `session/new`, `session/prompt` (text and
-//! `resource_link`), `session/cancel` and `$/cancel_request`. Stdout carries
-//! newline-delimited JSON-RPC 2.0 frames; diagnostics stay on stderr.
+//! Exposes `initialize`, `session/new`, `session/load`, `session/resume`,
+//! `session/list`, `session/close`, `session/prompt`, `session/cancel` and
+//! `$/cancel_request`. Stdout carries newline-delimited JSON-RPC 2.0 frames;
+//! diagnostics stay on stderr.
 
 mod capabilities;
+mod list;
 mod permission;
+mod replay;
 mod rpc;
 mod session;
 mod translate;

@@ -815,6 +815,29 @@ impl AcpClient {
         write_json_line_shared(&self.writer, &frame).await
     }
 
+    /// List the agent's sessions via `session/list`, optionally filtered to
+    /// `cwd` and paged with the opaque `cursor` a previous page returned.
+    pub async fn session_list(
+        &self,
+        cwd: Option<&Path>,
+        cursor: Option<&str>,
+    ) -> Result<SessionListResult, AcpError> {
+        let params = SessionListParams {
+            cwd: cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
+            cursor: cursor.map(str::to_string),
+        };
+        self.call(METHOD_SESSION_LIST, &params).await
+    }
+
+    /// Close an existing ACP session via `session/close`.
+    pub async fn session_close(&self, session_id: &str) -> Result<(), AcpError> {
+        let params = SessionCloseParams {
+            session_id: session_id.to_string(),
+        };
+        let _: SessionCloseResult = self.call(METHOD_SESSION_CLOSE, &params).await?;
+        Ok(())
+    }
+
     /// Stop the client for good without waiting: kill the spawned agent and
     /// what it started, and fail every pending and later request.
     pub(crate) fn kill(&self) {
