@@ -1078,6 +1078,24 @@
       .sidebar.open { transform: translateX(0); }
       .drawer-backdrop.open { display: block; }
       .shortcut-hint { display: none; }
+      /* 12px floor for the secondary text a phone would otherwise set at 10–11px. */
+      .machine-header,
+      .machine-badge,
+      .session-state-pill,
+      .session-meta,
+      .session-cwd,
+      .wait-badge,
+      .active-sub,
+      .failed-turn,
+      .stream-badge,
+      .turn-divider,
+      .tool-badge,
+      .tool-error-tail,
+      .tool-label,
+      .usage-pill,
+      .interactive-title {
+        font-size: 12px;
+      }
     }
 
 #auth-connect-btn,

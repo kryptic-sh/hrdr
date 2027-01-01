@@ -57,7 +57,11 @@ async function respondJson(route, data, status = 200, headers = {}) {
   });
 }
 
-async function mockSignedInHub(page, { version } = {}) {
+async function mockSignedInHub(page, { sessions, frames, version } = {}) {
+  const sessionList = sessions || [makeSession()];
+  const streamFrames = frames || [
+    sseFrame(1, "text_delta", { text: "phone ready" }),
+  ];
   const versionHeaders = () =>
     version ? { "X-Hrdr-Version": version.current } : {};
   let streamCalls = 0;
@@ -67,7 +71,7 @@ async function mockSignedInHub(page, { version } = {}) {
       return respondJson(route, { mode: "bearer" }, 200, versionHeaders());
     }
     if (pathname === "/api/sessions") {
-      return respondJson(route, [makeSession()], 200, versionHeaders());
+      return respondJson(route, sessionList, 200, versionHeaders());
     }
     if (pathname === "/api/sessions/hs_a/stream") {
       streamCalls += 1;
@@ -78,7 +82,7 @@ async function mockSignedInHub(page, { version } = {}) {
           "Cache-Control": "no-cache",
           ...versionHeaders(),
         },
-        body: streamCalls === 1 ? sseFrame(1, "text_delta", { text: "phone ready" }) : "",
+        body: streamCalls === 1 ? streamFrames.join("") : "",
       });
     }
     return respondJson(route, { error: "unexpected " + pathname }, 404, versionHeaders());
@@ -328,4 +332,63 @@ test("the transcript and session list contain their own over-scroll", async ({
       sessionList: "contain",
     });
   }
+});
+
+test("secondary text is at least 12px on a phone", async ({ page, context }) => {
+  const FLOOR_PX = 12;
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page, {
+    sessions: [makeSession({ run_state: "waiting_ask" })],
+    frames: [
+      sseFrame(1, "turn_start"),
+      sseFrame(2, "tool_start", { id: "t1", name: "shell", args: "echo hi" }),
+      sseFrame(3, "tool_end", { id: "t1", name: "shell", ok: false, result: "boom" }),
+      sseFrame(4, "usage", { prompt_tokens: 1, completion_tokens: 2 }),
+      sseFrame(5, "ask_prompt", { request_id: "req1", question: "Pick", options: ["A"] }),
+    ],
+  });
+  await page.setViewportSize(PHONE_VIEWPORTS[0]);
+  await page.goto("/");
+  await expect(page.getByText("Pick")).toBeVisible();
+  await expect(page.locator(".usage-pill")).toBeVisible();
+  await expect(page.locator(".tool-error-tail")).toHaveText("boom");
+  await expect(page.locator(".wait-badge")).toBeVisible();
+
+  const selectors = [
+    ".machine-header",
+    ".machine-badge",
+    ".session-state-pill",
+    ".session-meta",
+    ".session-cwd",
+    ".wait-badge",
+    ".active-sub",
+    ".failed-turn",
+    ".stream-badge",
+    ".turn-divider",
+    ".tool-badge",
+    ".tool-label",
+    ".tool-error-tail",
+    ".usage-pill",
+    ".interactive-title",
+  ];
+  for (const viewport of PHONE_VIEWPORTS) {
+    await page.setViewportSize(viewport);
+    for (const selector of selectors) {
+      const fonts = await page
+        .locator(selector)
+        .evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).fontSize)));
+      expect(fonts.length, `${selector} is rendered at ${viewport.width}px`).toBeGreaterThan(0);
+      for (const size of fonts) {
+        expect(size, `${selector} font-size at ${viewport.width}px`).toBeGreaterThanOrEqual(FLOOR_PX);
+      }
+    }
+  }
+
+  // Desktop keeps the sizes the phone floor does not touch.
+  await page.setViewportSize(DESKTOP_VIEWPORT);
+  const desktopFloors = await page.evaluate(() => ({
+    machineHeader: getComputedStyle(document.querySelector(".machine-header")).fontSize,
+    toolLabel: getComputedStyle(document.querySelector(".tool-label")).fontSize,
+  }));
+  expect(desktopFloors).toEqual({ machineHeader: "11px", toolLabel: "10px" });
 });
