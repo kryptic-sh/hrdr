@@ -13,18 +13,18 @@ then the description shortens along the phase's own ladder — one mapped tool
 call to the kind of work and `running a tool` (an unmapped one straight to
 `running a tool`), several to `running 2 tools` and `running tools`, waiting to
 `waiting…` — and last the row is cut at its tail). It is a row below the last
-message, above the todo and agent panels; it scrolls away with them. `@`
-completes sub-agent names (routing the message to that agent) and file paths
-(attaching the file — an image or PDF is sent as the file itself, decided by its
-leading bytes rather than its extension, and `Ctrl+]` attaches one straight off
-the clipboard), typing `/` opens a slash-command menu, `:` invokes a custom
-command, and `!` runs a shell command in the background (`!git status` — it
-returns at once and streams into the background panel and the status-bar count;
-when it finishes, the command and its output stand in the transcript and go to
-the model with your next message, without a turn of their own; `/new` and
-`/resume` stop one still running; your `!` commands skip hrdr's shell
-guardrails). All share one popup: at most five rows (scroll for more), anchored
-above the token being completed. After a command name + space the popup
+message, above the queued prompts and the todo and agent panels; it scrolls away
+with them. `@` completes sub-agent names (routing the message to that agent) and
+file paths (attaching the file — an image or PDF is sent as the file itself,
+decided by its leading bytes rather than its extension, and `Ctrl+]` attaches
+one straight off the clipboard), typing `/` opens a slash-command menu, `:`
+invokes a custom command, and `!` runs a shell command in the background
+(`!git status` — it returns at once and streams into the background panel and
+the status-bar count; when it finishes, the command and its output stand in the
+transcript and go to the model with your next message, without a turn of their
+own; `/new` and `/resume` stop one still running; your `!` commands skip hrdr's
+shell guardrails). All share one popup: at most five rows (scroll for more),
+anchored above the token being completed. After a command name + space the popup
 completes the **argument** too — enum values (`/thinking on`, `/verbose on`),
 theme names, session ids for `/resume`, and a command's declared `args:` values.
 

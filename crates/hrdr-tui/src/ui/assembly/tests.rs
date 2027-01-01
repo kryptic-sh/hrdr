@@ -2,10 +2,11 @@ use super::*;
 
 /// Test 5 — render-cache equivalence and invalidation.
 ///
-/// `transcript_chunks()` cannot be called in unit tests (requires a live `App`
-/// and a ratatui `Frame`), so these tests exercise the pure building blocks it
-/// is made of: `entry_content_hash`, `cached_body`, and `cached_block`.  Each
-/// test targets a distinct failure mode:
+/// `draw_chunks()` cannot be called in unit tests (requires a live `App` and a
+/// ratatui `Frame`), so `test_transcript_chunks!` lines its chunks up through
+/// `materialize_transcript` and `queued_chunks`, and these tests exercise the
+/// pure building blocks those are made of: `entry_content_hash`, `cached_body`,
+/// and `cached_block`. Each test targets a distinct failure mode:
 ///
 /// * **wrong-content-served**: a warm cache hit returns different bytes than
 ///   the closure that originally populated it (caught by `cached_body_warm_hit_equals_cold_render`).

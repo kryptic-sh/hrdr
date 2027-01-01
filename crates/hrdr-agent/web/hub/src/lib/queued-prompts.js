@@ -1,6 +1,7 @@
 // A prompt queued behind the session's running turn: drawn under the
 // transcript before its turn starts, the way the TUI draws its pending block
-// (`transcript_chunks` in `crates/hrdr-tui/src/ui/assembly.rs`), and gone once
+// (`queued_chunks` and `materialize_transcript` in
+// `crates/hrdr-tui/src/ui/assembly.rs`), and gone once
 // the turn drains it.
 //
 // The queue is session state, not transcript history. The node reports the

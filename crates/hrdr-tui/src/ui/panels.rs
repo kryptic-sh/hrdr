@@ -767,7 +767,9 @@ pub(super) enum Above {
     /// between its pad and the next block's own; an **untinted** one already
     /// supplies the blank row in its bottom pad. A listed activity section's
     /// trailing gap row is reported untinted whatever its surface: it is that
-    /// blank row itself, so no separator stacks on it.
+    /// blank row itself, so no separator stacks on it. A queued prompt is
+    /// reported untinted for the same reason: the trailing separator row it
+    /// draws is what the block below it sits off.
     Block(Color),
     /// The working status row: one plain row on the terminal's own background
     /// with no pad rows of its own, so a tinted block below it always needs the
@@ -788,7 +790,8 @@ pub(super) enum Above {
 /// pad rows and no separators: the row sits flush against the blocks either
 /// side of it.
 ///
-/// Empty when no turn is working on the pane in view.
+/// Empty when the pane in view is neither working, compacting, nor
+/// auto-resuming.
 pub(super) fn working_row_chunks(app: &App, width: u16, above: Above) -> Vec<Chunk<'static>> {
     let Some(lines) = loader_line(app, width) else {
         return Vec::new();
