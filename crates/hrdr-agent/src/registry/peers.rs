@@ -7,14 +7,22 @@ use super::{
     AgentRegistry,
     MAIN_KEY,
 };
-use crate::Envelope;
 #[cfg(doc)]
 use crate::Mailbox;
 use crate::messaging::SendStatus;
 use crate::router::{
+    Destination,
     EMPTY_MESSAGE,
+    Message,
+    Receipt,
     Refused,
     over_limit_message,
+};
+use crate::{
+    AgentId,
+    Origin,
+    PeerKind,
+    Steer,
 };
 
 /// What a same-session relay answers when the sending key names no entry.
@@ -82,12 +90,13 @@ impl AgentRegistry {
     /// `from_key` to the session's main agent, without ending the sub-agent's
     /// run.
     ///
-    /// Sends an [`Envelope::subagent_to_main`] through the session's router,
-    /// which records the [`crate::AgentEvent::PeerRelayed`] acceptance entry on
-    /// [`MAIN_KEY`] and wakes an idle main agent through [`Self::main_wake`].
-    /// Returns [`SendStatus::Unavailable`] when no [`MAIN_KEY`] entry is
-    /// registered. The sub-agent needs no `peer_access` grant for this route;
-    /// only sibling DMs and cross-session main traffic are gated.
+    /// Sends an `Origin::Peer(.., SubagentToMain)` message through the
+    /// session's router, which records the [`crate::AgentEvent::PeerRelayed`]
+    /// acceptance entry on [`MAIN_KEY`] and wakes an idle main agent through
+    /// [`Self::main_wake`]. Returns [`SendStatus::Unavailable`] when no
+    /// [`MAIN_KEY`] entry is registered. The sub-agent needs no `peer_access`
+    /// grant for this route; only sibling DMs and cross-session main traffic
+    /// are gated.
     pub fn relay_subagent_to_main(
         &self,
         from_key: u64,
@@ -95,23 +104,24 @@ impl AgentRegistry {
     ) -> Result<SendStatus, String> {
         let router = self.router();
         let delivered = router.sender(from_key).and_then(|sender| {
-            router.deliver(
-                crate::AgentId::Main,
-                Envelope::subagent_to_main(crate::PeerMessage {
-                    sender,
-                    body,
-                    content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
-                    attachments: Vec::new(),
-                }),
+            router.send(
+                Destination::Agent(AgentId::Main),
+                Message::new(
+                    Origin::Peer(sender, PeerKind::SubagentToMain),
+                    Steer::plain(body),
+                ),
             )
         });
         match delivered {
-            Ok(status) => Ok(status),
+            Ok(receipt) => Ok(receipt.delivered()),
             Err(Refused::EmptyBody) => Err(EMPTY_MESSAGE.to_string()),
             Err(Refused::OverLimit | Refused::TooLarge) => Err(over_limit_message()),
             Err(Refused::SenderUnregistered) => Err(SENDER_UNREGISTERED.to_string()),
             Err(Refused::SenderNotSubagent) => {
                 Err("only live background sub-agents can message their main agent".to_string())
+            }
+            Err(Refused::MismatchedAttachments) => {
+                Err("cross-session attachment frames cannot ride an in-session message".to_string())
             }
             Err(
                 Refused::Unregistered
@@ -199,10 +209,10 @@ impl AgentRegistry {
     /// Relay a direct peer message from granted sub-agent `from_key` to live
     /// sibling sub-agent `task#<to_bg_id>`.
     ///
-    /// Sends an [`Envelope::sibling_peer`] through the session's router, which
-    /// checks `from_key` holds `peer_access`, delivers onto the addressed
-    /// sibling's [`Mailbox`] (waking its retention `linger`, as
-    /// [`Self::send_prompt`] does) and records one
+    /// Sends an `Origin::Peer(.., SiblingToSibling)` message through the
+    /// session's router, which checks `from_key` holds `peer_access`, delivers
+    /// onto the addressed sibling's [`Mailbox`] (waking its retention `linger`,
+    /// as [`Self::send_prompt`] does) and records one
     /// [`crate::AgentEvent::PeerRelayed`] entry on [`MAIN_KEY`] without
     /// pushing anything into [`MAIN_KEY`]'s mailbox.
     pub fn relay_sibling_dm(
@@ -213,34 +223,37 @@ impl AgentRegistry {
     ) -> Result<SendStatus, String> {
         let router = self.router();
         let delivered = router.sender(from_key).and_then(|sender| {
-            router.deliver(
-                crate::AgentId::Task(to_bg_id),
-                Envelope::sibling_peer(crate::PeerMessage {
-                    sender,
-                    body,
-                    content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
-                    attachments: Vec::new(),
-                }),
+            router.send(
+                Destination::Agent(AgentId::Task(to_bg_id)),
+                Message::new(
+                    Origin::Peer(sender, PeerKind::SiblingToSibling),
+                    Steer::plain(body),
+                ),
             )
         });
-        delivered.map_err(|refused| match refused {
-            Refused::EmptyBody => EMPTY_MESSAGE.to_string(),
-            Refused::OverLimit | Refused::TooLarge => over_limit_message(),
-            Refused::SenderUnregistered => SENDER_UNREGISTERED.to_string(),
-            Refused::SenderNotSubagent => {
-                "only live background sub-agents can send sibling peer DMs".to_string()
-            }
-            Refused::NoPeerAccess => "peer access is not granted for this sub-agent; ask the \
-                                      main agent to grant it with `agent_peer_access`"
-                .to_string(),
-            Refused::Unregistered | Refused::ViewOnly => format!(
-                "no live sibling sub-agent task#{to_bg_id}; call `session_list` for the current \
-                 list"
-            ),
-            Refused::SelfMessage => "cannot send a peer DM to yourself".to_string(),
-            Refused::Retired => {
-                format!("sibling sub-agent task#{to_bg_id} is no longer accepting messages")
-            }
-        })
+        delivered
+            .map(Receipt::delivered)
+            .map_err(|refused| match refused {
+                Refused::EmptyBody => EMPTY_MESSAGE.to_string(),
+                Refused::OverLimit | Refused::TooLarge => over_limit_message(),
+                Refused::SenderUnregistered => SENDER_UNREGISTERED.to_string(),
+                Refused::SenderNotSubagent => {
+                    "only live background sub-agents can send sibling peer DMs".to_string()
+                }
+                Refused::NoPeerAccess => "peer access is not granted for this sub-agent; ask the \
+                                          main agent to grant it with `agent_peer_access`"
+                    .to_string(),
+                Refused::Unregistered | Refused::ViewOnly => format!(
+                    "no live sibling sub-agent task#{to_bg_id}; call `session_list` for the \
+                     current list"
+                ),
+                Refused::SelfMessage => "cannot send a peer DM to yourself".to_string(),
+                Refused::Retired => {
+                    format!("sibling sub-agent task#{to_bg_id} is no longer accepting messages")
+                }
+                Refused::MismatchedAttachments => {
+                    "cross-session attachment frames cannot ride an in-session message".to_string()
+                }
+            })
     }
 }

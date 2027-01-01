@@ -67,8 +67,10 @@ use super::discovery::PeerDiscovery;
 use super::identity::generate_request_id;
 use super::protocol::MAX_MESSAGE_BYTES;
 use crate::router::{
-    SessionAddress,
-    SessionRouter,
+    Destination,
+    Message,
+    MessageRouter,
+    body_error,
 };
 use crate::seam::{
     Mailbox,
@@ -863,7 +865,7 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
     };
     let (session_id, cwd, message) = (field("session_id")?, field("cwd")?, field("message")?);
     let to = match args.get("peer") {
-        None | Some(Value::Null) => SessionAddress::Local { session_id, cwd },
+        None | Some(Value::Null) => Destination::Session { session_id, cwd },
         Some(Value::String(name)) => {
             let trimmed = name.trim();
             if trimmed.is_empty() {
@@ -871,15 +873,17 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
                     "session_message `peer` must be a non-empty string when provided".to_string(),
                 );
             }
-            SessionAddress::Peer {
+            Destination::Peer {
                 peer: trimmed.to_owned(),
-                session_id,
+                session_id: Some(session_id),
             }
         }
         Some(_) => return Err("session_message `peer` must be a string".to_string()),
     };
-    let delivery = SessionRouter::new(&ctx.messaging, ctx.remote.as_ref())
-        .send(&to, message, &[])
+    let delivery = MessageRouter::new(&ctx.messaging, ctx.remote.as_ref())
+        .send(to, Message::new(Origin::User, crate::Steer::plain(message)))
+        .map_err(|refused| body_error(refused).to_string())?
+        .pending()
         .await
         .map_err(|err| err.to_string())?;
     Ok(format_session_delivery(delivery))

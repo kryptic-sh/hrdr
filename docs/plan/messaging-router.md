@@ -1,19 +1,19 @@
 # Messaging through one transport router
 
-Status: **planned** — in the [backlog's Next list](../backlog/README.md), which
-links the work; nothing of the unification slices is started. The in-session
-router (`Router`) and the cross-session routes of `session_message` and the peer
-adapter (`SessionRouter`) are in the tree today, as is the unused
-`Transport`/`InProcess` layer (see [messaging.md](../messaging.md), "Send Paths
-and Their Checks"); the owner decided 2026-12-21 to unify them behind one
-`MessageRouter` with attachments on every route (slices below). Direction
-recorded 2026-12-20. How [agent-seam](agent-seam.md)'s slice 1 relates to this
-plan's slice 1 is stated once in [agent-seam](agent-seam.md#prerequisites): its
-host submit function calls `MessageRouter::send` once slice 1 lands, before or
-after [agent-seam](agent-seam.md) slice 1. Slice 2 delivers the local-IPC and
-network inbound paths through the router and slice 4 deletes
-`Transport`/`InProcess`, both in this plan; hub commands are seam commands, not
-a router transport.
+Status: **in progress** — in the [backlog's Next list](../backlog/README.md),
+which links the work. Slice 1 (the types and the `MessageRouter` front) landed
+2027-01-01; slices 2–4 are open. The in-session router (`Router`) and the
+cross-session routes of `session_message` and the peer adapter (`SessionRouter`)
+are behind the front as its internals, as is the unused `Transport`/`InProcess`
+layer (see [messaging.md](../messaging.md), "Send Paths and Their Checks"); the
+owner decided 2026-12-21 to unify them behind one `MessageRouter` with
+attachments on every route (slices below). Direction recorded 2026-12-20. How
+[agent-seam](agent-seam.md)'s slice 1 relates to this plan's slice 1 is stated
+once in [agent-seam](agent-seam.md#prerequisites): its host submit function
+calls `MessageRouter::send` once slice 1 lands, before or after
+[agent-seam](agent-seam.md) slice 1. Slice 2 delivers the local-IPC and network
+inbound paths through the router and slice 4 deletes `Transport`/`InProcess`,
+both in this plan; hub commands are seam commands, not a router transport.
 
 **Direction (owner, 2026-12-20):** the messaging seam is agnostic to its
 transport in fact, not only in type. Main ↔ sub-agent and sibling messages use
@@ -103,13 +103,23 @@ carries admission (`Started`/`Queued`) for [agent-seam](agent-seam.md)'s
 
 ## Slice order
 
-1. **Types and `MessageRouter` as a front.** `Destination`, `Message` (the
-   sender's `Origin` and a `Steer`), `Receipt` (in-session `Admitted` carrying
-   `SubmitOutcome`), `DeliveryTicket` and `MessageRouter::send` over today's two
-   internals (`Router`, `SessionRouter`); every caller moves onto `send`. No
-   behaviour change. Can land before or after [agent-seam](agent-seam.md) slice
-   1, whose host submit function calls `MessageRouter::send` once this slice has
-   landed.
+1. **Types and `MessageRouter` as a front.** — **done** (2027-01-01).
+   `Destination`, `Message`, `Receipt`, `DeliveryTicket` and
+   `MessageRouter::send` over today's two internals (`Router`, `SessionRouter`);
+   every caller moved onto `send` (`relay_subagent_to_main`, `relay_sibling_dm`,
+   `send_prompt`, `session_message` and the MCP peer adapter). No behaviour
+   change. As built: `Message` carries `from: Origin`, `steer: Steer` and
+   `frames: Vec<OutgoingAttachment>`, because a cross-session route still takes
+   prepared chunked frames while an in-session one takes the `Steer`'s
+   attachments; a route refuses the other kind
+   (`Refused::MismatchedAttachments`) until slice 3 makes them one. The
+   in-session `Receipt::Delivered` carries the mailbox's `SendStatus`, not
+   `Admitted`/`SubmitOutcome`: the admission outcome belongs to the input queue,
+   which this front does not cover. `send_prompt` maps its registry key to the
+   `AgentId` it names and declines a row no agent id names (a view-only restored
+   run). `Destination::Peer` without a `session_id` has no route and its ticket
+   refuses it.
+
 2. **Local-IPC and network inbound through the router.** `admit_envelope` (local
    IPC) and the network inbound path call
    `MessageRouter::send(Destination::Agent(..), ..)` instead of a transport's

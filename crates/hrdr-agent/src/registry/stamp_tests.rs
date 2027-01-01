@@ -2,10 +2,7 @@
 //! with held events keeping the stamp they were produced with.
 
 use super::*;
-use crate::messaging::{
-    DEFAULT_CONTENT_TYPE,
-    SendStatus,
-};
+use crate::messaging::SendStatus;
 use crate::mock_server::{
     MockResp,
     MockServer,
@@ -14,6 +11,10 @@ use crate::mock_server::{
     text_chunk,
 };
 use crate::registry::tests::entry;
+use crate::router::{
+    Destination,
+    Message,
+};
 use crate::{
     Agent,
     AgentEvent,
@@ -22,7 +23,8 @@ use crate::{
     AgentUsage,
     Envelope,
     Mailbox,
-    PeerMessage,
+    Origin,
+    PeerKind,
     Steer,
 };
 
@@ -299,19 +301,17 @@ fn all_producers_share_one_sequence_and_held_events_keep_their_stamps() {
 
     // 15: the router's PeerRelayed entry on the main agent's transcript.
     let sender = live.router().sender(1).expect("sub-agent sender");
-    let status = live
+    let receipt = live
         .router()
-        .deliver(
-            AgentId::Main,
-            Envelope::subagent_to_main(PeerMessage {
-                sender,
-                body: "peer hello".to_string(),
-                content_type: DEFAULT_CONTENT_TYPE.into(),
-                attachments: Vec::new(),
-            }),
+        .send(
+            Destination::Agent(AgentId::Main),
+            Message::new(
+                Origin::Peer(sender, PeerKind::SubagentToMain),
+                Steer::plain("peer hello"),
+            ),
         )
         .expect("peer message delivered");
-    assert_eq!(status, SendStatus::Accepted);
+    assert_eq!(receipt.delivered(), SendStatus::Accepted);
 
     // Bookkeeping events take no sequence and are logged unstamped.
     for ev in [

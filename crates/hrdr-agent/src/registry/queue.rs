@@ -9,7 +9,12 @@ use crate::hub::{
     HubQueuedPrompt,
 };
 use crate::messaging::SendStatus;
-use crate::router::Refused;
+use crate::router::{
+    Destination,
+    Message,
+    Receipt,
+    Refused,
+};
 use crate::seam::{
     CancelDrain,
     QueueDisposition,
@@ -230,9 +235,16 @@ impl AgentRegistry {
     /// **Every message a sub-agent receives comes through here** — the user's,
     /// typed into its pane, and the main agent's `session_message`, which is a message
     /// from the user in lieu of the user. The whole decision is the router's
-    /// (`Router::deliver_prompt`), not a frontend's or a tool's,
-    /// because it is the same rule for any agent, driven by anything; this
-    /// answers it as a [`PromptDelivery`].
+    /// (`MessageRouter::send`), not a frontend's or a tool's, because it is
+    /// the same rule for any agent, driven by anything; this addresses the
+    /// agent by its registry key and answers the router's outcome as a
+    /// [`PromptDelivery`].
+    ///
+    /// The envelope is a prompt — [`Envelope::user`] or
+    /// [`Envelope::orchestrator`] — and takes the router's owner-prompt rule,
+    /// addressed by the agent id the key names. A row no agent id names (a
+    /// view-only restored run) has no agent to run a turn over it and is
+    /// declined; a key with no row at all is a released sub-agent (`None`).
     ///
     /// * a turn is **in flight** → the prompt is *steering*. It goes into the very
     ///   queue that agent's `run` is draining, so the model reads it before its next
@@ -258,7 +270,18 @@ impl AgentRegistry {
     /// `None` when the sub-agent has already been released (finished, delivered and
     /// pruned), so a caller can say so rather than swallow the prompt.
     pub fn send_prompt(&self, key: u64, envelope: Envelope) -> Option<PromptDelivery> {
-        match self.router().deliver_prompt(key, envelope) {
+        let router = self.router();
+        let delivery = match router.agent_id_for_key(key) {
+            Some(id) => router.send(
+                Destination::Agent(id),
+                Message::new(envelope.from, envelope.body),
+            ),
+            // A row no agent id names — a view-only restored run — has no agent
+            // to steer: `Retired`, as for a run that is no longer retained.
+            None if self.with(|v| v.iter().any(|e| e.key == key)) => Err(Refused::Retired),
+            None => return None,
+        };
+        match delivery.map(Receipt::delivered) {
             Err(Refused::Unregistered) => None,
             Err(Refused::TooLarge) => Some(PromptDelivery::TooLarge),
             Err(_) => Some(PromptDelivery::Declined),

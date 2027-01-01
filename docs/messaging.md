@@ -489,17 +489,42 @@ and byte bounds (`MAX_INBOX_MESSAGES`, `MAX_INBOX_BYTES`, refused as
 What differs between paths is everything before that: which checks run, and who
 is woken.
 
+### The router's front
+
+`MessageRouter` (`crates/hrdr-agent/src/router.rs`, `AgentRegistry::router`,
+`CrossSessionPeerContext::router`, `MessageRouter::new`) is the one place a
+message is checked, routed and woken for. A sender names a `Destination` —
+`Agent(AgentId)` in session, `Session { session_id, cwd }` or
+`Peer { peer, session_id }` for another session's main agent — and hands over
+one `Message`: its `Origin`, the `Steer` it carries (sent and display text, and
+the attachments beside them in session), and `frames`, the prepared
+`OutgoingAttachment`s of a cross-session route. `MessageRouter::send` is
+synchronous and non-blocking:
+
+- an in-session destination is delivered before `send` returns, answering
+  `Receipt::Delivered(SendStatus)` with the mailbox's own status;
+- a cross-session destination is checked (body rule and attachment kind) and
+  answered as `Receipt::Pending(DeliveryTicket)`, awaited for the route's
+  `SessionDelivery`. `Destination::Peer` names a remote session by its
+  `session_id`; one without has no route and its ticket refuses it.
+
+`send` is the only send entry: `relay_subagent_to_main`, `relay_sibling_dm`,
+`send_prompt`, the main agent's `session_message`, and the MCP peer adapter's
+`session_message` all call it. A route refuses attachments of the other kind
+(`Refused::MismatchedAttachments`) rather than dropping them: in-session
+attachments ride on the `Steer`, cross-session ones as signed chunked frames.
+
 ### In-session: the router
 
-`Router` (`crates/hrdr-agent/src/router.rs`, `AgentRegistry::router`) is the one
-place an in-session message is checked, delivered and woken for. Its routing
-table is the registry's entry list: an agent is addressable exactly while it has
-an entry, with no second map of mailboxes to keep in step. Its entry points take
-the recipient's `AgentId` (`Main` or `Task(n)`) or registry key, not an
-`Address`: "this session" is a kind of destination, never a session id compared
-as a string, so no peer can claim it by choosing an id. Another session is a
-`SessionAddress`, a different type (below). The `session_id` stamped on a
-same-session sender's identity (`same-session`) is a display label only.
+`Router` (`crates/hrdr-agent/src/router.rs`) is the in-session policy behind the
+front: `Destination::Agent` with an `Origin::Peer` message takes the peer rule
+and every other origin takes the owner-prompt rule. Its routing table is the
+registry's entry list: an agent is addressable exactly while it has an entry,
+with no second map of mailboxes to keep in step. It addresses the recipient by
+`AgentId` (`Main` or `Task(n)`), not by an `Address`: "this session" is a kind
+of destination, never a session id compared as a string, so no peer can claim it
+by choosing an id. The `session_id` stamped on a same-session sender's identity
+(`same-session`) is a display label only.
 
 `Router::deliver(to, envelope)` returns the mailbox's `SendStatus`, or a
 `Refused` reason the calling path turns into its own answer:
@@ -596,17 +621,22 @@ The in-session paths:
   once the queue has taken the message; that mark is skipped while a running
   turn holds the agent's lock (`mark_inlined_files_read` only tries it).
 - **Sub-agent → own main** (`AgentRegistry::relay_subagent_to_main`):
-  `Router::sender`, then `Router::deliver` to `Main` with
-  `Envelope::subagent_to_main`. No main entry answers `Unavailable`. No
-  `peer_access` needed.
-- **Sibling DM** (`AgentRegistry::relay_sibling_dm`): `Router::sender`, then
-  `Router::deliver` to `Task(n)` with `Envelope::sibling_peer`.
+  `MessageRouter::sender`, then `MessageRouter::send` to
+  `Destination::Agent(Main)` with `Origin::Peer(.., SubagentToMain)`, which
+  takes the router's peer rule (`Router::deliver`). No main entry answers
+  `Unavailable`. No `peer_access` needed.
+- **Sibling DM** (`AgentRegistry::relay_sibling_dm`): `MessageRouter::sender`,
+  then `MessageRouter::send` to `Destination::Agent(Task(n))` with
+  `Origin::Peer(.., SiblingToSibling)`.
 - **Main → own sub-agent, and the user typing into a sub-agent's pane**
   (`AgentRegistry::send_prompt`, reached from `session_message`'s `target`
-  through `send_subagent_instruction`): `Router::deliver_prompt(key, envelope)`,
-  addressed by registry key. The entry must be registered (`Unregistered`) and
-  pass `steerable` — applied to every entry, the session's own included — so a
-  view-only or released run is `Retired` and a retained one is woken; then the
+  through `send_subagent_instruction`): the registry maps the pane's key to the
+  agent id it names (`Main` for the session's own agent, `Task(bg_id)` for a
+  delegated run) and sends `Destination::Agent` with `Origin::Orchestrator` or
+  `Origin::User`, which takes the router's owner-prompt rule
+  (`Router::deliver_prompt_to`). The agent must be registered (`Unregistered`)
+  and pass `steerable` — applied to every entry, the session's own included — so
+  a view-only or released run is `Retired` and a retained one is woken; then the
   envelope must fit `MAX_INBOX_BYTES` even on an empty queue (`TooLarge`). The
   bound is on `Envelope::len_bytes`, the sent and the display text together, so
   a plain prompt, whose two are the same text, gets about half of it. Refusals
@@ -614,9 +644,10 @@ The in-session paths:
   No body rule applies: a prompt is not a peer message. `send_prompt` answers a
   `PromptDelivery` mapped from those outcomes: `Delivered` (accepted),
   `QueueFull`, `TooLarge`, `Declined` (`Retired`, or any other mailbox answer),
-  and `None` for `Unregistered`. The envelope is `Origin::Orchestrator` or
-  `Origin::User` and may carry image/PDF attachments validated against the
-  sub-agent's model.
+  and `None` for `Unregistered`. A row no agent id names (a view-only restored
+  run) is declined without reaching the router. The envelope is
+  `Origin::Orchestrator` or `Origin::User` and may carry image/PDF attachments
+  validated against the sub-agent's model.
 - **Steering and the retained wait:** a delivered message is read by
   `drain_steering` before the recipient's next request, and a settled run's task
   waits in `AgentRegistry::await_steer` on the `linger` the router or
@@ -631,21 +662,23 @@ before it reaches the registry.
 
 ### Cross-session: the session router
 
-`SessionRouter` (`router.rs`) sends from this session's main agent to another
-session's main agent — the only cross-session recipient — named by a
-`SessionAddress`. The kind of address picks the transport, in that one place:
+`SessionRouter` (`router.rs`) is the cross-session route behind the front:
+`Destination::Session { session_id, cwd }` goes over local IPC and
+`Destination::Peer { peer, session_id }` over the network transport — another
+session's main agent is the only cross-session recipient, and the kind of
+destination picks the transport, in that one place.
 
-- `SessionAddress::Local { session_id, cwd }` goes over local IPC.
-- `SessionAddress::Peer { peer, session_id }` goes over the network transport.
-
-Both `session_message` callers name an address and nothing else: the main
+Both `session_message` callers name a destination and nothing else: the main
 agent's tool (through `CrossSessionPeerContext::router`, which waits for a local
 IPC runtime still starting) and the MCP peer adapter's `session_message`
-(`SessionRouter::new` over its running node and `McpAdapterContext::remote`).
+(`MessageRouter::new` over its running node and `McpAdapterContext::remote`).
 Each formats the answer with `session_tools::format_session_delivery`.
 
-`SessionRouter::send(to, body, attachments)` applies `check_body` first, on
-every route, then:
+`MessageRouter::send` applies `check_body` to a cross-session message on every
+route and hands back the ticket; awaiting it
+(`Messaging::send_with_attachments_as` for local,
+`NetworkTransport::send_with_attachments_as` for a remote peer, the durable
+outbox for remote text) is what sends:
 
 - **Local session** (`Messaging::send_with_attachments_as`): discovery must find
   exactly one live session other than this one with the `(session_id, cwd)` pair
@@ -686,23 +719,35 @@ nothing cross-session: a sub-agent has no cross-session route at all.
 
 ## Decided: one message router
 
-Owner, 2026-12-21; not built yet ([messaging-router](plan/messaging-router.md)).
-The two routers above, `Router` and `SessionRouter`, become one `MessageRouter`,
-and the never-used `Transport` / `InProcess` / `Address` layer (with
-`impl Transport for Messaging`, `impl Transport for NetworkTransport` and
-`NetworkTransport::register_route` / `unregister_route`) is deleted with its
-tests.
+Owner, 2026-12-21 ([messaging-router](plan/messaging-router.md)); slice 1 — the
+types and the front — landed 2027-01-01. The two routers above, `Router` and
+`SessionRouter`, become one `MessageRouter`, and the never-used `Transport` /
+`InProcess` / `Address` layer (with `impl Transport for Messaging`,
+`impl Transport for NetworkTransport` and `NetworkTransport::register_route` /
+`unregister_route`) is deleted with its tests.
+
+What has landed (slice 1):
 
 - **One call for every route:**
   `MessageRouter::send(&self, to: Destination, msg: Message) -> Result<Receipt, Refused>`,
   where `Destination` is `Agent(AgentId)`, `Session { session_id, cwd }` or
-  `Peer { peer, session_id: Option<String> }`, and
-  `Message { from: Origin, body: String, attachments: Vec<Attachment> }` is the
-  one payload for all of them.
+  `Peer { peer, session_id: Option<String> }`, and `Message` carries
+  `from: Origin`, `steer: Steer` (sent and display text with the in-session
+  attachments beside them) and `frames: Vec<OutgoingAttachment>` (a
+  cross-session route's prepared chunked attachment frames — the two kinds are
+  refused on the other route until slice 3 makes them one).
 - **Synchronous and non-blocking.** An in-session send is delivered before
   `send` returns (`Receipt::Delivered(SendStatus)`); a cross-session one returns
   `Receipt::Pending(DeliveryTicket)`, awaited by the callers that need the
-  outcome (the local-IPC, peer and outbox routes).
+  outcome (the local-IPC, peer and outbox routes). The in-session receipt
+  carries the mailbox's `SendStatus` rather than a `SubmitOutcome`: the
+  admission outcome belongs to the input queue, which the front does not cover
+  yet.
+- **Every caller moved onto `send`:** `relay_subagent_to_main`,
+  `relay_sibling_dm`, `send_prompt`, the main agent's `session_message` and the
+  MCP peer adapter's `session_message`. `send_prompt` maps its registry key to
+  the `AgentId` it names and declines a row no agent id names (a view-only
+  restored run).
 - **Policy checked once:** size, empty body, trust tier and `Origin` framing,
   sibling-access gating, view-only and retired refusal, attachment support for
   the recipient's model, and the idle wake.

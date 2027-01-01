@@ -1,22 +1,28 @@
-//! The session's message router: the one place a message an agent sends is
-//! checked, routed and woken for.
+//! The session's message router: the one place a message is checked, routed
+//! and woken for, in session or across sessions.
 //!
-//! In-session, a sender names the receiving agent by its [`AgentId`]; the
-//! router resolves it to that agent's [`crate::Mailbox`] and applies the
-//! delivery policy once — the peer message body rules, the recipient's
-//! registration, the view-only and retired refusals, sibling `peer_access`, the
-//! `PeerRelayed` entry and the idle wake — so no send path keeps its own copy.
-//! Queueing itself (bounds, order, the merge rule) stays the mailbox's.
+//! A sender names a [`Destination`] and hands the router one [`Message`]
+//! (provenance and a [`Steer`]). An in-session destination is delivered before
+//! [`MessageRouter::send`] returns and answers [`Receipt::Delivered`] with the
+//! mailbox's own status; a cross-session destination answers
+//! [`Receipt::Pending`] with a [`DeliveryTicket`] whose awaited outcome is its
+//! route's.
 //!
-//! The in-process routing table is the [`AgentRegistry`]'s entry list: an agent
-//! is addressable exactly while it has an entry, so no second map of mailboxes
-//! has to be kept in step with every place an entry is added or dropped.
+//! In-session, the routing table is the [`AgentRegistry`]'s entry list: an
+//! agent is addressable exactly while it has an entry, so no second map of
+//! mailboxes has to be kept in step with every place an entry is added or
+//! dropped. The [`Router`] behind it applies the delivery policy once — the
+//! peer message body rules, the recipient's registration, the view-only and
+//! retired refusals, sibling `peer_access`, the `PeerRelayed` entry and the
+//! idle wake — so no send path keeps its own copy. Queueing itself (bounds,
+//! order, the merge rule) stays the mailbox's.
 //!
-//! The in-session entry points take an [`AgentId`] (or a registry key) rather
-//! than an `Address`: "this session" is a kind of destination, not a session id
-//! a peer could also claim. Another session is a [`SessionAddress`], which
-//! [`SessionRouter`] sends to over local IPC or the network transport, chosen
-//! by the kind of address and nowhere else.
+//! Cross-session, the [`SessionRouter`] picks the transport from the kind of
+//! destination and nowhere else: local IPC for a session on this machine, the
+//! network transport for a paired remote peer.
+//!
+//! "This session" is a kind of destination, never a session id compared as a
+//! string, so no peer can claim it by choosing an id.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +61,7 @@ use crate::{
     PeerIdentity,
     PeerKind,
     RemotePeerContext,
+    Steer,
 };
 
 /// The `session_id` stamped on a same-session sender's [`PeerIdentity`]. A
@@ -100,26 +107,294 @@ pub enum Refused {
     /// The recipient is a finished run with no turn left waiting for a
     /// message.
     Retired,
+    /// Attachments of the other kind of route: in-session attachments ride on
+    /// the [`Steer`], cross-session ones as prepared [`OutgoingAttachment`]
+    /// frames on the [`Message`]. A route refuses the kind it does not carry
+    /// rather than dropping it.
+    MismatchedAttachments,
 }
 
-/// Delivers messages between the agents of one session. Borrowed from the
-/// registry it routes over ([`AgentRegistry::router`]).
-pub struct Router<'a> {
-    live: &'a AgentRegistry,
+/// Where a message is going.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    /// An agent of this session.
+    Agent(AgentId),
+    /// Another session's main agent on this machine, over local IPC: discovery
+    /// must find exactly one live session other than this one with both this
+    /// id and this working directory.
+    Session { session_id: String, cwd: String },
+    /// Another session's main agent on the paired remote machine `peer`, over
+    /// the network transport. `session_id` names the remote session: a
+    /// destination without one has no route (`session_rename`'s control
+    /// requests, which resolve their target by `session_id` or `cwd` alone, do
+    /// not go through the router yet).
+    Peer {
+        peer: String,
+        session_id: Option<String>,
+    },
+}
+
+/// One message for any route: where it came from and what it carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// The message's provenance: the user (directly or through a main agent
+    /// acting for them), a main agent instructing one of its own sub-agents, a
+    /// verified peer sender, a background task's report or a harness note.
+    pub from: Origin,
+    /// The text the recipient reads — its sent and displayed forms — and the
+    /// in-session attachments that ride beside it.
+    pub steer: Steer,
+    /// Attachments prepared for a cross-session route's signed chunked frames.
+    /// An in-session destination carries its attachments on the [`Steer`]
+    /// instead, and each route refuses the other kind
+    /// ([`Refused::MismatchedAttachments`]).
+    pub frames: Vec<OutgoingAttachment>,
+}
+
+impl Message {
+    /// A message from `from` carrying `steer`, with no cross-session
+    /// attachment frames.
+    pub fn new(from: Origin, steer: Steer) -> Self {
+        Self {
+            from,
+            steer,
+            frames: Vec::new(),
+        }
+    }
+
+    /// The same message, carrying `frames` prepared for a cross-session route.
+    pub fn with_frames(mut self, frames: Vec<OutgoingAttachment>) -> Self {
+        self.frames = frames;
+        self
+    }
+}
+
+/// What a synchronous [`MessageRouter::send`] answers.
+#[derive(Debug)]
+pub enum Receipt<'a> {
+    /// An in-session destination's message reached the agent's mailbox before
+    /// `send` returned: the mailbox's own answer (`Accepted`, `QueueFull`, or
+    /// `Unavailable` once it is closed).
+    Delivered(SendStatus),
+    /// A cross-session destination's message passed the router's checks and
+    /// has not been sent yet: await its [`DeliveryTicket`].
+    Pending(DeliveryTicket<'a>),
+}
+
+impl<'a> Receipt<'a> {
+    /// The mailbox's own answer for an in-session destination.
+    ///
+    /// A pending cross-session receipt has not been sent: dropping its ticket
+    /// sends nothing, which this answers as [`SendStatus::Unavailable`].
+    pub fn delivered(self) -> SendStatus {
+        match self {
+            Self::Delivered(status) => status,
+            Self::Pending(_) => SendStatus::Unavailable,
+        }
+    }
+
+    /// Await a cross-session send's outcome: the ticket's route's answer.
+    ///
+    /// An in-session destination delivered before `send` returned and has no
+    /// ticket to await, so that is a refused call rather than a delivery.
+    pub async fn pending(self) -> Result<SessionDelivery> {
+        match self {
+            Self::Pending(ticket) => ticket.deliver().await,
+            Self::Delivered(_) => bail!(
+                "an in-session destination is delivered before `send` returns and has no ticket"
+            ),
+        }
+    }
+}
+
+/// A cross-session message the router accepted, to await for its route's
+/// outcome.
+pub struct DeliveryTicket<'a> {
+    router: SessionRouter<'a>,
+    to: Destination,
+    body: String,
+    frames: Vec<OutgoingAttachment>,
+}
+
+impl std::fmt::Debug for DeliveryTicket<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeliveryTicket")
+            .field("to", &self.to)
+            .field("frames", &self.frames.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeliveryTicket<'_> {
+    /// Attempt the delivery and report what the route answered.
+    ///
+    /// A local session is resolved by discovery; a remote one must be a
+    /// configured, paired peer: text goes through the durable outbox (queued
+    /// for retry when the peer is offline), attachments go online-only.
+    pub async fn deliver(self) -> Result<SessionDelivery> {
+        let to = match self.to {
+            Destination::Session { session_id, cwd } => SessionAddress::Local { session_id, cwd },
+            Destination::Peer {
+                peer,
+                session_id: Some(session_id),
+            } => SessionAddress::Peer { peer, session_id },
+            Destination::Peer {
+                peer,
+                session_id: None,
+            } => bail!(
+                "remote peer {peer:?} is named without a `session_id`: a session on another \
+                 machine is reached by its session_id"
+            ),
+            Destination::Agent(_) => bail!(
+                "an in-session destination is delivered before `send` returns and has no ticket"
+            ),
+        };
+        self.router.send(&to, self.body, &self.frames).await
+    }
+}
+
+/// The one router for this session's messages: agents of this session through
+/// the registry's entry list, another session's main agent over local IPC or
+/// the network transport, chosen by the [`Destination`] and nowhere else.
+pub struct MessageRouter<'a> {
+    /// This session's agents, for an in-session destination.
+    live: Option<&'a AgentRegistry>,
+    /// The local IPC runtime a local session is sent through.
+    local: Option<LocalIpc<'a>>,
+    /// The paired remote peers and the transport and outbox that reach them.
+    remote: Option<&'a RemotePeerContext>,
 }
 
 impl AgentRegistry {
     /// The router over this session's agents.
-    pub(crate) fn router(&self) -> Router<'_> {
-        Router { live: self }
+    pub(crate) fn router(&self) -> MessageRouter<'_> {
+        MessageRouter {
+            live: Some(self),
+            local: None,
+            remote: None,
+        }
     }
+}
+
+impl<'a> MessageRouter<'a> {
+    /// A router over a running local IPC runtime and, when remote peers are
+    /// configured, the network transport.
+    pub(crate) fn new(local: &'a Arc<Messaging>, remote: Option<&'a RemotePeerContext>) -> Self {
+        Self {
+            live: None,
+            local: Some(LocalIpc::Running(local)),
+            remote,
+        }
+    }
+
+    /// Send `msg` to `to`, applying the route's policy once.
+    ///
+    /// An in-session destination ([`Destination::Agent`]) is delivered before
+    /// this returns, answering [`Receipt::Delivered`] with the mailbox's own
+    /// status: an `Origin::Peer` message takes the peer rule, and every other
+    /// origin the owner-prompt rule, each addressed by [`AgentId`]. A
+    /// cross-session destination is checked — a non-empty body within
+    /// [`MAX_MESSAGE_BYTES`] — and answered as [`Receipt::Pending`], whose
+    /// awaited [`DeliveryTicket`] is the route's outcome; those routes ignore
+    /// `from`, since the receiver stamps provenance from the authenticated
+    /// sender.
+    pub fn send(&self, to: Destination, msg: Message) -> Result<Receipt<'a>, Refused> {
+        match to {
+            Destination::Agent(id) => self.send_to_agent(id, msg).map(Receipt::Delivered),
+            to @ (Destination::Session { .. } | Destination::Peer { .. }) => {
+                self.send_cross_session(to, msg)
+            }
+        }
+    }
+
+    /// The verified identity a message from sub-agent `from_key` carries,
+    /// stamped from its registry entry and never from anything the sender
+    /// supplied.
+    pub fn sender(&self, from_key: u64) -> Result<PeerIdentity, Refused> {
+        let live = self.live.ok_or(Refused::SenderUnregistered)?;
+        Router { live }.sender(from_key)
+    }
+
+    /// The [`AgentId`] naming the agent registered under registry key `key`:
+    /// the session's own agent as [`AgentId::Main`], a delegated run as
+    /// [`AgentId::Task`] of its task id. `None` for a key with no entry, and
+    /// for a row no agent id names (a view-only restored run).
+    pub(crate) fn agent_id_for_key(&self, key: u64) -> Option<AgentId> {
+        let live = self.live?;
+        live.with(|entries| {
+            let entry = entries.iter().find(|e| e.key == key)?;
+            if entry.owns_session() {
+                Some(AgentId::Main)
+            } else {
+                entry.bg_id.map(AgentId::Task)
+            }
+        })
+    }
+
+    /// Check a cross-session destination's body and parcel it into a ticket.
+    fn send_cross_session(&self, to: Destination, msg: Message) -> Result<Receipt<'a>, Refused> {
+        if !msg.steer.attachments.is_empty() {
+            return Err(Refused::MismatchedAttachments);
+        }
+        check_body(&msg.steer.sent)?;
+        Ok(Receipt::Pending(DeliveryTicket {
+            router: SessionRouter {
+                local: self.local,
+                remote: self.remote,
+            },
+            to,
+            body: msg.steer.sent,
+            frames: msg.frames,
+        }))
+    }
+
+    /// Deliver `msg` to this session's agent `to` through [`Router`], choosing
+    /// the peer rule or the owner-prompt rule by the message's origin.
+    fn send_to_agent(&self, to: AgentId, msg: Message) -> Result<SendStatus, Refused> {
+        // A router that fronts no agents of this session has none answering
+        // that id.
+        let live = self.live.ok_or(Refused::Unregistered)?;
+        if !msg.frames.is_empty() {
+            return Err(Refused::MismatchedAttachments);
+        }
+        let router = Router { live };
+        match msg.from {
+            // A verified peer message keeps its peer framing. A same-session
+            // peer message is always a plain text body: the control content
+            // types belong to the cross-session routes.
+            Origin::Peer(sender, kind) => router.deliver(
+                to,
+                Envelope {
+                    from: Origin::Peer(sender, kind),
+                    body: msg.steer,
+                    content_type: Some(crate::messaging::DEFAULT_CONTENT_TYPE.to_string()),
+                    peer_attachments: Vec::new(),
+                },
+            ),
+            from => router.deliver_prompt_to(
+                to,
+                Envelope {
+                    from,
+                    body: msg.steer,
+                    content_type: None,
+                    peer_attachments: Vec::new(),
+                },
+            ),
+        }
+    }
+}
+
+/// Delivers messages between the agents of one session: the in-session policy
+/// behind [`MessageRouter`]. Borrowed from the registry it routes over.
+struct Router<'a> {
+    live: &'a AgentRegistry,
 }
 
 impl Router<'_> {
     /// The verified identity a message from sub-agent `from_key` carries,
     /// stamped from its registry entry and never from anything the sender
     /// supplied.
-    pub fn sender(&self, from_key: u64) -> Result<PeerIdentity, Refused> {
+    fn sender(&self, from_key: u64) -> Result<PeerIdentity, Refused> {
         self.live.with(|entries| {
             let from = entries
                 .iter()
@@ -156,7 +431,7 @@ impl Router<'_> {
     ///
     /// `Ok` carries the mailbox's own answer (`Accepted` or `QueueFull`, or
     /// `Unavailable` once it is closed).
-    pub fn deliver(&self, to: AgentId, envelope: Envelope) -> Result<SendStatus, Refused> {
+    fn deliver(&self, to: AgentId, envelope: Envelope) -> Result<SendStatus, Refused> {
         let relayed = match &envelope.from {
             Origin::Peer(sender, kind) => {
                 check_body(&envelope.body.sent)?;
@@ -236,26 +511,26 @@ impl Router<'_> {
         Ok(status)
     }
 
-    /// Deliver a prompt from the session's owner — the user typing into an
-    /// agent's pane, or the main agent instructing its own sub-agent for them —
-    /// to the agent registered under `key`.
-    ///
-    /// The agent must be registered (`Unregistered`) and still able to act on it
-    /// (the `steerable` rule, so a view-only or released run is `Retired`); the
-    /// envelope must fit the recipient's whole queue budget even when it is
-    /// empty (`TooLarge`). Once the mailbox accepts it, a retained run's waiting
-    /// turn is woken. No body rule applies: a prompt is not a peer message.
-    ///
-    /// `Ok` carries the mailbox's own answer.
-    pub fn deliver_prompt(&self, key: u64, envelope: Envelope) -> Result<SendStatus, Refused> {
+    /// Deliver a prompt to `to` (this session's agent, or a delegated
+    /// sub-agent by its task id), addressed by [`AgentId`]. The `resolve` rule
+    /// answers an unregistered id and a view-only restored run.
+    fn deliver_prompt_to(&self, to: AgentId, envelope: Envelope) -> Result<SendStatus, Refused> {
+        self.deliver_prompt_where(|entries| resolve(entries, to), envelope)
+    }
+
+    /// Deliver a prompt to the entry `find` names, under one lock: `find`'s
+    /// own refusal, then the `steerable` rule, then the whole-queue size
+    /// bound, then the queue and the wake.
+    fn deliver_prompt_where(
+        &self,
+        find: impl FnOnce(&[AgentEntry]) -> Result<usize, Refused>,
+        envelope: Envelope,
+    ) -> Result<SendStatus, Refused> {
         // Decided and queued under the same entry lock the worker takes in
         // `continue_or_finish`, so a prompt can't be pushed into the queue after
         // the worker has read it empty and marked the turn finished.
         self.live.with(move |entries| {
-            let e = entries
-                .iter()
-                .find(|e| e.key == key)
-                .ok_or(Refused::Unregistered)?;
+            let e = &entries[find(entries)?];
             let linger = steerable(e)?;
             if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
                 return Err(Refused::TooLarge);
@@ -273,8 +548,9 @@ impl Router<'_> {
     }
 }
 
-/// The peer message body rule, applied by every route that carries one: a
-/// body that is not empty after trimming and fits [`MAX_MESSAGE_BYTES`].
+/// The peer message body rule, applied by [`MessageRouter::send`] to every
+/// route that carries one: a body that is not empty after trimming and fits
+/// [`MAX_MESSAGE_BYTES`].
 fn check_body(body: &str) -> Result<(), Refused> {
     if body.trim().is_empty() {
         return Err(Refused::EmptyBody);
@@ -285,12 +561,18 @@ fn check_body(body: &str) -> Result<(), Refused> {
     Ok(())
 }
 
-/// [`check_body`], answered as the error a tool returns.
-pub(crate) fn require_body(body: &str) -> Result<()> {
-    check_body(body).map_err(|refused| match refused {
+/// [`check_body`]'s refusal as the error a send path reports: the body rule's
+/// own two messages. A cross-session send can be refused no other way.
+pub(crate) fn body_error(refused: Refused) -> anyhow::Error {
+    match refused {
         Refused::EmptyBody => anyhow!(EMPTY_MESSAGE),
         _ => anyhow!(over_limit_message()),
-    })
+    }
+}
+
+/// [`check_body`], answered as the error a tool returns.
+pub(crate) fn require_body(body: &str) -> Result<()> {
+    check_body(body).map_err(body_error)
 }
 
 /// Whether a message to sub-agent `e` can still be acted on, and what to wake
@@ -358,7 +640,7 @@ fn check_sibling_sender(
 /// Another session's main agent — the one agent a cross-session send can
 /// reach. The kind of address is what picks the transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionAddress {
+enum SessionAddress {
     /// A session on this machine, over local IPC: discovery must find exactly
     /// one live session other than this one with both this id and this
     /// working directory.
@@ -384,7 +666,8 @@ pub enum SessionDelivery {
     },
 }
 
-/// The local IPC runtime a [`SessionRouter`] sends through.
+/// The local IPC runtime a [`MessageRouter`] sends through.
+#[derive(Clone, Copy)]
 enum LocalIpc<'a> {
     /// A runtime that is already running.
     Running(&'a Arc<Messaging>),
@@ -393,51 +676,47 @@ enum LocalIpc<'a> {
 }
 
 /// Sends a message to another session's main agent, choosing local IPC or the
-/// network transport by the [`SessionAddress`], and applying the peer message
-/// body rule once for both.
-pub struct SessionRouter<'a> {
-    local: LocalIpc<'a>,
+/// network transport by the [`SessionAddress`], behind [`MessageRouter`].
+struct SessionRouter<'a> {
+    local: Option<LocalIpc<'a>>,
     remote: Option<&'a RemotePeerContext>,
 }
 
 impl CrossSessionPeerContext {
     /// The router over this session's cross-session transports.
-    pub(crate) fn router(&self) -> SessionRouter<'_> {
-        SessionRouter {
-            local: LocalIpc::Starting(&self.messaging),
+    pub(crate) fn router(&self) -> MessageRouter<'_> {
+        MessageRouter {
+            live: None,
+            local: Some(LocalIpc::Starting(&self.messaging)),
             remote: self.remote.as_ref(),
         }
     }
 }
 
 impl<'a> SessionRouter<'a> {
-    /// A router over a running local IPC runtime and, when remote peers are
-    /// configured, the network transport.
-    pub(crate) fn new(local: &'a Arc<Messaging>, remote: Option<&'a RemotePeerContext>) -> Self {
-        Self {
-            local: LocalIpc::Running(local),
-            remote,
-        }
-    }
-
-    /// Send `body` (with `attachments`) from this session's main agent to the
-    /// main agent `to` names.
+    /// Send `body` (with `frames`) from this session's main agent to the main
+    /// agent `to` names. The body rule is the router's, checked before it
+    /// makes a [`DeliveryTicket`].
     ///
-    /// The body must be non-empty and within [`MAX_MESSAGE_BYTES`] on every
-    /// route. A local session is resolved by discovery and sent to directly. A
+    /// A local session is resolved by discovery and sent to directly. A
     /// remote one must be a configured, paired peer: text goes through the
     /// durable outbox (queued for retry when the peer is offline), attachments
     /// go online-only.
-    pub async fn send(
+    async fn send(
         &self,
         to: &SessionAddress,
         body: String,
-        attachments: &[OutgoingAttachment],
+        frames: &[OutgoingAttachment],
     ) -> Result<SessionDelivery> {
-        require_body(&body)?;
         match to {
             SessionAddress::Local { session_id, cwd } => {
-                let runtime = match self.local {
+                let Some(local) = self.local else {
+                    bail!(
+                        "local session messaging is not running for this session: this router \
+                         was given no local IPC runtime"
+                    );
+                };
+                let runtime = match local {
                     LocalIpc::Running(runtime) => Arc::clone(runtime),
                     LocalIpc::Starting(view) => running(view).await?,
                 };
@@ -448,7 +727,7 @@ impl<'a> SessionRouter<'a> {
                 let target =
                     resolve_target(found, &runtime.descriptor().endpoint, session_id, cwd)?;
                 let status = runtime
-                    .send_with_attachments_as(&target, None, "main", body, attachments)
+                    .send_with_attachments_as(&target, None, "main", body, frames)
                     .await
                     .map_err(|err| {
                         anyhow!(
@@ -460,7 +739,7 @@ impl<'a> SessionRouter<'a> {
             }
             SessionAddress::Peer { peer, session_id } => {
                 let (remote, peer_cfg) = paired_peer(self.remote, peer)?;
-                if attachments.is_empty() {
+                if frames.is_empty() {
                     let outcome = send_via_outbox(remote, peer_cfg, session_id, body, None).await?;
                     return Ok(SessionDelivery::Outbox {
                         peer: peer.clone(),
@@ -478,14 +757,7 @@ impl<'a> SessionRouter<'a> {
                     })?;
                 let status = remote
                     .transport
-                    .send_with_attachments_as(
-                        &remote_peer,
-                        session_id,
-                        None,
-                        "main",
-                        body,
-                        attachments,
-                    )
+                    .send_with_attachments_as(&remote_peer, session_id, None, "main", body, frames)
                     .await
                     .map_err(|err| {
                         anyhow!(
@@ -689,16 +961,16 @@ mod tests {
         assert!(err.contains("no live sibling sub-agent task#30"), "{err}");
         let sender = live.router().sender(1).unwrap();
         assert_eq!(
-            live.router().deliver(
-                AgentId::Task(30),
-                Envelope::sibling_peer(crate::PeerMessage {
-                    sender,
-                    body: "still there?".into(),
-                    content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
-                    attachments: Vec::new(),
-                }),
-            ),
-            Err(Refused::ViewOnly)
+            live.router()
+                .send(
+                    Destination::Agent(AgentId::Task(30)),
+                    Message::new(
+                        Origin::Peer(sender, PeerKind::SiblingToSibling),
+                        Steer::plain("still there?"),
+                    ),
+                )
+                .unwrap_err(),
+            Refused::ViewOnly
         );
         assert!(live.drain_pending(restored).is_empty());
 
@@ -950,7 +1222,7 @@ mod tests {
     #[tokio::test]
     async fn each_session_address_is_sent_over_its_own_transport() {
         // One session id answered twice — by a node on this machine and by a
-        // paired peer elsewhere — so only the kind of address can tell them
+        // paired peer elsewhere — so only the kind of destination can tell them
         // apart.
         let root = hrdr_test_support::ipc_tempdir();
         let own = local_node(root.path(), "sender", "/sender", &Mailbox::new()).await;
@@ -961,15 +1233,20 @@ mod tests {
         let sender_key = Arc::new(crate::messaging::InstallKey::generate());
         let (listener, remote) =
             network_peer("shared", &sender_key, &remote_mailbox, outbox_dir.path()).await;
-        let router = SessionRouter::new(&own, Some(&remote));
+        let router = MessageRouter::new(&own, Some(&remote));
 
-        let to_local = SessionAddress::Local {
+        let to_local = Destination::Session {
             session_id: "shared".into(),
             cwd: "/shared".into(),
         };
         assert_eq!(
             router
-                .send(&to_local, "over ipc".into(), &[])
+                .send(
+                    to_local,
+                    Message::new(Origin::User, Steer::plain("over ipc")),
+                )
+                .unwrap()
+                .pending()
                 .await
                 .unwrap(),
             SessionDelivery::Local(SendStatus::Accepted)
@@ -980,13 +1257,18 @@ mod tests {
             "local IPC never reaches the peer"
         );
 
-        let to_peer = SessionAddress::Peer {
+        let to_peer = Destination::Peer {
             peer: "box-receiver".into(),
-            session_id: "shared".into(),
+            session_id: Some("shared".into()),
         };
         assert_eq!(
             router
-                .send(&to_peer, "over the network".into(), &[])
+                .send(
+                    to_peer,
+                    Message::new(Origin::User, Steer::plain("over the network")),
+                )
+                .unwrap()
+                .pending()
                 .await
                 .unwrap(),
             SessionDelivery::Outbox {
@@ -1016,24 +1298,34 @@ mod tests {
         let sender_key = Arc::new(crate::messaging::InstallKey::generate());
         let (listener, remote) =
             network_peer("target", &sender_key, &remote_mailbox, outbox_dir.path()).await;
-        let router = SessionRouter::new(&own, Some(&remote));
+        let router = MessageRouter::new(&own, Some(&remote));
         let routes = [
-            SessionAddress::Local {
+            Destination::Session {
                 session_id: "target".into(),
                 cwd: "/target".into(),
             },
-            SessionAddress::Peer {
+            Destination::Peer {
                 peer: "box-receiver".into(),
-                session_id: "target".into(),
+                session_id: Some("target".into()),
             },
         ];
         let over = "x".repeat(MAX_MESSAGE_BYTES + 1);
 
         for to in &routes {
-            let err = router.send(to, " \n\t".into(), &[]).await.unwrap_err();
-            assert_eq!(err.to_string(), EMPTY_MESSAGE, "{to:?}");
-            let err = router.send(to, over.clone(), &[]).await.unwrap_err();
-            assert_eq!(err.to_string(), over_limit_message(), "{to:?}");
+            let err = router
+                .send(
+                    to.clone(),
+                    Message::new(Origin::User, Steer::plain(" \n\t")),
+                )
+                .unwrap_err();
+            assert_eq!(err, Refused::EmptyBody, "{to:?}");
+            let err = router
+                .send(
+                    to.clone(),
+                    Message::new(Origin::User, Steer::plain(over.clone())),
+                )
+                .unwrap_err();
+            assert_eq!(err, Refused::OverLimit, "{to:?}");
         }
         assert!(local_mailbox.is_empty());
         assert!(remote_mailbox.is_empty());
@@ -1045,7 +1337,15 @@ mod tests {
         // The limit itself still goes through on both.
         let at = "x".repeat(MAX_MESSAGE_BYTES);
         for to in &routes {
-            assert!(router.send(to, at.clone(), &[]).await.is_ok(), "{to:?}");
+            let delivered = router
+                .send(
+                    to.clone(),
+                    Message::new(Origin::User, Steer::plain(at.clone())),
+                )
+                .unwrap()
+                .pending()
+                .await;
+            assert!(delivered.is_ok(), "{to:?}");
         }
         assert_eq!(local_mailbox.try_recv().unwrap().body.sent, at);
         assert_eq!(remote_mailbox.try_recv().unwrap().body.sent, at);
@@ -1062,14 +1362,19 @@ mod tests {
         let live = AgentRegistry::new();
         live.register(entry(1));
         live.update(1, |e| {
+            e.bg_id = Some(1);
             e.running = false;
             e.done = true;
         });
         let text = "x".repeat(crate::seam::MAX_INBOX_BYTES);
         assert_eq!(
             live.router()
-                .deliver_prompt(1, Envelope::user(Steer::plain(text.clone()))),
-            Err(Refused::Retired)
+                .send(
+                    Destination::Agent(AgentId::Task(1)),
+                    Message::new(Origin::User, Steer::plain(text.clone())),
+                )
+                .unwrap_err(),
+            Refused::Retired
         );
         assert!(matches!(
             live.send_prompt(1, Envelope::user(Steer::plain(text))),
@@ -1077,8 +1382,218 @@ mod tests {
         ));
         assert_eq!(
             live.router()
-                .deliver_prompt(2, Envelope::user(Steer::plain("anyone?"))),
-            Err(Refused::Unregistered)
+                .send(
+                    Destination::Agent(AgentId::Task(2)),
+                    Message::new(Origin::User, Steer::plain("anyone?")),
+                )
+                .unwrap_err(),
+            Refused::Unregistered
         );
+    }
+
+    #[test]
+    fn a_message_reaches_each_in_session_destination_through_send() {
+        let main_mailbox = Mailbox::new();
+        let live = session(&main_mailbox);
+        let router = live.router();
+
+        // A verified peer message to the session's own agent, its sender
+        // stamped from the registry.
+        let sender = router.sender(1).expect("sub-agent sender");
+        let receipt = router
+            .send(
+                Destination::Agent(AgentId::Main),
+                Message::new(
+                    Origin::Peer(sender.clone(), PeerKind::SubagentToMain),
+                    Steer::plain("progress"),
+                ),
+            )
+            .expect("peer message delivered");
+        assert_eq!(receipt.delivered(), SendStatus::Accepted);
+        let delivered = main_mailbox.try_recv().expect("queued on main");
+        assert_eq!(delivered.body.sent, "progress");
+        assert_eq!(
+            delivered.from,
+            Origin::Peer(sender, PeerKind::SubagentToMain),
+            "the message's provenance reaches the mailbox unchanged"
+        );
+
+        // A prompt to a sub-agent by its task id, display text and all.
+        let receipt = router
+            .send(
+                Destination::Agent(AgentId::Task(20)),
+                Message::new(Origin::Orchestrator, Steer::new("carry on", "carry on!")),
+            )
+            .expect("prompt delivered");
+        assert_eq!(receipt.delivered(), SendStatus::Accepted);
+        let queued = live.drain_pending(2);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].body.sent, "carry on");
+        assert_eq!(queued[0].body.display, "carry on!");
+        assert_eq!(queued[0].from, Origin::Orchestrator);
+    }
+
+    #[test]
+    fn an_in_session_destination_refuses_cross_session_attachment_frames() {
+        let main_mailbox = Mailbox::new();
+        let live = session(&main_mailbox);
+        let sender = live.router().sender(1).expect("sub-agent sender");
+        let frames = vec![
+            OutgoingAttachment::from_bytes("log.txt", "text/plain", b"build log".to_vec())
+                .expect("a valid attachment"),
+        ];
+        let message = Message::new(
+            Origin::Peer(sender, PeerKind::SubagentToMain),
+            Steer::plain("see the log"),
+        )
+        .with_frames(frames);
+        assert_eq!(
+            live.router()
+                .send(Destination::Agent(AgentId::Main), message)
+                .unwrap_err(),
+            Refused::MismatchedAttachments
+        );
+        assert!(main_mailbox.is_empty(), "nothing was delivered");
+    }
+
+    #[tokio::test]
+    async fn a_cross_session_destination_refuses_in_session_attachments() {
+        let root = hrdr_test_support::ipc_tempdir();
+        let own = local_node(root.path(), "sender", "/sender", &Mailbox::new()).await;
+        let router = MessageRouter::new(&own, None);
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend(std::iter::repeat_n(1u8, 64));
+        let shot =
+            hrdr_llm::media::Attachment::new(bytes, hrdr_llm::media::MediaType::Png, "shot.png")
+                .expect("a valid png");
+        let message = Message::new(
+            Origin::User,
+            Steer::plain("see attached").with_attachments(vec![shot]),
+        );
+        for to in [
+            Destination::Session {
+                session_id: "target".into(),
+                cwd: "/target".into(),
+            },
+            Destination::Peer {
+                peer: "box-receiver".into(),
+                session_id: Some("target".into()),
+            },
+        ] {
+            assert_eq!(
+                router.send(to, message.clone()).unwrap_err(),
+                Refused::MismatchedAttachments
+            );
+        }
+        own.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_cross_session_send_sends_nothing_until_its_ticket_is_awaited() {
+        let root = hrdr_test_support::ipc_tempdir();
+        let own = local_node(root.path(), "sender", "/sender", &Mailbox::new()).await;
+        let target = Mailbox::new();
+        let local = local_node(root.path(), "target", "/target", &target).await;
+        let router = MessageRouter::new(&own, None);
+
+        let receipt = router
+            .send(
+                Destination::Session {
+                    session_id: "target".into(),
+                    cwd: "/target".into(),
+                },
+                Message::new(Origin::User, Steer::plain("later")),
+            )
+            .expect("the body passes the router's check");
+        let Receipt::Pending(ticket) = receipt else {
+            panic!("a cross-session destination answers a ticket");
+        };
+        assert!(
+            target.is_empty(),
+            "nothing is sent before the ticket is awaited"
+        );
+        assert_eq!(
+            ticket.deliver().await.unwrap(),
+            SessionDelivery::Local(SendStatus::Accepted)
+        );
+        assert_eq!(target.try_recv().unwrap().body.sent, "later");
+
+        local.close().await;
+        own.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_peer_destination_without_a_session_id_is_refused_by_its_ticket() {
+        let root = hrdr_test_support::ipc_tempdir();
+        let own = local_node(root.path(), "sender", "/sender", &Mailbox::new()).await;
+        let remote_mailbox = Mailbox::new();
+        let outbox_dir = tempfile::tempdir().unwrap();
+        let sender_key = Arc::new(crate::messaging::InstallKey::generate());
+        let (listener, remote) =
+            network_peer("target", &sender_key, &remote_mailbox, outbox_dir.path()).await;
+        let router = MessageRouter::new(&own, Some(&remote));
+
+        let receipt = router
+            .send(
+                Destination::Peer {
+                    peer: "box-receiver".into(),
+                    session_id: None,
+                },
+                Message::new(Origin::User, Steer::plain("hello")),
+            )
+            .expect("the body passes the router's check");
+        let err = receipt
+            .pending()
+            .await
+            .expect_err("a remote session is reached by its session_id");
+        assert!(err.to_string().contains("session_id"), "{err}");
+        assert!(remote_mailbox.is_empty());
+
+        listener.close().await;
+        own.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_local_session_destination_needs_a_local_ipc_runtime() {
+        // A router over a registry alone fronts no local IPC runtime, so a
+        // local session is not reachable through it.
+        let live = session(&Mailbox::new());
+        let receipt = live
+            .router()
+            .send(
+                Destination::Session {
+                    session_id: "target".into(),
+                    cwd: "/target".into(),
+                },
+                Message::new(Origin::User, Steer::plain("hello")),
+            )
+            .expect("the body passes the router's check");
+        let err = receipt
+            .pending()
+            .await
+            .expect_err("no local IPC runtime is attached");
+        assert!(err.to_string().contains("no local IPC runtime"), "{err}");
+    }
+
+    #[test]
+    fn a_router_without_agents_refuses_an_agent_destination() {
+        // A router fronting only cross-session transports has no agent of this
+        // session answering any id.
+        let cross = CrossSessionPeerContext {
+            messaging: tokio::sync::watch::channel(None).1,
+            peer_discovery: None,
+            remote: None,
+        };
+        let router = cross.router();
+        assert_eq!(
+            router
+                .send(
+                    Destination::Agent(AgentId::Main),
+                    Message::new(Origin::User, Steer::plain("hello")),
+                )
+                .unwrap_err(),
+            Refused::Unregistered
+        );
+        assert_eq!(router.sender(0), Err(Refused::SenderUnregistered));
     }
 }

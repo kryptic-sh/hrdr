@@ -518,6 +518,7 @@ fn completed_todos_age_out_after_their_ttl() {
 async fn a_prompt_to_a_busy_agent_continues_the_turn_in_flight() {
     let live = AgentRegistry::new();
     live.register(entry(1)); // `entry` is running
+    live.update(1, |e| e.bg_id = Some(1));
     let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
 
     let delivery = live.send_prompt(
@@ -546,6 +547,7 @@ async fn a_prompt_to_a_busy_agent_continues_the_turn_in_flight() {
 fn a_prompt_past_the_mailbox_bound_is_queue_full() {
     let live = AgentRegistry::new();
     live.register(entry(1)); // running, so only the mailbox decides
+    live.update(1, |e| e.bg_id = Some(1));
     let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
     for i in 0..crate::seam::MAX_INBOX_MESSAGES {
         assert_eq!(
@@ -575,6 +577,7 @@ fn a_prompt_past_the_mailbox_bound_is_queue_full() {
 fn an_oversize_prompt_is_too_large_even_on_an_empty_queue() {
     let live = AgentRegistry::new();
     live.register(entry(1)); // running, so no retention refusal intervenes
+    live.update(1, |e| e.bg_id = Some(1));
     let mailbox = live.with(|v| Arc::clone(&v[0].mailbox));
     assert!(mailbox.is_empty(), "the queue has nothing to drain");
 

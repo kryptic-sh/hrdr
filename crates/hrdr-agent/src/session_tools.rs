@@ -34,15 +34,19 @@ use crate::messaging::{
 };
 use crate::registry::MAIN_KEY;
 use crate::router::{
-    SessionAddress,
+    Destination,
+    Message,
     SessionDelivery,
+    body_error,
     paired_peer,
     require_body,
     send_via_outbox,
 };
 use crate::{
     AgentRegistry,
+    Origin,
     RemotePeerContext,
+    Steer,
 };
 
 /// The session's running messaging runtime, as the tools see it. Empty until the
@@ -632,11 +636,20 @@ impl SessionMessageTool {
         };
 
         let to = match peer {
-            Some(peer) => SessionAddress::Peer { peer, session_id },
+            Some(peer) => Destination::Peer {
+                peer,
+                session_id: Some(session_id),
+            },
             None if cwd.trim().is_empty() => bail!("session_message needs a string `cwd`"),
-            None => SessionAddress::Local { session_id, cwd },
+            None => Destination::Session { session_id, cwd },
         };
-        let delivery = cross.router().send(&to, message, &attachments).await?;
+        let message = Message::new(Origin::User, Steer::plain(message)).with_frames(attachments);
+        let delivery = cross
+            .router()
+            .send(to, message)
+            .map_err(body_error)?
+            .pending()
+            .await?;
         Ok(format_session_delivery(delivery))
     }
 
