@@ -737,12 +737,12 @@ fn fallback_time_conversion_accepts_safe_integers_and_refuses_the_rest() {
 }
 
 #[test]
-fn each_section_carries_the_core_summary_line_settled_and_while_running() {
+fn each_section_carries_the_core_summary_line_settled_only() {
     let mut state = TranscriptState::new();
     let patch = apply(&mut state, 1, T0, json!({ "reasoning": "think" }));
     assert_eq!(
-        patch["sections"][0]["summary_text"], "Thinking for 0s",
-        "a running thought's summary comes from the core too"
+        patch["sections"][0]["summary_text"], "",
+        "a thought in flight has settled nothing, so the summary is empty"
     );
 
     let patch = apply(&mut state, 2, T0 + 2_500, json!({ "text": "reply" }));
@@ -757,8 +757,8 @@ fn each_section_carries_the_core_summary_line_settled_and_while_running() {
         json!({ "tool_start": { "id": "r1", "name": "read", "args": r#"{"path":"a.rs"}"# } }),
     );
     assert_eq!(
-        patch["sections"][0]["summary_text"], "reading 1 file",
-        "a tool call in flight uses the progressive verb"
+        patch["sections"][0]["summary_text"], "",
+        "a tool call in flight never reads a progressive verb"
     );
 
     let patch = apply(
@@ -768,8 +768,8 @@ fn each_section_carries_the_core_summary_line_settled_and_while_running() {
         json!({ "tool_start": { "id": "r2", "name": "read", "args": r#"{"path":"a.rs"}"# } }),
     );
     assert_eq!(
-        patch["sections"][0]["summary_text"], "reading 1 file",
-        "two reads of one path count one distinct path"
+        patch["sections"][0]["summary_text"], "",
+        "a second read in flight still adds nothing"
     );
     apply(
         &mut state,

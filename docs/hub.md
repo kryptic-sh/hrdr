@@ -86,14 +86,14 @@ harness.
   `status_update`, `ask_prompt`, `usage`) are page state, not records, and stay
   where they are. The same path serves a child session's transcript.
 - **Activity sections.** The core's unified sections come over the bridge with
-  their summary line (`summary_text`, `ActivitySection::text(None)`) and
+  their summary line (`summary_text`, `ActivitySection::text()`) and
   `ActivitySection.svelte` renders each one: the core's summary over its member
   rows, which the reader folds away and back with the summary itself. Which
   entries a section groups, their order and the summary text are the core's;
   whether a section is listed and each member's own body (`<details>`) stay the
   page's transient state. `edit` and `replace` calls break a section and render
-  in full, and a live section's summary line is marked `data-running` while the
-  core reports the run going.
+  in full, and the summary counts only settled work, so it is empty until a
+  member finishes and never animates.
 - **What stays bespoke.** Markdown parsing, sanitization and cache, scroll
   windowing and retention, scroll anchoring, the turn dividers, usage pills, ask
   cards, the `transcript-notice` item, the sent-prompt echo claim and command

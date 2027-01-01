@@ -163,15 +163,15 @@ impl std::error::Error for BridgeError {
 struct SectionJson<'a> {
     #[serde(flatten)]
     section: &'a ActivitySection,
-    /// The collapsed summary line the core renders, settled (no live thinking
-    /// elapsed: `ActivitySection::text(None)`).
+    /// The collapsed summary line the core renders (`ActivitySection::text`):
+    /// settled, so a live thought's elapsed time never ticks in the PWA.
     summary_text: String,
 }
 
 impl<'a> SectionJson<'a> {
     fn new(section: &'a ActivitySection) -> Self {
         Self {
-            summary_text: section.text(None),
+            summary_text: section.text(),
             section,
         }
     }

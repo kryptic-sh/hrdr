@@ -582,8 +582,7 @@
       content: "▾ ";
     }
 
-    .activity-summary:hover,
-    .activity-summary[data-running="true"] {
+    .activity-summary:hover {
       color: var(--text-muted);
     }
 

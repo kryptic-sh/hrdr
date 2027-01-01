@@ -184,19 +184,20 @@ stays with each renderer. "Hub-only" is network-stack state.
     `activity_sections_delta(&transcript, previous, earliest_dirty)`.
   - **Each section carries its summary line (2027-01-01, Slice 6 part 1):** a
     section crosses as the core's `ActivitySection` plus `summary_text`,
-    `ActivitySection::text(None)` — the settled thinking time and the tool/file
+    `ActivitySection::text()` — the settled thinking time and the tool/file
     phrases the core renders, so a renderer paints the line instead of
-    re-deriving it from the summary counts. A renderer adds its own live
-    "Thinking for Ns" from `summary.thinking_since_ms` and the wall clock; the
-    core reads no clock, so `summary_text` is the settled form. That grew the
-    artifact to 1,817,630 bytes wasm with the JS glue unchanged at 14,456 bytes
-    (no export changed). The hub stamps each event's envelope `ts` in unix
-    seconds (`unix_now_secs()` in `crates/hrdr-agent/src/hub/client.rs`), so a
-    hub-timed thought's `took_ms` is a whole number of seconds and a sub-second
-    thought renders `Thought for 0s`; the hub's replay delta-run fold
-    (`fold_delta_run` in `crates/hrdr-agent/src/hub/server/store.rs`) stamps a
-    merged run with the last event's envelope, so a reload can settle a thought
-    to a different duration than the live stream showed.
+    re-deriving it from the summary counts. The summary counts only what has
+    settled, so `summary_text` is empty until a member finishes and never reads
+    the wall clock; live state (the spinner, a running member's own row and the
+    running-turn working row) is the renderer's. That grew the artifact to
+    1,817,034 bytes wasm with the JS glue unchanged at 14,456 bytes (no export
+    changed). The hub stamps each event's envelope `ts` in unix seconds
+    (`unix_now_secs()` in `crates/hrdr-agent/src/hub/client.rs`), so a hub-timed
+    thought's `took_ms` is a whole number of seconds and a sub-second thought
+    renders `Thought for 0s`; the hub's replay delta-run fold (`fold_delta_run`
+    in `crates/hrdr-agent/src/hub/server/store.rs`) stamps a merged run with the
+    last event's envelope, so a reload can settle a thought to a different
+    duration than the live stream showed.
   - The host injects the fallback unix-millisecond time for legacy unstamped
     lines; the bridge never reads a clock. Invalid event JSON and a
     `fallback_time_ms` that is not a safe integer or not a representable
@@ -260,9 +261,9 @@ stays with each renderer. "Hub-only" is network-stack state.
   block, expanded thoughts/tool calls in original order, absorbed empty
   assistant turns counted for message jumps). `human_duration` moved to the
   core.
-- **Bespoke:** `thinking_summary_lines` (marks, colours, wrapping, and the live
-  "Thinking for Ns" elapsed it computes from the wall clock),
-  `activity_summary_block`, the member rows and gap rows
+- **Bespoke:** `thinking_summary_lines` (the core's mark glyph, the colours and
+  the wrapping; the summary counts only settled work, so it holds no live
+  elapsed time), `activity_summary_block`, the member rows and gap rows
   (`activity_member_row_block`, `activity_list_separator_block`) and
   `tool_call_block` (chunk descriptors and dynamic summary materialization),
   `entry_block_kind`, `lighten_block_bg`, the assembly walk and incremental
@@ -367,8 +368,8 @@ on (jiff 1.1.1 `src/now.rs`). Turning `js` on pulls `wasm-bindgen` and `js-sys`
 and grew the module from 133,634 to 287,906 bytes (`opt-level = "s"`). Passing
 the time in from the host instead costs nothing and makes the reducer
 deterministic. **Decided:** the core never reads a clock; every event carries
-its time, and only a renderer reads the wall clock (to tick a live "Thinking for
-Ns").
+its time, and only a renderer reads the wall clock (to tick a live member's own
+elapsed time).
 
 ### Size
 

@@ -14,7 +14,6 @@
   <button
     type="button"
     class="activity-summary"
-    data-running={item.summary?.running ? "true" : "false"}
     aria-expanded={item.listed ? "true" : "false"}
     onclick={() => onToggleActivity(item.sectionHead)}
   >{item.summaryText}</button>

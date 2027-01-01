@@ -317,9 +317,9 @@ and restored by the other.
   offline cache through `fold`, and drops the mapping in
   `transcript-core-view.js`.
 - **Also open (Slice 7 owns it):** the shared golden fixture suite that makes CI
-  fail on any TUI/PWA divergence, and the live "Thinking for Ns" tick in the
-  PWA's section summary (the core sends the settled line and
-  `summary.thinking_since_ms` for a renderer that reads the clock).
+  fail on any TUI/PWA divergence, and the live member-row state in the PWA's
+  activity list (a listed streaming member's own spinner and elapsed time; the
+  section summary itself stays settled).
 
 **Done when** the PWA renders from the shared Rust core view model, has no
 duplicated transcript behavior, and matches TUI group/summary results across
