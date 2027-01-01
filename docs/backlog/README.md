@@ -22,7 +22,6 @@ TUI front-end/UI polish mixed in.
 - [Full hub ↔ TUI parity](../plan/hub-tui-parity.md)
 - [Transcript core Slice 5: hub durable transcripts use the shared session format](../plan/transcript-core.md)
 - [Expanded activity summaries have no background of their own](tui-expanded-summary-background.md)
-- [Group thinking and tool calls into transcript sections in the hub PWA](thinking-tool-grouping.md)
 - [Custom hub renderers for every tool call (including todo diff styling)](hub-tool-call-renderers.md)
 - [The hub does not mark queued messages](hub-queued-message-markers.md)
 - [Sliding color-pulse animation on the active thinking/working spinner line](tui-spinner-line-color-pulse.md)
