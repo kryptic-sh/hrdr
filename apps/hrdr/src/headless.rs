@@ -62,6 +62,13 @@ fn sanitize_terminal_text(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(text.chars().filter(|&c| keep(c)).collect())
 }
 
+/// One notice's chrome text: `[text]` with control characters dropped
+/// ([`sanitize_terminal_text`]), so a notice carrying a background command's
+/// model-written label cannot drive the terminal.
+fn notice_chrome_text(text: &str) -> String {
+    format!("[{}]", sanitize_terminal_text(text))
+}
+
 /// A chrome fragment with no newline — streamed tool output, which arrives in
 /// chunks that must not each become a line.
 fn chrome_fragment(colour: crossterm::style::Color, text: &str) {
@@ -476,7 +483,11 @@ fn render_record(record: &hrdr_agent::Event, json: bool, quiet: bool, first_inpu
                 let _ = std::io::stderr().flush();
             }
             EventBody::Notice(text) if !quiet => {
-                chrome_line(crossterm::style::Color::DarkGrey, &format!("[{text}]"), "");
+                chrome_line(
+                    crossterm::style::Color::DarkGrey,
+                    &notice_chrome_text(text),
+                    "",
+                );
             }
             EventBody::PeerRelayed { from, to, text } if !quiet => chrome_line(
                 crossterm::style::Color::DarkGrey,
@@ -877,8 +888,21 @@ fn event_json(ev: &hrdr_agent::StampedEvent, first_input: bool) -> Option<String
 
 #[cfg(test)]
 mod sanitize_tests {
-    use super::sanitize_terminal_text;
+    use super::{
+        notice_chrome_text,
+        sanitize_terminal_text,
+    };
     use std::borrow::Cow;
+
+    /// A notice's chrome line keeps its brackets and text and drops the escape,
+    /// so a watch run's model-written label cannot clear the screen.
+    #[test]
+    fn a_notice_chrome_line_drops_control_characters() {
+        assert_eq!(
+            notice_chrome_text("background task #42 (watch #3 run 1: printf \"\x1b[2J\") finished"),
+            "[background task #42 (watch #3 run 1: printf \"[2J\") finished]"
+        );
+    }
 
     /// An OSC 52 clipboard-write sequence's ESC and BEL are control chars and
     /// drop; without the ESC prefix the payload `]52;c;ZGVtbw==` is inert
