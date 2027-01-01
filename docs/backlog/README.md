@@ -28,7 +28,6 @@ TUI front-end/UI polish mixed in.
 - [Hub mobile UX parity: sticky header, icon send button, web/mobile-first TUI parity](hub-mobile-ux-parity.md)
 - [Hub transcript scrolling jitters on fast mobile swipes](hub-mobile-scroll-jitter.md)
 - [Hub attachments: upload images and documents from the PWA](hub-attachments.md)
-- [grok-acp preset and the ACP `authenticate` handshake](grok-acp-preset.md)
 - [`ask` question queue: hub view, persistence and status](non-blocking-ask-queue.md)
 - [One session seam](../plan/agent-seam.md)
 - [One unified message router](unified-message-router.md)

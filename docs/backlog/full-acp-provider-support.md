@@ -8,8 +8,8 @@ capability discovery, session modes/auth, plan and tool diffs, and the remaining
 gaps against the shipped presets.
 
 **What it takes:** scope a plan once the release gate clears; evaluate every
-current and planned ACP provider. Grok's preset is its own item
-([grok-acp-preset](grok-acp-preset.md)).
+current and planned ACP provider. Grok's preset landed 2027-01-02 (see
+`docs/providers.md#grok-xai-support`).
 
 **Evidence:** ACP client/presets exist (`crates/hrdr-agent/src/acp/`), but this
 post-release item has no plan or slices yet.

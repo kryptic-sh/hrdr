@@ -10,5 +10,4 @@ larger changes get a plan.
 **What it takes:** a read-only audit once Grok is in, then plans/slices for what
 it finds.
 
-**Evidence:** no provider-seam review or plan exists yet; waits on
-[grok-acp-preset](grok-acp-preset.md).
+**Evidence:** no provider-seam review or plan exists yet.
