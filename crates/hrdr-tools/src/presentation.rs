@@ -8,35 +8,72 @@ pub fn display_path(path: &Path, unix_style_paths: bool) -> String {
     path_label(&path.display().to_string(), unix_style_paths, cfg!(windows))
 }
 
+/// Render a path another process will open, as [`display_path`] does, except
+/// that a verbatim path with no plain spelling (a volume-GUID or device path)
+/// keeps its native separators: `//?/Volume{GUID}/work` is not a path that
+/// process can open, while `\\?\Volume{GUID}\work` is.
+pub fn wire_path(path: &Path, unix_style_paths: bool) -> String {
+    wire_path_label(&path.display().to_string(), unix_style_paths, cfg!(windows))
+}
+
 /// Render `label` as a display path, taking Windows or not as an argument so
 /// the Windows rules are testable on every host.
-///
-/// [`display_path`] is the platform's own reading of this; a caller that must
-/// see the Windows rules on another host, as the tests do, passes them in.
-pub fn path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
+fn path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
+    render_path(label, unix_style_paths, windows, Verbatim::Label)
+}
+
+/// Render `label` as [`wire_path`] does, taking Windows or not as an argument
+/// so the Windows rules are testable on every host.
+pub fn wire_path_label(label: &str, unix_style_paths: bool, windows: bool) -> String {
+    render_path(label, unix_style_paths, windows, Verbatim::Wire)
+}
+
+/// What a verbatim path with no plain spelling (a volume-GUID or device path)
+/// keeps when unix-style separators are asked for.
+#[derive(Clone, Copy)]
+enum Verbatim {
+    /// A display label takes `/`: its prefix already says it is not a plain
+    /// path, and a reader is not opening it.
+    Label,
+    /// A path another process opens keeps the native spelling it can open.
+    Wire,
+}
+
+/// Render `label` for a label or a path another process opens, taking Windows
+/// or not as an argument so the Windows rules are testable on every host.
+fn render_path(label: &str, unix_style_paths: bool, windows: bool, verbatim: Verbatim) -> String {
     if !windows {
         return label.to_string();
     }
     // Native separators first, so one check covers both spellings of a prefix.
     let native = label.replace('/', "\\");
-    let plain = strip_verbatim(&native).unwrap_or(native);
-    if unix_style_paths {
-        plain.replace('\\', "/")
+    let plain = strip_verbatim(&native);
+    // A verbatim path with no plain spelling keeps the native separators a
+    // client can open, where a label shows `/`.
+    let keep_native = plain.is_none()
+        && native.starts_with(VERBATIM_PREFIX)
+        && matches!(verbatim, Verbatim::Wire);
+    let spelling = plain.unwrap_or(native);
+    if unix_style_paths && !keep_native {
+        spelling.replace('\\', "/")
     } else {
-        plain
+        spelling
     }
 }
+
+/// The prefix Windows puts on a verbatim path.
+const VERBATIM_PREFIX: &str = r"\\?\";
 
 /// The plain spelling of a Windows verbatim path. A client reading `\\?\C:\x`
 /// opens a literal `?` component, so the prefix comes off: `\\?\C:\x` is
 /// `C:\x` and `\\?\UNC\server\share` is `\\server\share`.
 fn strip_verbatim(native: &str) -> Option<String> {
-    if let Some(rest) = native.strip_prefix(r"\\?\UNC\") {
-        return Some(format!(r"\\{rest}"));
+    let rest = native.strip_prefix(VERBATIM_PREFIX)?;
+    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{unc}"));
     }
     // A volume-GUID or device path has no plain spelling, so it keeps its
     // prefix rather than becoming something that is not a path.
-    let rest = native.strip_prefix(r"\\?\")?;
     let bytes = rest.as_bytes();
     let drive_root =
         bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
@@ -132,6 +169,26 @@ mod tests {
             path_label(input, true, true),
             "//?/Volume{01234567-0000-0000-0000-000000000000}/work/file.rs"
         );
+    }
+
+    /// A path another process opens keeps a volume-GUID verbatim path's native
+    /// separators, where a label shows `/`: `//?/…` is not a path the process
+    /// can open.
+    #[test]
+    fn wire_paths_keep_unplainable_verbatim_spellings() {
+        let input = r"\\?\Volume{01234567-0000-0000-0000-000000000000}\work\file.rs";
+        assert_eq!(wire_path_label(input, true, true), input);
+        assert_eq!(
+            path_label(input, true, true),
+            "//?/Volume{01234567-0000-0000-0000-000000000000}/work/file.rs"
+        );
+        // A verbatim prefix with a plain spelling comes off on the wire too.
+        assert_eq!(
+            wire_path_label(r"\\?\C:\work\file.rs", true, true),
+            "C:/work/file.rs"
+        );
+        // Off Windows the same spelling is a filename, not a prefix.
+        assert_eq!(wire_path_label(input, true, false), input);
     }
 
     #[test]

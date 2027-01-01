@@ -292,19 +292,13 @@ pub struct AcpClient {
     detected_billing: SharedDetectedBilling,
 }
 
-/// The `cwd` an ACP `session/*` request carries. ACP spells paths with `/`
-/// and agents compare the string against their own normalised cwd, so a
-/// Windows host's separators are rendered unix-style through the same
-/// `hrdr_tools::display_path` seam the server's `tool_call.locations` use;
-/// off Windows a backslash is part of the name and the path is unchanged.
+/// The `cwd` an ACP `session/*` request carries: ACP spells paths with `/` and
+/// agents compare the string against their own normalised cwd, so a Windows
+/// host's separators are rendered unix-style as the server's
+/// `tool_call.locations` are by default; off Windows a backslash is part of
+/// the name and the path is unchanged.
 fn session_cwd(cwd: &Path) -> String {
-    session_cwd_label(cwd, cfg!(windows))
-}
-
-/// `session_cwd` with the host chosen, so the Windows rules are checked on
-/// every platform.
-fn session_cwd_label(cwd: &Path, windows: bool) -> String {
-    hrdr_tools::path_label(&cwd.to_string_lossy(), true, windows)
+    hrdr_tools::wire_path(cwd, true)
 }
 
 impl AcpClient {
@@ -3069,19 +3063,25 @@ mod tests {
 
     /// The client's `cwd` takes the server's unix-style rendering: a Windows
     /// host's separators become `/`, while off Windows a backslash is part of
-    /// the name and the path is unchanged.
+    /// the name and the path is unchanged. A verbatim path with no plain
+    /// spelling keeps its native separators, since `//?/…` is not a path an
+    /// agent can open.
     #[test]
     fn session_cwd_renders_windows_separators_unix_style() {
+        let volume_guid = r"\\?\Volume{01234567-0000-0000-0000-000000000000}\work";
         for (input, windows, expected) in [
             (r"C:\repo\project", true, "C:/repo/project"),
             (r"C:\repo\project", false, r"C:\repo\project"),
+            (r"C:\repo/project", true, "C:/repo/project"),
             (r"\\?\C:\repo\project", true, "C:/repo/project"),
             (r"\\server\share\project", true, "//server/share/project"),
+            (volume_guid, true, volume_guid),
+            (volume_guid, false, volume_guid),
             ("/repo/project", true, "/repo/project"),
             ("/repo/project", false, "/repo/project"),
         ] {
             assert_eq!(
-                session_cwd_label(Path::new(input), windows),
+                hrdr_tools::wire_path_label(input, true, windows),
                 expected,
                 "{input} (windows = {windows})"
             );

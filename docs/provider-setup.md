@@ -316,12 +316,14 @@ such an override, so an HTTP provider under a preset's name needs
 
 hrdr opens an ACP session with `session/new` and re-opens one with
 `session/load` or `session/resume`, naming the working directory in `cwd`. That
-`cwd` is sent in unix-style form — on Windows a path's `\` separators and a
-`\\?\` verbatim prefix come through `hrdr_tools::display_path` as
-`C:/repo/project`, the same rendering the server's `tool_call.locations` use —
-because ACP spells paths with `/` and an agent compares the string against its
-own normalised directory. `session/list`'s optional `cwd` filter is rendered the
-same way. On other platforms the path is sent as it is.
+`cwd` is sent in unix-style form: ACP spells paths with `/` and an agent
+compares the string against its own normalised directory, so on Windows a path's
+`\` separators and a `\\?\` verbatim prefix come through `hrdr_tools::wire_path`
+as `C:/repo/project` — the same unix-style rendering the server's
+`tool_call.locations` use by default. A verbatim path with no plain spelling (a
+volume-GUID or device path) keeps its native separators, since `//?/…` is not a
+path an agent can open. `session/list`'s optional `cwd` filter is rendered the
+same way, and on other platforms the path is sent as it is.
 
 ### ACP authentication
 
