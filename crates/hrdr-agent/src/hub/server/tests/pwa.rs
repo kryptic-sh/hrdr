@@ -223,7 +223,11 @@ async fn hub_serves_embedded_pwa_and_webmanifest_with_security_headers() {
         assert!(body.contains("hrdr hub"), "missing title in {path}");
         assert!(body.contains("<link rel=\"manifest\" href=\"/manifest.webmanifest\""));
         assert!(body.contains("<link rel=\"icon\" href=\"/icon-192.png\""));
-        assert!(body.contains("<link rel=\"apple-touch-icon\" href=\"/icon-192.png\""));
+        assert!(
+            body.contains(
+                "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/icon-180.png\""
+            )
+        );
         assert!(
             !body.contains("<style"),
             "built PWA shell must not contain inline styles"
@@ -396,6 +400,8 @@ async fn hub_serves_embedded_pwa_and_webmanifest_with_security_headers() {
         .expect("valid manifest.webmanifest JSON");
     assert_eq!(manifest_json["display"], "standalone");
     assert_eq!(manifest_json["name"], "hrdr hub");
+    assert_eq!(manifest_json["id"], "/");
+    assert_eq!(manifest_json["orientation"], "any");
 
     // Non-GET methods on static PWA routes are rejected with 405.
     let post_root = http
@@ -457,7 +463,11 @@ async fn hub_serves_pwa_icons_and_service_worker_with_security_headers() {
     assert_eq!(icons[1]["type"], "image/png");
     assert_eq!(icons[1]["purpose"], "any maskable");
 
-    for (path, size) in [("/icon-192.png", 192u32), ("/icon-512.png", 512u32)] {
+    for (path, size) in [
+        ("/icon-180.png", 180u32),
+        ("/icon-192.png", 192u32),
+        ("/icon-512.png", 512u32),
+    ] {
         let resp = http
             .get(format!("{base_url}{path}"))
             .send()
@@ -550,6 +560,7 @@ async fn hub_serves_pwa_icons_and_service_worker_with_security_headers() {
         "/",
         "/index.html",
         "/manifest.webmanifest",
+        "/icon-180.png",
         "/icon-192.png",
         "/icon-512.png",
     ] {

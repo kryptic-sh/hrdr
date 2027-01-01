@@ -39,6 +39,7 @@ use super::http_util::{
 };
 use super::lifecycle::wait_for_shutdown;
 use super::pwa::{
+    HUB_ICON_180_PNG,
     HUB_ICON_192_PNG,
     HUB_ICON_512_PNG,
     HUB_PWA_ASSET_CACHE_CONTROL,
@@ -117,6 +118,7 @@ enum Route {
     PwaAsset {
         path: String,
     },
+    PwaIcon180,
     PwaIcon192,
     PwaIcon512,
     ServiceWorker,
@@ -143,12 +145,13 @@ pub(super) const HUB_PWA_SESSION_ID_MAX_CHARS: usize = 128;
 
 // Root paths the app serves itself. A session id spelled like one of these
 // names no deep link; the PWA's `RESERVED_SEGMENTS` keeps the same list.
-const PWA_RESERVED_SEGMENTS: [&str; 7] = [
+const PWA_RESERVED_SEGMENTS: [&str; 8] = [
     "api",
     "assets",
     "sw.js",
     "manifest.webmanifest",
     "index.html",
+    "icon-180.png",
     "icon-192.png",
     "icon-512.png",
 ];
@@ -197,6 +200,9 @@ fn match_route(path: &str) -> Result<Option<Route>, ()> {
             }));
         }
         return Ok(None);
+    }
+    if path == "/icon-180.png" {
+        return Ok(Some(Route::PwaIcon180));
     }
     if path == "/icon-192.png" {
         return Ok(Some(Route::PwaIcon192));
@@ -670,7 +676,7 @@ async fn handle_http_connection(
             .await?;
             return Ok(());
         }
-        Route::PwaIcon192 | Route::PwaIcon512 => {
+        Route::PwaIcon180 | Route::PwaIcon192 | Route::PwaIcon512 => {
             if method != "GET" {
                 send_json_error(
                     &mut stream,
@@ -683,10 +689,11 @@ async fn handle_http_connection(
                 .await?;
                 return Ok(());
             }
-            let body = if matches!(route, Route::PwaIcon192) {
-                HUB_ICON_192_PNG
-            } else {
-                HUB_ICON_512_PNG
+            let body = match route {
+                Route::PwaIcon180 => HUB_ICON_180_PNG,
+                Route::PwaIcon192 => HUB_ICON_192_PNG,
+                Route::PwaIcon512 => HUB_ICON_512_PNG,
+                _ => unreachable!("matched icon routes only"),
             };
             send_static_response(
                 &mut stream,
@@ -775,6 +782,7 @@ async fn handle_http_connection(
         | Route::PwaIndex
         | Route::PwaManifest
         | Route::PwaAsset { .. }
+        | Route::PwaIcon180
         | Route::PwaIcon192
         | Route::PwaIcon512
         | Route::ServiceWorker
@@ -857,6 +865,7 @@ async fn handle_http_connection(
         | Route::PwaIndex
         | Route::PwaManifest
         | Route::PwaAsset { .. }
+        | Route::PwaIcon180
         | Route::PwaIcon192
         | Route::PwaIcon512
         | Route::ServiceWorker

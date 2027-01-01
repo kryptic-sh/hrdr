@@ -62,6 +62,7 @@ describe("hub session URL helpers", () => {
       "sw.js",
       "manifest.webmanifest",
       "index.html",
+      "icon-180.png",
       "icon-192.png",
       "icon-512.png",
     ]) {

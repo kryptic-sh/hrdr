@@ -53,6 +53,7 @@ export async function buildPwa({ outDir = DIST_DIR } = {}) {
     "/",
     "/index.html",
     "/manifest.webmanifest",
+    "/icon-180.png",
     "/icon-192.png",
     "/icon-512.png",
     ...assetPaths,

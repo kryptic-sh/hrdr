@@ -106,8 +106,9 @@ non-empty token.
 
 The web manifest advertises `/icon-192.png` and `/icon-512.png` (`any maskable`
 PNG icons served unauthenticated with `Cache-Control: no-cache` and `nosniff`),
-and the built Svelte 5 PWA shell links `/icon-192.png` as both favicon and
-apple-touch-icon. The PWA source and build tooling live under
+and the built Svelte 5 PWA shell links `/icon-192.png` as favicon and
+`/icon-180.png` (`sizes="180x180"`) as apple-touch-icon; `hrdr-agent` serves
+that third icon the same way. The PWA source and build tooling live under
 `crates/hrdr-agent/web/hub/` (Vite + Svelte 5 + npm); its deterministic `dist/`
 output is checked in and embedded at compile time by `hrdr-agent`'s
 `build.rs`/`server/pwa.rs` (no runtime filesystem reads, no CDN). The built
@@ -119,8 +120,8 @@ The embedded `/sw.js` service worker is served unauthenticated as
 `Service-Worker-Allowed: /`; the PWA registers it with scope `/` and
 `updateViaCache: "none"` on secure contexts (HTTPS or localhost), and a failed
 registration is logged without blocking boot. The worker precaches the versioned
-static shell (`/`, `/index.html`, `/manifest.webmanifest`, both icons, and every
-hashed `/assets/*` JS/CSS file) in `hrdr-hub-shell-v2`, cleans up old
+static shell (`/`, `/index.html`, `/manifest.webmanifest`, the three icons, and
+every hashed `/assets/*` JS/CSS file) in `hrdr-hub-shell-v2`, cleans up old
 `hrdr-hub-shell-*` caches, and serves allowed shell requests network-first with
 an offline cache fallback. It strips query strings from cache keys, caches only
 successful same-origin basic non-opaque responses (never 401/404/5xx/opaque),

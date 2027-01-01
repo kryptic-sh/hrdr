@@ -55,11 +55,9 @@ harness.
   properties (`--safe-top`, `--safe-right`, `--safe-bottom`, `--safe-left`, each
   defaulting to the matching `env(safe-area-inset-*)`) and adds them to the
   padding of the topbar, update banner, transcript, composer, drawer header and
-  session list, and auth overlay; the sidebar header takes the top inset itself
-  above the phone breakpoint, where it is a column from the screen top, the
-  update banner zeroes the topbar's `--safe-top` when it sits above it so the
-  two never double the inset, and the drawer's measured `--drawer-top` follows
-  the inset-padded topbar. `index.html` sets
+  session list, and auth overlay; the update banner carries the top inset when
+  it sits above the topbar so the two never double it, and the drawer's measured
+  `--drawer-top` follows the inset-padded topbar. `index.html` sets
   `interactive-widget=resizes-content` on the viewport meta (browsers that
   honour it shrink the layout viewport for the soft keyboard; the
   `visualViewport` mirror covers the rest) and the app mirrors
@@ -68,17 +66,26 @@ harness.
   the fixed `.app`, so the composer stays above the keyboard;
   `handleViewportResize` refits the composer and re-measures `--drawer-top` on a
   resize, while a scroll pan only re-syncs the variables and `--drawer-top`. The
-  Sessions button (`#menu-btn`) toggles the drawer (`openDrawer`/`closeDrawer`)
-  and carries `aria-expanded` and `aria-controls="sidebar"`; the drawer header
-  has a phone-only `#drawer-close-btn`, the backdrop and a session pick still
-  close it, opening moves focus to Close, closing returns it to the Sessions
-  button and Escape closes an open drawer. On a phone the drawer slides in below
-  the topbar, which is lifted above the drawer and its backdrop so the Sessions
-  button stays clickable over the open drawer; the drawer's top is measured from
-  the topbar's real bottom into `--drawer-top` (on mount, on a viewport or
-  topbar resize, and when the update banner toggles) so a banner pushing the
-  topbar down never covers the drawer header. `.transcript` and `.session-list`
-  set `overscroll-behavior: contain` so their over-scroll does not chain to the
+  install metadata lives in `public/manifest.webmanifest` (`id: "/"`,
+  `start_url: "/"`, `scope: "/"`, `display: "standalone"`, `orientation: "any"`
+  since the layout is responsive in both orientations) and `index.html`
+  (`apple-touch-icon` `sizes="180x180"` pointing at `public/icon-180.png`, a
+  180×180 resize of `icon-512.png` served and precached alongside the other
+  icons). Both manifest icons are full-bleed `#0d1117` with their artwork inside
+  the maskable safe circle, so they stay `"any maskable"`, and there are no
+  `shortcuts`: the app serves only `/` and `/<hub_session_id>` and creates no
+  sessions, so no action exists to shortcut. The Sessions button (`#menu-btn`)
+  toggles the drawer (`openDrawer`/`closeDrawer`) and carries `aria-expanded`
+  and `aria-controls="sidebar"`; the drawer header has a phone-only
+  `#drawer-close-btn`, the backdrop and a session pick still close it, opening
+  moves focus to Close, closing returns it to the Sessions button and Escape
+  closes an open drawer. On a phone the drawer slides in below the topbar, which
+  is lifted above the drawer and its backdrop so the Sessions button stays
+  clickable over the open drawer; the drawer's top is measured from the topbar's
+  real bottom into `--drawer-top` (on mount, on a viewport or topbar resize, and
+  when the update banner toggles) so a banner pushing the topbar down never
+  covers the drawer header. `.transcript` and `.session-list` set
+  `overscroll-behavior: contain` so their over-scroll does not chain to the
   document. Under `@media (max-width: 768px)` every 10–11px rule (machine header
   and badge, session meta and state pill, tool label and badge, usage and stream
   pills, turn divider, failed-turn note) is raised to a 12px floor. The composer
@@ -96,8 +103,10 @@ harness.
   `env(safe-area-inset-*)` as 0, so the spec injects non-zero `--safe-*` values
   and checks each box's padding grows by the inset, and it stubs the
   `VisualViewport` height and `offsetTop` getters to check `--vvh`/`--vv-top`
-  drive the app's box; a real notch, home indicator and soft keyboard still need
-  a device check.
+  drive the app's box, and it fetches the manifest, checks each icon's PNG size
+  and its background ring outside the maskable safe circle, and checks the
+  180×180 `apple-touch-icon`; a real notch, home indicator, soft keyboard, iOS
+  zoom and Android maskable crop still need a device check.
 - **Markdown and streaming.** `src/lib/markdown.js` runs `marked` (GFM tables,
   strikethrough, fenced code) plus `DOMPurify` with a strict tag/attribute
   allowlist (only `language-*` classes survive on `code`/`pre` and only

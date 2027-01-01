@@ -57,6 +57,19 @@ async function respondJson(route, data, status = 200, headers = {}) {
   });
 }
 
+// PNG width and height from IHDR, or null when the bytes are not a PNG.
+function pngSize(bytes) {
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 24 || signature.some((byte, index) => bytes[index] !== byte)) {
+    return null;
+  }
+  const view = Buffer.from(bytes);
+  if (view.subarray(12, 16).toString("ascii") !== "IHDR") {
+    return null;
+  }
+  return { width: view.readUInt32BE(16), height: view.readUInt32BE(20) };
+}
+
 async function mockSignedInHub(page, { sessions, frames, version } = {}) {
   const sessionList = sessions || [makeSession()];
   const streamFrames = frames || [
@@ -563,6 +576,85 @@ test("the app follows the visual viewport when the keyboard shrinks it", async (
   expect(Math.abs(panned.drawerTop - panned.topbarBottom)).toBeLessThanOrEqual(
     BOX_TOLERANCE_PX,
   );
+});
+
+test("the manifest, head and icons carry the install metadata", async ({
+  page,
+  context,
+  request,
+}) => {
+  await setAuthCookie(context, "good-token");
+  await mockSignedInHub(page);
+  await page.goto("/");
+  await expect(page.getByText("phone ready")).toBeVisible();
+
+  const manifestResponse = await request.get(BASE_URL + "manifest.webmanifest");
+  expect(manifestResponse.status()).toBe(200);
+  const manifest = await manifestResponse.json();
+  expect(manifest.id).toBe("/");
+  expect(manifest.orientation).toBe("any");
+  expect(manifest.start_url).toBe("/");
+  expect(manifest.scope).toBe("/");
+  expect(manifest.display).toBe("standalone");
+  // No shortcuts: the app serves `/` and `/<hub_session_id>` only, and nothing
+  // in it creates a session, so there is no action a shortcut could open.
+  expect(manifest.shortcuts ?? []).toEqual([]);
+  expect(
+    manifest.icons.map(({ src, sizes, type, purpose }) => ({ src, sizes, type, purpose })),
+  ).toEqual([
+    { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
+    { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+  ]);
+
+  for (const icon of manifest.icons) {
+    const [iconWidth, iconHeight] = icon.sizes.split("x").map(Number);
+    const response = await request.get(BASE_URL + icon.src.replace(/^\//, ""));
+    expect(response.status(), icon.src).toBe(200);
+    expect(pngSize(await response.body()), icon.src).toEqual({
+      width: iconWidth,
+      height: iconHeight,
+    });
+    // Maskable icons are cropped to a circle of radius 40% of the width: the
+    // ring just outside that circle must be the opaque full-bleed background,
+    // so nothing important - and no transparency - is cut off.
+    const bleed = await page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const pixel = (x, y) => {
+        const offset = (y * width + x) * 4;
+        return [data[offset], data[offset + 1], data[offset + 2], data[offset + 3]];
+      };
+      const ring = [];
+      for (let step = 0; step < 48; step += 1) {
+        const angle = (step / 48) * Math.PI * 2;
+        ring.push(
+          pixel(
+            Math.round(width / 2 + Math.cos(angle) * width * 0.405),
+            Math.round(height / 2 + Math.sin(angle) * height * 0.405),
+          ),
+        );
+      }
+      return { corner: pixel(0, 0), ring };
+    }, icon.src);
+    expect(bleed.corner[3], icon.src + " corner is opaque").toBe(255);
+    expect(bleed.ring, icon.src + " background ring").toEqual(
+      bleed.ring.map(() => bleed.corner),
+    );
+  }
+
+  const appleTouch = page.locator('link[rel="apple-touch-icon"]');
+  await expect(appleTouch).toHaveAttribute("sizes", "180x180");
+  await expect(appleTouch).toHaveAttribute("href", "/icon-180.png");
+  const touchResponse = await request.get(BASE_URL + "icon-180.png");
+  expect(touchResponse.status()).toBe(200);
+  expect(pngSize(await touchResponse.body())).toEqual({ width: 180, height: 180 });
 });
 
 test("the transcript and session list contain their own over-scroll", async ({

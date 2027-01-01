@@ -5,6 +5,9 @@ pub(super) const HUB_PWA_HTML: &str = include_str!("../../../web/hub/dist/index.
 pub(super) const HUB_WEBMANIFEST_JSON: &str =
     include_str!("../../../web/hub/dist/manifest.webmanifest");
 
+/// Embedded 180x180 PWA `apple-touch-icon` served at `GET /icon-180.png`.
+pub(super) const HUB_ICON_180_PNG: &[u8] = include_bytes!("../../../web/hub/dist/icon-180.png");
+
 /// Embedded 192x192 PWA maskable icon served at `GET /icon-192.png`.
 pub(super) const HUB_ICON_192_PNG: &[u8] = include_bytes!("../../../web/hub/dist/icon-192.png");
 

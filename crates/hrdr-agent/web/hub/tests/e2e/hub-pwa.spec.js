@@ -30,7 +30,15 @@ function builtShellPaths() {
     .filter((entry) => entry.startsWith("assets/"))
     .map((entry) => "/" + entry)
     .sort();
-  return ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", ...assets];
+  return [
+    "/",
+    "/index.html",
+    "/manifest.webmanifest",
+    "/icon-180.png",
+    "/icon-192.png",
+    "/icon-512.png",
+    ...assets,
+  ];
 }
 
 test("renders live transcript, tool cards, ask replies, prompts and cancel", async ({ page }) => {
