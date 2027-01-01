@@ -33,6 +33,12 @@ core; whether the running summary replaces the working line entirely (also with
 `/verbose` and during compaction, which have their own loader rows) or only
 while tool activity is in progress.
 
+**Decision (owner, 2027-01-02):** TUI only, keeping `/verbose` statistics rows
+and compaction/retry rows as they are today; the running summary replaces the
+working line while tool activity runs. Implementation starts once
+[tui-working-status-above-queued](tui-working-status-above-queued.md) has landed
+(it touches the same loader/queued ordering).
+
 **Direction (owner, 2027-01-02, proposed):** not a separate running row — the
 activity summary block for the section in progress stays present while the turn
 runs, with its **last item always expanded** (highlighted, with the spinner and
