@@ -22,15 +22,26 @@ open item not linked to it still fires the nudge, and a link to a watch
 
 User's words: "TODO and other nudges should respect background commands."
 
+Owner's rule (through infr, 2027-01-01): this is NOT "no nudges while background
+work runs". **Only specific nudges may still fire with background commands
+running — the time-based one that asks the agent to check what is going on**, so
+a stuck command cannot leave the model idle forever. That is the idle-wait nudge
+in `crates/hrdr-agent/src/idle_nudge.rs`, which already fires only while the
+agent is idle, background work is still running, and an unfinished TODO or
+active goal remains — **keep it alive regardless of background commands**. The
+turn-end TODO/task-list nudge is not one of them and must stay quiet while
+background commands run (or while open items wait on one).
+
 ## What it would take
 
-- Gate the TODO nudge on `!self.has_running_background_work()` the way the goal
-  nudge is (and check the other nudge paths — idle/goal/compaction nudges — for
-  the same gap).
+- Gate the turn-end TODO nudge on `!self.has_running_background_work()` the way
+  the goal nudge is. Do not gate the idle-wait nudge (`idle_nudge.rs`) on it,
+  and check the other turn-end nudge paths for the same gap.
 - Decide whether an item whose `waits_on` names a running watch counts as
   waiting (`task_can_be_waited_on` excludes repeating tasks today, while
   `turn_loop.rs`'s comment says a watch delivery wakes the agent to it); make
   the two agree.
 - Tests: with a running background command and an open (or link-less) TODO item,
   the turn-end nudge does not fire; once nothing is running, it does; an item
-  linked to a running command is waiting, not nudged.
+  linked to a running command is waiting, not nudged; the idle-wait nudge still
+  fires while background work runs.
