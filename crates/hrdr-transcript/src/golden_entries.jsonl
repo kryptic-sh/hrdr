@@ -10,3 +10,4 @@
 {"kind":"peer_received","data":{"sender":{"session_id":"peer-session","session_name":"reviewer","cwd":"repo","agent":"reviewer","machine":"box"},"text":"in"},"time":1700000000}
 {"kind":"peer_relayed","data":{"from":"task#8","to":"main","text":"out"},"time":1700000000}
 {"kind":"diff","data":"--- a\n+++ b","time":-1}
+{"kind":"user","data":"look at this","time":1700000000,"attachments":[{"filename":"shot.png","media_type":"image/png","len":3,"sha256":"ab12"}]}

@@ -305,13 +305,14 @@ The durable contract every writer of session files has to match
 - **A message record says which attachments it carried** (2027-01-02):
   `Record::Steered` and a prompt's `Record::Start` carry an optional
   `attachments` list of `hrdr_transcript::AttachmentRef` (re-exported as
-  `hrdr_agent::attachment_store::AttachmentRef`) — `filename`, `media_type`,
-  `len`, `sha256`, the four fields the snapshot's `attachments` list and the hub
-  wire use, never bytes and never a path; the blobs live in `blobs/`. An empty
-  list writes no key, so a plain message is the line every earlier build wrote,
-  and a record without the field folds exactly as before, with no references.
-  The fold carries a message record's references onto the `Entry` its record
-  opened (`Entry.attachments`, the same optional shape, absent when empty), so a
+  `hrdr_agent::AttachmentRef`) — `filename`, `media_type`, `len`, `sha256`, the
+  four fields the snapshot's `attachments` list uses and the shape the hub wire
+  will carry ([hub-tui-parity](plan/hub-tui-parity.md) Slices 15a–15c), never
+  bytes and never a path; the blobs live in `blobs/`. An empty list writes no
+  key, so a plain message is the line every earlier build wrote, and a record
+  without the field folds exactly as before, with no references. The fold
+  carries a message record's references onto the `Entry` its record opened
+  (`Entry.attachments`, the same optional shape, absent when empty), so a
   restored transcript says which attachments a user turn had. Nothing writes the
   references yet: a TUI prompt records its attachments in the snapshot's
   `attachments` list, and filling the record field belongs with

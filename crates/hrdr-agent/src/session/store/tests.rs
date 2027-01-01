@@ -3,6 +3,7 @@ use crate::paths::{
     CWD_SLUG_HASH_HEX_CHARS,
     CWD_SLUG_MAX_BYTES,
     cwd_slug,
+    cwd_slug_with,
 };
 use crate::session::{
     child_transcript_dir,
@@ -279,10 +280,17 @@ fn a_node_store_lays_the_local_tree_out_under_the_nodes_partition() {
     );
     assert_eq!(node_sessions_root(state_dir, &fingerprint).unwrap(), root);
     assert_eq!(node.root(), root.as_path());
-    // The per-node tree carries the node's platform style like any store.
-    assert_eq!(
-        node.clone().with_windows_slugs(true).cwd_dir(cwd),
-        root.join(cwd_slug(cwd))
+    // The node's cwd style is the node's, not the host's: the same mixed-case
+    // cwd slugged for a Windows node and for a Unix one land in different
+    // folders, so a hub lays out either node's tree from either host.
+    let mixed = "/home/Me/Proj";
+    let windows_style = node.clone().with_windows_slugs(true).cwd_dir(mixed);
+    let unix_style = node.clone().with_windows_slugs(false).cwd_dir(mixed);
+    assert_eq!(windows_style, root.join(cwd_slug_with(mixed, true)));
+    assert_eq!(unix_style, root.join(cwd_slug_with(mixed, false)));
+    assert_ne!(
+        windows_style, unix_style,
+        "the platform style a store carries decides the node's folder"
     );
 
     for (node_path, local_path) in [

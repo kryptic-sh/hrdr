@@ -1253,6 +1253,16 @@ mod tests {
                 EntryKind::Diff("--- a\n+++ b".into()),
                 time_from_unix(-1, Timestamp::UNIX_EPOCH),
             ),
+            {
+                let mut entry = Entry::at(EntryKind::User("look at this".into()), t);
+                entry.set_attachments([AttachmentRef {
+                    filename: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    len: 3,
+                    sha256: "ab12".into(),
+                }]);
+                entry
+            },
         ];
         let lines: Vec<&str> = include_str!("golden_entries.jsonl").lines().collect();
         assert_eq!(lines.len(), built.len(), "one fixture line per built entry");

@@ -303,18 +303,19 @@ re-lowering per `/next`/`/prev` (command-frequency, not per-keystroke). GAP:
 memoization (`00989fd` — `Attachment.bytes` is a private `Arc<[u8]>` with no
 mutation path, so the construction-time `sha256` cannot drift; `read_blob`
 re-hashes loaded bytes for verification, so the memo cannot weaken the
-corruption check); `AttachmentRef::of`/`write_blobs` zip pairing (both derive
-from the same `self.state.messages` snapshot with no interleaved mutation);
-trust.rs newline guard + test change (`key` preserves a literal `\n` through
-canonicalize and fallback arms, so the refusal fires whether or not the
-directory exists); PlainEngine cursor math; history-writer coalescing
-(capacity-1 `try_send` under the pending lock cannot lose the newest snapshot —
-the wakeup sees the stored snapshot); completion `items.len() - 1` underflow
-(`compute_completions` only returns `Some` when `items` is non-empty);
-`spinner_live()` coverage (every animated source is covered; only the wall-clock
-header logo is intentionally frozen); `Agent::agent_names` static profile list
-(built once, cannot drift mid-session — the only dynamic part is the
-lock-held-empty case, which is finding 2).
+corruption check); `AttachmentRef::of` (now the free function
+`attachment_ref`)/`write_blobs` zip pairing (both derive from the same
+`self.state.messages` snapshot with no interleaved mutation); trust.rs newline
+guard + test change (`key` preserves a literal `\n` through canonicalize and
+fallback arms, so the refusal fires whether or not the directory exists);
+PlainEngine cursor math; history-writer coalescing (capacity-1 `try_send` under
+the pending lock cannot lose the newest snapshot — the wakeup sees the stored
+snapshot); completion `items.len() - 1` underflow (`compute_completions` only
+returns `Some` when `items` is non-empty); `spinner_live()` coverage (every
+animated source is covered; only the wall-clock header logo is intentionally
+frozen); `Agent::agent_names` static profile list (built once, cannot drift
+mid-session — the only dynamic part is the lock-held-empty case, which is
+finding 2).
 
 - The completion cache key omits `suppress_completions` — cleared 2026-10-16,
   not a defect: `active_completions` returns `None` before the cache while

@@ -260,13 +260,12 @@ state, retention numbers and permissions.
 portable `sha256-` component) and `hub_state_dir` — with interchange, collision,
 torn-tail and compression tests beside it; and the attachment-reference field is
 on `Record::Steered`, `Record::Start` and `Entry`
-(`hrdr_transcript::AttachmentRef`, re-exported as
-`hrdr_agent::attachment_store::AttachmentRef`), with JSON round trip, fold and
-old-record tests. Still open: nothing writes the references yet — a TUI prompt
-still records its attachments only in the session snapshot, so filling
-`attachments` from a prompt belongs with the slices that carry them
-([hub-tui-parity](hub-tui-parity.md) Slices 15a–15c), and a hub history entry
-reads the field once 5.2 stores the tree.
+(`hrdr_transcript::AttachmentRef`, re-exported as `hrdr_agent::AttachmentRef`),
+with JSON round trip, fold and old-record tests. Still open: nothing writes the
+references yet — a TUI prompt still records its attachments only in the session
+snapshot, so filling `attachments` from a prompt belongs with the slices that
+carry them ([hub-tui-parity](hub-tui-parity.md) Slices 15a–15c), and a hub
+history entry reads the field once 5.2 stores the tree.
 
 - The layout is per node, `<state-dir>/nodes/<node-fingerprint>/sessions/…`,
   with hub-only state under `<state-dir>/hub/`

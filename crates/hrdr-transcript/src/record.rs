@@ -898,6 +898,41 @@ mod tests {
         for entry in &entries {
             assert_eq!(entry.attachments, vec![shot.clone()], "{entry:?}");
         }
+        // The references are content, not decoration: an entry carrying them
+        // differs from the same entry without them in equality and in its
+        // content hash — the render-cache key — and the entry the fold opened
+        // is hashed with them, the way a caller attaching them refreshes it.
+        let bare = crate::Entry::at(
+            crate::EntryKind::User("look at this".into()),
+            Timestamp::UNIX_EPOCH,
+        );
+        let mut attached = crate::Entry::at(
+            crate::EntryKind::User("look at this".into()),
+            Timestamp::UNIX_EPOCH,
+        );
+        attached.set_attachments([shot.clone()]);
+        assert_ne!(
+            bare, attached,
+            "an entry with attachments is not the bare entry"
+        );
+        assert_ne!(
+            bare.content_hash, attached.content_hash,
+            "and hashes differently: the row shows them"
+        );
+        let mut hashed = crate::Entry::at(
+            crate::EntryKind::User("look at this".into()),
+            Timestamp::UNIX_EPOCH,
+        );
+        hashed.attachments = vec![shot.clone()];
+        hashed.refresh_hash();
+        assert_eq!(
+            attached.content_hash, hashed.content_hash,
+            "set_attachments refreshes the hash it changes"
+        );
+        assert_eq!(
+            entries[0].content_hash, attached.content_hash,
+            "the folded turn is hashed with its references"
+        );
         // Only the message records carry references; the rest of the records
         // a transcript holds carry none.
         for record in [

@@ -1,11 +1,12 @@
 //! An attachment reference: what a durable transcript record says about an
 //! attachment a user message carried, without carrying its bytes.
 //!
-//! The four fields are the ones the session file stores
-//! (`hrdr_agent::attachment_store::AttachmentRef` is this type) and the ones
-//! the hub wire carries. The bytes live in the session's content-addressed
-//! `blobs/` directory under the session directory, named by `sha256`, so a
-//! record holds a reference and never bytes or a path.
+//! The four fields are the ones the session file's `attachments` list stores
+//! (`hrdr_agent::AttachmentRef` is this type) and the shape the hub wire will
+//! carry when it grows an attachment path (`hub-tui-parity` Slices 15a–15c).
+//! The bytes live in the session's content-addressed `blobs/` directory under
+//! the session directory, named by `sha256`, so a record holds a reference and
+//! never bytes or a path.
 
 use serde::{
     Deserialize,
