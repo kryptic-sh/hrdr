@@ -224,6 +224,9 @@ impl InputQueue<'_> {
     /// it keeps its place at the head, with the messages held behind it still
     /// behind it, and `None` comes back, so the caller asks again once the
     /// command can run. `can_run` never decides about a message.
+    ///
+    /// `can_run` runs while the registry lock and the agent's mailbox lock are
+    /// held, so it must not touch the registry.
     pub fn take_due_when(&self, can_run: impl Fn(&QueuedCommand) -> bool) -> Option<Due> {
         self.registry.with(|entries| {
             let entry = entries.iter().find(|e| e.key == self.key)?;

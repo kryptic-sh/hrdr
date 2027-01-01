@@ -541,6 +541,9 @@ impl Mailbox {
     /// of the held part unchanged, with the input held behind it still behind
     /// it, and nothing is taken: the caller asks again once the command can
     /// run. A held part that does not start with a command is left alone too.
+    ///
+    /// `can_run` runs while the mailbox lock is held and must not call back
+    /// into this mailbox.
     pub fn take_due_command_when(
         &self,
         can_run: impl Fn(&crate::QueuedCommand) -> bool,
