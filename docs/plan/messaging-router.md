@@ -9,11 +9,12 @@ layer (see [messaging.md](../messaging.md), "Send Paths and Their Checks"); the
 owner decided 2026-12-21 to unify them behind one `MessageRouter` with
 attachments on every route (slices below). Direction recorded 2026-12-20. How
 [agent-seam](agent-seam.md)'s slice 1 relates to this plan's slice 1 is stated
-once in [agent-seam](agent-seam.md#prerequisites): its host submit function
-calls `MessageRouter::send` once slice 1 lands, before or after
-[agent-seam](agent-seam.md) slice 1. Slice 2 delivers the local-IPC and network
-inbound paths through the router and slice 4 deletes `Transport`/`InProcess`,
-both in this plan; hub commands are seam commands, not a router transport.
+once in [agent-seam](agent-seam.md#prerequisites): the host submit function
+still calls `registry.submit_and_reserve`, and moving it onto
+`MessageRouter::send` is part of slice 2 below. Slice 2 delivers the local-IPC
+and network inbound paths through the router and slice 4 deletes
+`Transport`/`InProcess`, both in this plan; hub commands are seam commands, not
+a router transport.
 
 **Direction (owner, 2026-12-20):** the messaging seam is agnostic to its
 transport in fact, not only in type. Main ↔ sub-agent and sibling messages use
@@ -129,11 +130,15 @@ records the built shape.
 2. **Local-IPC and network inbound through the router.** `admit_envelope` (local
    IPC) and the network inbound path call
    `MessageRouter::send(Destination::Agent(..), ..)` instead of a transport's
-   own send method. **Not started** (2027-01-01): no inbound path calls
-   `MessageRouter::send` yet; the only `send` callers are outbound
-   (`session_message` and the MCP peer adapter). Done means: a cross-session
-   message and a peer message reach the agent only through
-   `MessageRouter::send`, neither path calls a transport directly, and the
+   own send method, and the agent seam's host submit function
+   (`SessionHost::submit`, `registry.submit_and_reserve`) moves onto
+   `send(Destination::Agent(Main), ..)`, which then reserves the turn the way
+   `InputQueue` does. **Not started** (2027-01-01): no inbound path calls
+   `MessageRouter::send` yet — the other `send` callers are the in-session
+   routes (`send_prompt`, `relay_subagent_to_main`, `relay_sibling_dm`) and the
+   two outbound `session_message` paths. Done means: a cross-session message and
+   a peer message reach the agent only through `MessageRouter::send`, the host
+   submit goes through it too, neither path calls a transport directly, and the
    existing inbound tests stay green.
 3. **Attachments on in-session messages.** A sub-agent's `session_message` (and
    later `agent_message`) accepts `attachments`; `relay_subagent_to_main` and

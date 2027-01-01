@@ -59,11 +59,12 @@ the build order below gives dependencies.
   started, the result handed back includes all prompts given to that run plus
   its end summary so main knows the instructions; depends on session-stats'
   compaction timestamps
-- [Messaging through one transport router](messaging-router.md) — **planned** —
-  the design is decided (owner, 2026-12-21) and the two routers it replaces are
-  in the tree; slices 1–4 are not started. Slice 1 is the `MessageRouter::send`
-  that [agent-seam](agent-seam.md)'s host submit function calls once it lands;
-  slice 2 moves local-IPC and network inbound onto it; slice 4 deletes
+- [Messaging through one transport router](messaging-router.md) — **in
+  progress** — slice 1 landed 2027-01-01: `Destination`, `Message`, `Receipt`,
+  `DeliveryTicket` and `MessageRouter::send` front `Router` and `SessionRouter`,
+  with every caller moved onto it. Still open: slice 2 moves local-IPC and
+  network inbound, and agent-seam's host submit function, onto `send`; slice 3
+  carries attachments in session; slice 4 deletes
   `Transport`/`InProcess`/`Address`
 - [One typed input queue for messages and commands](input-queue.md) — **in
   progress** — messages and a queued `/compact` go through `InputQueue` in
@@ -252,10 +253,11 @@ work queue's order. Each step names the earlier steps it needs; anything else
 can run in parallel.
 
 1. Prerequisites for the seam: [input-queue](input-queue.md) slice 1 (needed by
-   agent-seam 4.4) and [messaging-router](messaging-router.md) slice 1
-   (`MessageRouter::send`, which agent-seam's host submit function calls once it
-   lands, before or after), plus [transcript-core](transcript-core.md) Display
-   Slice C (`/export`, needed by agent-seam 4.4).
+   agent-seam 4.4) and [transcript-core](transcript-core.md) Display Slice C
+   (`/export`, needed by agent-seam 4.4).
+   [messaging-router](messaging-router.md) slice 1 (`MessageRouter::send`) has
+   landed (2027-01-01), but agent-seam's host submit function has not moved onto
+   it: that is in messaging-router slice 2, before or after agent-seam 4.4.
 2. [agent-seam](agent-seam.md) slices 4.2–4.4 (TUI on the seam): 4.2 and 4.3
    need nothing from step 1; 4.4 needs step 1's input-queue slice 1 and Display
    Slice C.

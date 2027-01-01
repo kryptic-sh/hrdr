@@ -721,10 +721,11 @@ nothing cross-session: a sub-agent has no cross-session route at all.
 
 Owner, 2026-12-21 ([messaging-router](plan/messaging-router.md)); slice 1 — the
 types and the front — landed 2027-01-01. The two routers above, `Router` and
-`SessionRouter`, become one `MessageRouter`, and the never-used `Transport` /
-`InProcess` / `Address` layer (with `impl Transport for Messaging`,
-`impl Transport for NetworkTransport` and `NetworkTransport::register_route` /
-`unregister_route`) is deleted with its tests.
+`SessionRouter`, are behind one `MessageRouter` (slice 1), and the never-used
+`Transport` / `InProcess` / `Address` layer (with
+`impl Transport for Messaging`, `impl Transport for NetworkTransport` and
+`NetworkTransport::register_route` / `unregister_route`) is to be deleted with
+its tests (slice 4).
 
 What has landed (slice 1):
 
@@ -748,19 +749,34 @@ What has landed (slice 1):
   MCP peer adapter's `session_message`. `send_prompt` maps its registry key to
   the `AgentId` it names and declines a row no agent id names (a view-only
   restored run).
-- **Policy checked once:** size, empty body, trust tier and `Origin` framing,
-  sibling-access gating, view-only and retired refusal, attachment support for
-  the recipient's model, and the idle wake.
-- **Inbound uses it too.** TUI input, hub prompts, sub-agent messages, local-IPC
-  inbound and network inbound all call `send(Destination::Agent(..), ..)`, and
-  `Destination::Agent` always ends in that agent's `InputQueue`. The agent
-  seam's prompt command is the same call.
+- **Policy checked once, in `send`:** the body rule (non-empty within
+  `MAX_MESSAGE_BYTES`), the attachment-kind refusal, trust tier by `Origin` (the
+  peer rule or the owner-prompt rule in session), sibling-access gating,
+  view-only and retired refusal, and the idle wake.
 - **Cross-session resolution lives inside the router:** the `cwd` discovery
   match, the peer name and the durable outbox.
-- **Attachments travel on every route**, in-session included, closing the
-  text-only sub-agent messages above.
+
+Still open from the decision:
+
+- **Inbound uses it too (slice 2).** Local-IPC inbound (`admit_envelope`,
+  `admit_chunk`) and network inbound still send onto the mailbox directly; TUI
+  input and hub prompts to the session's main agent still go through the input
+  queue (`InputQueue::submit`, or `registry.submit_and_reserve` when the host
+  holds the turn), while a sub-agent pane's input already goes through
+  `send_prompt` → `send`; and `Destination::Agent` ends in the agent's
+  `Mailbox`, not its `InputQueue`; the agent seam's host submit function still
+  calls `registry.submit_and_reserve`. Moving those onto
+  `send(Destination::Agent(..), ..)` is slice 2 of the plan.
+- **Attachments travel on every route (slice 3).** In-session sub-agent messages
+  are text-only today (`relay_subagent_to_main` and `relay_sibling_dm` send
+  `Steer::plain`), and the recipient model's media check and the sender's
+  read-sandbox check still run in the tool, not at the router.
 - **The model's tools map onto the destinations:** `agent_message` → `Agent`,
-  `session_message` → `Session`, `peer_message` → `Peer`.
+  `session_message` → `Session`, `peer_message` → `Peer`. `agent_message` and
+  `peer_message` do not exist yet; the split is the
+  [backlog's tool-rename item](backlog/tool-renames-and-messaging-split.md).
+- **Deleting the old layer (slice 4).** `Transport`, `InProcess` and `Address`
+  with their tests are still in the tree.
 
 Why one router rather than the two built: callers stop branching on the
 destination to build a payload, and every policy check has one home. The reasons

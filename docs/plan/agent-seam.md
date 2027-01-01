@@ -54,11 +54,14 @@ the others receive `AskClosed`. With no interactive client the host fails closed
   `crates/hrdr-agent/src/transcript_log.rs`. The TUI owns startup, saving,
   cancel and per-pane turns. `hrdr run` has no cancel path and saves nothing; it
   has no hub client. The TUI talks to the hub directly until slice 5.1.
-- Slice 1 has one submit function over `InputQueue` inside the host. When
-  [messaging-router](messaging-router.md) slice 1 lands, before or after, that
-  function calls `MessageRouter::send`; that slice is not a prerequisite for
-  slice 1, nor is [transcript-core](transcript-core.md)'s storage seam or any
-  display slice. `Transport`/`InProcess` are unused and deleted by
+- Slice 1 has one submit function over `InputQueue` inside the host
+  (`SessionHost::submit`, `registry.submit_and_reserve`). It has **not** moved
+  onto `MessageRouter::send` yet: [messaging-router](messaging-router.md) slice
+  1 landed 2027-01-01 without an input-queue route, and moving the submit
+  function onto `send` is in that plan's remaining slices (slice 2). That slice
+  was never a prerequisite for slice 1, nor is
+  [transcript-core](transcript-core.md)'s storage seam or any display slice.
+  `Transport`/`InProcess` are unused and deleted by
   [messaging-router](messaging-router.md) slice 4.
 - Event stamping and stamped `Record`s land in
   [transcript-core](transcript-core.md) before the seam's event type; the exact
@@ -179,14 +182,14 @@ variant, snapshot field and client limit with the row in the table below that
 first names it. `CommandAck::Cancelled` gains `discarded` when commands queue
 (slice 4.3).
 
-Slice 1: `Submit` calls the host's one submit function over `InputQueue` (or
-`MessageRouter::send` once [messaging-router](messaging-router.md) slice 1
-lands, before or after this slice) and atomically reserves and launches the turn
-under the registry lock so `Started` goes to one caller only. `Cancel` aborts,
-settles open tools, drains the queue and returns restored items. Host startup
-builds the agent, then connects MCP and runs `SessionStart`; the trust decision
-and modal stay with the caller through `SessionServiceConfig.trust` (a
-`TrustMode`).
+Slice 1: `Submit` calls the host's one submit function over `InputQueue` and
+atomically reserves and launches the turn under the registry lock so `Started`
+goes to one caller only; moving that submit function onto `MessageRouter::send`
+is in [messaging-router](messaging-router.md) slice 2, before or after this
+slice, and it has not happened yet. `Cancel` aborts, settles open tools, drains
+the queue and returns restored items. Host startup builds the agent, then
+connects MCP and runs `SessionStart`; the trust decision and modal stay with the
+caller through `SessionServiceConfig.trust` (a `TrustMode`).
 
 ## What each frontend needs, and when
 
@@ -239,29 +242,29 @@ frontend. TUI-only commands stay TUI-only.
 
 ## Design rules
 
-| #   | Binding rule                                                                                                                                                                                                                                                                                                                                                     |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | One stamped `hrdr_transcript::Event`/`Record` ([transcript-core](transcript-core.md) stamped slices first); `EventCursor` is separate from `Event.seq`. No second stamping path.                                                                                                                                                                                 |
-| 2   | Every frame carries `AgentRef`; the host streams every agent. TUI panes, hub children and ACP children are consumers. No TUI event forwarding.                                                                                                                                                                                                                   |
-| 3   | Host reserves and launches the turn atomically; no frontend calls `begin_turn`.                                                                                                                                                                                                                                                                                  |
-| 4   | Slice 1's `Submit` uses one submit function over `InputQueue` inside the host; when [messaging-router](messaging-router.md) slice 1 lands, before or after, that function calls `MessageRouter::send`. `Message` carries `Steer` (display text, sent text and attachments), in-session `Receipt` carries admission. No direct `InputQueue` path from a frontend. |
-| 5   | `SessionHost` is the sole writer of `Session`/`TranscriptLog`/`SessionLock`/`SessionState`; TUI save writer is deleted. Hub writes only its node partition.                                                                                                                                                                                                      |
-| 6   | Multiple clients attach to one host; `Ask` broadcasts to all interactive clients, first valid answer wins, others get `AskClosed`. No privileged client.                                                                                                                                                                                                         |
-| 7   | The host lives in the process that started it (TUI, `hrdr mcp`/`hrdr acp` or its detached owner, ephemeral `hrdr run`); the hub never hosts sessions. Node loss is hub `Disconnected`, never an invented turn end.                                                                                                                                               |
-| 8   | `SessionPolicy` is enforced in `hrdr-agent`'s tool gate (`ToolContext`): ACP sets `no_background`, `no_watches`, `no_messaging`; MCP sets `no_messaging`; callers only narrow.                                                                                                                                                                                   |
-| 9   | Seam carries raw canonical records; display cleaning is a view projection ([transcript-core](transcript-core.md) display slices).                                                                                                                                                                                                                                |
-| 10  | ACP uses `SessionService`/`SessionHandle`; `acp/server/*` is only a translator.                                                                                                                                                                                                                                                                                  |
-| 11  | Hub commands arrive as `SessionCommand`; delete TUI forwarding, registration derivation and hub command routing (slice 5.1).                                                                                                                                                                                                                                     |
-| 12  | Hub commands are seam commands to the host, then `Submit` reaches the host submit function (or `MessageRouter::send` when [messaging-router](messaging-router.md) slice 1 has landed); hub is not a router transport.                                                                                                                                            |
-| 13  | The command classification type (input-queue slice 1) and command execution (slice 4.4) move to `hrdr-agent`; `CommandHost` becomes UI-only; `QueuedCommand` uses `AgentRef`.                                                                                                                                                                                    |
-| 14  | One breaking hub protocol bump after the seam: canonical stamped records + `AgentRef`/child ids + `State`/`SessionEventBody::Ask`/`SessionEventBody::AskClosed`/`Disconnected`. Stale v3/v4 wire text in [hub-tui-parity](hub-tui-parity.md) is replaced.                                                                                                        |
-| 15  | [transcript-core](transcript-core.md)'s node-partitioned durable format and fetch-on-demand win over a separate hub append log.                                                                                                                                                                                                                                  |
-| 16  | `SessionSpec.model` is validated against hrdr-configured providers; no trust, sandbox, key or cost fields from a caller.                                                                                                                                                                                                                                         |
-| 17  | `wait` reads host log/durable records with a cursor and bounded page, not the registry's in-memory ring.                                                                                                                                                                                                                                                         |
-| 18  | Typed `SwitchModel`/`SetEffort`/`SetMode` enter the seam in the slice that first uses them; ACP exposes them only in its later capability slice.                                                                                                                                                                                                                 |
-| 19  | The host installs its one `AskQueue` on every agent it creates; `AskKind` covers `Question`, `Guardrail` and `ProviderPermission`.                                                                                                                                                                                                                               |
-| 20  | `SessionStart`/`SessionEnd`, MCP connect, agent build and the wait for background work move to the host; local-IPC registration and admission stay in apps (`peer_inbox`, `set_messaging`) until [messaging-router](messaging-router.md) unification.                                                                                                            |
-| 21  | `hrdr run` is `Ephemeral` and saves nothing; multi-turn persistence belongs to `hrdr mcp` and `hrdr acp`.                                                                                                                                                                                                                                                        |
+| #   | Binding rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | One stamped `hrdr_transcript::Event`/`Record` ([transcript-core](transcript-core.md) stamped slices first); `EventCursor` is separate from `Event.seq`. No second stamping path.                                                                                                                                                                                                                                                                                                          |
+| 2   | Every frame carries `AgentRef`; the host streams every agent. TUI panes, hub children and ACP children are consumers. No TUI event forwarding.                                                                                                                                                                                                                                                                                                                                            |
+| 3   | Host reserves and launches the turn atomically; no frontend calls `begin_turn`.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 4   | Slice 1's `Submit` uses one submit function over `InputQueue` inside the host (`registry.submit_and_reserve`). It has **not** moved onto `MessageRouter::send` yet: moving it there is in [messaging-router](messaging-router.md) slice 2, before or after agent-seam 4.4. `Message` carries `Steer` (display text, sent text and attachments); the in-session `Receipt` is to carry admission (slice 1 of the router answers `SendStatus`). No direct `InputQueue` path from a frontend. |
+| 5   | `SessionHost` is the sole writer of `Session`/`TranscriptLog`/`SessionLock`/`SessionState`; TUI save writer is deleted. Hub writes only its node partition.                                                                                                                                                                                                                                                                                                                               |
+| 6   | Multiple clients attach to one host; `Ask` broadcasts to all interactive clients, first valid answer wins, others get `AskClosed`. No privileged client.                                                                                                                                                                                                                                                                                                                                  |
+| 7   | The host lives in the process that started it (TUI, `hrdr mcp`/`hrdr acp` or its detached owner, ephemeral `hrdr run`); the hub never hosts sessions. Node loss is hub `Disconnected`, never an invented turn end.                                                                                                                                                                                                                                                                        |
+| 8   | `SessionPolicy` is enforced in `hrdr-agent`'s tool gate (`ToolContext`): ACP sets `no_background`, `no_watches`, `no_messaging`; MCP sets `no_messaging`; callers only narrow.                                                                                                                                                                                                                                                                                                            |
+| 9   | Seam carries raw canonical records; display cleaning is a view projection ([transcript-core](transcript-core.md) display slices).                                                                                                                                                                                                                                                                                                                                                         |
+| 10  | ACP uses `SessionService`/`SessionHandle`; `acp/server/*` is only a translator.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 11  | Hub commands arrive as `SessionCommand`; delete TUI forwarding, registration derivation and hub command routing (slice 5.1).                                                                                                                                                                                                                                                                                                                                                              |
+| 12  | Hub commands are seam commands to the host, then `Submit` reaches the host submit function (through `MessageRouter::send` once that function moves onto the router in messaging-router slice 2; it still calls `submit_and_reserve`); hub is not a router transport.                                                                                                                                                                                                                      |
+| 13  | The command classification type (input-queue slice 1) and command execution (slice 4.4) move to `hrdr-agent`; `CommandHost` becomes UI-only; `QueuedCommand` uses `AgentRef`.                                                                                                                                                                                                                                                                                                             |
+| 14  | One breaking hub protocol bump after the seam: canonical stamped records + `AgentRef`/child ids + `State`/`SessionEventBody::Ask`/`SessionEventBody::AskClosed`/`Disconnected`. Stale v3/v4 wire text in [hub-tui-parity](hub-tui-parity.md) is replaced.                                                                                                                                                                                                                                 |
+| 15  | [transcript-core](transcript-core.md)'s node-partitioned durable format and fetch-on-demand win over a separate hub append log.                                                                                                                                                                                                                                                                                                                                                           |
+| 16  | `SessionSpec.model` is validated against hrdr-configured providers; no trust, sandbox, key or cost fields from a caller.                                                                                                                                                                                                                                                                                                                                                                  |
+| 17  | `wait` reads host log/durable records with a cursor and bounded page, not the registry's in-memory ring.                                                                                                                                                                                                                                                                                                                                                                                  |
+| 18  | Typed `SwitchModel`/`SetEffort`/`SetMode` enter the seam in the slice that first uses them; ACP exposes them only in its later capability slice.                                                                                                                                                                                                                                                                                                                                          |
+| 19  | The host installs its one `AskQueue` on every agent it creates; `AskKind` covers `Question`, `Guardrail` and `ProviderPermission`.                                                                                                                                                                                                                                                                                                                                                        |
+| 20  | `SessionStart`/`SessionEnd`, MCP connect, agent build and the wait for background work move to the host; local-IPC registration and admission stay in apps (`peer_inbox`, `set_messaging`) until [messaging-router](messaging-router.md) unification.                                                                                                                                                                                                                                     |
+| 21  | `hrdr run` is `Ephemeral` and saves nothing; multi-turn persistence belongs to `hrdr mcp` and `hrdr acp`.                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Prerequisites
 
@@ -275,10 +278,10 @@ in progress: the `SessionStore` layout seam landed 2027-01-01, the hub adoption
 and the relative sub-agent paths remain.
 
 Slice 1 does not depend on [messaging-router](messaging-router.md): its `Submit`
-uses one submit function over `InputQueue` inside the host, and when
-[messaging-router](messaging-router.md) slice 1 lands, before or after, that
-function calls `MessageRouter::send`. [messaging-router](messaging-router.md)
-slice 2 delivers the local-IPC and network inbound paths through the router;
+uses one submit function over `InputQueue` inside the host, and moving that
+function onto `MessageRouter::send` is in that plan's slice 2 (it has not
+happened). [messaging-router](messaging-router.md) slice 2 delivers the
+local-IPC and network inbound paths through the router;
 [messaging-router](messaging-router.md) slice 4 deletes `Transport`/`InProcess`.
 
 [input-queue](input-queue.md) slice 1 (classification and the ordered
@@ -310,9 +313,9 @@ slices 4 and 5; its cross-load test also waits for `hrdr mcp`'s saved sessions.
    exits at a `Failed` turn or at `Idle`, acting on `Idle` only from a snapshot
    taken after admission is closed; its exit class comes from the `TurnOutcome`s
    (`Hook` is `other`, and any `MaxSteps` turn makes the run `max_steps`).
-   `Submit` calls the one submit function over `InputQueue` inside the host,
-   which calls `MessageRouter::send` when
-   [messaging-router](messaging-router.md) slice 1 has landed. **Done:**
+   `Submit` calls the one submit function over `InputQueue` inside the host
+   (`registry.submit_and_reserve`); it has not moved onto `MessageRouter::send`,
+   which is in [messaging-router](messaging-router.md) slice 2. **Done:**
    `hrdr run` drives a turn through `start`/`Submit`/`wait` with no session file
    and the same exit classes; two concurrent `Submit`s yield one `Started`; an
    ask is refused inside the host; `Cancel` settles open tools and returns
