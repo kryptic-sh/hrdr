@@ -3,6 +3,19 @@
 Measurements, optimizations already in place, and optimizations weighed and
 declined, so nobody re-hunts them.
 
+## The performance slot
+
+Owner (2027-01-01): one work slot is dedicated to keeping hrdr snappy under
+heavy load, always on besides the bugs/UX slot. Its work source: the open items
+in this doc (the per-frame costs above, attach reads on the UI thread, the
+Windows memory cache), the performance backlog items, and measurements taken
+under load — several parallel worktree builds and test runs, big transcripts
+(5000+ entries), the hub with several connected sessions. When nothing is queued
+it measures first and files the bottleneck it finds (numbers from a command just
+run, the method noted here), then slices the fix. **Measure before changing
+anything, and clear the cost it names**; record declined ideas below with the
+reason, as the sections here do.
+
 ## Frame cost
 
 Prompted by "lag as the context gets bigger". Measured with a throwaway probe

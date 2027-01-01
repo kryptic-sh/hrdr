@@ -450,7 +450,7 @@ the topic.
 **Only when hrdr runs the reviews** (`hrdr run --agent reviewer`): every change
 needs two independent ones. With any other reviewer, one is enough.
 
-### Ten parallel slices: one always-on, nine per batch
+### Ten parallel slices: two always-on slots, eight per batch
 
 **From the moment the per-provider rate-limit gate lands** (owner, 2027-01-01;
 until then batches stay at five slices): work the backlog and plans in **10
@@ -461,9 +461,18 @@ at a time:
   highest-priority bug or UX item from the backlog. When that slice lands,
   refill the slot with the next bug/UX item; it never idles and never drains. It
   is paused only for a rebirth, and resumed in the reborn session.
-- **The other nine slots are a batch.** They take the next nine items by
-  importance and drain after each batch: once those nine land, run the batch
-  boundary, then refill them from the top of the backlog.
+- **One slot is permanent: the performance slot** (owner, 2027-01-01). It keeps
+  hrdr snappy under heavy load: measure and optimize what is actually slow (the
+  TUI under several parallel worktree builds, big transcripts, the hub under
+  load, memory growth), picking from
+  [docs/performance.md](docs/performance.md)'s open items and the performance
+  backlog; when nothing is queued it measures under load, files the next
+  bottleneck, and slices it. Refilled when its slice lands like the bugs/UX
+  slot; paused only for a rebirth.
+- **The other eight slots are a batch.** They take the next eight items by
+  importance and drain after each batch: once those land, run the batch
+  boundary, then refill them from the top of the backlog. (Until the rate-limit
+  gate lands: five slices — bugs/UX, performance, and three batch slots.)
 
 Each slice gets its own worktree (`.worktrees/<name>`, branch `wt/<name>`) and
 its own coder → reviewer loop that reaches 0 blockers and 0 nits. Each slice
