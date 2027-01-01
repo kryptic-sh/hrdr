@@ -38,14 +38,15 @@ the build order below gives dependencies.
   2026-12-20; Markdown rendering and streaming performance and 6a-1 (minimal
   view-only child wire) shipped 2026-12-20. Slices 3–5 are superseded, 6a-2 is
   deleted, 12 is re-scoped onto [agent-seam](agent-seam.md) slices 4.4, 5.1 and
-  5.3, and 16 is resolved. Remaining: 7–11, 9b, 13–15 and 17 — durable hub
-  store, history API and fetch-on-demand, opening a hub-stored session in the
-  TUI, PWA offline/rendering parity, reasoning stats, authorization policy,
-  composer parity, attachment uploads (Slice 15 split into 15a upload API and
-  host delivery, 15b PWA composer, 15c transcript rendering/history/lifecycle;
-  among other prerequisites it needs agent-seam 5.1–5.3, Slice 8's history API,
-  [transcript-core](transcript-core.md) Slice 5's attachment-reference record
-  field, Slice 13's authorization policy and
+  5.3, and 16 is resolved. Remaining: 7 (its write path landed 2027-01-02, with
+  retention and pruning still open) and 8–11, 9b, 13–15 and 17 — the durable hub
+  store's retention and pruning, history API and fetch-on-demand, opening a
+  hub-stored session in the TUI, PWA offline/rendering parity, reasoning stats,
+  authorization policy, composer parity, attachment uploads (Slice 15 split into
+  15a upload API and host delivery, 15b PWA composer, 15c transcript
+  rendering/history/lifecycle; among other prerequisites it needs agent-seam
+  5.1–5.3, Slice 8's history API, [transcript-core](transcript-core.md) Slice
+  5's attachment-reference record field, Slice 13's authorization policy and
   [messaging-router](messaging-router.md) slice 3 — the dependencies are in the
   plan); the owner decisions are in the plan
 - [Session metadata and lifetime stats](session-stats.md) — **planned** — track
