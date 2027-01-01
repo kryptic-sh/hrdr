@@ -11,14 +11,17 @@ import {
   sseFrame,
 } from "./helpers.js";
 
-// One session, `hs_a`, whose stream the test pushes frames into.
-function installPage(stream) {
+// One session, `hs_a`, whose stream the test pushes frames into; `onPrompt`
+// answers the prompt POST (a plain ok without it).
+function installPage(stream, onPrompt) {
   capturePollTimer();
-  installFetch((path) => {
+  installFetch((path, init) => {
     if (path === "/api/auth") return authResponse("bearer");
     if (path === "/api/sessions") return jsonResponse([makeSession()]);
     if (path === "/api/sessions/hs_a/stream") return stream.response;
-    if (path === "/api/sessions/hs_a/prompt") return jsonResponse({ ok: true });
+    if (path === "/api/sessions/hs_a/prompt") {
+      return onPrompt ? onPrompt(init) : jsonResponse({ ok: true });
+    }
     throw new Error("unexpected fetch " + path);
   });
 }
@@ -309,6 +312,49 @@ describe("hub queued prompts", () => {
     second.push(sseFrame(5, "text_delta", { text: "on it" }));
     await waitFor(() => expect(screen.getByText("on it")).toBeInTheDocument());
     expect(userMessages()).toEqual(["fix the tests"]);
+  });
+
+  it("drops the queued row a send the hub refuses stood behind", async () => {
+    const stream = controllableSse();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    installPage(stream, () =>
+      promptInFlight.then(() => jsonResponse({ ok: false, error: "nope" })),
+    );
+    render(App);
+    await ready();
+
+    stream.push(sseFrame(1, "turn_start"));
+    stream.push(sseFrame(2, "status_update", { run_state: "running", queued: [] }));
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "fix the tests" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    // The session queued it: its queued item is the one row the page shows.
+    stream.push(
+      sseFrame(3, "status_update", {
+        run_state: "running",
+        queued: [{ text: "fix the tests", origin: "user" }],
+      }),
+    );
+    await waitFor(() =>
+      expect(queuedItems()).toEqual([
+        { text: "fix the tests", badge: "Queued", user: true },
+      ]),
+    );
+    expect(userMessages()).toEqual([]);
+
+    // The POST is refused, so the queue row standing in for this send is no
+    // prompt of the page's: it goes with the claim, and nothing else draws.
+    finishPrompt();
+    await waitFor(() =>
+      expect(document.querySelector("#toast")).toHaveTextContent(
+        "Send failed: nope",
+      ),
+    );
+    expect(queuedItems()).toEqual([]);
+    expect(userMessages()).toEqual([]);
   });
 
   it("shows no queued item for a status that carries no queue at all", async () => {

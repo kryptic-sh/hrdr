@@ -161,6 +161,11 @@ describe("hub question and composer behaviour", () => {
     expect(document.querySelector(".offline-hint")).toHaveTextContent(
       "Offline — sending is off until the connection returns.",
     );
+    // The hint is a live region that stays in the page, so the change is read.
+    expect(document.querySelector(".offline-hint")).toHaveAttribute(
+      "role",
+      "status",
+    );
     // The draft stays editable and in the box while the browser is offline.
     expect(input).not.toBeDisabled();
     expect(input).toHaveValue("held draft");

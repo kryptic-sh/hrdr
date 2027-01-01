@@ -139,6 +139,8 @@ describe("hub user messages", () => {
     );
 
     await sendPrompt("ship it");
+    // The echo beats the POST's answer and binds to the row the send drew.
+    stream.push(sseFrame(1, "user_message", { text: "ship it" }));
     await waitFor(() => expect(userItems()).toEqual(["ship it"]));
 
     // The hub restarts while the send is on its way: the transcript goes, and
@@ -153,7 +155,7 @@ describe("hub user messages", () => {
     );
     await waitFor(() => expect(userItems()).toEqual([]));
 
-    // The answer draws it again, and the replayed echo binds to that one row.
+    // The answer draws it again, and the replayed echo adds no second row.
     finishPrompt();
     await waitFor(() => expect(userItems()).toEqual(["ship it"]));
     stream.push(sseFrame(1, "user_message", { text: "ship it" }, E2));

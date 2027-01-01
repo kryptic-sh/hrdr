@@ -1308,11 +1308,13 @@
     // A prompt already drawn is gone with the transcript; its echo, replayed
     // into the fresh stream, draws it again. A send still in flight keeps its
     // claim — its answer or its echo draws it again — and the item it drew went
-    // with the transcript, so its claim starts undrawn.
+    // with the transcript, so its claim starts undrawn and unclaimed by an echo
+    // the replay states again.
     sentPrompts = sentPrompts.filter((sent) => sent.inFlight || !sent.drawn);
     for (const sent of sentPrompts) {
       sent.drawn = false;
       sent.itemId = undefined;
+      sent.echoed = false;
       // The queued items went with the transcript too.
       sent.queuedItemId = undefined;
     }
@@ -2228,8 +2230,17 @@
       void refreshSessions();
     } catch (err) {
       // Refused, so no echo of it will come: the row the send drew goes with
-      // its claim, and the text is a prompt of its own again if it is sent
-      // later. An echoed prompt is the transcript's already and stays.
+      // its claim — and the queued item standing in for it — and the text is a
+      // prompt of its own again if it is sent later. An echoed prompt is the
+      // transcript's already and stays.
+      if (sent.queuedItemId !== undefined) {
+        const queued = queuedItems.findIndex(
+          (entry) => entry.item.id === sent.queuedItemId,
+        );
+        if (queued !== -1) {
+          dropQueuedEntry(queued);
+        }
+      }
       if (sent.drawn && !sent.echoed) {
         const item = findItem(sent.itemId);
         if (item) {
@@ -2751,17 +2762,16 @@
         ></textarea>
         <div class="composer-footer">
           <div class="composer-left">
-            {#if sendOffline}
-              <span class="offline-hint"
-                >Offline — sending is off until the connection returns.</span
-              >
-            {:else}
-              <span class="shortcut-hint"
-                >{desktopKeyboard
+            <!-- Stays in the page: a live region added with its text may not be read. -->
+            <span
+              id="composer-hint"
+              class={sendOffline ? "offline-hint" : "shortcut-hint"}
+              role="status">{sendOffline
+                ? "Offline — sending is off until the connection returns."
+                : desktopKeyboard
                   ? "Enter to send · Shift/Alt+Enter or \\+Enter for newline"
                   : "Ctrl/Cmd+Enter to send"}</span
-              >
-            {/if}
+            >
           </div>
           <div class="composer-right">
             <button

@@ -907,13 +907,38 @@ test("every control a thumb taps clears the 44px touch target floor", async ({
 }) => {
   await setAuthCookie(context, "good-token");
   await mockSignedInHub(page, {
-    sessions: [makeSession({ run_state: "waiting_ask" })],
+    sessions: [
+      makeSession({ run_state: "waiting_ask" }),
+      makeSession({
+        hub_session_id: "hc_1",
+        session_id: "sess-c",
+        parent_hub_session_id: "hs_a",
+        child_label: "scout",
+      }),
+    ],
     frames: [
       sseFrame(1, "turn_start"),
-      sseFrame(2, "tool_start", { id: "t1", name: "shell", args: "echo hi" }),
-      sseFrame(3, "tool_end", { id: "t1", name: "shell", ok: true, result: "hi" }),
-      sseFrame(4, "usage", { prompt_tokens: 1, completion_tokens: 2 }),
-      sseFrame(5, "ask_prompt", {
+      sseFrame(2, "reasoning_delta", { text: "think it through" }),
+      sseFrame(3, "tool_start", { id: "t1", name: "shell", args: "echo hi" }),
+      sseFrame(4, "tool_end", {
+        id: "t1",
+        name: "shell",
+        ok: true,
+        result: Array.from({ length: 30 }, (_, i) => "row " + String(i)).join("\n"),
+      }),
+      sseFrame(5, "tool_start", {
+        id: "t2",
+        name: "grep",
+        args: JSON.stringify({ pattern: "const" }),
+      }),
+      sseFrame(6, "tool_end", {
+        id: "t2",
+        name: "grep",
+        ok: true,
+        result: "src/a.js:3:const x = 1;\nsrc/a.js:9:const y = 2;",
+      }),
+      sseFrame(7, "usage", { prompt_tokens: 1, completion_tokens: 2 }),
+      sseFrame(8, "ask_prompt", {
         request_id: "req1",
         question: "Pick",
         options: ["A"],
@@ -924,7 +949,12 @@ test("every control a thumb taps clears the 44px touch target floor", async ({
   await page.goto("/");
   await expect(page.locator(".activity-summary")).toHaveCount(1);
   await page.locator(".activity-summary").click();
-  await expect(page.locator(".tool-card")).toHaveCount(1);
+  await expect(page.locator(".tool-card")).toHaveCount(2);
+  // Every card open, so its body and controls have a rendered box.
+  for (const head of await page.locator(".tool-head").all()) {
+    await head.click();
+  }
+  await expect(page.locator(".match-file")).toBeVisible();
   await expect(page.locator(".interactive-card")).toBeVisible();
 
   const targets = async (selectors, where) => {
@@ -941,12 +971,19 @@ test("every control a thumb taps clears the 44px touch target floor", async ({
     }
   };
 
+  // Every selector the phone stylesheet gives the 44px floor, each one that
+  // the frames above render.
   const pageControls = [
     "#menu-btn",
     "#cancel-btn",
     "#send-btn",
+    ".subagent-tab",
     ".activity-summary",
+    ".reasoning-card summary",
     ".tool-head",
+    ".tool-more",
+    ".tool-copy",
+    ".match-file",
     ".interactive-actions .btn",
   ];
   const drawerControls = ["#refresh-btn", "#drawer-close-btn", ".session-item"];
