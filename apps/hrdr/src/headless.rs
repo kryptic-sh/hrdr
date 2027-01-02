@@ -618,7 +618,7 @@ fn event_body_json(body: &EventBody, first_input: bool) -> serde_json::Value {
 fn live_json(event: &AgentEvent) -> Option<String> {
     use serde_json::json;
     let v = match event {
-        AgentEvent::History(msgs) => json!({"type": "history", "messages": msgs.len()}),
+        AgentEvent::History { messages } => json!({"type": "history", "messages": messages}),
         AgentEvent::TodoUpdated(todos) => json!({"type": "todo", "todos": todos}),
         // The live `notice` line for a retry: the same `type` and `text` it
         // carried as a record, and no `seq`/`at_ms` — a retry adds no
@@ -821,10 +821,7 @@ fn bookkeeping_events_encode_without_stamps() {
     for (ev, want_type) in [
         (usage, "usage"),
         (source.stamp(AgentEvent::TodoUpdated(Vec::new())), "todo"),
-        (
-            source.stamp(AgentEvent::History(std::sync::Arc::new(Vec::new()))),
-            "history",
-        ),
+        (source.stamp(AgentEvent::History { messages: 0 }), "history"),
     ] {
         let value: serde_json::Value =
             serde_json::from_str(&event_json(&ev, false).expect("bookkeeping encodes")).unwrap();

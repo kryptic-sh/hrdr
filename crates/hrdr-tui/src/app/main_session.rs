@@ -120,6 +120,8 @@ impl App {
         }
         self.session_generation = self.session_generation.wrapping_add(1);
         let generation = self.session_generation;
+        // The app saves the session mid-turn from the agent's snapshots.
+        self.agent.history_slot().arm();
         self.pending_asks = Arc::new(Mutex::new(VecDeque::new()));
         let Ok(handle) = hrdr_agent::attach_main_agent(
             &self.cfg,

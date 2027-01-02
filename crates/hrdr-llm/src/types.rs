@@ -230,6 +230,21 @@ impl ChatMessage {
         }
     }
 
+    /// Give back the spare capacity of text that was put together piece by
+    /// piece, which can be as large as the text. A history is held for as long
+    /// as its agent lives, so a message is shrunk as it goes in.
+    pub fn shrink_to_fit(&mut self) {
+        if let Some(content) = &mut self.content {
+            content.shrink_to_fit();
+        }
+        if let Some(reasoning) = &mut self.reasoning_content {
+            reasoning.shrink_to_fit();
+        }
+        for call in self.tool_calls.iter_mut().flatten() {
+            call.function.arguments.shrink_to_fit();
+        }
+    }
+
     /// A `Role::Tool` result message bound to `call_id`.
     pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {

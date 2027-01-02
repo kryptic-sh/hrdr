@@ -78,6 +78,16 @@ snapshot of the old session in the queue, with that session's lock, and it is
 written before anything of the new session. The lock is held until the old
 session's last save is written, also when none is pending behind it.
 
+**Mid-turn saves are the TUI's.** The turn holds the agent's lock, so after each
+committed tool round the session agent leaves its history in its `HistorySlot`
+and sends `AgentEvent::History` with the message count; the TUI takes the
+snapshot and appends the new messages to the round journal, or saves whole when
+the history was rewritten. A crash loses at most the round in progress. The slot
+holds one snapshot, shared with the agent rather than copied, and only once a
+reader has armed it. The other frontends (`hrdr run`, `hrdr mcp`, ACP) save at
+the end of a turn only. A delegated agent sends no `History`: no log may keep a
+copy of a history per round ([performance.md](performance.md#sub-agent-memory)).
+
 ## Persistence format
 
 - Session and transcript persistence carry no removed fields and neither uses

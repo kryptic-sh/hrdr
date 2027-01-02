@@ -284,6 +284,16 @@ async fn a_saved_context_window_never_clobbers_the_probed_one() {
     );
 }
 
+/// What the agent does when it commits a round: leave its history in its slot
+/// and return the event that says so.
+fn committed(h: &Harness, messages: Vec<hrdr_agent::Message>) -> hrdr_agent::AgentEvent {
+    let slot = h.app.agent.history_slot();
+    slot.arm();
+    let count = messages.len();
+    slot.publish(&std::sync::Arc::new(messages));
+    hrdr_agent::AgentEvent::History { messages: count }
+}
+
 /// Mid-turn durability: a `History` snapshot (emitted after each committed
 /// tool round) persists the session *while the turn is still running* — the
 /// regular autosave can't (the turn holds the agent lock). A crash mid-turn
@@ -301,9 +311,8 @@ async fn history_snapshot_persists_the_session_mid_turn() {
         hrdr_agent::Message::user("do the thing"),
         hrdr_agent::Message::assistant("on it"),
     ];
-    h.inject(hrdr_agent::AgentEvent::History(std::sync::Arc::new(
-        snapshot.clone(),
-    )));
+    let event = committed(&h, snapshot.clone());
+    h.inject(event);
 
     let id = h
         .app
@@ -329,14 +338,12 @@ async fn a_growing_history_journals_rounds_and_a_rewrite_saves_whole() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
-    let round = |messages: Vec<hrdr_agent::Message>| {
-        hrdr_agent::AgentEvent::History(std::sync::Arc::new(messages))
-    };
     let first = vec![
         hrdr_agent::Message::user("do the thing"),
         hrdr_agent::Message::assistant("on it"),
     ];
-    h.inject(round(first.clone()));
+    let event = committed(&h, first.clone());
+    h.inject(event);
     h.save_drain().await;
     let id = h
         .app
@@ -353,7 +360,8 @@ async fn a_growing_history_journals_rounds_and_a_rewrite_saves_whole() {
     let mut grown = first.clone();
     grown.push(hrdr_agent::Message::assistant("step two"));
     grown.push(hrdr_agent::Message::assistant("step three"));
-    h.inject(round(grown.clone()));
+    let event = committed(&h, grown.clone());
+    h.inject(event);
     h.save_drain().await;
     assert_eq!(
         std::fs::read(&json).unwrap(),
@@ -374,7 +382,8 @@ async fn a_growing_history_journals_rounds_and_a_rewrite_saves_whole() {
         hrdr_agent::Message::assistant("step c"),
     ];
     assert!(compacted.len() > grown.len());
-    h.inject(round(compacted.clone()));
+    let event = committed(&h, compacted.clone());
+    h.inject(event);
     h.save_drain().await;
     assert!(!journal.exists(), "a rewritten history is saved whole");
     let loaded = hrdr_app::Session::load(&cwd, &id, true).unwrap();

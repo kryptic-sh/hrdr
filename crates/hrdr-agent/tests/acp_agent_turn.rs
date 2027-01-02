@@ -277,7 +277,11 @@ async fn acp_agent_turn_streams_events_persists_history_and_reuses_session_on_mo
             ..
         }
     )));
-    assert!(events.iter().any(|e| matches!(e, AgentEvent::History(_))));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::History { .. }))
+    );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
     assert_eq!(agent.context_window(), Some(200_000));
 

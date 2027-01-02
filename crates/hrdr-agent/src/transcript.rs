@@ -78,7 +78,7 @@ impl AgentEvent {
             AgentEvent::Steered(t) => EventBody::Steered(t.clone()),
             AgentEvent::Usage { .. }
             | AgentEvent::Quota(_)
-            | AgentEvent::History(_)
+            | AgentEvent::History { .. }
             | AgentEvent::TodoUpdated(_)
             | AgentEvent::Retry(_)
             | AgentEvent::TurnDone => return None,
@@ -750,7 +750,7 @@ mod apply_event_tests {
                 quota: None,
             },
             AgentEvent::Quota(None),
-            AgentEvent::History(std::sync::Arc::new(Vec::new())),
+            AgentEvent::History { messages: 0 },
             AgentEvent::TurnDone,
             AgentEvent::TodoUpdated(Vec::new()),
         ];

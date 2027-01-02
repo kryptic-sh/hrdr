@@ -188,6 +188,7 @@ struct HandleInner {
     /// a frontend's picker, completion popup and `:name` expansion read the live
     /// tool set for the built-in skill gate without taking the agent lock.
     skill_tools: crate::skills::SharedToolNames,
+    history_slot: crate::HistorySlot,
 }
 
 impl AgentHandle {
@@ -200,6 +201,7 @@ impl AgentHandle {
         let stamp = agent.stamp_source();
         let acp_quota = agent.acp_quota_slot();
         let skill_tools = agent.skill_tools();
+        let history_slot = agent.history_slot();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
@@ -212,6 +214,7 @@ impl AgentHandle {
                 stamp,
                 acp_quota,
                 skill_tools,
+                history_slot,
             }),
         }
     }
@@ -227,6 +230,11 @@ impl AgentHandle {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// [`Agent::history_slot`], without waiting for the agent's lock.
+    pub fn history_slot(&self) -> crate::HistorySlot {
+        self.inner.history_slot.clone()
     }
 
     /// The agent's canonical-event counter, readable without taking the agent
