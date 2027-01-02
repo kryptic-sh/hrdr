@@ -2,7 +2,12 @@
 
 use serde_json::json;
 
-use super::super::store;
+use super::super::http::TokenError;
+use super::super::{
+    http,
+    lock,
+    store,
+};
 use super::*;
 
 /// Sign in with a token that lives `expires_in` seconds.
@@ -485,4 +490,83 @@ async fn an_early_refresh_that_fails_at_once_leaves_the_working_token() {
     let access = sign_in.access_token(ISSUED).await.unwrap();
     assert_eq!(access.token.expose(), "access-secret-1");
     assert_eq!(refreshes(&mock), 0);
+}
+
+#[test]
+fn only_a_passing_token_failure_is_worth_another_try() {
+    let failed = |e: TokenError| AccessError::Failed(e.into());
+    let refused = |status| {
+        failed(TokenError::Refused {
+            status,
+            code: None,
+            request_id: None,
+        })
+    };
+    assert_eq!(refused(429).passing(), Some(Some(429)));
+    assert_eq!(refused(503).passing(), Some(Some(503)));
+    assert_eq!(refused(400).passing(), None);
+    let unanswered = failed(TokenError::Failed(anyhow::anyhow!("no route")));
+    assert_eq!(unanswered.passing(), Some(None));
+    assert_eq!(AccessError::SignInAgain.passing(), None);
+    let unsaved = AccessError::NotSaved(anyhow::anyhow!("timed out"));
+    assert_eq!(unsaved.passing(), None);
+}
+
+#[tokio::test]
+async fn a_held_lock_is_a_passing_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("chatgpt-auth.json");
+    let _held = lock::acquire(&store, Duration::ZERO).await.unwrap();
+    let error = lock::acquire(&store, Duration::ZERO)
+        .await
+        .expect_err("the lock is held");
+    assert_eq!(AccessError::from(error).passing(), Some(None));
+}
+
+/// The TUI's main session has only the failure's text to decide a retry by.
+#[tokio::test]
+async fn the_text_of_a_passing_token_failure_is_retried_and_a_final_one_is_not() {
+    let classed = |error: AccessError| {
+        let message = format!("{:#}", crate::chatgpt_plan::request_error(error));
+        let failure = crate::TurnFailure::from_seam(crate::FailureKind::Provider, &message, false);
+        (failure, message)
+    };
+    let mock = Mock::start().await;
+    mock.state().token_replies.push_back((503, json!({})));
+    let url = format!("{}/token", mock.base);
+    let Err(busy) = http::token_grant(&url, &[]).await else {
+        panic!("a 503 is refused");
+    };
+    // Nothing listens on port 1.
+    let Err(unreachable) = http::token_grant("http://127.0.0.1:1/token", &[]).await else {
+        panic!("nothing answers");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("chatgpt-auth.json");
+    let _held = lock::acquire(&store, Duration::ZERO).await.unwrap();
+    let locked = lock::acquire(&store, Duration::ZERO)
+        .await
+        .expect_err("the lock is held");
+
+    for error in [
+        AccessError::Failed(busy.into()),
+        AccessError::Failed(unreachable.into()),
+        AccessError::from(locked),
+    ] {
+        let (failure, message) = classed(error);
+        assert_eq!(failure, crate::TurnFailure::Provider, "{message}");
+    }
+    let refused = TokenError::Refused {
+        status: 400,
+        code: Some("invalid_client".to_string()),
+        request_id: None,
+    };
+    for error in [
+        AccessError::SignInAgain,
+        AccessError::NotSaved(anyhow::anyhow!("writing the file: Permission denied")),
+        AccessError::Failed(refused.into()),
+    ] {
+        let (failure, message) = classed(error);
+        assert_eq!(failure, crate::TurnFailure::Other, "{message}");
+    }
 }

@@ -91,7 +91,9 @@ and `chatgpt`, `codex`, `openai-oauth` → `openai` (`PROVIDER_ALIASES` in
 `model_ref.rs`). On `openai` an API key talks to `https://api.openai.com/v1`;
 when no API key resolves and an OpenAI OAuth credential is saved (`/login`),
 `oauth_derived` switches the endpoint to
-`https://chatgpt.com/backend-api/codex`.
+`https://chatgpt.com/backend-api/codex`. A signed-in ChatGPT plan account comes
+before that saved login and stays on `https://api.openai.com/v1`; there is no
+command to sign one in yet ([providers.md](providers.md#sign-in-with-chatgpt)).
 
 (`xai` / `grok` talks to xAI's API over the **OpenAI Responses API** — the same
 wire the ChatGPT/Codex endpoint uses, selected by the endpoint host. Requests

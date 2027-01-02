@@ -293,6 +293,15 @@ pub fn is_codex_oauth(kind: ResolvedProviderKind, base_url: &str) -> bool {
     kind == ResolvedProviderKind::ChatGptOAuth && base_url == CHATGPT_CODEX_BASE_URL
 }
 
+/// The ChatGPT plan gate: the trusted [`ResolvedProviderKind::ChatGptPlan`] kind
+/// AND the one API its token is for. The conjunction is written only here, as
+/// [`is_codex_oauth`]'s is.
+///
+/// The endpoint alone says nothing: an API key uses the same one.
+pub fn is_chatgpt_plan(kind: ResolvedProviderKind, base_url: &str) -> bool {
+    kind == ResolvedProviderKind::ChatGptPlan && base_url == crate::chatgpt_sign_in::RESOURCE
+}
+
 /// Resolve the API key for a provider: an inline key wins, then the provider's
 /// `key_env` variable, then a credential saved by `/login`, then (only when
 /// `parent_base_url` names the *same* endpoint as `p.base_url`) the calling
@@ -396,8 +405,10 @@ pub fn api_key_env_source(p: &ResolvedProvider) -> Option<String> {
 /// (`openai`, `chatgpt`, `codex`), is excluded: it can never read the account's
 /// OAuth credential.
 pub fn is_openai_oauth_capable(kind: ResolvedProviderKind, name: &str) -> bool {
-    kind == ResolvedProviderKind::ChatGptOAuth
-        || (kind == ResolvedProviderKind::BuiltIn && ProviderName::new(name).as_str() == "openai")
+    matches!(
+        kind,
+        ResolvedProviderKind::ChatGptOAuth | ResolvedProviderKind::ChatGptPlan
+    ) || (kind == ResolvedProviderKind::BuiltIn && ProviderName::new(name).as_str() == "openai")
 }
 
 /// Unified readiness for a resolved provider: how it authenticates, or that it
@@ -426,7 +437,8 @@ pub fn provider_auth_state(
     // the fixed `openai` slot, so `has_oauth_credentials` is asked with the
     // trusted kind.
     let oauth_ready = is_openai_oauth_capable(resolved.kind, name)
-        && has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, name);
+        && (has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, name)
+            || crate::chatgpt_plan_signed_in());
     provider_auth_state_with(name, resolved, parent_key, parent_base_url, oauth_ready)
 }
 

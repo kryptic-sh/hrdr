@@ -731,8 +731,11 @@ pub async fn collect_connected_provider_usage(
         .timeout(PROVIDER_USAGE_HTTP_TIMEOUT)
         .build()
         .unwrap_or_default();
-    let oauth_ready = crate::has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, "openai");
-    collect_connected_provider_usage_with(
+    // Either ChatGPT login is a subscription card: the plan covers the cost.
+    let plan = crate::chatgpt_plan_signed_in();
+    let oauth_ready =
+        plan || crate::has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, "openai");
+    let mut snapshots = collect_connected_provider_usage_with(
         cfg,
         live_oauth_quota,
         acp_live,
@@ -741,7 +744,26 @@ pub async fn collect_connected_provider_usage(
         &client,
         oauth_ready,
     )
-    .await
+    .await;
+    if plan {
+        snapshots.iter_mut().for_each(as_plan_card);
+    }
+    snapshots
+}
+
+/// The subscription card of the ChatGPT plan login. The plan's responses carry
+/// no quota, so the card names no source, only the page that shows it.
+fn as_plan_card(snapshot: &mut ProviderUsageSnapshot) {
+    if snapshot.auth_kind != ProviderAuthKind::OAuth {
+        return;
+    }
+    snapshot.billing = ProviderBilling::Subscription {
+        tier: None,
+        pools: Vec::new(),
+    };
+    snapshot.source = UsageSource::None;
+    snapshot.fetched_at = None;
+    snapshot.console_url = Some(hrdr_llm::CHATGPT_USAGE_URL.to_string());
 }
 
 struct ProviderCollectCandidate {

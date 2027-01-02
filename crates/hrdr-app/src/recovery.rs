@@ -34,7 +34,8 @@ pub enum Recovery {
 ///
 /// The candidates are the refusal's own `entitled` list, minus the model it names,
 /// ordered by model id — so the same account picks the same model on every machine,
-/// whatever order the catalog answered in.
+/// whatever order the catalog answered in. A refusal that names its own
+/// [`fallback`](NotEntitled::fallback) is taken at its word.
 ///
 /// `deliberate` is an identity the user NAMED — `--model`, or an `--agent` profile
 /// carrying its own model. A refused instruction is still the user's choice, so it is
@@ -74,17 +75,28 @@ pub fn recover_refused(
             notice: format!("⚠ {why} — pick a model for '{}' below", provider.as_str()),
         });
     }
+    // A login with a rule of its own already has the answer.
     // `ModelRef::new` trims and refuses an empty id, so a malformed catalog row is
     // skipped rather than becoming an identity nothing can run — or a panic.
-    let pick = denied
-        .entitled
-        .iter()
-        .filter(|model| model.as_str() != denied.model)
-        .filter_map(|model| ModelRef::new(provider.clone(), model).ok())
-        .min_by(|a, b| a.model().cmp(b.model()))?;
+    let named_pick = denied
+        .fallback
+        .as_deref()
+        .and_then(|model| ModelRef::new(provider.clone(), model).ok());
+    let why_this = match named_pick {
+        Some(_) => "the default",
+        None => "the first entitled model",
+    };
+    let pick = named_pick.or_else(|| {
+        denied
+            .entitled
+            .iter()
+            .filter(|model| model.as_str() != denied.model)
+            .filter_map(|model| ModelRef::new(provider.clone(), model).ok())
+            .min_by(|a, b| a.model().cmp(b.model()))
+    })?;
     Some(Recovery::Headless {
         notice: format!(
-            "⚠ {why} — continuing on '{pick}' (the first entitled model on '{}')",
+            "⚠ {why} — continuing on '{pick}' ({why_this} on '{}')",
             provider.as_str()
         ),
         reference: pick,
@@ -102,11 +114,25 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_headless_launch_takes_the_fallback_the_refusal_names() {
+        let refusal = NotEntitled {
+            fallback: Some("zeta".to_string()),
+            ..denied(&["zeta", "alpha"])
+        };
+        let Some(Recovery::Headless { reference, .. }) = recover_refused(&refusal, false, false)
+        else {
+            panic!("a headless launch picks");
+        };
+        assert_eq!(reference.model(), "zeta", "not the first by name");
+    }
+
     fn denied(entitled: &[&str]) -> NotEntitled {
         NotEntitled {
             provider: "openai".to_string(),
             model: "gpt-4o".to_string(),
             entitled: entitled.iter().map(|m| (*m).to_string()).collect(),
+            fallback: None,
         }
     }
 

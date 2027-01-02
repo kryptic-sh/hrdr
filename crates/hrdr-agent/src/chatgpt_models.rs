@@ -628,7 +628,10 @@ pub async fn chatgpt_model_catalog(access: &OAuthAccess, force: bool) -> ChatGpt
 ///
 /// Returns `Err(e)` on a transport error mid-stream, `Ok(Err(TooLarge))` when the
 /// cap is crossed, and `Ok(Ok(body))` with the full body otherwise.
-async fn read_body_capped<S, B, E>(mut stream: S, cap: usize) -> Result<Vec<u8>, ReadError<E>>
+pub(crate) async fn read_body_capped<S, B, E>(
+    mut stream: S,
+    cap: usize,
+) -> Result<Vec<u8>, ReadError<E>>
 where
     S: Stream<Item = std::result::Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
@@ -646,7 +649,7 @@ where
 }
 
 /// Why a capped body read failed: a transport error, or the size cap being hit.
-enum ReadError<E> {
+pub(crate) enum ReadError<E> {
     Transport(E),
     TooLarge,
 }

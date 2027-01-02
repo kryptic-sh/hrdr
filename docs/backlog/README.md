@@ -117,6 +117,7 @@ TUI front-end/UI polish mixed in.
 
 - [`/usage` says "not counted as spend" for a plan that can bill extra usage](acp-extra-usage-spend-label.md)
 - [Provider error hints: a 401, a MediaError and a spend limit that do not say what to do](provider-error-hints.md)
+- [`/model` does not check a model against the ChatGPT account's list](model-switch-skips-account-list.md)
 - [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
 - [Command Code cache-auto](command-code-cache-auto.md)
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)

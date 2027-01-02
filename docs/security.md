@@ -411,11 +411,19 @@ does **not** answer is what a trusted directory's files may then do:
   `config::is_codex_oauth` uses strict equality against one constant to gate
   OAuth credential injection. Unifying them would weaken a security boundary
   documented at its call site.
+- **The ChatGPT plan token has its own gate,** `config::is_chatgpt_plan`: the
+  trusted `ChatGptPlan` kind, which only the built-in `openai` without an API
+  key can become, and exactly `https://api.openai.com/v1`. A `[providers.*]`
+  entry aimed there is `Custom` and gets nothing. The token is put on a
+  temporary copy of the client that sends one request, never on the agent's own,
+  and is never part of the resolved model or the config, so sub-agents do not
+  inherit it as a key; requests follow no redirect.
 
 ## ChatGPT sign-in credentials
 
-For `hrdr_agent::chatgpt_sign_in`, which is not wired to the UI yet
-([providers.md](providers.md#sign-in-with-chatgpt)).
+For `hrdr_agent::chatgpt_sign_in`, which has no sign-in command yet
+([providers.md](providers.md#sign-in-with-chatgpt)). Where its token may go is
+under [Endpoint checks](#endpoint-checks).
 
 - `chatgpt-auth.json` is written atomically, `0600`, under its own lock
   (`chatgpt-auth.json.flock`), and the content-reading tools refuse it like

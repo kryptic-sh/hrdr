@@ -201,6 +201,10 @@ pub enum ResolvedProviderKind {
     /// may read the canonical `chatgpt` OAuth credential slot or receive the
     /// `Authorization`/`ChatGPT-Account-Id` header injection.
     ChatGptOAuth,
+    /// The built-in `openai` on a signed-in ChatGPT plan
+    /// ([`crate::chatgpt_sign_in`]): the public Responses API. The only kind
+    /// whose requests get that sign-in's token.
+    ChatGptPlan,
 }
 
 /// Whether a resolved provider is ready to use, and how it authenticates.

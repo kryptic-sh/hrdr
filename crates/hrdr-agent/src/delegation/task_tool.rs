@@ -570,6 +570,9 @@ impl hrdr_tools::Tool for SubagentTool {
             &cfg.base_url,
             cfg.model.model(),
         );
+        if let Some(window) = chatgpt_plan_window(&cfg) {
+            cfg.context_window = window;
+        }
         let label = args
             .get("description")
             .and_then(|v| v.as_str())

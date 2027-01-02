@@ -4,10 +4,12 @@ use super::*;
 /// it would inherit from its parent and the sub-agent's own
 /// `(provider, base_url, model)`.
 ///
-/// The Codex endpoint is the only path this fix changes: its account catalog is
-/// authoritative and per-model, so a Codex sub-agent ALWAYS re-derives and never
-/// carries a wrong inherited preset — the reported overflow (a sub-agent told the
-/// old 400k, or a repoint's 272k preset, for a 128k model).
+/// The Codex endpoint's account catalog is authoritative and per-model, so a
+/// Codex sub-agent ALWAYS re-derives and never carries a wrong inherited preset —
+/// the reported overflow (a sub-agent told the old 400k, or a repoint's 272k
+/// preset, for a 128k model). A ChatGPT plan's catalog is the same, but its
+/// endpoint is also an API key's, so the caller settles it with
+/// [`chatgpt_plan_window`] before this.
 ///
 /// Every other endpoint keeps the pre-existing behaviour: prefer `inherited`,
 /// which may be the parent's endpoint-probed value (a local server's
@@ -31,6 +33,16 @@ pub(crate) fn child_context_window(
         return context_window_for(provider, base_url, model);
     }
     inherited.or_else(|| context_window_for(provider, base_url, model))
+}
+
+/// The window of an agent that `cfg` puts on the ChatGPT plan, or `None` for
+/// any other. It is the account's and per model, so it replaces an inherited
+/// one, and the endpoint does not tell it apart from an API key's.
+pub(crate) fn chatgpt_plan_window(cfg: &AgentConfig) -> Option<Option<u32>> {
+    let resolved = crate::oauth_derived(crate::ResolvedModel::from_config(cfg));
+    resolved
+        .is_chatgpt_plan()
+        .then(|| resolved.context_window())
 }
 
 pub(crate) fn subagent_base_config(config: &AgentConfig) -> AgentConfig {

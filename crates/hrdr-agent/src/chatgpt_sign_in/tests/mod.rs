@@ -119,18 +119,18 @@ pub(super) struct Request {
 
 pub(super) type Hook = Box<dyn FnOnce() + Send>;
 
-pub(super) struct MockState {
+pub(crate) struct MockState {
     pub(super) issuer: String,
     pub(super) requests: Vec<Request>,
     /// Replies to the next token requests; when empty they succeed.
-    pub(super) token_replies: VecDeque<(u16, Value)>,
+    pub(crate) token_replies: VecDeque<(u16, Value)>,
     /// Runs while the next token request is being answered.
     pub(super) on_token: Option<Hook>,
     /// Hold a refresh until a second one arrives, or this long.
     pub(super) hold_refresh: Duration,
     pub(super) nonce: String,
     pub(super) sub: String,
-    pub(super) scope: Option<String>,
+    pub(crate) scope: Option<String>,
     pub(super) expires_in: u64,
     pub(super) revoke_status: u16,
     /// Replaces the revocation endpoint in the discovery document.
@@ -192,13 +192,13 @@ impl MockState {
 }
 
 /// A mock of OpenAI's token, key, discovery and revocation endpoints.
-pub(super) struct Mock {
+pub(crate) struct Mock {
     pub(super) base: String,
     state: Arc<Mutex<MockState>>,
 }
 
 impl Mock {
-    pub(super) async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(MockState {
@@ -228,11 +228,11 @@ impl Mock {
         Self { base, state }
     }
 
-    pub(super) fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
+    pub(crate) fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
         self.state.lock().unwrap()
     }
 
-    pub(super) fn requests_to(&self, path: &str) -> Vec<HashMap<String, String>> {
+    pub(crate) fn requests_to(&self, path: &str) -> Vec<HashMap<String, String>> {
         self.state()
             .requests
             .iter()
@@ -242,7 +242,7 @@ impl Mock {
     }
 
     /// A handle whose files are under `dir` and whose endpoints are this mock.
-    pub(super) fn sign_in(&self, dir: &Path) -> ChatGptSignIn {
+    pub(crate) fn sign_in(&self, dir: &Path) -> ChatGptSignIn {
         sign_in_at(&self.base, dir)
     }
 }
@@ -255,6 +255,7 @@ pub(super) fn sign_in_at(base: &str, dir: &Path) -> ChatGptSignIn {
             token: format!("{base}/token"),
             discovery: format!("{base}/discovery"),
             jwks: format!("{base}/jwks"),
+            resource: format!("{base}/v1"),
         },
         credentials: dir.join("chatgpt-auth.json"),
         host_id: dir.join("data/chatgpt-host.json"),
@@ -418,7 +419,7 @@ pub(super) async fn answer(
 pub(super) const REGISTERED: &[(&str, &str)] = &[("code", "code-secret"), ("client_id", ISSUED)];
 
 /// Register and sign in, giving the account.
-pub(super) async fn register(mock: &Mock, sign_in: &ChatGptSignIn) -> AccountSummary {
+pub(crate) async fn register(mock: &Mock, sign_in: &ChatGptSignIn) -> AccountSummary {
     let pending = sign_in.begin(SignInTarget::New).unwrap();
     match answer(mock, pending, REGISTERED).await.unwrap() {
         Finished::SignedIn(account) => account,

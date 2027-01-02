@@ -19,6 +19,10 @@ use hrdr_llm::CompactionReason;
 
 use std::sync::Arc;
 
+use crate::chatgpt_plan::{
+    has_reasoning,
+    strip_reasoning,
+};
 use crate::{
     Agent,
     AgentEvent,
@@ -254,7 +258,7 @@ impl Agent {
         // the reminder itself in the resumed session. It was pushed in the last
         // round or two, so dropping it gives up the cached prefix only from
         // there on.
-        let full: Vec<ChatMessage> = self.messages[1..]
+        let mut full: Vec<ChatMessage> = self.messages[1..]
             .iter()
             .filter(|message| !is_pre_compaction_nudge(message))
             .cloned()
@@ -309,6 +313,14 @@ impl Agent {
         // no zeroed placeholder to mistake for a real reading.
         let (summary, spend) = loop {
             attempts += 1;
+            // A refusal of replayed reasoning drops it from the history. The
+            // copies the attempts are built from must not bring it back.
+            if !has_reasoning(&self.messages) {
+                strip_reasoning(&mut full);
+                if let Some(elided) = &mut elided {
+                    strip_reasoning(elided);
+                }
+            }
             let history = compact_stage_history(stage, &full, &mut elided);
             let mut req = Vec::with_capacity(history.len() + 2);
             req.push(self.messages[0].clone());

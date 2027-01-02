@@ -243,15 +243,22 @@ impl ModelsTool {
         warnings: &mut Vec<serde_json::Value>,
     ) -> Vec<AvailableModel> {
         let mut available = self.available.clone();
-        if runtime.endpoint.resolved.is_codex_oauth() {
-            match coordinated_oauth_access(
-                runtime.endpoint.resolved.kind(),
-                runtime.endpoint.resolved.base_url(),
+        let resolved = &runtime.endpoint.resolved;
+        let account_catalog = if resolved.is_chatgpt_plan() {
+            Some(Ok(chatgpt_plan_model_catalog(false).await))
+        } else if resolved.is_codex_oauth() {
+            Some(
+                match coordinated_oauth_access(resolved.kind(), resolved.base_url()).await {
+                    Ok(access) => Ok(chatgpt_model_catalog(&access, false).await),
+                    Err(err) => Err(err),
+                },
             )
-            .await
-            {
-                Ok(access) => {
-                    let catalog = chatgpt_model_catalog(&access, false).await;
+        } else {
+            None
+        };
+        if let Some(account_catalog) = account_catalog {
+            match account_catalog {
+                Ok(catalog) => {
                     // On the Codex endpoint the provider in force is the merged
                     // `openai`. Replace its static preset rows with the live
                     // account catalog, labelled with that same name so the rows

@@ -188,9 +188,10 @@ fn main() -> std::process::ExitCode {
     };
     // Box the root and subcommand futures so the debug state machine stays off
     // the main thread's 1 MiB stack on Windows.
-    std::process::ExitCode::from(
-        runtime.block_on(box_future(|| run_main(cli, rebirth_target, &launch_argv))),
-    )
+    let code = runtime.block_on(box_future(|| run_main(cli, rebirth_target, &launch_argv)));
+    // A token refresh cut off by the runtime's end can lose the rotated token.
+    runtime.block_on(hrdr_agent::wait_for_chatgpt_refreshes());
+    std::process::ExitCode::from(code)
 }
 
 /// Construct and pin a future inside its own stack frame so debug builds do
@@ -886,6 +887,8 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
                     // A successful `exec` never returns on Unix; any message
                     // here means the relaunch failed after the session was
                     // saved, and is reported loudly rather than exiting 0.
+                    // The exec ends this process without the wait in `main`.
+                    box_future(hrdr_agent::wait_for_chatgpt_refreshes).await;
                     eprintln!(
                         "hrdr: {}",
                         relaunch::relaunch(&rebirth, launch_argv, &startup_words)

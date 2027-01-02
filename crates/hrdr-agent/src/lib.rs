@@ -16,7 +16,13 @@ mod agents_dir;
 mod auth;
 mod auth_store;
 mod builtin_skills;
+mod chatgpt_plan;
 pub mod chatgpt_sign_in;
+pub use chatgpt_plan::{
+    chatgpt_plan_model_catalog,
+    chatgpt_plan_signed_in,
+    wait_for_chatgpt_refreshes,
+};
 mod models_tool;
 mod nurture;
 mod prompt;
@@ -459,6 +465,7 @@ pub use config::{
     config_file_path,
     effective_sandbox,
     env_model_spec,
+    is_chatgpt_plan,
     is_chatgpt_provider_name,
     is_codex_oauth,
     is_local_endpoint,
@@ -773,6 +780,11 @@ pub struct Agent {
     /// and cwd, and a shared key would ask OpenAI to route two different prefixes
     /// to one cache slot.
     prompt_cache_key: String,
+    /// The ChatGPT account the turn under way sends with.
+    plan_account: chatgpt_plan::TurnAccount,
+    /// The ChatGPT sign-in a test's requests use, in place of the user's.
+    #[cfg(test)]
+    plan_sign_in_for_test: Option<chatgpt_sign_in::ChatGptSignIn>,
     /// This agent's conversation id, sent as `x-opencode-session` on requests to
     /// the OpenCode gateway (`opencode.ai` — Zen and Go, required since
     /// 2026-09-06) and as `CommandCode-Session-Id` on Command Code requests
@@ -1108,9 +1120,14 @@ fn preflight_notices(
         validate::Identity::Known(warnings) => warnings,
         validate::Identity::Unconfirmed(_) => Vec::new(),
     };
-    if resolved.is_codex_oauth() {
-        let metadata = chatgpt_models::cached_model(resolved.reference().model())
-            .or_else(|| chatgpt_models::builtin_protocol_metadata(resolved.reference().model()));
+    if resolved.is_codex_oauth() || resolved.is_chatgpt_plan() {
+        let model = resolved.reference().model();
+        let metadata = if resolved.is_chatgpt_plan() {
+            chatgpt_plan::cached_model(model)
+        } else {
+            chatgpt_models::cached_model(model)
+                .or_else(|| chatgpt_models::builtin_protocol_metadata(model))
+        };
         if metadata
             .as_ref()
             .and_then(|model| model.tool_mode.as_deref())
