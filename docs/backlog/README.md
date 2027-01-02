@@ -114,6 +114,7 @@ TUI front-end/UI polish mixed in.
 - [Provider error hints: a 401, a MediaError and a spend limit that do not say what to do](provider-error-hints.md)
 - [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
 - [Command Code cache-auto](command-code-cache-auto.md)
+- [ACP preset docs name a command, not the package that provides it](acp-preset-install-source.md)
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)
 - [Live-provider smoke tests: image/PDF and head-only summarization left](live-provider-smoke-tests.md)
 - [Native `gemini://` API-key provider](native-gemini-provider.md)
