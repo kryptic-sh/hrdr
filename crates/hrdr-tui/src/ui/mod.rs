@@ -1037,6 +1037,9 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
     // so here instead of staying blank, and the session name sits on the right
     // of the same row. Nothing to report — the row carries only the name.
     let mut bits: Vec<String> = Vec::new();
+    if let Some(plan_use) = app.pane_chatgpt_plan() {
+        bits.push(chatgpt_plan_bit(plan_use, inner.width));
+    }
     // What the message is carrying beside its text — the only place a pasted
     // image is visible before it is sent, since it has no path in the box.
     match app.pending_attachments.as_slice() {
@@ -1112,6 +1115,21 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
     };
     app.end_button = end;
     app.home_button = home;
+}
+
+/// What the pad row says of a ChatGPT plan sign-in: that requests use the plan,
+/// with the "Manage usage" link where `width` takes it whole.
+fn chatgpt_plan_bit(plan_use: bool, width: u16) -> String {
+    if !plan_use {
+        return format!("{} · /login to enable", hrdr_app::CHATGPT_PLAN_USE_OFF);
+    }
+    let using = hrdr_app::CHATGPT_PLAN_IN_USE;
+    let linked = format!("{using} · Manage usage: {}", hrdr_agent::CHATGPT_USAGE_URL);
+    if UnicodeWidthStr::width(linked.as_str()) <= usize::from(width) {
+        linked
+    } else {
+        format!("{using} · Manage usage: /usage")
+    }
 }
 
 /// Draw the input pane's top padding row across `band`: the status `bits` from

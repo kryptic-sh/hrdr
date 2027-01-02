@@ -127,7 +127,7 @@ impl ChatGptSignIn {
 
     /// [`Self::begin`] with the host id already read, which is the one step
     /// that can block on another process.
-    fn begin_on(
+    pub(super) fn begin_on(
         &self,
         host_id: String,
         target: SignInTarget<'_>,

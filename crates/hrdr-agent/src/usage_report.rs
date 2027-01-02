@@ -259,7 +259,13 @@ fn push_provider_cards(
                 }
             }
             if let Some(url) = snap.console_url.as_deref() {
-                lines.push(format!("    console: {url}"));
+                // OpenAI's name for the link to the plan's own page.
+                let label = if url == hrdr_llm::CHATGPT_USAGE_URL {
+                    "Manage usage"
+                } else {
+                    "console"
+                };
+                lines.push(format!("    {label}: {url}"));
             }
 
             match &snap.billing {

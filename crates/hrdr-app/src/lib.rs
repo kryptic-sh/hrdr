@@ -15,6 +15,7 @@
 extern crate hrdr_test_support;
 
 mod background;
+mod chatgpt_login;
 mod commands;
 mod completion;
 mod config;
@@ -37,6 +38,7 @@ mod themes;
 mod transcript;
 mod util;
 pub use background::*;
+pub use chatgpt_login::*;
 pub use commands::*;
 pub use completion::*;
 pub use config::*;
@@ -226,6 +228,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::queued("/mode", "list or switch ACP session mode"),
     SlashCommand::queued("/acp", "forward a slash command to the active ACP provider"),
     SlashCommand::instant("/login", "set up a provider + API key (wizard)"),
+    SlashCommand::instant("/logout", "sign out of the active ChatGPT account"),
     SlashCommand::instant("/theme", "switch theme (picker, name/path, reset)"),
     SlashCommand::queued("/cwd", "show or change working directory"),
     SlashCommand::instant("/tools", "list available tools"),
@@ -317,7 +320,9 @@ pub const HELP_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Model & sampling",
-        &["/model", "/mode", "/acp", "/login", "/temp", "/effort"],
+        &[
+            "/model", "/mode", "/acp", "/login", "/logout", "/temp", "/effort",
+        ],
     ),
     (
         "Files & context",

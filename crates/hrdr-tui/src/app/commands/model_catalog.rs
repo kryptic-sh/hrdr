@@ -15,8 +15,11 @@ impl super::App {
     /// `[providers.openai]` shadow is `Custom` and never reports `OAuth`.
     pub(super) fn on_chatgpt_oauth(&self) -> bool {
         self.cfg.resolve_provider("openai").is_some_and(|p| {
-            hrdr_agent::provider_auth_state("openai", &p, None, None)
-                == hrdr_agent::ProviderAuthState::OAuth
+            // With plan use off the load still runs, to say so in the picker.
+            matches!(
+                hrdr_agent::provider_auth_state("openai", &p, None, None),
+                hrdr_agent::ProviderAuthState::OAuth | hrdr_agent::ProviderAuthState::PlanUseOff
+            )
         })
     }
 

@@ -1,14 +1,15 @@
 //! Sign in with ChatGPT through OpenAI's route for open-source apps: sign-in,
 //! credentials, refresh and sign-out.
 //!
-//! Not wired to the UI yet: there is no sign-in command. Inference on a signed-in
-//! account is [`crate::chatgpt_plan_signed_in`] and what follows from it; the
-//! old Codex login in [`crate::coordinated_oauth_access`] is separate. The plan is
-//! `docs/plan/chatgpt-sign-in.md`.
+//! Frontends reach it through `/login`'s "Continue with ChatGPT". Inference on a
+//! signed-in account is [`crate::chatgpt_plan_signed_in`] and what follows from
+//! it; the old Codex login in [`crate::coordinated_oauth_access`] is separate.
+//! The plan is `docs/plan/chatgpt-sign-in.md`.
 //!
 //! Everything starts from a [`ChatGptSignIn`]:
 //!
-//! 1. [`ChatGptSignIn::begin`] starts an attempt; open
+//! 1. [`ChatGptSignIn::sign_in_in_browser`] does the next two steps, or
+//!    [`ChatGptSignIn::begin`] starts an attempt; open
 //!    [`PendingSignIn::authorize_url`] in a browser.
 //! 2. [`PendingSignIn::finish`] waits for the callback and saves the account.
 //!    It may answer [`Finished::Retry`]: open the new URL and call it again.
@@ -20,19 +21,24 @@
 //! Before quitting, await [`ChatGptSignIn::wait_for_refreshes`].
 
 mod access;
+mod browser;
 mod callback;
 mod flow;
 mod host_id;
 mod http;
 mod id_token;
 mod lock;
+mod notice;
 mod secret;
 mod sign_out;
 mod store;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::path::PathBuf;
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::Duration;
 
 use anyhow::{
@@ -144,7 +150,12 @@ impl ChatGptSignIn {
     pub fn from_user_dirs() -> Result<Self> {
         let config = crate::config_dir().ok_or_else(|| anyhow!("no config directory"))?;
         let data = hjkl_xdg::data_dir("hrdr").map_err(|_| anyhow!("no data directory"))?;
-        Ok(Self {
+        Ok(Self::at(&config, &data))
+    }
+
+    /// The handle on the files under a config and a data directory.
+    pub fn at(config: &Path, data: &Path) -> Self {
+        Self {
             endpoints: Endpoints::default(),
             credentials: config.join("chatgpt-auth.json"),
             host_id: data.join("chatgpt-host.json"),
@@ -153,7 +164,7 @@ impl ChatGptSignIn {
             early_refresh_timeout: EARLY_REFRESH_TIMEOUT,
             early_refresh_retry_delay: EARLY_REFRESH_RETRY_DELAY,
             revoke_timeout: REVOKE_TIMEOUT,
-        })
+        }
     }
 
     /// Every saved account, signed in or not.

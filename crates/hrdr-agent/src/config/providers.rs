@@ -415,6 +415,8 @@ pub fn is_openai_oauth_capable(kind: ResolvedProviderKind, name: &str) -> bool {
 /// is unconfigured. Precedence, matching the existing key resolution:
 ///
 /// 1. an API key ([`resolve_api_key`]) → [`ProviderAuthState::Key`];
+///    a ChatGPT sign-in with plan use declined →
+///    [`ProviderAuthState::PlanUseOff`], which comes before 2;
 /// 2. an OpenAI OAuth credential on an OAuth-capable provider
 ///    ([`is_openai_oauth_capable`] + [`has_oauth_credentials`]) →
 ///    [`ProviderAuthState::OAuth`];
@@ -439,7 +441,13 @@ pub fn provider_auth_state(
     let oauth_ready = is_openai_oauth_capable(resolved.kind, name)
         && (has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, name)
             || crate::chatgpt_plan_signed_in());
-    provider_auth_state_with(name, resolved, parent_key, parent_base_url, oauth_ready)
+    let state = provider_auth_state_with(name, resolved, parent_key, parent_base_url, oauth_ready);
+    // The plan sign-in is used before the Codex login, so its refusal is the
+    // state whatever else is stored.
+    if state == ProviderAuthState::OAuth && crate::chatgpt_plan_use() == Some(false) {
+        return ProviderAuthState::PlanUseOff;
+    }
+    state
 }
 
 /// Pure core of [`provider_auth_state`]: `oauth_ready` is the caller-supplied

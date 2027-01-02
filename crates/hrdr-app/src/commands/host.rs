@@ -465,6 +465,20 @@ pub trait CommandHost {
         self.info("/login isn't available in this frontend".to_string());
     }
 
+    /// Open the ChatGPT sign-in: the saved accounts, or the browser when there
+    /// are none.
+    fn begin_chatgpt_login(&mut self) {
+        self.info(format!(
+            "{} isn't available in this frontend",
+            crate::CHATGPT_SIGN_IN_LABEL
+        ));
+    }
+
+    /// Sign the active ChatGPT account out (`/logout`).
+    fn begin_logout(&mut self) {
+        self.info("/logout isn't available in this frontend".to_string());
+    }
+
     /// A credential was just saved for `provider` (`/login`, key replacement):
     /// refetch that provider's model list, ignoring the cache freshness window,
     /// and refresh any open model picker when it lands. The default is a no-op

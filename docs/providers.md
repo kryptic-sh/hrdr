@@ -556,8 +556,9 @@ What each provider exposes for usage is in [usage.md](usage.md).
 `hrdr_agent::chatgpt_sign_in` implements OpenAI's
 [route for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source):
 registration and sign-in, ID token validation, the credential file, refresh and
-sign-out. **There is no sign-in command yet:** `/login` still uses the Codex
-login. The rest is in [the plan](plan/chatgpt-sign-in.md).
+sign-out. The interface is `/login` → **Continue with ChatGPT** (below). The
+older Codex login stays beside it, as `/login`'s "OAuth" row, until it is
+removed. The rest is in [the plan](plan/chatgpt-sign-in.md).
 
 With an account signed in, the built-in `openai` without an API key runs on it
 instead of on the Codex login, under the same `openai://<model>` names. An API
@@ -610,6 +611,38 @@ requests are made, never the URL, which an API key shares:
   back only a refresh of a token that still works.
 - The revocation endpoint comes from discovery; the other addresses are
   constants.
+
+### The interface
+
+The words and steps are `hrdr-app`'s (`chatgpt_login.rs`); the TUI draws the
+pages.
+
+- **Continue with ChatGPT** opens the browser at once with no saved account.
+  With some, it lists them: Enter uses a signed-in one, signs a signed-out one
+  in, or asks for the plan permission a declined one lacks (`EnablePlan`); `o`
+  signs one out; the last row adds an account. `/logout` signs the active
+  account out.
+- The browser wait shows `printable_url` (`c` copies it), and says so when no
+  browser could be started. Esc cancels. Once the browser has signed in, taking
+  the account up is not cancellable.
+- **After a sign-in** that puts the plan in use, the session moves to
+  `openai://<model>` under the default model rule above, which is also saved as
+  the default. **After a switch** it keeps the model when the account lists it.
+  **After a sign-out** the `openai` login on screen is derived again. The
+  `openai` model list is refreshed each time.
+- A saved `openai` API key is never removed by signing in or switching: it may
+  be the only copy. The account is signed in, requests go on using the key, and
+  the page offers "Keep using the API key" (the default) or "Use ChatGPT plan
+  (removes the saved OpenAI API key)", which removes that key and nothing else.
+  A key from `$OPENAI_API_KEY`, `$HRDR_API_KEY` or the config cannot be removed,
+  so hrdr names where it comes from.
+- The first time the plan is really in use, hrdr shows "You're using your
+  ChatGPT plan" once (recorded in the credential file). While the pane on screen
+  runs on the plan, the row above the input says "Using ChatGPT plan" with the
+  "Manage usage" link, or that plan use is off.
+- Quitting waits, for a limited time, for refreshes and sign-outs in flight.
+- `hrdr run` never opens a browser: with no credential, or with plan use off, it
+  says to sign in from the TUI.
 
 ## Gemini OAuth policy
 

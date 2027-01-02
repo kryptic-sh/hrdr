@@ -70,7 +70,7 @@ pub(super) fn cache_for_test(client_id: &str, sub: &str, models: Vec<ChatGptMode
     write_cache(&cache_path().expect("a cache directory"), &cache).expect("writes the cache");
 }
 
-fn cache_path() -> Option<PathBuf> {
+pub(super) fn cache_path() -> Option<PathBuf> {
     Some(
         hjkl_xdg::cache_dir("hrdr")
             .ok()?

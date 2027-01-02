@@ -324,6 +324,9 @@ impl App {
             login_modal: None,
             next_login_id: 0,
             browser_login_task: None,
+            chatgpt: hrdr_agent::chatgpt_sign_in::ChatGptSignIn::from_user_dirs().ok(),
+            chatgpt_plan_use: None,
+            openai_config_key: false,
             user_shell: None,
             user_shell_save_owed: false,
             commands,
@@ -444,6 +447,8 @@ impl App {
         // for the very first frame; with it off this is the configured theme.
         app.set_model_theme_config(&ui);
         app.apply_focused_theme();
+        app.note_openai_config_key();
+        app.refresh_chatgpt_plan();
         // The session's agent joins the registry alongside every delegated one, so
         // the frontend can build its view the same way for all of them.
         app.publish_main_agent();

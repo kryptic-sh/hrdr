@@ -21,6 +21,7 @@ pub mod chatgpt_sign_in;
 pub use chatgpt_plan::{
     chatgpt_plan_model_catalog,
     chatgpt_plan_signed_in,
+    chatgpt_plan_use,
     wait_for_chatgpt_refreshes,
 };
 mod models_tool;
@@ -40,6 +41,7 @@ pub use auth::{
     auth_key,
     auth_token,
     load_auth_tokens,
+    remove_auth_token,
     save_auth_token,
     write_atomic,
 };
@@ -1183,6 +1185,7 @@ fn new_delegation_runtime(
 /// The phrase a provider's non-2xx diagnostic opens with — re-exported so a
 /// frontend can strip it without a direct `hrdr-llm` dependency.
 pub use hrdr_llm::CHAT_ENDPOINT_PHRASE;
+pub use hrdr_llm::CHATGPT_USAGE_URL;
 pub use hrdr_llm::ChatMessage as Message;
 /// The type of [`AgentConfig::retry`] — re-exported so a frontend can name it
 /// (a test pointing an agent at a dead endpoint wants `max_attempts: 1`)

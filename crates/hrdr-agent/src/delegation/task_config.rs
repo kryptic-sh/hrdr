@@ -252,6 +252,14 @@ pub(crate) fn apply_task_overrides(
             parent.api_key.as_deref(),
             Some(parent.base_url.as_str()),
         );
+        if current_auth == ProviderAuthState::PlanUseOff
+            && parent_auth == ProviderAuthState::PlanUseOff
+        {
+            bail!(
+                "task: provider '{pname}' cannot be used — ChatGPT plan use is off; enable it \
+                 with /login"
+            );
+        }
         if current_auth == ProviderAuthState::Missing && parent_auth == ProviderAuthState::Missing {
             // Only suggest an env var when the provider actually reads one;
             // key_env-less providers (chatgpt OAuth, a keyless [providers.*])

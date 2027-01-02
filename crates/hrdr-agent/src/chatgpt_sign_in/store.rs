@@ -26,6 +26,9 @@ pub(super) struct CredentialFile {
     pub(super) active: Option<String>,
     /// Issued client id to account.
     pub(super) accounts: BTreeMap<String, Account>,
+    /// The welcome notice for plan use has been shown.
+    #[serde(default)]
+    pub(super) plan_notice_shown: bool,
 }
 
 /// One registration. It exists as soon as the id is issued, before any token.
@@ -62,6 +65,17 @@ pub enum AccountStatus {
     /// Signed in. `plan_use` is false when the user declined the ChatGPT plan
     /// permission, so inference needs another way to pay.
     SignedIn { plan_use: bool },
+}
+
+impl AccountStatus {
+    /// Whether a signed-in account may use the ChatGPT plan; `None` when it is
+    /// not signed in.
+    pub fn plan_use(self) -> Option<bool> {
+        match self {
+            Self::SignedIn { plan_use } => Some(plan_use),
+            Self::SignedOut => None,
+        }
+    }
 }
 
 /// A saved account, without its secrets.
@@ -114,6 +128,7 @@ pub(super) fn load(path: &Path) -> Result<CredentialFile> {
                 version: VERSION,
                 active: None,
                 accounts: BTreeMap::new(),
+                plan_notice_shown: false,
             });
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),

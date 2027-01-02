@@ -92,8 +92,9 @@ and `chatgpt`, `codex`, `openai-oauth` → `openai` (`PROVIDER_ALIASES` in
 when no API key resolves and an OpenAI OAuth credential is saved (`/login`),
 `oauth_derived` switches the endpoint to
 `https://chatgpt.com/backend-api/codex`. A signed-in ChatGPT plan account comes
-before that saved login and stays on `https://api.openai.com/v1`; there is no
-command to sign one in yet ([providers.md](providers.md#sign-in-with-chatgpt)).
+before that saved login and stays on `https://api.openai.com/v1`; sign one in
+with `/login` → **Continue with ChatGPT**
+([providers.md](providers.md#sign-in-with-chatgpt)).
 
 (`xai` / `grok` talks to xAI's API over the **OpenAI Responses API** — the same
 wire the ChatGPT/Codex endpoint uses, selected by the endpoint host. Requests
@@ -135,6 +136,15 @@ Rather than exporting an env var, run **`/login`** in the TUI: pick a provider,
 paste its API key, and hrdr saves it as your default. The key is resolved at
 startup in the order **inline config → `key_env` → saved credential**, so a
 running server or an exported env var still wins.
+
+To use a ChatGPT plan instead of an API key, pick **Continue with ChatGPT**.
+hrdr opens your browser, and once signed in uses the plan for `openai://`
+models; the row above the input says "Using ChatGPT plan". Pick it again to
+switch between accounts, add one or sign one out (`/logout` signs out the active
+one), and review usage at <https://chatgpt.com/settings/usage>. The sign-in
+needs the TUI and a browser on the same machine; `hrdr run` uses what is saved.
+An `openai` API key comes before the plan: hrdr offers to remove one that
+`/login` saved, and never removes it without being told to.
 
 Credentials are stored **separately from `config.toml`**, in
 `$XDG_CONFIG_HOME/hrdr/auth.json` (by default `~/.config/hrdr/auth.json`) — one

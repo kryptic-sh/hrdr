@@ -168,7 +168,10 @@ pub fn rebuild_restored_agent(
             parent_cfg.api_key.as_deref(),
             Some(parent_cfg.base_url.as_str()),
         );
-        if auth_state == ProviderAuthState::Missing {
+        if matches!(
+            auth_state,
+            ProviderAuthState::Missing | ProviderAuthState::PlanUseOff
+        ) {
             return Err(format!(
                 "no credentials available for provider '{pname}' ({recorded})"
             ));

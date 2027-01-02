@@ -5,6 +5,7 @@
 //! The plan login is the built-in `openai` provider with no API key and a
 //! signed-in account: the model identity stays `openai://<model>`.
 
+mod account;
 mod models;
 mod send;
 #[cfg(test)]
@@ -17,6 +18,7 @@ use std::sync::{
     MutexGuard,
     PoisonError,
 };
+use std::time::Duration;
 
 use anyhow::{
     Result,
@@ -48,9 +50,13 @@ pub(crate) use send::{
 };
 
 /// What a request refused for want of the plan permission says.
-const PLAN_USE_OFF: &str = "ChatGPT plan use is off for this sign-in. Sign in with ChatGPT again \
-                            and allow it, or use an OpenAI API key ($OPENAI_API_KEY). Nothing was \
-                            sent.";
+const PLAN_USE_OFF: &str = "ChatGPT plan use is off for this sign-in. Enable it with /login → \
+                            Continue with ChatGPT, or use an OpenAI API key ($OPENAI_API_KEY). \
+                            Nothing was sent.";
+
+/// How long quitting waits for refreshes and sign-outs: over the longest one
+/// request takes with a revocation's own limit.
+const QUIT_WAIT_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// The account a turn's requests are sent with: pinned by its first, since they
 /// carry reasoning only that account can read, and held only while the turn
@@ -193,10 +199,26 @@ fn plan_allowed(access: Access) -> Result<Access> {
     Ok(access)
 }
 
-/// Wait for any token refresh under way. Await it before the process ends or
-/// replaces itself: a refresh cut off can lose the rotated token.
+/// Whether the active signed-in account may use the ChatGPT plan; `None` when
+/// none is signed in or the credential file cannot be read.
+pub fn chatgpt_plan_use() -> Option<bool> {
+    active_account().and_then(|account| account.status.plan_use())
+}
+
+/// Wait for any token refresh or sign-out under way, for a limited time. Await
+/// it before the process ends or replaces itself: a refresh cut off can lose the
+/// rotated token.
 pub async fn wait_for_chatgpt_refreshes() {
     if let Ok(sign_in) = ChatGptSignIn::from_user_dirs() {
-        sign_in.wait_for_refreshes().await;
+        wait_within(&sign_in, QUIT_WAIT_TIMEOUT).await;
+    }
+}
+
+async fn wait_within(sign_in: &ChatGptSignIn, limit: Duration) {
+    if tokio::time::timeout(limit, sign_in.wait_for_refreshes())
+        .await
+        .is_err()
+    {
+        tracing::warn!("gave up waiting for a ChatGPT refresh or sign-out");
     }
 }
