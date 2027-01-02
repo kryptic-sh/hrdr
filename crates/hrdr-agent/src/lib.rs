@@ -902,6 +902,7 @@ pub struct Agent {
     tools: ToolRegistry,
     ctx: ToolContext,
     messages: Arc<Vec<ChatMessage>>,
+    history_slot: HistorySlot,
     max_steps: usize,
     /// Seconds between mid-turn goal reminders
     /// ([`AgentConfig::goal_nudge_timeout_secs`]). `None`/`0` disables them.

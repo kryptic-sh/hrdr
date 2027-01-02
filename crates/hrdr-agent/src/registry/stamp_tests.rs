@@ -317,7 +317,7 @@ fn all_producers_share_one_sequence_and_held_events_keep_their_stamps() {
     for ev in [
         usage_event(),
         AgentEvent::Quota(None),
-        AgentEvent::History(Arc::new(Vec::new())),
+        AgentEvent::History { messages: 0 },
         AgentEvent::TodoUpdated(Vec::new()),
         AgentEvent::TurnDone,
     ] {

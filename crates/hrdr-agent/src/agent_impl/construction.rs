@@ -778,6 +778,7 @@ impl Agent {
             tools,
             ctx,
             messages: Arc::new(vec![ChatMessage::system(system)]),
+            history_slot: HistorySlot::default(),
             max_steps: config.max_steps,
             goal_nudge_timeout_secs: config.goal_nudge_timeout_secs,
             memory_nudge_timeout_secs: config.memory_nudge_timeout_secs,

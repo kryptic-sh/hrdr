@@ -296,9 +296,15 @@ async fn agent_run_tool_call_then_final_answer() {
     .await;
 
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    let slot = agent.history_slot();
+    slot.arm();
+    let mut snapshots = Vec::new();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read the file", |ev| events.push(ev.into_event()))
+        .run_input("read the file", |ev| {
+            snapshots.extend(slot.take());
+            events.push(ev.into_event());
+        })
         .await
         .unwrap();
 
@@ -331,13 +337,8 @@ async fn agent_run_tool_call_then_final_answer() {
     // and it is well-formed — its final message is the committed tool
     // result (no dangling `tool_calls`), so persisting it verbatim
     // gives a resumable session.
-    let hist = events
-        .iter()
-        .filter_map(|e| match e {
-            AgentEvent::History(m) => Some(m),
-            _ => None,
-        })
-        .next_back()
+    let hist = snapshots
+        .last()
         .expect("a History snapshot follows the tool round");
     assert_eq!(
         hist.last().map(|m| m.role),
@@ -377,15 +378,10 @@ async fn agent_run_tool_call_then_final_answer() {
     );
 }
 
-/// The `History` snapshot the emitter sends after a committed tool round
-/// must share the agent's message `Arc` — a refcount bump, not a deep
-/// copy of the whole history on every round. Checked from inside the
-/// sink, at the moment of emission: the payload is then one of at least
-/// two handles on the agent's allocation (`self.messages` + the event),
-/// so a reverted deep copy — a fresh single-owner `Arc` — fails this
-/// with count 1.
+/// The snapshot left in the slot is the agent's own allocation, not a copy,
+/// and an agent nobody saves mid-turn leaves none behind.
 #[tokio::test]
-async fn history_event_shares_the_agents_message_arc() {
+async fn an_armed_history_slot_shares_the_agents_messages_and_an_unarmed_one_stays_empty() {
     let dir = tempfile::tempdir().unwrap();
     let test_file = dir.path().join("data.txt");
     std::fs::write(&test_file, "file content").unwrap();
@@ -408,20 +404,29 @@ async fn history_event_shares_the_agents_message_arc() {
     .await;
 
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    let mut shared_at_emission = None;
+    let slot = agent.history_slot();
+    slot.arm();
+    let mut shared_at_commit = None;
     agent
         .run_input("read the file", |ev| {
-            if let AgentEvent::History(m) = ev.event() {
-                shared_at_emission = Some(Arc::strong_count(m) >= 2);
+            if let AgentEvent::History { messages } = ev.event()
+                && let Some(snapshot) = slot.take()
+            {
+                assert_eq!(snapshot.len(), *messages);
+                shared_at_commit = Some(Arc::strong_count(&snapshot) >= 2);
             }
         })
         .await
         .unwrap();
     assert_eq!(
-        shared_at_emission,
+        shared_at_commit,
         Some(true),
-        "the History payload must share the agent's message Arc, not deep-copy it"
+        "the snapshot must share the agent's message Arc, not deep-copy it"
     );
+
+    let unarmed = crate::HistorySlot::default();
+    unarmed.publish(&Arc::new(vec![ChatMessage::user("unread")]));
+    assert!(unarmed.take().is_none());
 }
 
 /// A tool that panics takes the whole turn down with it — and used to

@@ -70,7 +70,7 @@ fn forward(events: &HostEvents, agent: AgentRef, event: &StampedEvent) {
         payload,
         AgentEvent::Usage { .. }
             | AgentEvent::Quota(_)
-            | AgentEvent::History(_)
+            | AgentEvent::History { .. }
             | AgentEvent::TodoUpdated(_)
             // A retry is a live status the agent is waiting out, not a line:
             // the frontend counts it down (a TUI row) or prints it once

@@ -1424,3 +1424,45 @@ open from the item, and untouched here: model/session messages
 (`Agent.messages`, `SessionState.messages`), the process-global
 `created_cache`/`meta_cache` maps, and per-pane state duplication — see
 `docs/backlog/session-memory-growth.md`.
+
+## Sub-agent memory
+
+An interactive session with 262 sub-agent runs reached about 7.7GB, resident
+plus swap.
+
+**Method.** A synthetic load, not a real session: a throwaway test (never on
+`main`) built in `--release` on a GitHub `ubuntu-latest` runner (glibc), one
+process per variant. A mock model drives 200 delegated runs one after another,
+each 35 tool rounds alternating `read` and `shell`, about 0.7MB of history per
+run, then a 4KB report. `VmRSS` is read from `/proc/self/status` and the bytes
+in use from `mallinfo2`, with all 200 finished runs still held.
+
+Before the fixes, in MiB:
+
+| variant             | what it adds                         | RSS  | in use |
+| ------------------- | ------------------------------------ | ---- | ------ |
+| `clients`           | one LLM client per agent, no run     | 29   | 16     |
+| `guardrails`        | the built-in rules per agent, no run | 130  | 116    |
+| `guardrails-used`   | the same, each rule set used once    | 216  | 203    |
+| `agents`            | whole agents, no run                 | 191  | 168    |
+| `empty`             | 200 runs of no tool round            | 205  | 178    |
+| `history-compacted` | 35 rounds, entry logs drained        | 421  | 373    |
+| `history-panes`     | 35 rounds, drained by TUI panes      | 572  | 520    |
+| `history-sandboxed` | the same under the write sandbox     | 644  | 598    |
+| `history-kept`      | 35 rounds, entry logs never drained  | 4210 | 4183   |
+
+- **A log that keeps `History` events is the cost in size.** Each one held the
+  history of its round, and the next round copied the history to extend it:
+  20.9MiB per run in `history-kept`. A session host's event log kept them all,
+  and that variant stands in for it.
+- **`MALLOC_ARENA_MAX=2` changes nothing.**
+- **Freed memory is not returned to the system.** After releasing every run, RSS
+  stayed at 4207, 417 and 566MiB for `history-kept`, `history-compacted` and
+  `history-panes`, all of it free and kept by the allocator; `malloc_trim(0)`
+  brought those to 59, 54 and 57MiB.
+- **The built-in guardrails cost about 0.58MiB per agent, 1MiB once used.**
+
+**Fixed: `History` carried the history.** The event now carries only the message
+count, a delegated agent sends none, and a frontend that saves mid-turn takes
+the history from a one-place slot
+([sessions.md](sessions.md#what-a-session-persists)). Not measured yet.

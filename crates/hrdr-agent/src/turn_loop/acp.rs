@@ -955,12 +955,16 @@ impl Agent {
         if let Some(cap_err) = mid_turn_cap_hit {
             if has_partial {
                 Arc::make_mut(&mut self.messages).push(assistant);
-                on_event(AgentEvent::History(Arc::clone(&self.messages)));
+                if let Some(event) = self.commit_history() {
+                    on_event(event);
+                }
             }
             return Err(cap_err.into());
         }
         Arc::make_mut(&mut self.messages).push(assistant);
-        on_event(AgentEvent::History(Arc::clone(&self.messages)));
+        if let Some(event) = self.commit_history() {
+            on_event(event);
+        }
 
         self.fire_turn_end_hooks(on_event).await;
         self.release_finished_subagents();

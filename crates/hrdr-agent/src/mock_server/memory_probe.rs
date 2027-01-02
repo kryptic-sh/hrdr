@@ -149,7 +149,7 @@ fn census(parent: &Agent, panes: &PaneSet, tap: Option<&crate::session_host::pro
     let registry = parent.registry.clone();
     let agents: Vec<(u64, Option<crate::AgentHandle>)> =
         registry.with(|v| v.iter().map(|e| (e.key, e.agent.clone())).collect());
-    let (mut held, mut messages, mut events, mut snapshots, mut snapshot_bytes) = (0, 0, 0, 0, 0);
+    let (mut held, mut messages, mut events, mut histories) = (0, 0, 0, 0);
     for (key, agent) in &agents {
         if let Some(guard) = agent.as_ref().and_then(|a| a.try_lock()) {
             held += 1;
@@ -160,9 +160,8 @@ fn census(parent: &Agent, panes: &PaneSet, tap: Option<&crate::session_host::pro
             .map_or_else(Vec::new, |e| e.0)
         {
             events += 1;
-            if let AgentEvent::History(history) = event {
-                snapshots += 1;
-                snapshot_bytes += message_bytes(&history);
+            if matches!(event, AgentEvent::History { .. }) {
+                histories += 1;
             }
         }
     }
@@ -176,10 +175,8 @@ fn census(parent: &Agent, panes: &PaneSet, tap: Option<&crate::session_host::pro
     };
     println!(
         "    held agents {held}, their messages {} KB; logged events {events}, of them History \
-         {snapshots} totalling {} KB; rows {rows} with {} KB; panes {} with {} entries; parent \
-         messages {} KB",
+         {histories}; rows {rows} with {} KB; panes {} with {} entries; parent messages {} KB",
         messages / 1024,
-        snapshot_bytes / 1024,
         row_bytes / 1024,
         panes.subs().len(),
         panes
@@ -190,12 +187,10 @@ fn census(parent: &Agent, panes: &PaneSet, tap: Option<&crate::session_host::pro
         message_bytes(parent.messages()) / 1024,
     );
     if let Some(tap) = tap {
-        let retained = tap.retained(message_bytes);
+        let retained = tap.retained();
         println!(
-            "    host log holds {} events, of them History {} totalling {} KB",
-            retained.events,
-            retained.histories,
-            retained.history_bytes / 1024,
+            "    host log holds {} events, of them History {}",
+            retained.events, retained.histories,
         );
     }
 }

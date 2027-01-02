@@ -280,9 +280,16 @@ async fn agent_run_pacing_nudge_fires_once_with_remaining_rounds() {
     cfg.max_steps = 8;
     let mut agent = Agent::new(cfg).unwrap();
 
+    let slot = agent.history_slot();
+    slot.arm();
+    let mut snapshots = Vec::new();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev.into_event()))
+        .run_input("do the thing", |ev| {
+            // Beside each event, the history it announced, if it announced one.
+            snapshots.push(slot.take());
+            events.push(ev.into_event());
+        })
         .await
         .unwrap();
 
@@ -331,17 +338,13 @@ async fn agent_run_pacing_nudge_fires_once_with_remaining_rounds() {
         })
     };
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::History(msgs) if has_nudge(msgs))),
+        snapshots.iter().flatten().any(|msgs| has_nudge(msgs)),
         "a History snapshot carries the pacing reminder: {events:?}"
     );
-    let snapshot_after_notice = events[notice_idx + 1..]
+    let snapshot_after_notice = snapshots[notice_idx + 1..]
         .iter()
-        .find_map(|e| match e {
-            AgentEvent::History(msgs) => Some(msgs),
-            _ => None,
-        })
+        .flatten()
+        .next()
         .expect("a History snapshot immediately follows the pacing reminder Notice");
     assert!(
         has_nudge(snapshot_after_notice),
@@ -400,9 +403,16 @@ async fn wrap_up_round_failure_snapshots_the_wrap_up_message() {
     cfg.max_steps = 1;
     let mut agent = Agent::new(cfg).unwrap();
 
+    let slot = agent.history_slot();
+    slot.arm();
+    let mut snapshots = Vec::new();
     let mut events: Vec<AgentEvent> = Vec::new();
     let err = agent
-        .run_input("hello", |ev| events.push(ev.into_event()))
+        .run_input("hello", |ev| {
+            // Beside each event, the history it announced, if it announced one.
+            snapshots.push(slot.take());
+            events.push(ev.into_event());
+        })
         .await
         .expect_err("the wrap-up round fails: no response is queued for it");
     assert!(
@@ -416,13 +426,10 @@ async fn wrap_up_round_failure_snapshots_the_wrap_up_message() {
         "the wrap-up path was reached: {events:?}"
     );
 
-    let last_history = events
+    let last_history = snapshots
         .iter()
-        .rev()
-        .find_map(|e| match e {
-            AgentEvent::History(msgs) => Some(msgs),
-            _ => None,
-        })
+        .flatten()
+        .next_back()
         .expect("a History event snapshots the wrap-up push");
     let snapshotted = last_history.iter().any(|m| {
         m.role == Role::User

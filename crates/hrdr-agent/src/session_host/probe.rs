@@ -18,7 +18,6 @@ pub(crate) struct Tapped(Arc<HostEvents>);
 pub(crate) struct Retained {
     pub(crate) events: usize,
     pub(crate) histories: usize,
-    pub(crate) history_bytes: usize,
 }
 
 pub(crate) fn tap(registry: &AgentRegistry) -> Tapped {
@@ -28,21 +27,19 @@ pub(crate) fn tap(registry: &AgentRegistry) -> Tapped {
 }
 
 impl Tapped {
-    pub(crate) fn retained(&self, history_bytes: fn(&[crate::Message]) -> usize) -> Retained {
+    pub(crate) fn retained(&self) -> Retained {
         let mut retained = Retained {
             events: 0,
             histories: 0,
-            history_bytes: 0,
         };
         for event in self.0.since(EventCursor::new(0)) {
             retained.events += 1;
             if let SessionEventBody::Live {
-                event: AgentEvent::History(history),
+                event: AgentEvent::History { .. },
                 ..
             } = &event.body
             {
                 retained.histories += 1;
-                retained.history_bytes += history_bytes(history);
             }
         }
         retained
