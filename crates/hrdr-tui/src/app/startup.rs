@@ -468,18 +468,22 @@ impl App {
     /// the app is built, so the main row's type is set from them here, and a
     /// fresh session records the profile it runs as. A resume keeps the record
     /// its file already carries (see `adopt_state_inner`).
-    /// Append a startup notice line to the main pane's transcript (for
-    /// example a line from the startup legacy-folder migration).
-    pub(crate) fn push_startup_notice(&mut self, notice: String) {
-        self.push_entry(Entry::notice(notice));
-    }
-
     pub(crate) fn set_launch_overrides(&mut self, overrides: hrdr_app::LaunchOverrides) {
         self.panes.main_mut().profile = overrides.profile.clone();
         if let Some(profile) = &overrides.profile {
             self.state_mut().profile = Some(profile.clone());
         }
         self.launch_overrides = overrides;
+    }
+
+    /// Show the launch-time notices (for example lines from the startup
+    /// legacy-folder migration) as status toasts. They go to the toast stack
+    /// rather than the transcript: an auto-resume replaces the transcript, and
+    /// a line pushed into it would be lost without the user ever seeing it.
+    pub(crate) fn show_startup_notices(&mut self, notices: &[String]) {
+        for notice in notices {
+            self.system(notice.clone());
+        }
     }
 
     /// Put the session's agent in the registry, and keep its chrome there in step

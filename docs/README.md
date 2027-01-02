@@ -52,8 +52,9 @@ plans and open work are linked at the end of this index.
 - [agents.md](agents.md): what a parent is told about a running sub-agent, and
   sub-agent behaviour that looks like a bug and is deliberate.
 - [architecture.md](architecture.md): crate ownership, the terminal-only
-  frontend, threading, the transcript model, no migration before 1.0, and the
-  refactors and dedups already declined.
+  frontend, threading, the transcript model, the no-migration-before-1.0 rule
+  (except adopting old per-cwd folders), and the refactors and dedups already
+  declined.
 - [audits.md](audits.md): what each dated correctness, security, tidy and
   performance review traced and cleared, and what it covered.
 - [commands.md](commands.md): slash commands, `:commands` and Agent Skills.

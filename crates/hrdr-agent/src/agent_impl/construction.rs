@@ -217,8 +217,9 @@ impl Agent {
                 Some((project, global)) => Some(MemoryDirs {
                     project,
                     global,
-                    marker: None,
+                    marker: config.memory_project_marker.clone(),
                     legacy: config.memory_legacy.clone(),
+                    claim: None,
                 }),
                 None => memory_dirs(&config.cwd, config.memory_dir.as_deref()),
             })
@@ -471,6 +472,7 @@ impl Agent {
             ctx.memory_global = Some(dirs.global.clone());
             ctx.memory_project_marker = dirs.marker.clone();
             ctx.memory_project_legacy = dirs.legacy.clone();
+            ctx.memory_project_claim = dirs.claim.clone();
         }
         let mut event_hooks = Vec::new();
         let hooks_disabled_in_jail = crate::hooks_off_in_jail(sandbox_mode, &config.hooks);

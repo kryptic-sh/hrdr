@@ -617,17 +617,10 @@ impl Session {
         id: &str,
         unix_style_paths: bool,
     ) -> Result<PathBuf> {
-        let dir = store.cwd_dir(&self.state.cwd);
-        std::fs::create_dir_all(&dir).with_context(|| {
+        let dir = store.ensure_cwd_dir(&self.state.cwd).with_context(|| {
             format!(
-                "creating {}",
-                hrdr_tools::display_path(&dir, unix_style_paths)
-            )
-        })?;
-        store.claim_dir(&dir, &self.state.cwd).with_context(|| {
-            format!(
-                "writing the cwd marker in {}",
-                hrdr_tools::display_path(&dir, unix_style_paths)
+                "creating the session directory for {}",
+                hrdr_tools::display_path(Path::new(&self.state.cwd), unix_style_paths)
             )
         })?;
         let path = store.session_json(&self.state.cwd, id);
@@ -1293,7 +1286,18 @@ pub fn list_sessions_in(store: &SessionStore, unix_style_paths: bool) -> Vec<Ses
             }
         }
     }
-    out.retain(|m| m.error.is_some() || in_its_session_dir(store, &m.path, &m.cwd));
+    // One lookup per distinct cwd (the `/resume` picker lists on every
+    // keystroke; the lookup reads a folder and its marker).
+    let mut expected_dirs: HashMap<String, PathBuf> = HashMap::new();
+    out.retain(|m| {
+        if m.error.is_some() {
+            return true;
+        }
+        let expected = expected_dirs
+            .entry(m.cwd.clone())
+            .or_insert_with(|| store.cwd_dir_lookup(&m.cwd));
+        m.path.parent() == Some(expected.as_path())
+    });
     out.sort_by_key(|m| std::cmp::Reverse(m.updated));
     out
 }

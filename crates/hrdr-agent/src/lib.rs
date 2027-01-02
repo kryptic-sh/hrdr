@@ -79,7 +79,10 @@ pub use chatgpt_models::{
     parse_catalog,
 };
 mod paths;
-pub(crate) use paths::project_dir;
+pub(crate) use paths::{
+    claim_project_dir_with,
+    project_dir,
+};
 pub use paths::{
     cwd_slug,
     cwd_slug_with,

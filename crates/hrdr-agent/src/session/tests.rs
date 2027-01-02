@@ -1166,7 +1166,10 @@ fn session_write_path_style_errors() {
         for style in [true, false] {
             assert_eq!(
                 session.save("write", style).unwrap_err().to_string(),
-                format!("creating {}", hrdr_tools::display_path(&dir, style))
+                format!(
+                    "creating the session directory for {}",
+                    hrdr_tools::display_path(Path::new(&cwd), style)
+                )
             );
             assert_eq!(
                 session

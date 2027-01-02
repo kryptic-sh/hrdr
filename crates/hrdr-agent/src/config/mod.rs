@@ -785,6 +785,11 @@ pub struct AgentConfig {
     /// delegated sub-agent so its `memory_view` names them too. Runtime-only;
     /// not read from config.
     pub memory_legacy: Vec<PathBuf>,
+    /// The normalized cwd the parent's project-memory folder was derived for,
+    /// carried with [`memory_roots`](Self::memory_roots) into a delegated
+    /// sub-agent so its `memory_write` claims the parent's folder with the same
+    /// marker. Runtime-only; not read from config.
+    pub memory_project_marker: Option<String>,
     /// Default model for delegated sub-agents. A bare id is that model on the main
     /// agent's provider/endpoint — the "Opus drives, Sonnet implements" knob; a
     /// `provider://model` moves them to another provider entirely. `None` reuses the
@@ -970,6 +975,7 @@ impl Default for AgentConfig {
             memory_dir: None,
             memory_roots: None,
             memory_legacy: Vec::new(),
+            memory_project_marker: None,
             subagent_model: None,
             subagent_profiles: Vec::new(),
             agent_prompt: None,

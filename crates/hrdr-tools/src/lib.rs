@@ -336,7 +336,7 @@ pub mod fuzz {
     pub const MAX_MEMORY_SLUG_LEN: usize = crate::memory::FUZZ_MAX_SLUG_LEN;
 
     pub fn is_windows_device_name(slug: &str) -> bool {
-        crate::memory::fuzz_is_windows_device_name(slug)
+        crate::is_windows_device_name(slug)
     }
 
     pub fn safe_stem(name: &str) -> anyhow::Result<String> {
@@ -352,6 +352,33 @@ pub mod fuzz {
     }
 }
 
+/// Name of the marker file hrdr writes inside a per-working-directory folder
+/// (sessions and project memory): its content is the normalized cwd the folder
+/// belongs to, so two cwds that fold to the same folder name can tell their
+/// folders apart. A dotfile with no data extension, so nothing that lists
+/// memory (`*.md`) or session (`*.json`) files reads it.
+pub const CWD_MARKER_FILE: &str = ".cwd";
+
+/// Whether `name` is a Windows reserved device name (`CON`, `PRN`, `AUX`,
+/// `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`), case-insensitively and before any
+/// extension — Windows refuses to create a file or folder with that stem.
+/// Shared by the memory-name slugger and the per-cwd folder slug so both
+/// guard the same set.
+pub fn is_windows_device_name(name: &str) -> bool {
+    let base = name.to_lowercase();
+    let base = base.split('.').next().unwrap_or("");
+    if matches!(base, "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    let Some(port) = base
+        .strip_prefix("com")
+        .or_else(|| base.strip_prefix("lpt"))
+    else {
+        return false;
+    };
+    matches!(port.as_bytes(), [b'1'..=b'9'])
+}
+
 /// Default cap on a single tool's textual output, in bytes. Larger results are
 /// truncated (and, for a tool that spills output, saved to disk with a pointer)
 /// so the model's context is never blown by one call.
@@ -362,13 +389,6 @@ pub mod fuzz {
 /// can `read` or search. Inline output is cheap *input* tokens while a file
 /// re-fetch costs pricier *output* tokens (the follow-up tool call), so the cap
 /// trades a bit more re-fetching for a much smaller context footprint per call.
-/// Name of the marker file hrdr writes inside a per-working-directory folder
-/// (sessions and project memory): its content is the normalized cwd the folder
-/// belongs to, so two cwds that fold to the same folder name can tell their
-/// folders apart. A dotfile with no data extension, so nothing that lists
-/// memory (`*.md`) or session (`*.json`) files reads it.
-pub const CWD_MARKER_FILE: &str = ".cwd";
-
 pub const DEFAULT_MAX_OUTPUT: usize = 5_120;
 
 /// Default cap on a single tool's output in *lines*, applied alongside
@@ -616,6 +636,13 @@ pub struct ToolContext {
     /// merge (ambiguous, or a failed move), so `memory_view` can name them
     /// instead of reporting an empty scope as if nothing were there.
     pub memory_project_legacy: Vec<PathBuf>,
+    /// Resolves and claims the slug-derived project memory root for this
+    /// context's cwd: `claim(create)` creates the folder and its `cwd` marker
+    /// when `create` is true (and claims an existing unclaimed folder), and
+    /// returns the folder to use — the hash-suffixed sibling when another cwd
+    /// owns the plain one. Set for a main agent's derived root; `None` for an
+    /// explicit (inherited) root.
+    pub memory_project_claim: Option<Arc<dyn Fn(bool) -> std::io::Result<PathBuf> + Send + Sync>>,
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.
     pub background_tasks: Arc<Mutex<Vec<BackgroundTask>>>,
@@ -739,6 +766,7 @@ impl ToolContext {
             memory_global: None,
             memory_project_marker: None,
             memory_project_legacy: Vec::new(),
+            memory_project_claim: None,
             background_tasks: Arc::new(Mutex::new(Vec::new())),
             background_gate: BackgroundGate::default(),
             // The no-session fallback: unique within this context only.

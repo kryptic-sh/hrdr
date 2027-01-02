@@ -953,6 +953,25 @@ fn a_saved_session_claims_its_folder_with_the_cwd_marker() {
     assert!(listed[0].error.is_none(), "the marker is not a session row");
 }
 
+/// Minting a session id claims the new folder too: the marker is written
+/// before any session file exists, so a colliding cwd cannot take the folder
+/// between the reservation and the first save.
+#[test]
+fn minting_a_session_id_claims_its_folder_with_the_cwd_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(tmp.path());
+    let cwd = "/home/me/reserve";
+    let (id, reservation) = crate::unique_session_id_in(&store, cwd, "First");
+    assert_eq!(id, "first");
+    let dir = store.cwd_dir(cwd);
+    assert!(dir.is_dir(), "the folder was created for the reservation");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(crate::paths::CWD_MARKER_FILE)).unwrap(),
+        cwd
+    );
+    drop(reservation);
+}
+
 /// An old-scheme session folder (`<flatten>-<16 hex>`) is adopted when the
 /// cwd is resolved: its session loads, the folder moves to the plain name with
 /// the `cwd` marker, and the marker is never listed as a session.

@@ -313,11 +313,12 @@ impl Tool for MemoryViewTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: NamedArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        let root = scoped_root(ctx, scope, root, false)?;
         let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
-            return Ok(view_index(scope, root, ctx));
+            return Ok(view_index(scope, &root, ctx));
         };
         let slug = safe_stem(name)?;
-        let file = resolve(root, &format!("{slug}.md"))?;
+        let file = resolve(&root, &format!("{slug}.md"))?;
         let text = std::fs::read_to_string(&file)
             .map_err(|e| anyhow::anyhow!("no {scope} memory named '{slug}' ({e})"))?;
         // The file is returned verbatim, so parsing here buys nothing for the
@@ -384,11 +385,12 @@ impl Tool for MemoryWriteTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: EntryArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
-        claim_project_root(scope, root, ctx, true)?;
+        let root = scoped_root(ctx, scope, root, true)?;
+        claim_project_root(scope, &root, ctx, true)?;
         let name = require_field(self.name(), &a.name, "name")?;
         let slug = safe_stem(name)?;
         let description = require_field(self.name(), &a.description, "description")?.to_string();
-        let file = resolve(root, &format!("{slug}.md"))?;
+        let file = resolve(&root, &format!("{slug}.md"))?;
         // A replace keeps the harness-held metadata the call cannot set: the
         // `paths` the memory is scoped to and the session that first wrote it.
         let existing = std::fs::read_to_string(&file)
@@ -408,7 +410,7 @@ impl Tool for MemoryWriteTool {
                 .or_else(|| ctx.session_id.clone()),
             body: a.body.unwrap_or_default(),
         };
-        std::fs::create_dir_all(root)?;
+        std::fs::create_dir_all(&root)?;
         // An existing file that a hand-edit or sibling session drifted from the
         // tool's format is preserved as a backup before the rewrite clobbers it.
         let backup = if file.exists() {
@@ -418,7 +420,7 @@ impl Tool for MemoryWriteTool {
             None
         };
         std::fs::write(&file, emit_memory(&mem))?;
-        rebuild_index(root, &[slug.as_str()])?;
+        rebuild_index(&root, &[slug.as_str()])?;
         let ty = mem.mem_type.as_str();
         match backup {
             Some(bak) => Ok(format!(
@@ -461,10 +463,11 @@ impl Tool for MemoryEditTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: EntryArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
-        claim_project_root(scope, root, ctx, false)?;
+        let root = scoped_root(ctx, scope, root, false)?;
+        claim_project_root(scope, &root, ctx, false)?;
         let name = require_field(self.name(), &a.name, "name")?;
         let slug = safe_stem(name)?;
-        let file = resolve(root, &format!("{slug}.md"))?;
+        let file = resolve(&root, &format!("{slug}.md"))?;
         let existing = std::fs::read_to_string(&file).map_err(|_| {
             anyhow::anyhow!(
                 "no {scope} memory named '{slug}' to edit — use `memory_write` to create it"
@@ -492,7 +495,7 @@ impl Tool for MemoryEditTool {
             mem.origin = ctx.session_id.clone();
         }
         std::fs::write(&file, emit_memory(&mem))?;
-        rebuild_index(root, &[slug.as_str()])?;
+        rebuild_index(&root, &[slug.as_str()])?;
         match backup {
             Some(bak) => Ok(format!(
                 "updated {scope} memory '{slug}' — preserved a hand-edited file as {bak}"
@@ -527,13 +530,14 @@ impl Tool for MemoryDeleteTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: NamedArgs = crate::tool_args(self.name(), args)?;
         let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
-        claim_project_root(scope, root, ctx, false)?;
+        let root = scoped_root(ctx, scope, root, false)?;
+        claim_project_root(scope, &root, ctx, false)?;
         let name = require_field(self.name(), &a.name, "name")?;
         let slug = safe_stem(name)?;
-        let file = resolve(root, &format!("{slug}.md"))?;
+        let file = resolve(&root, &format!("{slug}.md"))?;
         std::fs::remove_file(&file)
             .map_err(|e| anyhow::anyhow!("deleting {scope} memory '{slug}': {e}"))?;
-        rebuild_index(root, &[slug.as_str()])?;
+        rebuild_index(&root, &[slug.as_str()])?;
         Ok(format!("deleted {scope} memory '{slug}'"))
     }
 }
@@ -571,9 +575,10 @@ impl Tool for MemorySearchTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
         let a: SearchArgs = crate::tool_args(self.name(), args)?;
-        let (_, root) = store_root(a.scope.as_deref(), ctx)?;
+        let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        let root = scoped_root(ctx, scope, root, false)?;
         let query = require_field(self.name(), &a.query, "query")?;
-        Ok(search(root, query))
+        Ok(search(&root, query))
     }
 }
 
@@ -641,7 +646,7 @@ fn safe_stem(name: &str) -> Result<String> {
     // written before this check is no longer reachable through the tool — rename
     // the file on disk — but it still lists in the index, so it cannot go missing
     // in silence.
-    if is_windows_device_name(&slug) {
+    if crate::is_windows_device_name(&slug) {
         bail!(
             "memory name '{name}' slugs to '{slug}', which Windows reserves as a device name \
              (with any extension) — pick another name"
@@ -669,19 +674,6 @@ fn safe_stem(name: &str) -> Result<String> {
 ///
 /// Only whole-slug matches can occur: [`slugify`] emits `[a-z0-9-]`, and turns
 /// the dot of a name like `con.md` into a dash (`con-md`), which is not reserved.
-fn is_windows_device_name(slug: &str) -> bool {
-    if matches!(slug, "con" | "prn" | "aux" | "nul") {
-        return true;
-    }
-    let Some(port) = slug
-        .strip_prefix("com")
-        .or_else(|| slug.strip_prefix("lpt"))
-    else {
-        return false;
-    };
-    matches!(port.as_bytes(), [b'1'..=b'9'])
-}
-
 fn slugify(name: &str) -> String {
     let mut out = String::new();
     for ch in name.chars() {
@@ -1435,10 +1427,44 @@ fn rebuild_index(root: &Path, regenerate: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The project memory root for this context's cwd, resolved and claimed now
+/// (when a claimer is set): a folder another cwd has claimed since the session
+/// started re-resolves to the hash-suffixed sibling. `create` is true for a
+/// write (create and claim the folder) and false for a read (resolve only,
+/// never create or claim). `None` when project memory is disabled.
+///
+/// # Errors
+///
+/// Returns an error when the folder cannot be resolved or claimed.
+pub fn project_root(ctx: &ToolContext, create: bool) -> Result<Option<PathBuf>> {
+    let Some(root) = ctx.memory_project.as_deref() else {
+        return Ok(None);
+    };
+    match ctx.memory_project_claim.as_ref() {
+        Some(claim) => claim(create)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("resolving the project memory folder: {e}")),
+        None => Ok(Some(root.to_path_buf())),
+    }
+}
+
+/// The root one tool call uses for `scope`: the claimed, freshly resolved
+/// project root when the context has a claimer, the stored root otherwise.
+fn scoped_root(ctx: &ToolContext, scope: &str, root: &Path, create: bool) -> Result<PathBuf> {
+    if scope == "project" && ctx.memory_project_claim.is_some() {
+        return project_root(ctx, create)?
+            .ok_or_else(|| anyhow::anyhow!("project memory is disabled"));
+    }
+    Ok(root.to_path_buf())
+}
+
 /// Claim the project memory root for the cwd it was resolved for: write the
-/// root's [`CWD_MARKER_FILE`](crate::CWD_MARKER_FILE) before any memory file
-/// lands in it. No-op for the global scope, for an explicit (inherited) root,
-/// and — unless `create` — when the root does not exist yet.
+/// root's [`CWD_MARKER_FILE`](crate::CWD_MARKER_FILE) with `create_new` before
+/// any memory file lands in it, so a concurrent claim by a colliding cwd is
+/// never overwritten. An empty marker (an interrupted write) is repaired with
+/// this cwd's value; a marker naming another cwd is left alone. No-op for the
+/// global scope, for a root with no marker set, and — unless `create` — when
+/// the root does not exist yet.
 fn claim_project_root(scope: &str, root: &Path, ctx: &ToolContext, create: bool) -> Result<()> {
     if scope != "project" {
         return Ok(());
@@ -1451,13 +1477,38 @@ fn claim_project_root(scope: &str, root: &Path, ctx: &ToolContext, create: bool)
     }
     std::fs::create_dir_all(root)?;
     let path = root.join(crate::CWD_MARKER_FILE);
-    // Never overwrite another cwd's marker: a folder whose marker names a
-    // different cwd was not resolved to this root.
-    if std::fs::read_to_string(&path).is_ok() {
-        return Ok(());
+    match std::fs::read_to_string(&path) {
+        Ok(existing) if existing == marker => return Ok(()),
+        Ok(existing) if existing.trim().is_empty() => {
+            hrdr_llm::write_atomic(&path, marker.as_bytes())?;
+            return Ok(());
+        }
+        Ok(_) => return Ok(()),
+        Err(_) => {}
     }
-    hrdr_llm::write_atomic(&path, marker.as_bytes())?;
-    Ok(())
+    use std::io::Write;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            file.write_all(marker.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            match std::fs::read_to_string(&path) {
+                Ok(existing) if existing == marker => Ok(()),
+                Ok(existing) if existing.trim().is_empty() => {
+                    hrdr_llm::write_atomic(&path, marker.as_bytes())?;
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// `memory_view` with no name: the derived pointer index, or the scope's own
@@ -1700,11 +1751,6 @@ pub fn recall(
 
 #[cfg(feature = "fuzzing")]
 pub(crate) const FUZZ_MAX_SLUG_LEN: usize = MAX_SLUG_LEN;
-
-#[cfg(feature = "fuzzing")]
-pub(crate) fn fuzz_is_windows_device_name(slug: &str) -> bool {
-    is_windows_device_name(slug)
-}
 
 #[cfg(feature = "fuzzing")]
 pub(crate) fn fuzz_safe_stem(name: &str) -> Result<String> {

@@ -12,6 +12,7 @@
 
 use std::collections::{
     BTreeMap,
+    BTreeSet,
     HashMap,
 };
 use std::path::{
@@ -22,8 +23,8 @@ use std::path::{
 use crate::paths::{
     CWD_MARKER_FILE,
     adopt_legacy_folders,
+    legacy_flatten_prefix,
     normalize_cwd,
-    old_flatten_prefix,
     project_dir_path_with,
     split_legacy_name,
 };
@@ -38,6 +39,12 @@ use crate::session::{
 /// Name of the lock file guarding the migration, under the data root beside
 /// `sessions/` and `memory/`.
 const MIGRATION_LOCK_NAME: &str = ".cwd-migration.lock";
+
+/// Folders already reported as unattributable, one path per line, under the
+/// data root: a folder the sweep can never fix (an orphan memory folder, a
+/// session folder whose files name no cwd) is reported once, not on every
+/// launch, while a move that failed is reported again on the next retry.
+const MIGRATION_REPORTED_NAME: &str = ".cwd-migration.reported";
 
 /// What one migration sweep did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -103,7 +110,9 @@ impl Drop for MigrationLock {
 /// Take the migration lock without waiting: `None` when another live instance
 /// holds it (or the lock cannot be created), so this instance skips the sweep.
 fn acquire_migration_lock(data_root: &Path) -> Option<MigrationLock> {
-    if std::fs::create_dir_all(data_root).is_err() {
+    // Never create the data root here: a subcommand with no hrdr state yet
+    // must not invent one just to lock a sweep with nothing to do.
+    if !data_root.is_dir() {
         return None;
     }
     let lock_path = data_root.join(MIGRATION_LOCK_NAME);
@@ -165,26 +174,41 @@ fn run_migration(
 ) -> LegacyMigrationReport {
     let mut report = LegacyMigrationReport::default();
     let windows = cfg!(windows);
+    let data_root = sessions_root.parent().unwrap_or(sessions_root);
+    let mut reported = load_reported(data_root);
+    let mut reported_changed = false;
 
     // Old sessions folders, each tied to the cwd its session files record.
     let mut by_cwd: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
     let mut cwd_by_folder_name: HashMap<String, String> = HashMap::new();
     for (name, path) in legacy_folders(sessions_root) {
-        let cwd = match session_folder_cwd(&path) {
+        let cwd = match session_folder_cwd(&path, windows) {
             Ok(cwd) => cwd,
             Err(reason) => {
-                report.skipped.push(format!("{}: {reason}", path.display()));
+                report_skip_once(
+                    &mut report,
+                    &mut reported,
+                    &mut reported_changed,
+                    &path,
+                    format!("{}: {reason}", path.display()),
+                );
                 continue;
             }
         };
         let normalized = normalize_cwd(&cwd, windows).into_owned();
-        let expected = old_flatten_prefix(&normalized);
+        let expected = legacy_flatten_prefix(&normalized);
         if split_legacy_name(&name).map(|(prefix, _)| prefix) != Some(expected.as_str()) {
-            report.skipped.push(format!(
-                "{}: folder name does not match its sessions' cwd {}",
-                path.display(),
-                cwd
-            ));
+            report_skip_once(
+                &mut report,
+                &mut reported,
+                &mut reported_changed,
+                &path,
+                format!(
+                    "{}: folder name does not match its sessions' cwd {}",
+                    path.display(),
+                    cwd
+                ),
+            );
             continue;
         }
         cwd_by_folder_name.insert(name, cwd.clone());
@@ -212,10 +236,16 @@ fn run_migration(
         let mut memory_by_cwd: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
         for (name, path) in legacy_folders(memory_root) {
             let Some(cwd) = cwd_by_folder_name.get(&name) else {
-                report.skipped.push(format!(
-                    "{}: no session folder names its cwd; left for on-demand adoption",
-                    path.display()
-                ));
+                report_skip_once(
+                    &mut report,
+                    &mut reported,
+                    &mut reported_changed,
+                    &path,
+                    format!(
+                        "{}: no session folder names its cwd; left for on-demand adoption",
+                        path.display()
+                    ),
+                );
                 continue;
             };
             let normalized = normalize_cwd(cwd, windows).into_owned();
@@ -229,7 +259,46 @@ fn run_migration(
             migrate_group(memory_root, cwd, normalized, folders, windows, &mut report);
         }
     }
+    if reported_changed {
+        save_reported(data_root, &reported);
+    }
     report
+}
+
+/// Record a skipped folder the sweep cannot fix on a retry, reporting it only
+/// the first time its path is seen.
+fn report_skip_once(
+    report: &mut LegacyMigrationReport,
+    reported: &mut BTreeSet<String>,
+    changed: &mut bool,
+    path: &Path,
+    line: String,
+) {
+    let key = path.display().to_string();
+    if reported.insert(key) {
+        *changed = true;
+        report.skipped.push(line);
+    }
+}
+
+fn load_reported(data_root: &Path) -> BTreeSet<String> {
+    std::fs::read_to_string(data_root.join(MIGRATION_REPORTED_NAME))
+        .map(|text| {
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_reported(data_root: &Path, reported: &BTreeSet<String>) {
+    let mut body = String::new();
+    for key in reported {
+        body.push_str(key);
+        body.push('\n');
+    }
+    let _ = hrdr_llm::write_atomic(&data_root.join(MIGRATION_REPORTED_NAME), body.as_bytes());
 }
 
 fn migrate_group(
@@ -242,7 +311,7 @@ fn migrate_group(
 ) {
     let dest = project_dir_path_with(root, cwd, windows);
     match adopt_legacy_folders(&dest, folders, normalized) {
-        Ok(()) => {
+        Ok(_) => {
             for old in folders {
                 if old.exists() {
                     report.skipped.push(format!(
@@ -299,9 +368,12 @@ fn legacy_folders(root: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// The one cwd the session files in `dir` record, or why none could be read.
-fn session_folder_cwd(dir: &Path) -> Result<String, String> {
+/// Dedupe compares the normalized cwd (`windows` style): the old slug
+/// lowercased on Windows, so one folder can hold mixed-case spellings of one
+/// directory, and the first spelling seen is kept.
+fn session_folder_cwd(dir: &Path, windows: bool) -> Result<String, String> {
     let entries = std::fs::read_dir(dir).map_err(|error| format!("folder unreadable: {error}"))?;
-    let mut cwds: Vec<String> = Vec::new();
+    let mut cwds: Vec<(String, String)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -323,17 +395,24 @@ fn session_folder_cwd(dir: &Path) -> Result<String, String> {
             continue;
         };
         let cwd = meta.cwd.trim().to_string();
-        if cwd.is_empty() || cwds.contains(&cwd) {
+        if cwd.is_empty() {
             continue;
         }
-        cwds.push(cwd);
+        let normalized = normalize_cwd(&cwd, windows).into_owned();
+        if cwds.iter().any(|(_, seen)| *seen == normalized) {
+            continue;
+        }
+        cwds.push((cwd, normalized));
     }
     match cwds.len() {
         0 => Err("no session file records a cwd".to_string()),
-        1 => Ok(cwds.remove(0)),
+        1 => Ok(cwds.remove(0).0),
         _ => Err(format!(
             "session files record different cwds: {}",
-            cwds.join(", ")
+            cwds.into_iter()
+                .map(|(cwd, _)| cwd)
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -418,14 +497,32 @@ mod tests {
         );
         assert!(!lock.exists(), "the lock is released when the sweep ends");
 
-        // Second run: the migrated folders carry a marker, so nothing moves and
-        // nothing is reported.
+        // Second run: the migrated folders carry a marker and the orphan was
+        // already reported once, so nothing moves and nothing is reported.
         let second = migrate_legacy_project_dirs(&sessions, Some(&memory));
         assert!(!second.locked);
         assert!(second.migrated.is_empty(), "{:?}", second.migrated);
-        assert_eq!(second.skipped.len(), 1, "only the orphan is still reported");
+        assert!(
+            second.skipped.is_empty(),
+            "the orphan is reported once, not every launch: {:?}",
+            second.skipped
+        );
+        assert!(tmp.path().join(MIGRATION_REPORTED_NAME).is_file());
         assert!(!lock.exists());
         assert!(sessions.join("-home-me-proj/s1.json").is_file());
+
+        // A new orphan is reported on the next sweep, and only that one.
+        let newer = memory.join("newer-proj-0011223344556677");
+        std::fs::create_dir_all(&newer).unwrap();
+        let third = migrate_legacy_project_dirs(&sessions, Some(&memory));
+        assert_eq!(third.skipped.len(), 1, "{:?}", third.skipped);
+        assert!(
+            third.skipped[0].contains("newer-proj-0011223344556677"),
+            "{:?}",
+            third.skipped
+        );
+        let fourth = migrate_legacy_project_dirs(&sessions, Some(&memory));
+        assert!(fourth.skipped.is_empty(), "{:?}", fourth.skipped);
     }
 
     #[test]
@@ -532,7 +629,7 @@ mod tests {
         let memory = tmp.path().join("memory").join("projects");
         let cwds = ["/home/me/one", "/home/me/two"];
         for (index, cwd) in cwds.iter().enumerate() {
-            let slug = old_flatten_prefix(&normalize_cwd(cwd, cfg!(windows)));
+            let slug = legacy_flatten_prefix(&normalize_cwd(cwd, cfg!(windows)));
             let suffix = format!("000000000000000{index}");
             let old_sessions = sessions.join(format!("{slug}-{suffix}"));
             write_session(&old_sessions.join("s.json"), cwd, 1);
@@ -565,7 +662,7 @@ mod tests {
         olds.dedup();
         assert_eq!(olds.len(), 4, "each old folder is migrated exactly once");
         for (index, cwd) in cwds.iter().enumerate() {
-            let slug = old_flatten_prefix(&normalize_cwd(cwd, cfg!(windows)));
+            let slug = legacy_flatten_prefix(&normalize_cwd(cwd, cfg!(windows)));
             let plain = crate::paths::plain_cwd_slug_with(cwd, cfg!(windows));
             let new_sessions = sessions.join(&plain);
             assert!(new_sessions.join("s.json").is_file(), "{cwd}");
@@ -622,5 +719,86 @@ mod tests {
         // A held lock refuses a second acquire.
         let _held = acquire_migration_lock(tmp.path()).expect("lock re-acquired");
         assert!(acquire_migration_lock(tmp.path()).is_none());
+    }
+
+    #[test]
+    fn one_windows_folder_with_two_spellings_of_one_cwd_is_migrated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        // Windows slugs lowercase, so sessions saved under differently cased
+        // spellings of one directory share an old folder.
+        let first = r"C:\Users\Me\Proj";
+        let second = r"c:\users\me\proj";
+        let normalized = normalize_cwd(first, true).into_owned();
+        let old = sessions.join(format!(
+            "{}-0123456789abcdef",
+            legacy_flatten_prefix(&normalized)
+        ));
+        std::fs::create_dir_all(&old).unwrap();
+        for (file, cwd, updated) in [("a.json", first, 1), ("b.json", second, 2)] {
+            std::fs::write(
+                old.join(file),
+                serde_json::json!({
+                    "version": 2,
+                    "created": 0,
+                    "updated": updated,
+                    "cwd": cwd,
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let kept = session_folder_cwd(&old, true).unwrap();
+        assert!(
+            kept == first || kept == second,
+            "the spellings normalize to one cwd: {kept}"
+        );
+        assert!(
+            session_folder_cwd(&old, false)
+                .unwrap_err()
+                .contains("different cwds"),
+            "Unix style keeps case, so the two spellings are different cwds there"
+        );
+    }
+
+    #[test]
+    fn a_long_cwd_legacy_folder_whose_old_name_was_truncated_is_migrated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let cwd = format!("/home/me/{}", "long-segment/".repeat(20));
+        let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
+        let prefix = legacy_flatten_prefix(&normalized);
+        assert!(
+            prefix.len() < crate::paths::CWD_SLUG_MAX_BYTES - crate::paths::CWD_SLUG_HASH_HEX_CHARS,
+            "the old name was truncated: {} bytes",
+            prefix.len()
+        );
+        let old = sessions.join(format!("{prefix}-0123456789abcdef"));
+        write_session(&old.join("s.json"), &cwd, 1);
+        let report = migrate_legacy_project_dirs(&sessions, None);
+        assert!(!report.locked);
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        assert_eq!(report.migrated.len(), 1, "{:?}", report.migrated);
+        let new = &report.migrated[0].1;
+        assert!(!old.exists(), "the old folder is gone");
+        assert!(new.join("s.json").is_file());
+        assert_eq!(
+            std::fs::read_to_string(new.join(CWD_MARKER_FILE)).unwrap(),
+            cwd
+        );
+    }
+
+    #[test]
+    fn a_sweep_before_any_hrdr_state_exists_creates_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path().join("missing");
+        let sessions = data_root.join("sessions");
+        let report = migrate_legacy_project_dirs(&sessions, None);
+        assert!(report.locked, "no data root means nothing to sweep");
+        assert!(report.notice_lines().is_empty());
+        assert!(
+            !data_root.exists(),
+            "the sweep must not invent a data root to lock itself in"
+        );
     }
 }

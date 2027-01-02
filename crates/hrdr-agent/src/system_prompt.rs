@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use super::*;
 
@@ -34,6 +35,12 @@ pub(super) struct MemoryDirs {
     /// Old-scheme sibling folders resolution found but left in place
     /// (ambiguous, or a failed move), so `memory_view` can name them.
     pub legacy: Vec<PathBuf>,
+    /// Resolves and claims the derived project folder now (the memory tools
+    /// call it before every access): a folder another colliding cwd claimed
+    /// since session start re-resolves to the hash-suffixed sibling, and a
+    /// write creates and claims the folder with its `cwd` marker. `None` for
+    /// explicit roots.
+    pub claim: Option<Arc<dyn Fn(bool) -> std::io::Result<PathBuf> + Send + Sync>>,
 }
 
 /// The `<memory base>` a cwd's project folder sits under: `override_base` (from
@@ -69,11 +76,25 @@ pub(super) fn memory_dirs(cwd: &Path, override_base: Option<&Path>) -> Option<Me
     let cwd_text = cwd.to_string_lossy().into_owned();
     let resolved = crate::project_dir(&root, &cwd_text);
     let marker = crate::normalize_cwd(&cwd_text, cfg!(windows)).into_owned();
+    let claim_root = root.clone();
+    let claim_cwd = cwd_text.clone();
+    let claim: Arc<dyn Fn(bool) -> std::io::Result<PathBuf> + Send + Sync> =
+        Arc::new(move |create| {
+            if create {
+                crate::claim_project_dir_with(&claim_root, &claim_cwd, cfg!(windows))
+                    .map(|resolved| resolved.path)
+            } else {
+                // A read resolves (and adopts an old folder) but never claims
+                // an existing unclaimed folder or creates one.
+                Ok(crate::project_dir(&claim_root, &claim_cwd).path)
+            }
+        });
     Some(MemoryDirs {
         project: resolved.path,
         global: base.join("global"),
         marker: Some(marker),
         legacy: resolved.legacy,
+        claim: Some(claim),
     })
 }
 

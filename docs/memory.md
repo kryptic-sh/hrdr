@@ -54,15 +54,20 @@ Override the storage location with `memory_dir` in config, `--memory-dir`, or
 
 Project folders under `projects/` are named after the cwd itself: its path
 separators and the characters Windows rejects become `-`, `_`, `.` and case are
-kept (the whole path lowercased on Windows), and an empty cwd or `/` becomes
-`root`. A `-<16 hex of sha256(cwd)>` suffix is added only when that name is
-longer than the folder cap or when the plain folder already carries a `.cwd`
-marker naming a different cwd — two cwds can fold to one name (`/a/b-c` and
-`/a/b/c`). The `.cwd` marker lives beside the memory files and is never listed
-or indexed as a memory. Old `<flattened>-<16 hex>` folders are adopted: at
-startup the first hrdr instance moves or merges them (newer content wins), and
-on demand when a cwd resolves; `memory_view` on an empty project scope names
-`scope: "global"` and any older-key folders it did not merge.
+kept (the whole path lowercased on Windows), trailing dots and spaces are
+dropped, a Windows reserved device name gets a `-` in its base name so it is no
+longer one, and an empty cwd, `/`, `.` or `..` becomes `root`. A
+`-<16 hex of sha256(cwd)>` suffix is added only when that name is longer than
+the folder cap or when the plain folder already carries a `.cwd` marker naming a
+different cwd — two cwds can fold to one name (`/a/b-c` and `/a/b/c`). The
+`.cwd` marker lives beside the memory files and is never listed or indexed as a
+memory; a project write claims its folder with a `create_new` marker (a lost
+race re-resolves to the hashed sibling) and repairs an empty marker left by an
+interrupted write. Old `<flattened>-<16 hex>` folders are adopted (the same rule
+as session folders, [sessions.md](sessions.md)): at startup the first hrdr
+instance moves or merges them (newer content wins), and on demand when a cwd
+resolves; `memory_view` on an empty project scope names `scope: "global"` and
+any older-key folders it did not merge.
 
 Disable entirely with `memory = false` in config or `$HRDR_MEMORY=0`. Memory is
 distinct from `AGENTS.md`, which carries instructions true for the project on

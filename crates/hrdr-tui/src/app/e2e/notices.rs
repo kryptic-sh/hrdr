@@ -393,6 +393,55 @@ async fn a_notice_during_an_adoption_switch_is_shown_once_after_it() {
     );
 }
 
+/// A startup notice (for example a migration line) is a toast, not a
+/// transcript entry, so an auto-resume that replaces the transcript leaves it
+/// on screen instead of dropping it.
+#[tokio::test]
+async fn startup_notices_survive_auto_resume_as_toasts() {
+    let _data_home = isolated_data_home();
+    let mock = MockServer::start(vec![]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_path_buf();
+    let saved_id = save_hub_test_session(&mock.base_url, &cwd.display().to_string(), "Resume");
+    let config = AgentConfig {
+        base_url: mock.base_url.clone(),
+        model: "local://test-model".parse().unwrap(),
+        cwd,
+        context_window: Some(1000),
+        sandbox: hrdr_tools::SandboxMode::None,
+        ..Default::default()
+    };
+    let mut h = deferred_harness(mock, tmp, config, true);
+    let startup = crate::StartupInput {
+        notices: vec!["migrated an old session folder".to_string()],
+        ..Default::default()
+    };
+    h.app.show_startup_notices(&startup.notices);
+    h.app.spawn_auto_resume();
+    h.wait_for("auto-resume", |msg| {
+        matches!(msg, TurnMsg::AutoResumeLoaded { .. })
+    })
+    .await;
+    assert_eq!(h.app.state().id.as_deref(), Some(saved_id.as_str()));
+    let bodies: Vec<&str> = h
+        .app
+        .toasts
+        .history()
+        .map(|toast| toast.body.as_str())
+        .collect();
+    assert!(
+        bodies.contains(&"migrated an old session folder"),
+        "the startup notice is still a toast after the resume: {bodies:?}"
+    );
+    assert!(
+        !h.app.transcript().iter().any(|e| matches!(
+            &e.kind,
+            EntryKind::System(s) if s == "migrated an old session folder"
+        )),
+        "and not a transcript entry that the resume would drop"
+    );
+}
+
 /// `/new` while startup notices are held drops nothing: the held notice is
 /// shown once on the new conversation's transcript.
 #[tokio::test]

@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::io;
+use std::io::Write;
 use std::path::{
     Path,
     PathBuf,
@@ -44,8 +45,11 @@ pub(crate) use hrdr_tools::CWD_MARKER_FILE;
 /// its path separators (`/`, and `\` in the `windows` style) and the characters
 /// Windows rejects (`< > : " | ? *`) replaced by `-`; `_`, `.` and case kept on
 /// Unix, the whole path lowercased first in the `windows` style
-/// ([`normalize_cwd`]). So `/home/me/Projects/foo` → `-home-me-Projects-foo`,
-/// and an empty cwd or root `/` → `root`.
+/// ([`normalize_cwd`]). So `/home/me/Projects/foo` → `-home-me-Projects-foo`.
+/// Trailing dots and spaces are dropped (Windows rejects or silently strips
+/// them), a name Windows reserves as a device (`CON`, `NUL`, …) gets a trailing
+/// `-`, and an empty cwd, root `/`, or an all-dots entry (`.` or `..`, which
+/// would escape the folder) → `root`.
 ///
 /// No hash suffix in the ordinary case. A slug longer than
 /// `CWD_SLUG_MAX_BYTES` is cut to fit beside `-` and
@@ -99,9 +103,13 @@ pub(crate) const CWD_SLUG_MAX_BYTES: usize = 120;
 const _: () = assert!(CWD_SLUG_MAX_BYTES > CWD_SLUG_HASH_HEX_CHARS + 1);
 
 /// The plain folder name for a normalized cwd: separators and the characters
-/// Windows rejects become `-`, everything else is kept as written. A cwd with
-/// no readable character of its own (empty, or `/`) becomes `root` rather than
-/// a bare `-`.
+/// Windows rejects become `-`, everything else is kept as written, then a
+/// single portable path component is enforced — no trailing dots or spaces
+/// (Windows strips them, so two names would collide on disk), no Windows
+/// reserved device name (a `-` joins its base name, so it is no longer one),
+/// and no `.`/`..` (which would resolve to the root or its parent instead of a
+/// child folder). A cwd with no readable character of its own (empty, `/`,
+/// `...`) becomes `root`.
 fn plain_slug_of_normalized(normalized: &str, windows: bool) -> String {
     let mut out = String::with_capacity(normalized.len());
     for c in normalized.chars() {
@@ -110,8 +118,19 @@ fn plain_slug_of_normalized(normalized: &str, windows: bool) -> String {
             || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*');
         out.push(if replace { '-' } else { c });
     }
+    while out.ends_with('.') || out.ends_with(' ') {
+        out.pop();
+    }
     if out.chars().all(|c| c == '-') {
         return "root".to_string();
+    }
+    if hrdr_tools::is_windows_device_name(&out) {
+        // Add the dash inside the base name: `con` → `con-`, `con.txt` →
+        // `con-.txt`, since `con.txt-` still has `con` as its base.
+        match out.find('.') {
+            Some(dot) => out.insert(dot, '-'),
+            None => out.push('-'),
+        }
     }
     out
 }
@@ -221,9 +240,10 @@ fn resolve_project_dir(root: &Path, cwd: &str, windows: bool) -> ProjectDir {
     let plain_slug = plain_slug_of_normalized(normalized, windows);
     let hashed_slug = hashed_slug_of(&plain_slug, normalized);
     // A plain slug over the cap, or one whose folder carries another cwd's
-    // marker, takes the hash-suffixed name. The hashed folder's own marker is
-    // checked the same way; a different cwd there would be a SHA-256 prefix
-    // collision, and the name stays the best answer there is.
+    // marker, takes the hash-suffixed name. The hashed folder's marker is
+    // written like any other but NOT checked here: a different cwd there would
+    // be a SHA-256 prefix collision, which is not handled — the name stays the
+    // best answer there is.
     let slug = if plain_slug.len() > CWD_SLUG_MAX_BYTES {
         hashed_slug.clone()
     } else {
@@ -239,7 +259,7 @@ fn resolve_project_dir(root: &Path, cwd: &str, windows: bool) -> ProjectDir {
     let (adopt, mut legacy) = select_legacy(&candidates, normalized, dest_exists);
     if !adopt.is_empty() {
         match adopt_legacy_folders(&dest, &adopt, normalized) {
-            Ok(()) => {}
+            Ok(leftover) => legacy.extend(leftover),
             Err(_) => legacy.extend(adopt),
         }
     }
@@ -252,14 +272,47 @@ fn resolve_project_dir(root: &Path, cwd: &str, windows: bool) -> ProjectDir {
     }
 }
 
-/// Create `dir` and write its `cwd` marker (content `normalized`) when it has
-/// none.
-pub(crate) fn claim_normalized_dir(dir: &Path, normalized: &str) -> io::Result<()> {
+/// Create `dir` and claim it for `normalized`: write its `cwd` marker with
+/// `create_new`, so two colliding cwds racing for the same folder cannot both
+/// overwrite the marker. Returns `true` when the folder is (now) claimed for
+/// `normalized`, `false` when another cwd's marker is there.
+pub(crate) fn claim_normalized_dir(dir: &Path, normalized: &str) -> io::Result<bool> {
     std::fs::create_dir_all(dir)?;
-    if marker_state(dir, normalized) == MarkerState::Missing {
-        write_cwd_marker(dir, normalized)?;
+    match marker_state(dir, normalized) {
+        MarkerState::Mine => Ok(true),
+        MarkerState::Other => Ok(false),
+        MarkerState::Missing => match write_cwd_marker_new(dir, normalized) {
+            Ok(true) => Ok(true),
+            Ok(false) => Ok(marker_state(dir, normalized) == MarkerState::Mine),
+            Err(error) => Err(error),
+        },
     }
-    Ok(())
+}
+
+/// Resolve `cwd`'s folder under `root` and claim it for `cwd`, re-resolving to
+/// the hash-suffixed sibling when a concurrent claimer took the plain folder
+/// between resolution and the marker write.
+pub(crate) fn claim_project_dir_with(
+    root: &Path,
+    cwd: &str,
+    windows: bool,
+) -> io::Result<ProjectDir> {
+    let normalized = normalize_cwd(cwd, windows);
+    let normalized = normalized.as_ref();
+    for _ in 0..2 {
+        let resolved = resolve_project_dir(root, cwd, windows);
+        if claim_normalized_dir(&resolved.path, normalized)? {
+            return Ok(resolved);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "{} already belongs to another cwd",
+            root.join(plain_slug_of_normalized(normalized, windows))
+                .display()
+        ),
+    ))
 }
 
 /// What a folder's `cwd` marker says about the cwd being resolved.
@@ -300,6 +353,13 @@ pub(crate) fn old_flatten_prefix(normalized: &str) -> String {
     }
 }
 
+/// The readable part an old-scheme folder name actually carried: the flattened
+/// cwd as it fit the old cap, cut to `readable_prefix` — a long cwd's legacy
+/// folder was named from the truncated prefix, not the whole flattened path.
+pub(crate) fn legacy_flatten_prefix(normalized: &str) -> String {
+    readable_prefix(&old_flatten_prefix(normalized)).to_string()
+}
+
 /// Split a folder name of the old scheme (`<old-flatten>-<16 hex>`) into its
 /// flattened prefix and hash suffix. `None` for any other name.
 pub(crate) fn split_legacy_name(name: &str) -> Option<(&str, &str)> {
@@ -320,7 +380,7 @@ fn legacy_candidates(
     plain_slug: &str,
     chosen_slug: &str,
 ) -> Vec<PathBuf> {
-    let head = format!("{}-", old_flatten_prefix(normalized));
+    let expected = legacy_flatten_prefix(normalized);
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -339,10 +399,10 @@ fn legacy_candidates(
         if name == plain_slug || name == chosen_slug {
             continue;
         }
-        let Some(suffix) = name.strip_prefix(&head) else {
+        let Some((prefix, _)) = split_legacy_name(name) else {
             continue;
         };
-        if !is_hash_suffix(suffix) {
+        if prefix != expected {
             continue;
         }
         let path = entry.path();
@@ -393,82 +453,104 @@ fn select_legacy(
 ///
 /// A lone source with no destination yet is renamed whole; otherwise every
 /// source is merged into `dest` recursively, newer content winning on a name
-/// clash and the newer destination file never deleted. On a merge error the
-/// sources stay where they are (a destination created here is removed again).
+/// clash and the newer destination file never deleted. A source still holding
+/// an entry the merge does not copy (a symlink or other special file) is left
+/// where it is and returned, so nothing is deleted unmerged. On a merge error
+/// the sources stay where they are (a destination created here is removed
+/// again).
 pub(crate) fn adopt_legacy_folders(
     dest: &Path,
     legacy: &[PathBuf],
     normalized: &str,
-) -> io::Result<()> {
+) -> io::Result<Vec<PathBuf>> {
     if legacy.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    if legacy.len() == 1 && !dest.exists() {
+    let leftover = if legacy.len() == 1 && !dest.exists() {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if let Err(error) = std::fs::rename(&legacy[0], dest) {
-            if dest.is_dir() {
-                // The destination appeared since the check (a concurrent
-                // instance): merge into it instead.
-                merge_legacy_folders(dest, legacy)?;
-            } else {
-                return Err(error);
-            }
+        match std::fs::rename(&legacy[0], dest) {
+            Ok(()) => Vec::new(),
+            // The destination appeared since the check (a concurrent
+            // instance): merge into it instead.
+            Err(_) if dest.is_dir() => merge_legacy_folders(dest, legacy)?,
+            Err(error) => return Err(error),
         }
     } else {
-        merge_legacy_folders(dest, legacy)?;
-    }
-    write_cwd_marker(dest, normalized)
+        merge_legacy_folders(dest, legacy)?
+    };
+    write_cwd_marker(dest, normalized)?;
+    Ok(leftover)
 }
 
-fn merge_legacy_folders(dest: &Path, sources: &[PathBuf]) -> io::Result<()> {
+/// Merge every source into `dest`; returns the sources left in place because
+/// they still hold entries the merge does not copy.
+fn merge_legacy_folders(dest: &Path, sources: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
     let created_dest = !dest.exists();
-    let result = (|| -> io::Result<()> {
+    let merged = (|| -> io::Result<Vec<bool>> {
         std::fs::create_dir_all(dest)?;
+        let mut complete = Vec::with_capacity(sources.len());
         for source in sources {
-            merge_dir_into(source, dest)?;
+            complete.push(merge_dir_into(source, dest)?);
         }
-        Ok(())
+        Ok(complete)
     })();
-    if let Err(error) = result {
-        if created_dest {
-            let _ = std::fs::remove_dir_all(dest);
+    let complete = match merged {
+        Ok(complete) => complete,
+        Err(error) => {
+            if created_dest {
+                let _ = std::fs::remove_dir_all(dest);
+            }
+            return Err(error);
         }
-        return Err(error);
+    };
+    let mut leftover = Vec::new();
+    for (source, complete) in sources.iter().zip(complete) {
+        if complete {
+            let _ = std::fs::remove_dir_all(source);
+        } else {
+            leftover.push(source.clone());
+        }
     }
-    for source in sources {
-        let _ = std::fs::remove_dir_all(source);
-    }
-    Ok(())
+    Ok(leftover)
 }
 
 /// Copy every plain file and directory under `src` into `dest`, keeping the
-/// newer of two copies of a file unchanged-by-name. Symlinks and other special
-/// files are skipped: the stores write only plain files and directories.
-fn merge_dir_into(src: &Path, dest: &Path) -> io::Result<()> {
+/// newer of two copies of a file unchanged-by-name. Returns `false` when some
+/// entry was not copied (a symlink or other special file the merge skips), so
+/// the caller leaves the source in place and reports it.
+fn merge_dir_into(src: &Path, dest: &Path) -> io::Result<bool> {
+    let mut complete = true;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let path = entry.path();
         let target = dest.join(entry.file_name());
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            merge_dir_into(&path, &target)?;
-        } else if file_type.is_file() && source_is_newer(&path, &target)? {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(&target)?;
+            complete &= merge_dir_into(&path, &target)?;
+        } else if file_type.is_file() {
+            if source_is_newer(&path, &target)? {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(&path, &target)?;
+                // Keep the source's mtime on the copy, so a later source in
+                // the same merge compares against the real age rather than the
+                // copy's.
+                if let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified())
+                    && let Ok(file) = std::fs::File::options().write(true).open(&target)
+                {
+                    let _ = file.set_modified(mtime);
+                }
             }
-            std::fs::copy(&path, &target)?;
-            // Keep the source's mtime on the copy, so a later source in the
-            // same merge compares against the real age rather than the copy's.
-            if let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified())
-                && let Ok(file) = std::fs::File::options().write(true).open(&target)
-            {
-                let _ = file.set_modified(mtime);
-            }
+        } else {
+            // Not copied (a symlink or special file): the source stays whole.
+            complete = false;
         }
     }
-    Ok(())
+    Ok(complete)
 }
 
 /// Whether `src` is newer than `dest` — true when `dest` does not exist yet.
@@ -485,6 +567,27 @@ fn source_is_newer(src: &Path, dest: &Path) -> io::Result<bool> {
 /// Write the `cwd` marker naming `normalized` into `dir` (which must exist).
 pub(crate) fn write_cwd_marker(dir: &Path, normalized: &str) -> io::Result<()> {
     hrdr_llm::write_atomic(&dir.join(CWD_MARKER_FILE), normalized.as_bytes())
+}
+
+/// Write `dir`'s `cwd` marker only if none exists (`create_new`). Returns
+/// `Ok(false)` when the file already exists — the caller re-reads it to see
+/// whose it is; a marker is written whole on a fresh create so a reader never
+/// sees a partial value.
+fn write_cwd_marker_new(dir: &Path, normalized: &str) -> io::Result<bool> {
+    let path = dir.join(CWD_MARKER_FILE);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            file.write_all(normalized.as_bytes())?;
+            file.sync_all()?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Display form of `dir`, with the home directory collapsed to `~`.
@@ -774,9 +877,7 @@ mod tests {
 
     /// Resolve and claim `cwd`'s folder the way a writing caller does.
     fn ensure_for_test(root: &Path, cwd: &str) -> ProjectDir {
-        let resolved = project_dir(root, cwd);
-        claim_normalized_dir(&resolved.path, &normalize_cwd(cwd, cfg!(windows))).unwrap();
-        project_dir(root, cwd)
+        claim_project_dir_with(root, cwd, cfg!(windows)).unwrap()
     }
 
     /// A long cwd's slug keeps a readable prefix and the full hash suffix
@@ -1064,7 +1165,8 @@ mod tests {
                 .unwrap();
         }
 
-        adopt_legacy_folders(&dest, &[older.clone(), newer.clone()], cwd).unwrap();
+        let leftover = adopt_legacy_folders(&dest, &[older.clone(), newer.clone()], cwd).unwrap();
+        assert!(leftover.is_empty(), "{leftover:?}");
         assert!(!older.exists() && !newer.exists());
         assert_eq!(
             std::fs::read_to_string(dest.join("both.md")).unwrap(),
@@ -1102,6 +1204,209 @@ mod tests {
         assert_eq!(resolved.slug, "-home-me-proj");
         assert!(resolved.legacy.is_empty(), "{:?}", resolved.legacy);
         assert!(marked.is_dir());
+    }
+
+    /// `.` and `..` are relative paths, not folder names: they must resolve to
+    /// a child of the projects root, never to the root itself or its parent.
+    #[test]
+    fn dot_and_dotdot_cwds_never_escape_the_projects_root() {
+        for cwd in [".", "..", "...", "....", "/.", "/.."] {
+            assert_eq!(cwd_slug(cwd), "root", "{cwd}");
+            assert_eq!(cwd_slug_with(cwd, true), "root", "{cwd}");
+        }
+        for cwd in [".", ".."] {
+            let root = tempfile::tempdir().unwrap();
+            let resolved = project_dir(root.path(), cwd);
+            assert_eq!(resolved.path, root.path().join("root"), "{cwd}");
+            let ensured = ensure_for_test(root.path(), cwd);
+            assert_eq!(ensured.path, root.path().join("root"), "{cwd}");
+            assert!(root.path().join("root").is_dir(), "{cwd}");
+        }
+        // Both in one root: the second cannot share the first's claimed folder,
+        // so it takes the hash-suffixed sibling — still inside the root.
+        let root = tempfile::tempdir().unwrap();
+        let first = ensure_for_test(root.path(), ".");
+        let second = ensure_for_test(root.path(), "..");
+        assert_ne!(first.path, second.path);
+        for path in [&first.path, &second.path] {
+            assert!(path.starts_with(root.path()), "{path:?}");
+            assert_ne!(path, root.path());
+            assert_ne!(path, root.path().parent().unwrap());
+        }
+    }
+
+    /// A slug is one portable path component: no trailing dot or space (Windows
+    /// strips them, so names would collide) and no reserved device name.
+    #[test]
+    fn a_slug_is_a_portable_component_on_every_platform() {
+        assert_eq!(cwd_slug("/work/proj."), "-work-proj");
+        assert_eq!(cwd_slug("/work/proj "), "-work-proj");
+        assert_eq!(cwd_slug("/work/proj. . ."), "-work-proj");
+        assert_eq!(
+            cwd_slug_with(r"C:\Users\me\proj...", true),
+            "c--users-me-proj"
+        );
+        for name in ["CON", "nul", "COM1", "lpt9"] {
+            let slug = cwd_slug_with(name, true);
+            assert!(
+                !hrdr_tools::is_windows_device_name(&slug),
+                "{name} -> {slug} is still a Windows device name"
+            );
+            assert_eq!(slug, format!("{}-", name.to_lowercase()), "{name}");
+        }
+        // A dotted device name gets the dash inside its base, so the base is no
+        // longer the device name either.
+        assert_eq!(cwd_slug_with("CON.txt", true), "con-.txt");
+        // A path whose own components spell a device name is not one itself.
+        assert_eq!(cwd_slug_with(r"C:\work\CON", true), "c--work-con");
+    }
+
+    /// Two colliding cwds racing for the same plain folder end up in distinct
+    /// claimed folders: one keeps the plain name, the other gets the hash
+    /// suffix, and neither overwrites the other's marker.
+    #[test]
+    fn two_cwds_racing_for_one_plain_folder_claim_distinct_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let mine = "/work/foo-bar";
+        let other = "/work/foo/bar";
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for cwd in [mine, other] {
+            let barrier = barrier.clone();
+            let root = root.path().to_path_buf();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let mut outcome = None;
+                for _ in 0..20 {
+                    let resolved = claim_project_dir_with(&root, cwd, cfg!(windows)).unwrap();
+                    if let Some(previous) = &outcome {
+                        assert_eq!(previous, &resolved.path, "{cwd} moved folders");
+                    }
+                    outcome = Some(resolved.path);
+                }
+                outcome.unwrap()
+            }));
+        }
+        let paths: Vec<PathBuf> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_ne!(paths[0], paths[1], "the two cwds must not share a folder");
+        assert!(
+            paths
+                .iter()
+                .any(|path| path == &root.path().join("-work-foo-bar")),
+            "one cwd keeps the plain folder: {paths:?}"
+        );
+        for (cwd, path) in [(mine, &paths[0]), (other, &paths[1])] {
+            assert!(path.is_dir(), "{cwd}");
+            assert_eq!(
+                std::fs::read_to_string(path.join(CWD_MARKER_FILE)).unwrap(),
+                cwd
+            );
+        }
+    }
+
+    /// A verified legacy folder for a colliding cwd is still adopted when the
+    /// plain folder belongs to the other cwd: it lands in the hashed sibling
+    /// and the plain folder's owner is left alone.
+    #[test]
+    fn a_verified_legacy_folder_beside_another_cwds_plain_folder_gets_the_hashed_name() {
+        let root = tempfile::tempdir().unwrap();
+        let mine = "/work/foo-bar";
+        let other = "/work/foo/bar";
+        let plain = root.path().join("-work-foo-bar");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join("other.md"), "the other cwd's").unwrap();
+        std::fs::write(plain.join(CWD_MARKER_FILE), other).unwrap();
+        let digest = hrdr_llm::sha256_hex(mine.as_bytes());
+        let legacy = root.path().join(format!(
+            "work-foo-bar-{}",
+            &digest[..CWD_SLUG_HASH_HEX_CHARS]
+        ));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("mine.md"), "my old memory").unwrap();
+
+        let resolved = project_dir(root.path(), mine);
+        let hashed_slug = format!("-work-foo-bar-{}", &digest[..CWD_SLUG_HASH_HEX_CHARS]);
+        assert_eq!(resolved.slug, hashed_slug);
+        assert_eq!(resolved.path, root.path().join(&hashed_slug));
+        assert!(resolved.legacy.is_empty(), "{:?}", resolved.legacy);
+        assert!(!legacy.exists(), "the verified legacy folder was adopted");
+        assert_eq!(
+            std::fs::read_to_string(resolved.path.join("mine.md")).unwrap(),
+            "my old memory"
+        );
+        assert_eq!(
+            std::fs::read_to_string(resolved.path.join(CWD_MARKER_FILE)).unwrap(),
+            mine
+        );
+        assert_eq!(
+            std::fs::read_to_string(plain.join(CWD_MARKER_FILE)).unwrap(),
+            other,
+            "the plain folder's marker is untouched"
+        );
+        assert!(plain.join("other.md").is_file());
+    }
+
+    /// A legacy source holding a symlink is not deleted after the merge skips
+    /// the symlink: it stays whole and is returned, while its regular files and
+    /// the other source still merge into the destination.
+    #[test]
+    fn a_legacy_folder_holding_a_symlink_is_left_in_place_while_its_files_merge() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = "/home/me/proj";
+        let dest = root.path().join("-home-me-proj");
+        let with_link = root.path().join("src-link");
+        let plain_source = root.path().join("src-plain");
+        std::fs::create_dir_all(&with_link).unwrap();
+        std::fs::create_dir_all(&plain_source).unwrap();
+        std::fs::write(with_link.join("note.md"), "from the linked source").unwrap();
+        std::fs::write(plain_source.join("other.md"), "from the plain source").unwrap();
+        let target = root.path().join("outside.md");
+        std::fs::write(&target, "outside").unwrap();
+        if !hrdr_test_support::symlink_or_skip(&target, &with_link.join("link.md")) {
+            return;
+        }
+
+        let leftover =
+            adopt_legacy_folders(&dest, &[with_link.clone(), plain_source.clone()], cwd).unwrap();
+        assert_eq!(leftover, vec![with_link.clone()], "the source stays whole");
+        assert!(with_link.is_dir());
+        assert!(
+            with_link.join("link.md").symlink_metadata().is_ok(),
+            "the symlink is still there, not deleted with the source"
+        );
+        assert!(!plain_source.exists(), "the complete source is removed");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("note.md")).unwrap(),
+            "from the linked source"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("other.md")).unwrap(),
+            "from the plain source"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join(CWD_MARKER_FILE)).unwrap(),
+            cwd
+        );
+    }
+
+    /// A verified legacy folder is adopted even when it is the only candidate
+    /// beside an existing new folder, as long as its suffix is this cwd's hash.
+    #[test]
+    fn a_lone_verified_legacy_folder_is_adopted_into_an_existing_new_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = "/home/me/proj";
+        let new = root.path().join("-home-me-proj");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join(CWD_MARKER_FILE), cwd).unwrap();
+        let digest = hrdr_llm::sha256_hex(cwd.as_bytes());
+        let legacy = root.path().join(format!("home-me-proj-{}", &digest[..16]));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("old.md"), "old").unwrap();
+
+        let resolved = project_dir(root.path(), cwd);
+        assert_eq!(resolved.path, new);
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::read_to_string(new.join("old.md")).unwrap(), "old");
     }
 
     // ---- in_git_repo ----

@@ -171,6 +171,7 @@ impl Agent {
                 global,
                 marker: self.ctx.memory_project_marker.clone(),
                 legacy: self.ctx.memory_project_legacy.clone(),
+                claim: self.ctx.memory_project_claim.clone(),
             }),
             None => memory_dirs(&self.ctx.cwd, self.memory_dir.as_deref()),
         };
@@ -181,6 +182,7 @@ impl Agent {
                 self.ctx.memory_global = Some(dirs.global);
                 self.ctx.memory_project_marker = dirs.marker;
                 self.ctx.memory_project_legacy = dirs.legacy;
+                self.ctx.memory_project_claim = dirs.claim;
                 mem
             } else {
                 MemoryIndex::default()

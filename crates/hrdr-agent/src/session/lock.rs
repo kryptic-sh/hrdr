@@ -425,8 +425,12 @@ pub fn unique_session_id(cwd: &str, name: &str) -> (String, Reservation) {
 /// `cwd`'s directory under `store`'s root.
 pub fn unique_session_id_in(store: &SessionStore, cwd: &str, name: &str) -> (String, Reservation) {
     let slug = sanitize_name(name);
-    let dir = store.cwd_dir(cwd);
-    let _ = std::fs::create_dir_all(&dir);
+    // Claim the folder (marker written with `create_new`); if the claim fails
+    // (unwritable), fall back to the resolved path so the probe loop still
+    // fails fast on its own checks.
+    let dir = store
+        .ensure_cwd_dir(cwd)
+        .unwrap_or_else(|_| store.cwd_dir(cwd));
 
     // Fail fast: if the directory is unwritable, skip the 10k probe loop.
     let dir_ok = dir.is_dir();

@@ -14,7 +14,7 @@ use std::path::{
 };
 
 use crate::paths::{
-    claim_normalized_dir,
+    claim_project_dir_with,
     project_dir_path_with,
     project_dir_with,
 };
@@ -173,18 +173,12 @@ impl SessionStore {
         project_dir_path_with(&self.root, cwd, self.windows)
     }
 
-    /// [`Self::cwd_dir`] and create the folder, writing its `cwd` marker when
-    /// it has none; returns the folder.
+    /// [`Self::cwd_dir`] and claim the folder for `cwd`: create it and write
+    /// its `cwd` marker with `create_new`, re-resolving to the hash-suffixed
+    /// sibling when a concurrent claimer took the plain folder. Returns the
+    /// folder claimed.
     pub fn ensure_cwd_dir(&self, cwd: &str) -> std::io::Result<PathBuf> {
-        let dir = self.cwd_dir(cwd);
-        self.claim_dir(&dir, cwd)?;
-        Ok(dir)
-    }
-
-    /// Create `dir` (the folder [`Self::cwd_dir`] resolved for `cwd`) and write
-    /// its `cwd` marker when it has none.
-    pub fn claim_dir(&self, dir: &Path, cwd: &str) -> std::io::Result<()> {
-        claim_normalized_dir(dir, &crate::paths::normalize_cwd(cwd, self.windows))
+        claim_project_dir_with(&self.root, cwd, self.windows).map(|resolved| resolved.path)
     }
 
     /// `<cwd-slug>/<sanitize_name(id)>.json` — the session snapshot.

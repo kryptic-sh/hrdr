@@ -718,7 +718,8 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
     // the first instance launched moves old `sessions/<old-slug>/` and
     // `memory/projects/<old-slug>/` folders into the new layout, under a disk
     // lock so two simultaneous starts cannot race it. Idempotent, so later
-    // starts find nothing to do and stay quiet.
+    // starts find nothing to do and stay quiet; a folder the sweep can never
+    // attribute is reported once.
     let migration_notices = hrdr_agent::migrate_legacy_project_dirs(
         &hrdr_agent::SessionStore::default_root(),
         hrdr_agent::memory_projects_root(config.memory_dir.as_deref()).as_deref(),

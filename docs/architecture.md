@@ -167,7 +167,9 @@ only narrow policy.
 ## No migration before 1.0
 
 - **No migration or back-compat fallback before 1.0.** Clean breaks; delete
-  old-format fallback code when you find it.
+  old-format fallback code when you find it. One exception: old per-cwd project
+  folders (sessions and project memory) are adopted from the earlier slug
+  scheme, at startup and on resolution — see [sessions.md](sessions.md).
 
 ## Seams done right
 

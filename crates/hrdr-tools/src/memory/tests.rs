@@ -119,6 +119,44 @@ async fn a_project_memory_write_claims_the_folder_with_its_cwd_marker() {
     assert!(!global.join(crate::CWD_MARKER_FILE).exists());
 }
 
+/// An empty marker left by an interrupted write is repaired rather than taken
+/// as another cwd's, so the project's own folder stays its own.
+#[tokio::test]
+async fn an_empty_cwd_marker_is_repaired_by_a_project_memory_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ctx_with_memory(dir.path());
+    ctx.memory_project_marker = Some("/home/me/proj".to_string());
+    let root = ctx.memory_project.clone().unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(crate::CWD_MARKER_FILE), "").unwrap();
+    MemoryWriteTool
+        .execute(
+            json!({"name": "note", "description": "d", "body": "b"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join(crate::CWD_MARKER_FILE)).unwrap(),
+        "/home/me/proj"
+    );
+    assert!(root.join("note.md").is_file());
+    // A marker naming another cwd is left alone.
+    std::fs::write(root.join(crate::CWD_MARKER_FILE), "/home/me/other").unwrap();
+    MemoryWriteTool
+        .execute(
+            json!({"name": "second", "description": "d", "body": "b"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join(crate::CWD_MARKER_FILE)).unwrap(),
+        "/home/me/other",
+        "another cwd's marker is never overwritten"
+    );
+}
+
 #[tokio::test]
 async fn path_style_unreadable_view_and_edit_preserve_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -2659,7 +2697,7 @@ fn prop_memory_frontmatter_parse_and_safe_stem_fuzz() {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             );
             assert!(!slug.starts_with('-') && !slug.ends_with('-'));
-            assert!(!is_windows_device_name(&slug));
+            assert!(!crate::is_windows_device_name(&slug));
             assert!(!matches!(slug.as_str(), "index" | "memory"));
         }
     }
