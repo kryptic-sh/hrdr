@@ -126,6 +126,14 @@ per-agent scratch and tool-output roots, no memory index/recall/probe, and
   new error quoting the server goes through the redaction. Successful results
   are left as sent.
 
+- **A provider endpoint is shown only in its display form**
+  (`hrdr_llm::display_endpoint`: no userinfo, query or fragment), in messages,
+  the wire log's `url` and session files. Keep: a new place that shows or saves
+  a `base_url` calls it, a new provider request calls `without_url`, and a new
+  error quoting a server's reply is scrubbed against the configured URL before
+  its text is cut (`Client::chat_stream` does it for every backend). A saved
+  endpoint is for comparing and showing; requests take the configured one.
+
 ## Trust gate decisions
 
 - **The trust gate's three decisions, not to be re-litigated:** **exact paths,

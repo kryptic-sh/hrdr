@@ -520,7 +520,7 @@ impl Serialize for PersistedSubagentRun {
             },
             transcript_stem: &self.transcript_stem,
             model: &self.model,
-            base_url: &self.base_url,
+            base_url: &hrdr_llm::display_endpoint(&self.base_url),
             cwd: StoredLocation {
                 relative: &self.cwd,
                 legacy: self.legacy_paths.cwd.as_deref(),
@@ -685,7 +685,9 @@ pub struct SessionState {
     /// as [`DEFAULT_MODEL_REF`].
     #[serde(default = "default_model_ref")]
     pub model: ModelRef,
-    #[serde(default)]
+    /// Written in its display form ([`hrdr_llm::display_endpoint`]): a
+    /// configured credential never reaches the file.
+    #[serde(default, serialize_with = "serialize_endpoint")]
     pub base_url: String,
     #[serde(default)]
     pub cwd: String,
@@ -876,6 +878,14 @@ fn fresh_hub_id() -> String {
 /// The model identity a session file with no `model` key reads as.
 fn default_model_ref() -> ModelRef {
     DEFAULT_MODEL_REF.parse().expect("a valid default identity")
+}
+
+/// An endpoint as the session file holds it.
+fn serialize_endpoint<S: serde::Serializer>(
+    base_url: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&hrdr_llm::display_endpoint(base_url))
 }
 
 /// Serialize chat messages *for the session file*, which is not the OpenAI wire.

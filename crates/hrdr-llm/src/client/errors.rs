@@ -9,6 +9,7 @@ use super::retry_after::{
     retry_after_suffix_from,
 };
 use crate::capped_read::MAX_DIAGNOSTIC_BYTES;
+use crate::endpoint::scrub_text;
 
 /// The phrase every non-2xx diagnostic opens with — one spelling, shared with
 /// the drawing that strips it back off (`error_display_text`), so a writer and
@@ -113,20 +114,23 @@ pub(crate) fn classify_status(status: u16) -> ChatErrorKind {
 /// read `kind`/`retry_after`, so a backend that classified differently would
 /// silently retry differently — and a copy per backend is exactly the shape that
 /// drifts. Consumes `resp`: the body is read (capped) for the diagnostic.
-pub(crate) async fn error_from_response(resp: reqwest::Response) -> anyhow::Error {
-    anyhow::Error::new(error_and_body_from_response(resp).await.0)
+pub(crate) async fn error_from_response(resp: reqwest::Response, base_url: &str) -> anyhow::Error {
+    anyhow::Error::new(error_and_body_from_response(resp, base_url).await.0)
 }
 
 /// [`error_from_response`]'s typed error, and the (capped) body it was read
 /// from, for a caller that reads more off the refusal than its class.
-pub(super) async fn error_and_body_from_response(resp: reqwest::Response) -> (ChatError, String) {
+pub(super) async fn error_and_body_from_response(
+    resp: reqwest::Response,
+    base_url: &str,
+) -> (ChatError, String) {
     let status = resp.status();
     let retry_after = retry_after_from_headers(resp.headers());
     let text = crate::capped_read::read_capped_text(resp, MAX_DIAGNOSTIC_BYTES).await;
     let status_u16 = status.as_u16();
     log_wire(
         "error_response",
-        || serde_json::json!({"status": status_u16, "body": text}),
+        || serde_json::json!({"status": status_u16, "body": scrub_text(base_url, text.clone())}),
     );
     let mut kind = classify_status(status_u16);
     // A 429 can be a rate limit (retryable) or a spent quota/billing cap

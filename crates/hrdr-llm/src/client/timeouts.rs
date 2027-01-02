@@ -52,7 +52,9 @@ pub(crate) async fn send_with_ttfb(
 ) -> Result<reqwest::Response> {
     match ttfb {
         Some(limit) => match tokio::time::timeout(limit, req.send()).await {
-            Ok(result) => result.context("chat stream request failed"),
+            Ok(result) => result
+                .map_err(reqwest::Error::without_url)
+                .context("chat stream request failed"),
             Err(_) => Err(anyhow::Error::new(timeout_error(
                 format!(
                     "stream timed out: no response headers after {} \
@@ -62,6 +64,10 @@ pub(crate) async fn send_with_ttfb(
                 None,
             ))),
         },
-        None => req.send().await.context("chat stream request failed"),
+        None => req
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("chat stream request failed"),
     }
 }

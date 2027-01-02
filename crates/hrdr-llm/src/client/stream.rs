@@ -28,6 +28,13 @@ use super::{
     retry_after_from_headers,
     truncate_error_text,
 };
+use crate::endpoint::{
+    display_endpoint,
+    quoted,
+    scrub_error,
+    scrub_text,
+    scrub_then_cut,
+};
 use crate::sse::SseDecoder;
 use crate::types::{
     ChatChunk,
@@ -53,7 +60,7 @@ impl Client {
     async fn opencode_go_error_from_response(&self, resp: reqwest::Response) -> anyhow::Error {
         let now = now_unix();
         let resets_at = retry_after_unix(resp.headers(), now);
-        let (mut error, body) = error_and_body_from_response(resp).await;
+        let (mut error, body) = error_and_body_from_response(resp, &self.base_url).await;
         if error.status == Some(429)
             && let Some(report) = crate::go_quota::go_quota_from_refusal(&body, resets_at, now)
         {
@@ -108,16 +115,17 @@ impl Client {
                 // stream error, so the cool-down is recorded here, at the one
                 // seam every backend's stream leaves through.
                 let gate = std::sync::Arc::clone(&gate);
+                let base_url = self.base_url.clone();
                 Ok(Box::pin(stream.map(move |item| {
-                    if let Err(error) = &item {
-                        gate.record_error(error);
-                    }
-                    item
+                    item.map_err(|error| {
+                        gate.record_error(&error);
+                        scrub_error(&base_url, error)
+                    })
                 })))
             }
             Err(error) => {
                 gate.record_error(&error);
-                Err(error)
+                Err(scrub_error(&self.base_url, error))
             }
         }
     }
@@ -210,7 +218,7 @@ impl Client {
             let json = self.body_json(&request);
             log_wire("request", || {
                 serde_json::json!({
-                    "url": self.url("chat/completions"),
+                    "url": display_endpoint(&self.url("chat/completions")),
                     "body": json,
                 })
             });
@@ -221,7 +229,7 @@ impl Client {
                 // The wire log wants a Value; re-parse the bytes only when the
                 // log is actually live (it is off by default).
                 serde_json::json!({
-                    "url": self.url("chat/completions"),
+                    "url": display_endpoint(&self.url("chat/completions")),
                     "body": serde_json::from_slice::<serde_json::Value>(&bytes)
                         .unwrap_or_default(),
                 })
@@ -237,7 +245,7 @@ impl Client {
             return Err(if self.opencode_go {
                 self.opencode_go_error_from_response(resp).await
             } else {
-                error_from_response(resp).await
+                error_from_response(resp, &self.base_url).await
             });
         }
 
@@ -250,6 +258,7 @@ impl Client {
         // `retry_after_hint` is what catches the common phrasing.
         let retry_after = retry_after_from_headers(resp.headers());
         let idle = self.timeouts.idle;
+        let base_url = self.base_url.clone();
         let mut bytes = resp.bytes_stream();
         let stream = async_stream::try_stream! {
             // Feed raw byte chunks into the SSE decoder, which buffers per-line
@@ -271,7 +280,9 @@ impl Client {
                     if data.is_empty() {
                         continue;
                     }
-                    log_wire("sse", || serde_json::json!({"data": data}));
+                    log_wire("sse", || {
+                        serde_json::json!({"data": scrub_text(&base_url, data.to_string())})
+                    });
                     if data == "[DONE]" {
                         return;
                     }
@@ -289,7 +300,7 @@ impl Client {
                     // the common case parses `data` straight into `ChatChunk`.
                     if data.contains("\"error\"") {
                         let value: serde_json::Value = serde_json::from_str(data)
-                            .with_context(|| format!("decoding stream event: {}", truncate_error_text(data)))?;
+                            .with_context(|| format!("decoding stream event: {}", quoted(&base_url, data)))?;
                         if let Some(err_obj) = value.get("error").filter(|e| !e.is_null()) {
                             let msg = err_obj
                                 .get("message")
@@ -345,29 +356,24 @@ impl Client {
                             // records — can tell a rate limit from another
                             // transient error with the same bare wording.
                             let message = if type_str.is_empty() {
-                                format!(
-                                    "mid-stream error: {}",
-                                    crate::client::truncate_error_text(msg)
-                                )
+                                format!("mid-stream error: {msg}")
                             } else {
-                                format!(
-                                    "mid-stream error ({type_str}): {}",
-                                    crate::client::truncate_error_text(msg)
-                                )
+                                format!("mid-stream error ({type_str}): {msg}")
                             };
-                            Err(ChatError {
+                            let error = ChatError {
                                 status: code,
                                 retry_after,
                                 kind,
                                 message,
-                            })?;
+                            };
+                            Err(scrub_then_cut(&base_url, error, truncate_error_text))?;
                         }
                         let parsed: ChatChunk = serde_json::from_value(value)
-                            .with_context(|| format!("decoding stream event: {}", truncate_error_text(data)))?;
+                            .with_context(|| format!("decoding stream event: {}", quoted(&base_url, data)))?;
                         yield parsed;
                     } else {
                         let parsed: ChatChunk = serde_json::from_str(data)
-                            .with_context(|| format!("decoding stream event: {}", truncate_error_text(data)))?;
+                            .with_context(|| format!("decoding stream event: {}", quoted(&base_url, data)))?;
                         yield parsed;
                     }
                 }

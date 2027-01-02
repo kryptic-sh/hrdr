@@ -197,10 +197,12 @@ pub fn resume_plan(
             ));
         }
     }
-    if session.base_url != current_base_url {
+    // A saved endpoint is in its display form, so both sides are compared so.
+    let saved = hrdr_agent::display_endpoint(&session.base_url);
+    let current = hrdr_agent::display_endpoint(current_base_url);
+    if saved != current {
         lines.push(format!(
-            "note: session endpoint was {} (current: {current_base_url})",
-            session.base_url
+            "note: session endpoint was {saved} (current: {current})"
         ));
     }
     ResumePlan { new_cwd, lines }
@@ -649,6 +651,29 @@ mod reload_message_tests {
             super::reload_invalid_message(&error),
             format!("config invalid — keeping current settings: {error}")
         );
+    }
+
+    #[test]
+    fn a_saved_endpoint_is_compared_and_named_without_credentials() {
+        let current = "https://host.invalid/v1?key=fake-query-key";
+        let saved = |base_url: &str| crate::SessionState {
+            base_url: base_url.to_string(),
+            ..Default::default()
+        };
+        let cwd = std::path::Path::new(".");
+        let same = super::resume_plan(&saved("https://host.invalid/v1"), cwd, current, false);
+        assert!(
+            !same.lines.iter().any(|line| line.contains("endpoint")),
+            "{:?}",
+            same.lines
+        );
+        let moved = super::resume_plan(&saved("https://other.invalid/v1"), cwd, current, false);
+        let text = moved.lines.join("\n");
+        assert!(
+            text.contains("(current: https://host.invalid/v1)"),
+            "{text}"
+        );
+        assert!(!text.contains("fake-query-key"), "{text}");
     }
 
     #[test]

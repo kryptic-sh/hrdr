@@ -281,7 +281,7 @@ fn apply_keyless(name: &str, host: &mut dyn CommandHost) {
             );
             host.info(format!(
                 "✓ using {name} ({}). No API key needed; set {reference} as your default.",
-                p.base_url
+                hrdr_agent::display_endpoint(&p.base_url)
             ));
         }
         // A provider that can't name a model has already said so and opened the
@@ -329,7 +329,7 @@ pub fn login_enter_key(name: &str, key: &str, host: &mut dyn CommandHost) {
             host.info(format!(
                 "✓ logged in to {name} ({}). Key saved to {saved}; set {reference} as your \
                  default.",
-                p.base_url
+                hrdr_agent::display_endpoint(&p.base_url)
             ));
         }
         // `NeedsModel` is not a failure — the picker is already open on this
