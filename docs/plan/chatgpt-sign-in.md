@@ -57,6 +57,9 @@ the host id stay on the user's machine.
      file, so a copied login does not carry it along.
    - A lock across processes, held over reload, refresh and save: a refresh
      token is used once, and `RefreshCoordinator` only covers one process.
+   - A `401` on a token that has not expired yet refreshes once, then asks for a
+     new sign-in. Today it fails the turn: a login OpenAI ended three days early
+     was seen on 2027-01-02.
    - Plan permission declined: keep the sign-in, mark plan use off, and offer to
      enable it or to use an API key.
    - Tokens, callback URLs and `id_token_hint` never reach a log.
@@ -131,6 +134,15 @@ condition of slice 2 is not met: tools and replayed reasoning work.
 For slice 4: send `session-id` with the value of `prompt_cache_key`, not hrdr's
 session id, which a user can name; each agent keeps its own. Always put the
 prompt in a `developer` message. Check both in a real hrdr session with tools.
+
+The header is written and reviewed for the old endpoint (`build_request` and
+`apply_chatgpt_session_header`, on the local branch `wt/chatgpt-cache-session`).
+It lands only with this plan (owner, 2027-01-02), so that one live test covers
+both: carry it over and point its endpoint check at the new login. Left from its
+review: say in the docs of `Client::set_prompt_cache_key` that the key also goes
+out as this header. Found with it: `/clear` keeps the old `prompt_cache_key`,
+although the field's doc in `hrdr-agent` says it dies with the history; mint a
+new one there.
 
 ## Limits to write down for users
 
