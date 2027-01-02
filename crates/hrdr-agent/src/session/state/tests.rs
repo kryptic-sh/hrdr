@@ -552,6 +552,13 @@ mod roundtrip_audit {
                 session_id: "sess-remote-1".into(),
                 reported_cost: Default::default(),
             }),
+            run: Some(crate::RunState {
+                effort: Some("high".into()),
+                temperature: Some(0.7),
+                stop: vec!["END".into()],
+                system_cache_split: Some(12),
+                ..Default::default()
+            }),
             // Both are per-load scratch, not conversation state: a save describes
             // the attachments on the messages, and a load fills these in.
             attachment_refs: Vec::new(),
@@ -585,6 +592,7 @@ mod roundtrip_audit {
             "an unanswered question round-trips with its id, question and options"
         );
         assert_eq!(back.acp_session, state.acp_session);
+        assert_eq!(back.run, state.run);
         assert_eq!(back.todos.len(), 1);
         assert_eq!(back.todos[0].content, "task");
         assert_eq!(

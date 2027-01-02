@@ -27,8 +27,9 @@ fn a_rebuilt_run_shares_its_parents_project_memory() {
         cfg.memory_roots = None;
 
         let rebuilt = parent
-            .rebuild_run(&cfg, &record, &saved, work.path())
-            .expect("the run rebuilds");
+            .rebuild_run(&cfg, &record, &saved, work.path(), Reload::NewProcess)
+            .expect("the run rebuilds")
+            .agent;
 
         assert!(parent.ctx.memory_project.is_some());
         assert_eq!(rebuilt.ctx.memory_project, parent.ctx.memory_project);

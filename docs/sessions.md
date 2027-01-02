@@ -476,6 +476,36 @@ The durable contract every writer of session files has to match
   `NNN-<slug>` file name. A run recorded against a folder the session later left
   with `/cwd` no longer resolves and its restore fails closed. No migration
   before 1.0.
+- **A run's state file** (`<NNN-label>.json`, `RunSnapshot`) is written at each
+  settle and holds the history, system prompt included, TODOs, goal, ACP
+  binding, profile name, and under `run` (`RunState`) the effort, sampling
+  settings, max steps, context window, persona prompt, `prompt_cache_key` and
+  its cache split, gateway session id and refused request parameters. Model and
+  endpoint are read from the agent, so a `/model` is in the file from the next
+  settle on, not before. No credential or header is saved, and no private folder
+  of a jailed run: sandbox, tools and credentials always come from the parent,
+  whatever the file says. A save that fails, including a state over
+  `MAX_SESSION_FILE_BYTES`, leaves any older file in place and puts a notice on
+  the run and in the log. A file without `run` still rebuilds, on the record's
+  model.
+- **A rebuild says which process it is in** (`Reload`), through
+  `Agent::rebuild_run` and `ready_run`.
+  - **The same process** sends the request the run would have sent: the saved
+    system prompt and cache split go back verbatim, with the saved context
+    window, and a jailed run gets back the private folders its caller held in
+    memory.
+  - **A new process** (`restore_subagent_run`, which also refuses past the
+    retention window and on a compressed transcript) rebuilds the system prompt
+    from the saved persona and settings, since the sandbox, folders and project
+    files may differ: a run resumed into a jail gets none of the project's
+    instructions. The window is what the config and catalog say of the model
+    now, else the saved one.
+  - Both take the saved history, TODOs, goal, ACP binding, model, effort,
+    temperature, sampling, refused parameters, cache key, gateway session id and
+    max steps. Tool definitions, commands and skills are discovered again.
+    Bookkeeping that only steers later turns starts over: the verification
+    ledger, TODO ageing, the compaction memory nudge, a failed compaction and
+    the cache-expiry clock.
 - **Beside them**, in the same per-cwd directory: `.{id}.open.lock` open-locks
   (`acquire_open_lock`), `.{id}.lock` id reservations, and the content-addressed
   attachment store `blobs/` (`blob_dir_in`).

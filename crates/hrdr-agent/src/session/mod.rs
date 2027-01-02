@@ -36,6 +36,7 @@ mod lock;
 mod naming;
 mod relative;
 mod retention;
+mod run_state;
 mod state;
 mod store;
 
@@ -82,6 +83,7 @@ pub use retention::{
     sweep_sessions_with_policy_keeping,
     sweep_sessions_with_policy_keeping_in,
 };
+pub use run_state::RunState;
 pub use state::{
     FailedTurn,
     LAST_LOG_MAX_CHARS,

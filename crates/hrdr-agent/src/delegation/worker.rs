@@ -26,14 +26,14 @@ async fn close_run_stretch(
     if snapshot.path.is_some() {
         // The generation is taken with the agent still held, so generations
         // run in the order the states were read.
-        let (messages, ticket) = {
+        let (state, ticket) = {
             let sub = sub.lock().await;
-            (sub.messages_owned(), snapshot.writes.ticket())
+            (sub.run_state(), snapshot.writes.ticket())
         };
         // Off the runtime's threads: a large state takes a while to serialize
         // and sync to disk.
         let writer = snapshot.clone();
-        let saved = tokio::task::spawn_blocking(move || writer.save(ticket, messages, usage))
+        let saved = tokio::task::spawn_blocking(move || writer.save(ticket, state, usage))
             .await
             .map_err(anyhow::Error::from)
             .and_then(|saved| saved);
@@ -144,22 +144,11 @@ pub(super) async fn spawn_background(
     // unconfined default: a record that fails open describes a scope the run
     // never had.
     let cfg_sandbox = crate::config::effective_sandbox(cfg.sandbox, cfg.read_only);
-    // This run's snapshot identity, captured before `cfg` is moved into
-    // `Agent::new` below, for the one save when the run settles. Its `path` is
-    // filled in below, once the transcript is open.
-    let snapshot = RunSnapshot {
-        path: None,
-        // The label names the snapshot's session (auto-derived, never user-named).
-        name: label.clone(),
-        // Capability belongs in the snapshot: anything rebuilding a run from it
-        // cannot otherwise tell a read-only one from a writer.
-        read_only: cfg.read_only,
-        model: cfg.model.clone(),
-        base_url: cfg.base_url.clone(),
-        cwd: cfg_cwd.display().to_string(),
-        unix_style_paths: cfg.unix_style_paths,
-        writes: Default::default(),
-    };
+    // What the run's record and snapshot take from `cfg`, captured before it
+    // is moved into `Agent::new` below.
+    let cfg_model = cfg.model.clone();
+    let cfg_base_url = cfg.base_url.clone();
+    let unix_style_paths = cfg.unix_style_paths;
     // Build and register synchronously so `session_message` can address the id as soon as
     // `task` returns; registration inside the spawned future races the caller.
     // Construction is synchronous fs/config work (profile resolution, commands
@@ -274,7 +263,12 @@ pub(super) async fn spawn_background(
     // jsonl stays as the fine-grained record.
     let snapshot = RunSnapshot {
         path: transcript_path.as_ref().map(|p| p.with_extension("json")),
-        ..snapshot
+        // The label names the snapshot's session (auto-derived, never user-named).
+        name: label.clone(),
+        profile: profile.clone(),
+        cwd: cfg_cwd.display().to_string(),
+        unix_style_paths,
+        writes: Default::default(),
     };
     // Record the durable pointer for this run, so a save carries it and a resume
     // can find the transcript again. The dir + stem is the run's identity across
@@ -289,14 +283,14 @@ pub(super) async fn spawn_background(
             profile: profile.clone(),
             transcript_dir: dir.relative().clone(),
             transcript_stem: transcript_stem.to_string(),
-            model: snapshot.model.clone(),
-            base_url: snapshot.base_url.clone(),
+            model: cfg_model,
+            base_url: cfg_base_url,
             cwd: relative_cwd,
             read_only: cfg_read_only,
             allowed_tools: cfg_allowed_tools,
             sandbox: cfg_sandbox,
             builtin_prisoner: Some(builtin_prisoner),
-            unix_style_paths: snapshot.unix_style_paths,
+            unix_style_paths,
             finished_at: None,
             released: false,
             legacy_paths: crate::LegacyRunPaths::default(),

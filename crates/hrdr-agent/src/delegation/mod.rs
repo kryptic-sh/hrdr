@@ -84,6 +84,10 @@ pub use profiles::{
     resolve_main_agent_profile,
 };
 pub(crate) use release::TaskReleaseTool;
+pub(crate) use reload::{
+    JailDirs,
+    Reload,
+};
 pub use restore::rebuild_restored_agent;
 use slots::acquire_waiting;
 pub(crate) use slots::{

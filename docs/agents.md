@@ -106,6 +106,13 @@ read as `false` when absent). A resume skips released runs, so they never come
 back into the restored sub-agent list or panel, while unreleased finished runs
 restore as before. The record and transcript stay in the session's history.
 
+## What a run saves
+
+A run writes its state beside its transcript each time it settles. A resume
+rebuilds the sub-agent from it with its history and settings, under the parent's
+sandbox, tools and credentials, and with a system prompt built for them; see
+[sessions.md](sessions.md#on-disk-layout).
+
 ## Steer-then-cancel in one tool batch
 
 - **Steer-then-cancel in one tool batch can lose a prompt it reported
