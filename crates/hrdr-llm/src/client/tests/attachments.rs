@@ -211,7 +211,7 @@ async fn the_gate_refuses_before_any_backend_builds_a_request() {
     for url in [
         "http://127.0.0.1:1/v1",
         "https://api.anthropic.com/v1",
-        "https://chatgpt.com/backend-api/codex",
+        "https://api.x.ai/v1",
     ] {
         let client = Client::new(url, None, "some-model");
         let Err(err) = client.chat_stream(std::slice::from_ref(&m), &[]).await else {
@@ -300,7 +300,7 @@ fn authenticated_astra_modalities_accept_images_but_reject_pdf() {
         png_attachment,
     };
 
-    let mut client = Client::new("https://chatgpt.com/backend-api/codex", None, "gpt-6-astra");
+    let mut client = Client::new("https://api.openai.com/v1", None, "gpt-6-astra");
     client.set_input_modalities(Some(vec!["text".to_string(), "image".to_string()]));
     let mut image = ChatMessage::user("inspect");
     image.attachments.push(png_attachment("image.png"));

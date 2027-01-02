@@ -128,9 +128,6 @@ pub struct Client {
     /// the native Anthropic Messages API has no such field and would 400 on it.
     /// See [`Client::set_prompt_cache_key`] for why it must be set.
     prompt_cache_key: Option<String>,
-    /// Whether Codex requests use the Responses Lite framing advertised by the
-    /// authenticated ChatGPT model catalog.
-    responses_lite: bool,
     /// Whether requests go out as the ChatGPT plan login sends them
     /// ([`Client::set_chatgpt_plan`]).
     chatgpt_plan: bool,
@@ -169,14 +166,11 @@ pub struct Client {
     /// `resolved_model`: the report belongs to the endpoint that answered, so a
     /// mid-session provider switch must not leave the previous account's quota
     /// on screen. `None` means no response has reported any — which is every
-    /// OpenAI-compatible and Codex endpoint, since neither sends these headers
-    /// (Codex's own quota goes to [`Self::quota`]).
+    /// OpenAI-compatible and Responses endpoint, since neither sends these
+    /// headers.
     rate_limits: std::sync::Arc<std::sync::Mutex<Option<crate::RateLimits>>>,
-    /// The account quota (plan windows, credits, plan tier) the ChatGPT/Codex
-    /// backend reported on its last successful response: its `x-codex-*`
-    /// headers, then any `codex.rate_limits` event in its stream folded in. On
-    /// an OpenCode Go endpoint ([`Self::opencode_go`]), the limits its 429s
-    /// named as spent instead.
+    /// The usage limits an OpenCode Go endpoint ([`Self::opencode_go`]) named as
+    /// spent in its 429s.
     ///
     /// Beside [`Self::rate_limits`], not in place of it: those are Anthropic's
     /// per-model API rate limits, counted in requests and tokens, and this is a
@@ -281,7 +275,6 @@ impl Client {
             extra_headers: Vec::new(),
             session_id: None,
             prompt_cache_key: None,
-            responses_lite: false,
             chatgpt_plan: false,
             input_modalities: None,
             ultra_effort_override: None,
@@ -361,7 +354,7 @@ impl Client {
     /// backend never sees it: the Messages API has no such field, and Anthropic
     /// rejects unknown top-level parameters.
     ///
-    /// On the ChatGPT Codex endpoint and for ChatGPT plan use
+    /// For ChatGPT plan use
     /// ([`Client::set_chatgpt_plan`]) the key also goes out as the `session-id`
     /// header, which is what routes a conversation to its cache there.
     pub fn set_prompt_cache_key(&mut self, key: Option<String>) {
@@ -373,16 +366,6 @@ impl Client {
     /// (a dropped key is a silent, invisible cache miss, not an error).
     pub fn prompt_cache_key(&self) -> Option<&str> {
         self.prompt_cache_key.as_deref()
-    }
-
-    /// Enable or disable Codex Responses Lite framing for this model.
-    pub fn set_responses_lite(&mut self, enabled: bool) {
-        self.responses_lite = enabled;
-    }
-
-    /// Whether Codex Responses Lite framing is currently enabled.
-    pub fn responses_lite(&self) -> bool {
-        self.responses_lite
     }
 
     /// Install authenticated ChatGPT catalog modalities for attachment checks.
@@ -641,20 +624,14 @@ impl Client {
     /// stated.
     ///
     /// `None` when no response has carried the headers, which is every
-    /// OpenAI-compatible and Codex endpoint: neither sends them (Codex reports
-    /// its plan windows instead, through [`Self::quota_report`]). Read after a
-    /// turn to surface the provider's own report — see
+    /// OpenAI-compatible and Responses endpoint: neither sends them. Read after
+    /// a turn to surface the provider's own report — see
     /// `hrdr_agent::AgentUsage::rate_limits`.
     pub fn rate_limits(&self) -> Option<crate::RateLimits> {
         *self.rate_limits.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The account quota the last successful ChatGPT/Codex response reported:
-    /// its plan windows, credits and plan tier.
-    ///
-    /// Replaced by each response's headers, which name every limit, and
-    /// updated by a `codex.rate_limits` event in its stream, which names one.
-    /// On an OpenCode Go endpoint, the limits its 429 `GoUsageLimitError`s
+    /// The usage limits an OpenCode Go endpoint's 429 `GoUsageLimitError`s
     /// named, each exhausted until its `Retry-After`, folded in one by one and
     /// kept through later successful calls (a free model's call succeeds with
     /// a limit spent). `None` when nothing was reported, and on every other

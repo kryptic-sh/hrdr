@@ -68,10 +68,9 @@ pub enum AgentEvent {
         /// Only the native Anthropic backend reports this; every other endpoint
         /// leaves it `None`, which is "no quota known", not "none left".
         rate_limits: Option<crate::RateLimits>,
-        /// The account's own quota report as it stood after the call (plan
-        /// windows, credits, tier — [`crate::QuotaReport`]): the ChatGPT/Codex
-        /// backend's, or the limits an OpenCode Go endpoint refused calls
-        /// for. `None` is "no quota known".
+        /// The account's quota report as it stood after the call
+        /// ([`crate::QuotaReport`]): the limits an OpenCode Go endpoint refused
+        /// calls for. `None` is "no quota known".
         quota: Option<std::sync::Arc<crate::QuotaReport>>,
     },
     /// The account's quota report as it stood after a model call that failed,

@@ -402,12 +402,6 @@ fn format_context_line(u: &SessionUsage, ascii: bool, cols: usize) -> String {
 /// or that hrdr reads none for it, so no card is a bare ledger.
 fn usage_source_line(snap: &ProviderUsageSnapshot) -> &'static str {
     match snap.source {
-        UsageSource::ResponseHeaders | UsageSource::StreamEvent if snap.fetched_at.is_none() => {
-            "remote usage: read off model responses; none has arrived yet"
-        }
-        UsageSource::ResponseHeaders | UsageSource::StreamEvent => {
-            "remote usage: read off model responses"
-        }
         UsageSource::Acp => "remote usage: the agent's ACP quota reports",
         UsageSource::HttpFetch => "remote usage: the provider's usage API",
         UsageSource::TooManyRequests => {
@@ -975,7 +969,7 @@ mod tests {
                 },
                 weekly: PeriodTotals::default(),
                 monthly: PeriodTotals::default(),
-                source: UsageSource::ResponseHeaders,
+                source: UsageSource::HttpFetch,
                 fetched_at: Some(NOW - 300),
                 error: None,
                 today_cost_usd: None,
@@ -1027,7 +1021,7 @@ mod tests {
         let openai = at("  openai (oauth) · plus");
         assert_eq!(
             rows[openai + 1],
-            "    remote usage: read off model responses"
+            "    remote usage: the provider's usage API"
         );
         assert_eq!(rows[openai + 2], "    as of: 5m ago");
         assert!(

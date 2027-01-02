@@ -49,7 +49,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
-            source: hrdr_app::UsageSource::ResponseHeaders,
+            source: hrdr_app::UsageSource::HttpFetch,
             fetched_at: Some(future_reset.saturating_sub(7_500)),
             error: None,
             today_cost_usd: None,

@@ -1082,7 +1082,7 @@ fn an_identity_switch_clears_the_previous_endpoints_quota() {
             ..Default::default()
         });
         entry.usage.quota = Some(std::sync::Arc::new(hrdr_app::QuotaReport {
-            source: hrdr_app::UsageSource::ResponseHeaders,
+            source: hrdr_app::UsageSource::Acp,
             received_at: 0,
             tier: Some("plus".to_string()),
             pools: vec![hrdr_app::QuotaPool {

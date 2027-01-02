@@ -1244,9 +1244,9 @@ mod tests {
         );
         assert_eq!(snapshots[0], metered("go"), "every limit has reset");
 
-        let mut headers = go_refusal(&[("5_hour", None)]);
-        headers.source = UsageSource::ResponseHeaders;
-        apply_refusal_quota(&mut snapshots, "go", &headers, 0);
+        let mut reported = go_refusal(&[("5_hour", None)]);
+        reported.source = UsageSource::Acp;
+        apply_refusal_quota(&mut snapshots, "go", &reported, 0);
         assert_eq!(snapshots[0], metered("go"), "not a refusal's reading");
 
         let mut prepaid = metered("go");
@@ -1491,7 +1491,7 @@ mod tests {
                 },
                 weekly: totals,
                 monthly: totals,
-                source: UsageSource::StreamEvent,
+                source: UsageSource::Acp,
                 fetched_at: Some(1_800_000_000),
                 error: None,
                 today_cost_usd: None,
@@ -1625,8 +1625,6 @@ mod tests {
             assert_eq!(decoded, status, "{wire}");
         }
         for (wire, source) in [
-            ("response_headers", UsageSource::ResponseHeaders),
-            ("stream_event", UsageSource::StreamEvent),
             ("acp", UsageSource::Acp),
             ("too_many_requests", UsageSource::TooManyRequests),
             ("http_fetch", UsageSource::HttpFetch),

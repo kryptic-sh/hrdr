@@ -70,7 +70,7 @@ async fn unnamed_native_interactive_switch_preserves_history_without_requesting(
     let mut cfg = test_cfg(server.base_url(), dir.path());
     cfg.providers.insert(
         "native".to_string(),
-        switch_candidate("https://chatgpt.com/backend-api/codex"),
+        switch_candidate("https://api.x.ai/v1"),
     );
     let mut agent = Agent::new(cfg).unwrap();
     fill_switch_history(&mut agent);

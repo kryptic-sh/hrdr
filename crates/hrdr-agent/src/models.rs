@@ -1163,7 +1163,6 @@ mod tests {
             ChatGptModel {
                 slug: "hidden-astra".into(),
                 label: "Hidden Astra".into(),
-                use_responses_lite: true,
                 picker_visible: false,
                 ..Default::default()
             },
@@ -1171,10 +1170,6 @@ mod tests {
         let choices = chatgpt_model_choices(&models);
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].model, "visible");
-        assert!(
-            models[1].use_responses_lite,
-            "hidden metadata remains usable explicitly"
-        );
     }
 
     #[test]

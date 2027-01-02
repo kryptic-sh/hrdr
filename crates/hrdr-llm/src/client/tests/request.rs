@@ -254,11 +254,11 @@ fn clearing_a_rejected_parameter_removes_it_from_the_chat_completions_body() {
 
 /// The Responses shape spells two of them differently — `max_output_tokens`
 /// and a nested `reasoning.effort` — off the *same* `Client` fields. Clearing
-/// has to reach both spellings, or a Codex session would keep sending the
+/// has to reach both spellings, or a Responses session would keep sending the
 /// parameter it was just told to stop sending.
 #[test]
 fn clearing_a_rejected_parameter_removes_it_from_the_responses_body() {
-    let codex_body = |client: &Client| {
+    let responses_body = |client: &Client| {
         crate::codex::build_body(
             &client.model,
             client.effort(),
@@ -277,7 +277,7 @@ fn clearing_a_rejected_parameter_removes_it_from_the_responses_body() {
         (crate::UnsupportedParam::TopP, "top_p"),
         (crate::UnsupportedParam::PromptCacheKey, "prompt_cache_key"),
     ] {
-        let mut client = Client::new("https://chatgpt.com/backend-api/codex", None, "gpt-5.6");
+        let mut client = Client::new("https://api.x.ai/v1", None, "gpt-5.6");
         client.temperature = Some(0.3);
         client.set_effort(Some("high".to_string()));
         client.set_prompt_cache_key(Some("hrdr-agent-0f1e2d3c".to_string()));
@@ -288,12 +288,12 @@ fn clearing_a_rejected_parameter_removes_it_from_the_responses_body() {
         });
 
         assert!(
-            codex_body(&client).get(probe).is_some(),
+            responses_body(&client).get(probe).is_some(),
             "precondition: `{probe}` is on the Responses wire before clearing"
         );
         client.clear_unsupported_param(param);
         assert!(
-            codex_body(&client).get(probe).is_none(),
+            responses_body(&client).get(probe).is_none(),
             "`{probe}` must be gone after clearing {param:?}"
         );
     }
@@ -451,13 +451,13 @@ fn prompt_cache_key_goes_only_to_endpoints_that_read_it() {
         let body = c.body_json(&c.request(Some("m".to_string()), &[], &[], true));
         body.get("prompt_cache_key").is_some()
     };
-    // Reads it: OpenAI, an Azure OpenAI deployment, the Codex backend.
+    // Reads it: OpenAI, an Azure OpenAI deployment, xAI.
     assert!(with_key("https://api.openai.com/v1", None));
     assert!(with_key(
         "https://my-org.openai.azure.com/openai/deployments/gpt-5",
         Some("2024-10-21")
     ));
-    assert!(with_key("https://chatgpt.com/backend-api/codex", None));
+    assert!(with_key("https://api.x.ai/v1", None));
     // Does not: self-hosted servers, wherever they live, and gateways.
     for url in [
         "http://localhost:8080/v1",

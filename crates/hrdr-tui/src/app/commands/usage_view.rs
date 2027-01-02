@@ -183,7 +183,7 @@ impl super::App {
     /// the hudr status bar and custom `statusline_command` JSON payload.
     ///
     /// Prefers the focused pane's own live `rate_limits`, then the pools of
-    /// its own live quota report (a ChatGPT/Codex response's), then its quota
+    /// its own live quota report (an OpenCode Go refusal's), then its quota
     /// pools from [`Self::focused_quota_billing`] (its agent's live ACP
     /// snapshot, else the cached pools for that same provider). Pools become
     /// buckets through [`hrdr_app::quota_from_pools`]: each meter keyed by its

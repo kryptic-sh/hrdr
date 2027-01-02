@@ -10,16 +10,6 @@ fn backend_detected_from_host() {
     );
     assert_eq!(detect_backend("https://api.openai.com/v1"), Backend::OpenAi);
     assert_eq!(detect_backend("http://localhost:8080/v1"), Backend::OpenAi);
-    // ChatGPT/Codex OAuth endpoint → the Responses API backend.
-    assert_eq!(
-        detect_backend("https://chatgpt.com/backend-api/codex"),
-        Backend::Responses
-    );
-    // chatgpt.com without a `/codex/` path is not the Responses backend.
-    assert_eq!(
-        detect_backend("https://chatgpt.com/backend-api"),
-        Backend::OpenAi
-    );
 }
 
 /// xAI's API is implemented on the OpenAI Responses API, so its host selects
@@ -52,7 +42,6 @@ fn the_token_target_follows_the_detected_backend() {
         "https://api.openai.com/v1",
         "https://openrouter.ai/api/v1",
         "http://localhost:8080/v1",
-        "https://chatgpt.com/backend-api/codex",
         "https://api.x.ai/v1",
     ] {
         assert_eq!(target(url), crate::media::TokenTarget::OpenAi, "{url}");
@@ -122,12 +111,7 @@ fn command_code_backend_follows_the_model() {
         Backend::OpenAi
     );
     assert_eq!(
-        Client::new(
-            "https://chatgpt.com/backend-api/codex",
-            None,
-            "claude-sonnet-4-5"
-        )
-        .backend,
+        Client::new("https://api.x.ai/v1", None, "claude-sonnet-4-5").backend,
         Backend::Responses
     );
 
