@@ -14,6 +14,7 @@ mod continuations;
 mod rate_limit;
 mod release;
 mod results;
+mod snapshots;
 mod transcripts;
 
 /// A child transcript directory for a test: `dir` paired with its form

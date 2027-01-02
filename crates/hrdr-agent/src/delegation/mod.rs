@@ -145,6 +145,7 @@ mod tests {
     /// to ask for, and the ones it is not.
     mod scoped_cwd_tests;
     mod slots_tests;
+    mod snapshot_tests;
     mod sub_agent_commands_tests;
     mod task_config_tests;
     mod workspace_map_tests;

@@ -12,6 +12,7 @@ use hrdr_transcript::ERROR_NOTICE_MARKER;
 /// whose registry entry was released underneath it (`TurnEnd::Gone`) — so no exit
 /// can leave a transcript open or a snapshot unwritten.
 async fn close_run_stretch(
+    (live, live_key): (&AgentRegistry, u64),
     sub: &AgentHandle,
     snapshot: &RunSnapshot,
     usage: AgentUsage,
@@ -23,8 +24,26 @@ async fn close_run_stretch(
     // lands AFTER the last `History` event, so only the settled agent's final
     // messages hold it — the method the session agent's autosave uses.
     if snapshot.path.is_some() {
-        let messages = sub.lock().await.messages_owned();
-        snapshot.save(messages, usage);
+        // The generation is taken with the agent still held, so generations
+        // run in the order the states were read.
+        let (messages, ticket) = {
+            let sub = sub.lock().await;
+            (sub.messages_owned(), snapshot.writes.ticket())
+        };
+        // Off the runtime's threads: a large state takes a while to serialize
+        // and sync to disk.
+        let writer = snapshot.clone();
+        let saved = tokio::task::spawn_blocking(move || writer.save(ticket, messages, usage))
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|saved| saved);
+        if let Err(e) = saved {
+            let notice = format!("this run's state could not be saved: {e:#}");
+            // Logged as well: a run released under its turn has no entry left
+            // to carry the notice.
+            tracing::warn!("{}: {notice}", snapshot.name);
+            live.record(live_key, AgentEvent::Notice(notice));
+        }
     }
     if let Some(ts) = transcript
         && let Ok(mut t) = ts.lock()
@@ -139,6 +158,7 @@ pub(super) async fn spawn_background(
         base_url: cfg.base_url.clone(),
         cwd: cfg_cwd.display().to_string(),
         unix_style_paths: cfg.unix_style_paths,
+        writes: Default::default(),
     };
     // Build and register synchronously so `session_message` can address the id as soon as
     // `task` returns; registration inside the spawned future races the caller.
@@ -601,6 +621,7 @@ pub(super) fn spawn_retained_worker(
                             // snapshot still close like every other exit.
                             TurnEnd::Gone => {
                                 close_run_stretch(
+                                    (&usage_live, live_key),
                                     &sub,
                                     &snapshot,
                                     usage,
@@ -628,8 +649,16 @@ pub(super) fn spawn_retained_worker(
                         // handing more work to.
                         Err(_) => None,
                     };
-                    close_run_stretch(&sub, &snapshot, usage, ts_inner.as_ref(), &turn, out.len())
-                        .await;
+                    close_run_stretch(
+                        (&usage_live, live_key),
+                        &sub,
+                        &snapshot,
+                        usage,
+                        ts_inner.as_ref(),
+                        &turn,
+                        out.len(),
+                    )
+                    .await;
                     publish_background_report(
                         &reg,
                         id,

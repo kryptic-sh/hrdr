@@ -481,6 +481,7 @@ impl Agent {
             base_url: record.base_url.clone(),
             cwd: restored_cwd.display().to_string(),
             unix_style_paths: record.unix_style_paths,
+            writes: Default::default(),
         };
         let write_capable = !read_only;
         let cap = if write_capable {
