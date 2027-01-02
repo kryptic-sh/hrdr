@@ -24,6 +24,10 @@ use std::ops::{
     DerefMut,
 };
 use std::path::PathBuf;
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 use std::sync::{
     Arc,
     Mutex,
@@ -189,6 +193,15 @@ struct HandleInner {
     /// tool set for the built-in skill gate without taking the agent lock.
     skill_tools: crate::skills::SharedToolNames,
     history_slot: crate::HistorySlot,
+    /// Which state of the agent this is, no two alike in the process: see
+    /// [`AgentHandle::version`].
+    version: AtomicU64,
+}
+
+/// The next [`AgentHandle::version`], one counter for every agent.
+fn next_version() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 impl AgentHandle {
@@ -215,8 +228,21 @@ impl AgentHandle {
                 acp_quota,
                 skill_tools,
                 history_slot,
+                version: AtomicU64::new(next_version()),
             }),
         }
+    }
+
+    /// Changes each time the agent is reached to be changed, and is never
+    /// the same for two agents: equal values mean an unchanged agent. Read it
+    /// with the agent locked. What the agent shares with others (its todos,
+    /// goal and background list) changes without it.
+    pub(crate) fn version(&self) -> u64 {
+        self.inner.version.load(Ordering::Acquire)
+    }
+
+    fn touch(&self) {
+        self.inner.version.store(next_version(), Ordering::Release);
     }
 
     /// The agent's live registered tool names, readable without taking the agent
@@ -382,6 +408,9 @@ impl AgentHandle {
     }
 
     fn apply_pending(&self, agent: &mut Agent) {
+        if !self.pending_guard().ops.is_empty() {
+            self.touch();
+        }
         Self::take_and_apply(agent, &self.inner.pending);
         *self
             .inner
@@ -455,6 +484,7 @@ impl AgentHandle {
             inner,
             cwd: &self.inner.cwd,
             sandbox: &self.inner.sandbox,
+            handle: self,
         }
     }
 
@@ -467,6 +497,7 @@ impl AgentHandle {
             inner,
             cwd: &self.inner.cwd,
             sandbox: &self.inner.sandbox,
+            handle: self,
         })
     }
 
@@ -539,6 +570,7 @@ impl AgentHandle {
             drop(pending);
             self.apply_pending(&mut inner);
             let result = clear(&mut inner);
+            self.touch();
             self.pending_guard().clear_ran = true;
             return Some(result);
         }
@@ -621,12 +653,14 @@ pub struct AgentGuard<'a> {
     inner: MutexGuard<'a, Agent>,
     cwd: &'a Mutex<PathBuf>,
     sandbox: &'a Mutex<Arc<hrdr_tools::SandboxPolicy>>,
+    handle: &'a AgentHandle,
 }
 
 impl AgentGuard<'_> {
     /// Change the agent's working directory, keeping the handle's lock-free cwd
     /// and sandbox policy copies in step with it.
     pub fn set_cwd(&mut self, cwd: PathBuf) {
+        self.handle.touch();
         self.inner.set_cwd(cwd);
         *self.cwd.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.cwd();
         *self.sandbox.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.sandbox_policy();
@@ -643,6 +677,7 @@ impl Deref for AgentGuard<'_> {
 
 impl DerefMut for AgentGuard<'_> {
     fn deref_mut(&mut self) -> &mut Agent {
+        self.handle.touch();
         &mut self.inner
     }
 }

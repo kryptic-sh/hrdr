@@ -1,6 +1,7 @@
 //! What a delegated run saves of itself, beside its transcript.
 
 use super::*;
+use std::sync::PoisonError;
 use std::sync::atomic::{
     AtomicU64,
     Ordering,
@@ -38,8 +39,41 @@ pub(super) struct RunSnapshot {
 #[derive(Default)]
 pub(super) struct WriteOrder {
     issued: AtomicU64,
-    /// The generation of the newest write that landed.
-    landed: Mutex<u64>,
+    landed: Mutex<Landed>,
+}
+
+/// The newest write that landed.
+#[derive(Default)]
+struct Landed {
+    /// Its generation.
+    ticket: u64,
+    /// The state it wrote, where the writer said.
+    mark: Option<Mark>,
+}
+
+/// What tells one state of a run's agent from another, without serializing its
+/// history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Mark {
+    /// [`AgentHandle::version`].
+    version: u64,
+    /// What of the saved state changes without the agent being reached.
+    shared: String,
+}
+
+impl Mark {
+    /// The mark of the agent behind `handle`, with `agent` its lock.
+    pub(super) fn of(handle: &AgentHandle, agent: &Agent, usage: &AgentUsage) -> Self {
+        let todos = agent.ctx.todos.lock().unwrap_or_else(PoisonError::into_inner);
+        let goal = agent.ctx.goal.lock().unwrap_or_else(PoisonError::into_inner);
+        // Serializing these cannot fail; a failure would only compare equal
+        // to another.
+        let shared = serde_json::to_string(&(usage, &*todos, &*goal)).unwrap_or_default();
+        Self {
+            version: handle.version(),
+            shared,
+        }
+    }
 }
 
 impl WriteOrder {
@@ -55,16 +89,28 @@ impl WriteOrder {
     ///
     /// The error of `write`.
     pub(super) fn write(&self, ticket: u64, write: impl FnOnce() -> Result<()>) -> Result<()> {
-        let mut landed = self
-            .landed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ticket < *landed {
+        let mut landed = self.landed.lock().unwrap_or_else(PoisonError::into_inner);
+        if ticket < landed.ticket {
             return Ok(());
         }
         write()?;
-        *landed = ticket;
+        *landed = Landed { ticket, mark: None };
         Ok(())
+    }
+
+    /// Say that write `ticket` wrote the state `mark` names, unless a newer
+    /// one has landed since.
+    pub(super) fn wrote(&self, ticket: u64, mark: Mark) {
+        let mut landed = self.landed.lock().unwrap_or_else(PoisonError::into_inner);
+        if landed.ticket == ticket {
+            landed.mark = Some(mark);
+        }
+    }
+
+    /// Whether the newest write that landed wrote the state `mark` names.
+    pub(super) fn holds(&self, mark: &Mark) -> bool {
+        let landed = self.landed.lock().unwrap_or_else(PoisonError::into_inner);
+        landed.mark.as_ref() == Some(mark)
     }
 }
 

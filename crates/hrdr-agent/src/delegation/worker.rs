@@ -30,9 +30,10 @@ async fn close_run_stretch(
     if snapshot.path.is_some() {
         // The generation is taken with the agent still held, so generations
         // run in the order the states were read.
-        let (state, ticket) = {
-            let sub = sub.lock().await;
-            (sub.run_state(), snapshot.writes.ticket())
+        let (state, ticket, mark) = {
+            let agent = sub.lock().await;
+            let mark = Mark::of(sub, &agent, &usage);
+            (agent.run_state(), snapshot.writes.ticket(), mark)
         };
         // Off the runtime's threads: a large state takes a while to serialize
         // and sync to disk.
@@ -41,6 +42,9 @@ async fn close_run_stretch(
             .await
             .map_err(anyhow::Error::from)
             .and_then(|saved| saved);
+        if saved.is_ok() {
+            snapshot.writes.wrote(ticket, mark);
+        }
         if let Err(e) = saved {
             let notice = format!("this run's state could not be saved: {e:#}");
             // Logged as well: a run released under its turn has no entry left
