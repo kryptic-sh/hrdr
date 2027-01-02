@@ -41,10 +41,23 @@ struct Discovery {
 impl ChatGptSignIn {
     /// Sign the account out, keeping its client id and this machine's host id.
     ///
+    /// The tokens are cleared before the revocation is sent, which is done
+    /// without the lock: nothing else waits on it, and dropping the future
+    /// only leaves the revocation unconfirmed.
+    ///
     /// # Errors
     ///
     /// When there is no such account or the credential file cannot be changed.
     pub async fn sign_out(&self, client_id: &str) -> Result<SignOut> {
+        let refresh = self.forget_tokens(client_id).await?;
+        Ok(match refresh {
+            Some(refresh) => self.revoke(client_id, &refresh).await,
+            None => SignOut::NothingToRevoke,
+        })
+    }
+
+    /// Clear the account's tokens, giving the refresh token to revoke.
+    async fn forget_tokens(&self, client_id: &str) -> Result<Option<Secret>> {
         let _lock = lock::acquire(&self.credentials, self.lock_timeout).await?;
         let mut file = store::load(&self.credentials)?;
         // The token to revoke may be one a failed save left in memory.
@@ -53,32 +66,36 @@ impl ChatGptSignIn {
             .accounts
             .get_mut(client_id)
             .ok_or_else(|| anyhow!("no saved ChatGPT account with that client id"))?;
-        let outcome = match account.tokens.as_ref().and_then(|t| t.refresh.as_ref()) {
-            Some(refresh) => self.revoke(client_id, refresh).await,
-            None => SignOut::NothingToRevoke,
-        };
-        account.tokens = None;
+        let refresh = account.tokens.take().and_then(|tokens| tokens.refresh);
         account.id_token = None;
         store::save(&self.credentials, &file)?;
-        Ok(outcome)
+        Ok(refresh)
     }
 
     async fn revoke(&self, client_id: &str, refresh: &Secret) -> SignOut {
-        let mut attempt = 1;
-        loop {
-            let (retry, why) = match self.revocation_endpoint().await {
-                Ok(endpoint) => match http::revoke(endpoint, client_id, refresh).await {
-                    Ok(()) => return SignOut::Revoked,
-                    Err(failure) => failure,
-                },
-                Err(e) => (true, format!("{e:#}")),
-            };
-            if !retry || attempt == REVOKE_ATTEMPTS {
-                return SignOut::NotConfirmed(why);
+        let attempts = async {
+            let mut attempt = 1;
+            loop {
+                let failure = match self.revocation_endpoint().await {
+                    Ok(endpoint) => match http::revoke(endpoint, client_id, refresh).await {
+                        Ok(()) => return SignOut::Revoked,
+                        Err(failure) => failure,
+                    },
+                    Err(e) => http::RevokeError {
+                        retryable: true,
+                        reason: format!("{e:#}"),
+                    },
+                };
+                if !failure.retryable || attempt == REVOKE_ATTEMPTS {
+                    return SignOut::NotConfirmed(failure.reason);
+                }
+                tokio::time::sleep(REVOKE_RETRY_DELAY * attempt).await;
+                attempt += 1;
             }
-            tokio::time::sleep(REVOKE_RETRY_DELAY * attempt).await;
-            attempt += 1;
-        }
+        };
+        tokio::time::timeout(self.revoke_timeout, attempts)
+            .await
+            .unwrap_or_else(|_| SignOut::NotConfirmed("the revocation took too long".into()))
     }
 
     /// The discovered endpoint, which must be on the issuer's own origin: the

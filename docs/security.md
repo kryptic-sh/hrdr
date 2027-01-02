@@ -404,18 +404,22 @@ For `hrdr_agent::chatgpt_sign_in`, which is not wired to the UI yet
   `Debug` shows nothing. No error quotes a response body; only a plain error
   code and request id are repeated. `PendingSignIn::authorize_url` can carry
   `id_token_hint` and the email, so it goes to the browser only; `printable_url`
-  is the one to show.
+  is the one to show. The system's URL handler gets the authorization URL as an
+  argument, so `id_token_hint` and `state` show briefly in the process list.
 - The callback listener is on `127.0.0.1`, and only a `GET /auth/callback` with
   the attempt's `state` ends or completes it.
 - An ID token is accepted only when signed RS256 by the published key its `kid`
   names, with matching issuer, audience, expiry, nonce and a subject. The token
   never picks the algorithm.
 - Token and revocation requests follow no redirect, and the discovered
-  revocation endpoint must be on the issuer's `https` origin.
+  revocation endpoint must be on the issuer's `https` origin. Sign-out clears
+  the local tokens first and then revokes, for a bounded time.
 - One refresh at a time across processes: the lock is held over reload, request
-  and save, and the refresh runs as its own task so a cancelled caller cannot
-  stop it between spending a token and saving the replacement. A replacement
-  that cannot be saved is kept in memory and written on the next call.
+  and save, and the refresh runs as its own task so a cancelled caller does not
+  stop it between spending a token and saving the replacement. The runtime
+  shutting down does, so await `wait_for_refreshes` before quitting. A
+  replacement that cannot be saved is kept in memory and written on the next
+  call.
 
 ## Declined findings
 

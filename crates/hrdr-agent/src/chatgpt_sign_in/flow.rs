@@ -40,6 +40,9 @@ pub enum SignInTarget<'a> {
     New,
     /// A saved account, by its issued client id.
     Saved(&'a str),
+    /// A saved account, asking for consent again: only when the user chooses
+    /// to enable ChatGPT plan use after declining it.
+    EnablePlan(&'a str),
 }
 
 /// Why a sign-in attempt ended without an account.
@@ -97,15 +100,15 @@ pub struct PendingSignIn {
     saved: Option<Saved>,
     state: Secret,
     nonce: Secret,
+    host_id: String,
     verifier: Secret,
     authorize_url: Secret,
-    printable_url: String,
+    printable_url: Secret,
 }
 
 #[derive(Debug)]
 struct Saved {
     client_id: String,
-    sub: Option<String>,
 }
 
 impl ChatGptSignIn {
@@ -119,16 +122,26 @@ impl ChatGptSignIn {
     pub fn begin(&self, target: SignInTarget<'_>) -> Result<PendingSignIn, SignInError> {
         id_token::check_cpu()?;
         let host_id = host_id::load_or_mint(&self.host_id)?;
+        self.begin_on(host_id, target)
+    }
+
+    /// [`Self::begin`] with the host id already read, which is the one step
+    /// that can block on another process.
+    fn begin_on(
+        &self,
+        host_id: String,
+        target: SignInTarget<'_>,
+    ) -> Result<PendingSignIn, SignInError> {
+        let consent = matches!(target, SignInTarget::EnablePlan(_));
         let (saved, account) = match target {
             SignInTarget::New => (None, Account::default()),
-            SignInTarget::Saved(client_id) => {
+            SignInTarget::Saved(client_id) | SignInTarget::EnablePlan(client_id) => {
                 let account = store::load(&self.credentials)?
                     .accounts
                     .remove(client_id)
                     .ok_or_else(|| anyhow!("no saved ChatGPT account with that client id"))?;
                 let saved = Saved {
                     client_id: client_id.to_string(),
-                    sub: account.sub.clone(),
                 };
                 (Some(saved), account)
             }
@@ -162,11 +175,14 @@ impl ChatGptSignIn {
         if saved.is_none() {
             params.push(("agent_name_hint", AGENT_NAME_HINT));
         }
+        if consent {
+            params.push(("prompt", "consent"));
+        }
         let url = |params: &[(&str, &str)]| {
             reqwest::Url::parse_with_params(&self.endpoints.authorize, params)
                 .context("building the authorization URL")
         };
-        let printable_url = url(&params)?.to_string();
+        let printable_url = url(&params)?.to_string().into();
         if let Some(id_token) = &account.id_token {
             params.push(("id_token_hint", id_token.expose()));
         }
@@ -184,6 +200,7 @@ impl ChatGptSignIn {
             saved,
             state: state.into(),
             nonce: nonce.into(),
+            host_id,
             verifier: verifier.into(),
             authorize_url,
             printable_url,
@@ -201,7 +218,7 @@ impl PendingSignIn {
     /// The same request without the account hints, safe to show for pasting
     /// into a browser on this machine. It then asks which account to use.
     pub fn printable_url(&self) -> &str {
-        &self.printable_url
+        self.printable_url.expose()
     }
 
     /// Wait for the browser, exchange the code, validate the ID token and save.
@@ -250,7 +267,7 @@ impl PendingSignIn {
             Ok(response) => response,
             // A returning attempt never gets here, which limits it to one.
             Err(e) if self.saved.is_none() && e.code() == Some("invalid_grant") => {
-                let retry = sign_in.begin(SignInTarget::Saved(&client_id))?;
+                let retry = sign_in.begin_on(self.host_id, SignInTarget::Saved(&client_id))?;
                 return Ok(Finished::Retry(Box::new(retry)));
             }
             Err(e) => return Err(SignInError::Failed(e.into())),
@@ -270,17 +287,13 @@ impl PendingSignIn {
                 now_secs: crate::unix_millis() / 1000,
             },
         )?;
-        let other_account = || SignInError::failed("the browser signed in to a different account");
-        let expected_sub = self.saved.as_ref().and_then(|saved| saved.sub.as_deref());
-        if expected_sub.is_some_and(|sub| sub != identity.sub) {
-            return Err(other_account());
-        }
-
         let _lock = lock::acquire(&sign_in.credentials, sign_in.lock_timeout).await?;
         let mut file = store::load(&sign_in.credentials)?;
         let account = file.accounts.entry(client_id.clone()).or_default();
         if account.sub.as_ref().is_some_and(|sub| *sub != identity.sub) {
-            return Err(other_account());
+            return Err(SignInError::failed(
+                "the browser signed in to a different account",
+            ));
         }
         *account = Account {
             sub: Some(identity.sub),

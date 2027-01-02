@@ -2,16 +2,23 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::{
     LazyLock,
     Mutex,
     MutexGuard,
     PoisonError,
 };
-use std::time::Duration;
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use anyhow::anyhow;
+use tokio::sync::watch;
 
 use super::secret::Secret;
 use super::store::{
@@ -91,35 +98,116 @@ struct Unsaved {
     tokens: Tokens,
 }
 
-type UnsavedKey = (PathBuf, String);
+/// One account of one credential file.
+type AccountKey = (PathBuf, String);
 
-static UNSAVED: LazyLock<Mutex<HashMap<UnsavedKey, Unsaved>>> =
+static UNSAVED: LazyLock<Mutex<HashMap<AccountKey, Unsaved>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn unsaved() -> MutexGuard<'static, HashMap<UnsavedKey, Unsaved>> {
+fn unsaved() -> MutexGuard<'static, HashMap<AccountKey, Unsaved>> {
     UNSAVED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Accounts not to refresh early until the given time: one such refresh is
+/// under way, or did not succeed.
+static HELD_OFF: LazyLock<Mutex<HashMap<AccountKey, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn held_off() -> MutexGuard<'static, HashMap<AccountKey, Instant>> {
+    HELD_OFF.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Refresh tasks under way, counted per credential file.
+static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, watch::Sender<usize>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn in_flight(credentials: &Path) -> watch::Sender<usize> {
+    IN_FLIGHT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(credentials.to_path_buf())
+        .or_insert_with(|| watch::channel(0).0)
+        .clone()
+}
+
+/// Counts one refresh task until it ends or its runtime drops it.
+struct InFlight(watch::Sender<usize>);
+
+impl InFlight {
+    fn new(credentials: &Path) -> Self {
+        let count = in_flight(credentials);
+        count.send_modify(|n| *n += 1);
+        Self(count)
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
 }
 
 impl ChatGptSignIn {
     /// A usable access token for the account, refreshed if it is due.
     ///
-    /// Dropping the future does not stop a refresh already under way, so its
-    /// rotated token is still saved.
+    /// A token due for refresh but not yet expired is returned as it is when
+    /// the refresh is slow, fails or cannot get the lock.
+    ///
+    /// The refresh is a task of its own, so dropping this future does not stop
+    /// it between spending a refresh token and saving the replacement. Ending
+    /// the runtime does: see [`ChatGptSignIn::wait_for_refreshes`].
     ///
     /// # Errors
     ///
     /// See [`AccessError`].
     pub async fn access_token(&self, client_id: &str) -> Result<Access, AccessError> {
         let file = store::load(&self.credentials)?;
-        let pending = unsaved().contains_key(&self.unsaved_key(client_id));
+        let pending = unsaved().contains_key(&self.account_key(client_id));
         if !pending
             && let Some(account) = file.accounts.get(client_id)
             && let Some(tokens) = &account.tokens
-            && !due(tokens)
         {
-            return access(client_id, account, tokens);
+            if !due(tokens) {
+                return access(client_id, account, tokens);
+            }
+            if crate::unix_millis() < tokens.expires_at_ms {
+                let stored = access(client_id, account, tokens)?;
+                if too_early(tokens) {
+                    return Ok(stored);
+                }
+                return self.refresh_early(stored).await;
+            }
         }
-        self.refresh_apart(client_id, None).await
+        self.refresh_apart(client_id, None, self.lock_timeout).await
+    }
+
+    /// Refresh a token that still works, without making its caller pay for a
+    /// refresh that cannot be had.
+    async fn refresh_early(&self, stored: Access) -> Result<Access, AccessError> {
+        {
+            let mut held = held_off();
+            let key = self.account_key(&stored.client_id);
+            let now = Instant::now();
+            if held.get(&key).is_some_and(|until| now < *until) {
+                return Ok(stored);
+            }
+            held.insert(key, now + self.early_refresh_retry_delay);
+        }
+        let refresh = self.refresh_apart(&stored.client_id, None, self.early_refresh_timeout);
+        // On a timeout the task carries on, and saves what it gets.
+        match tokio::time::timeout(self.early_refresh_timeout, refresh).await {
+            Err(_) | Ok(Err(AccessError::Failed(_))) => Ok(stored),
+            Ok(outcome) => outcome,
+        }
+    }
+
+    /// Wait until no refresh of these credentials is under way in this process.
+    /// Await it before quitting: a refresh cut off by the runtime shutting down
+    /// can lose the rotated token, and the account must then sign in again.
+    pub async fn wait_for_refreshes(&self) {
+        let mut count = in_flight(&self.credentials).subscribe();
+        // The sender lives in the static, so the wait cannot fail.
+        let _ = count.wait_for(|n| *n == 0).await;
     }
 
     /// Call when `refused` got a `401`: refresh once, or just return the stored
@@ -134,24 +222,32 @@ impl ChatGptSignIn {
         client_id: &str,
         refused: &Secret,
     ) -> Result<Access, AccessError> {
-        self.refresh_apart(client_id, Some(refused.clone())).await
+        self.refresh_apart(client_id, Some(refused.clone()), self.lock_timeout)
+            .await
     }
 
-    /// Run the refresh as its own task, which a cancelled caller cannot stop
-    /// between spending a refresh token and saving its replacement.
+    /// Run the refresh as its own task, which a cancelled caller cannot stop.
     async fn refresh_apart(
         &self,
         client_id: &str,
         refused: Option<Secret>,
+        lock_timeout: Duration,
     ) -> Result<Access, AccessError> {
         let sign_in = self.clone();
         let client_id = client_id.to_string();
-        tokio::spawn(async move { sign_in.refresh_locked(&client_id, refused).await })
-            .await
-            .map_err(|_| anyhow!("the token refresh stopped unexpectedly"))?
+        // Counted before the task first runs.
+        let counted = InFlight::new(&self.credentials);
+        tokio::spawn(async move {
+            let _counted = counted;
+            sign_in
+                .refresh_locked(&client_id, refused, lock_timeout)
+                .await
+        })
+        .await
+        .map_err(|_| anyhow!("the token refresh stopped unexpectedly"))?
     }
 
-    fn unsaved_key(&self, client_id: &str) -> UnsavedKey {
+    fn account_key(&self, client_id: &str) -> AccountKey {
         (self.credentials.clone(), client_id.to_string())
     }
 
@@ -161,8 +257,9 @@ impl ChatGptSignIn {
         &self,
         client_id: &str,
         refused: Option<Secret>,
+        lock_timeout: Duration,
     ) -> Result<Access, AccessError> {
-        let _lock = lock::acquire(&self.credentials, self.lock_timeout).await?;
+        let _lock = lock::acquire(&self.credentials, lock_timeout).await?;
         let mut file = store::load(&self.credentials)?;
         self.save_held_tokens(&mut file, client_id)?;
         let account = file
@@ -174,8 +271,7 @@ impl ChatGptSignIn {
         let forced = refused.is_some_and(|refused| refused == tokens.access);
         let now = crate::unix_millis();
         let usable = !forced && now < tokens.expires_at_ms;
-        let too_early = tokens.earliest_refresh_at_ms.is_some_and(|at| now < at);
-        if !forced && (!due(&tokens) || (usable && too_early)) {
+        if !forced && (!due(&tokens) || (usable && too_early(&tokens))) {
             return access(client_id, &account, &tokens);
         }
         let Some(refresh) = tokens.refresh.clone() else {
@@ -202,7 +298,7 @@ impl ChatGptSignIn {
                 set_tokens(&mut file, client_id, Some(fresh.clone()));
                 if let Err(e) = store::save(&self.credentials, &file) {
                     unsaved().insert(
-                        self.unsaved_key(client_id),
+                        self.account_key(client_id),
                         Unsaved {
                             used: refresh,
                             tokens: fresh,
@@ -211,6 +307,7 @@ impl ChatGptSignIn {
                     tracing::error!("could not save a rotated ChatGPT refresh token: {e:#}");
                     return Err(AccessError::NotSaved(e));
                 }
+                held_off().remove(&self.account_key(client_id));
                 access(client_id, &account, &fresh)
             }
             Err(e)
@@ -222,7 +319,13 @@ impl ChatGptSignIn {
                 Err(AccessError::SignInAgain)
             }
             // The stored token still works for a while.
-            Err(_) if usable => access(client_id, &account, &tokens),
+            Err(_) if usable => {
+                held_off().insert(
+                    self.account_key(client_id),
+                    Instant::now() + self.early_refresh_retry_delay,
+                );
+                access(client_id, &account, &tokens)
+            }
             Err(e) => Err(AccessError::Failed(e.into())),
         }
     }
@@ -233,7 +336,7 @@ impl ChatGptSignIn {
         file: &mut CredentialFile,
         client_id: &str,
     ) -> Result<(), AccessError> {
-        let key = self.unsaved_key(client_id);
+        let key = self.account_key(client_id);
         let Some(held) = unsaved().remove(&key) else {
             return Ok(());
         };
@@ -257,6 +360,12 @@ impl ChatGptSignIn {
 fn due(tokens: &Tokens) -> bool {
     let margin_ms = REFRESH_MARGIN.as_millis() as u64;
     crate::unix_millis().saturating_add(margin_ms) >= tokens.expires_at_ms
+}
+
+fn too_early(tokens: &Tokens) -> bool {
+    tokens
+        .earliest_refresh_at_ms
+        .is_some_and(|at| crate::unix_millis() < at)
 }
 
 fn set_tokens(file: &mut CredentialFile, client_id: &str, tokens: Option<Tokens>) {

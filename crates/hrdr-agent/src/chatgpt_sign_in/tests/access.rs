@@ -143,7 +143,27 @@ async fn a_cancelled_caller_does_not_lose_the_rotated_token() {
     let waited =
         tokio::time::timeout(Duration::from_millis(100), sign_in.access_token(ISSUED)).await;
     assert!(waited.is_err(), "the caller gave up mid-refresh");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while stored(&sign_in)["tokens"]["refresh"] != "refresh-secret-2" {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the rotated token was never saved"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_refreshes_outlasts_one_whose_caller_left() {
+    let (mock, dir, sign_in) = signed_in(0).await;
+    // Nothing under way: no wait.
+    sign_in.wait_for_refreshes().await;
+    mock.state().hold_refresh = Duration::from_millis(300);
+    let waited =
+        tokio::time::timeout(Duration::from_millis(50), sign_in.access_token(ISSUED)).await;
+    assert!(waited.is_err(), "the caller gave up mid-refresh");
+    // Any handle on the same file sees it.
+    mock.sign_in(dir.path()).wait_for_refreshes().await;
     assert_eq!(stored(&sign_in)["tokens"]["refresh"], "refresh-secret-2");
 }
 
@@ -234,4 +254,118 @@ async fn a_rotated_token_that_cannot_be_saved_is_reported_and_kept() {
         1,
         "the held token needed no second refresh"
     );
+}
+
+#[tokio::test]
+async fn a_token_that_still_works_is_not_held_up_by_a_held_lock() {
+    let (mock, _dir, mut sign_in) = signed_in(100).await;
+    let _held = super::super::lock::acquire(&sign_in.credentials, Duration::from_secs(1))
+        .await
+        .unwrap();
+    sign_in.early_refresh_timeout = Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let access = sign_in.access_token(ISSUED).await.unwrap();
+    assert_eq!(access.token.expose(), "access-secret-1");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(refreshes(&mock), 0);
+}
+
+#[tokio::test]
+async fn a_stalled_early_refresh_costs_parallel_callers_one_short_wait() {
+    let (mock, _dir, mut sign_in) = signed_in(100).await;
+    // Longer than any caller may wait; the mock releases it after this.
+    mock.state().hold_refresh = Duration::from_secs(4);
+    sign_in.early_refresh_timeout = Duration::from_millis(300);
+    let call = || sign_in.access_token(ISSUED);
+    let started = std::time::Instant::now();
+    let all = tokio::join!(call(), call(), call(), call(), call(), call());
+    for access in [all.0, all.1, all.2, all.3, all.4, all.5] {
+        assert_eq!(access.unwrap().token.expose(), "access-secret-1");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    // The one request carries on and its result is kept.
+    sign_in.wait_for_refreshes().await;
+    assert_eq!(refreshes(&mock), 1);
+    assert_eq!(stored(&sign_in)["tokens"]["refresh"], "refresh-secret-2");
+}
+
+#[tokio::test]
+async fn a_failed_early_refresh_is_not_repeated_at_once() {
+    let (mock, _dir, mut sign_in) = signed_in(100).await;
+    sign_in.early_refresh_retry_delay = Duration::from_secs(1);
+    let down = (503, json!({"error": "temporarily_unavailable"}));
+    mock.state().token_replies.push_back(down);
+    for _ in 0..3 {
+        sign_in.access_token(ISSUED).await.unwrap();
+    }
+    assert_eq!(refreshes(&mock), 1);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let access = sign_in.access_token(ISSUED).await.unwrap();
+    assert_eq!(access.token.expose(), "access-secret-2");
+    assert_eq!(refreshes(&mock), 2);
+}
+
+/// Refresh with a `401`, with the file blocked so the replacement cannot be
+/// saved, then restore it. Gives what the file held.
+async fn leave_a_token_unsaved(mock: &Mock, sign_in: &ChatGptSignIn) -> Vec<u8> {
+    let access = sign_in.access_token(ISSUED).await.unwrap();
+    let path = sign_in.credentials.clone();
+    let original = std::fs::read(&path).unwrap();
+    let blocked = path.clone();
+    mock.state().on_token = Some(Box::new(move || {
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    }));
+    let error = sign_in.refresh_refused(ISSUED, &access.token).await;
+    assert!(matches!(error, Err(AccessError::NotSaved(_))), "{error:?}");
+    std::fs::remove_dir(path.join("in-the-way")).unwrap();
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    original
+}
+
+#[tokio::test]
+async fn a_held_token_is_saved_even_while_the_stored_one_is_fresh() {
+    let (mock, _dir, sign_in) = signed_in(3600).await;
+    leave_a_token_unsaved(&mock, &sign_in).await;
+    let access = sign_in.access_token(ISSUED).await.unwrap();
+    assert_eq!(access.token.expose(), "access-secret-2");
+    assert_eq!(stored(&sign_in)["tokens"]["refresh"], "refresh-secret-2");
+}
+
+#[tokio::test]
+async fn a_held_token_is_dropped_when_the_file_has_moved_on() {
+    let (mock, _dir, sign_in) = signed_in(3600).await;
+    let original = leave_a_token_unsaved(&mock, &sign_in).await;
+    // Another process signs in again meanwhile.
+    let newer = String::from_utf8(original)
+        .unwrap()
+        .replace("access-secret-1", "access-of-another")
+        .replace("refresh-secret-1", "refresh-of-another");
+    std::fs::write(&sign_in.credentials, newer).unwrap();
+    let access = sign_in.access_token(ISSUED).await.unwrap();
+    assert_eq!(access.token.expose(), "access-of-another");
+    assert_eq!(stored(&sign_in)["tokens"]["refresh"], "refresh-of-another");
+}
+
+#[tokio::test]
+async fn a_token_request_follows_no_redirect() {
+    let (mock, _dir, sign_in) = signed_in(0).await;
+    let elsewhere = Mock::start().await;
+    mock.state().redirect_to = Some(elsewhere.base.clone());
+    let error = sign_in.access_token(ISSUED).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 307"), "{error}");
+    assert!(elsewhere.requests_to("/token").is_empty());
+}
+
+#[tokio::test]
+async fn a_network_failure_says_what_caused_it() {
+    let (_mock, _dir, mut sign_in) = signed_in(0).await;
+    sign_in.endpoints.token = "http://127.0.0.1:1/token".into();
+    let error = sign_in.access_token(ISSUED).await.unwrap_err().to_string();
+    assert!(error.contains("refused"), "{error}");
 }
