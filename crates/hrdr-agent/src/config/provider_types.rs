@@ -214,6 +214,9 @@ pub enum ProviderAuthState {
     Key,
     /// Trusted ChatGPT OAuth with usable or refreshable credentials.
     OAuth,
+    /// Signed in with ChatGPT, but the plan permission was declined: requests
+    /// are refused until it is enabled.
+    PlanUseOff,
     /// A remote provider that serves *some* of its models to callers with no
     /// account at all — today only OpenCode Zen, which takes the literal key
     /// `public` and answers for its zero-cost models (see [`public_api_key`]).

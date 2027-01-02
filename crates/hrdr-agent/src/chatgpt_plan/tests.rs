@@ -328,6 +328,24 @@ async fn an_account_keeps_a_listed_model_and_otherwise_gets_the_default() {
     }
 }
 
+#[test]
+fn a_declined_plan_permission_is_not_reported_as_ready() {
+    hrdr_test_support::with_test_env(|_| {
+        save_user_sign_in();
+        let openai = crate::builtin_provider("openai").unwrap();
+        let state = || crate::provider_auth_state("openai", &openai, None, None);
+        // `$OPENAI_API_KEY` or a saved key comes first, and says nothing here.
+        if crate::resolve_api_key("openai", &openai, None, None).is_some() {
+            return;
+        }
+        assert_eq!(state(), crate::ProviderAuthState::OAuth);
+        let path = crate::config_dir().unwrap().join("chatgpt-auth.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("chatgpt.tokens.use.direct", "email")).unwrap();
+        assert_eq!(state(), crate::ProviderAuthState::PlanUseOff);
+    });
+}
+
 #[tokio::test]
 async fn quitting_gives_up_on_a_wait_past_its_limit() {
     let dir = tempfile::tempdir().unwrap();
