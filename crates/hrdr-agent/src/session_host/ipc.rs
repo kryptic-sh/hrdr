@@ -746,6 +746,9 @@ pub(super) struct WireWaitOutcome {
     turn_ended: Option<TurnOutcome>,
     timed_out: bool,
     has_more: bool,
+    /// Absent from an owner started by an older version.
+    #[serde(default)]
+    missed_events: u64,
 }
 
 fn wire_event(event: SessionEvent) -> Option<WireEvent> {
@@ -784,6 +787,7 @@ impl From<WaitOutcome> for WireWaitOutcome {
             turn_ended: outcome.turn_ended,
             timed_out: outcome.timed_out,
             has_more: outcome.has_more,
+            missed_events: outcome.missed_events,
         }
     }
 }
@@ -827,6 +831,7 @@ impl From<WireWaitOutcome> for WaitOutcome {
             turn_ended: outcome.turn_ended,
             timed_out: outcome.timed_out,
             has_more: outcome.has_more,
+            missed_events: outcome.missed_events,
         }
     }
 }

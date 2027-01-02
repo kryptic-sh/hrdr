@@ -94,5 +94,31 @@ pub(crate) fn report_json(report: &SessionReport) -> Value {
     if let Some(error) = &report.error {
         value["error"] = Value::String(error.clone());
     }
+    if report.missed_events > 0 {
+        value["missed_events"] = report.missed_events.into();
+    }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_names_missed_events_only_when_there_are_some() {
+        let report = |missed_events| {
+            report_json(&SessionReport {
+                final_text: String::new(),
+                from_cursor: hrdr_agent::EventCursor::new(0),
+                turn_end: None,
+                usage: Default::default(),
+                cost_usd: 0.0,
+                cost_partial: false,
+                error: None,
+                missed_events,
+            })
+        };
+        assert_eq!(report(3)["missed_events"], 3);
+        assert!(report(0).get("missed_events").is_none());
+    }
 }

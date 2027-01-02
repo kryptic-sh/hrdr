@@ -233,6 +233,10 @@ pub use session_host::{
     TrustMode,
     WaitOutcome,
 };
+pub use session_host::{
+    missed_events_notice,
+    missed_events_record,
+};
 mod stamp;
 pub use stamp::{
     EventStamp,

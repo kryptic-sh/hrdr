@@ -500,6 +500,10 @@ pub struct SessionReport {
     pub cost_partial: bool,
     /// A failed tool, guardrail or turn error after `from_cursor`, if any.
     pub error: Option<String>,
+    /// How many events after `from_cursor` the host log no longer holds. The
+    /// fields above are kept apart from the log and still cover them.
+    #[serde(default)]
+    pub missed_events: u64,
 }
 
 /// What a session is doing now.
@@ -540,6 +544,9 @@ pub struct WaitOutcome {
     pub timed_out: bool,
     /// Whether more events follow past `next`.
     pub has_more: bool,
+    /// How many events between the requested cursor and `next` the bounded
+    /// host log had already dropped. Zero for a reader that keeps up.
+    pub missed_events: u64,
 }
 
 /// Why a session operation failed.

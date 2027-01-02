@@ -88,6 +88,11 @@ reader has armed it. The other frontends (`hrdr run`, `hrdr mcp`, ACP) save at
 the end of a turn only. A delegated agent sends no `History`: no log may keep a
 copy of a history per round ([performance.md](performance.md#sub-agent-memory)).
 
+**A session host's event log is bounded** (`session_host/events.rs`), and an
+ephemeral session's history is read out of it, having no file: past the limit
+the oldest records are gone, and the history opens with a notice saying how
+many.
+
 ## Persistence format
 
 - Session and transcript persistence carry no removed fields and neither uses
@@ -524,6 +529,12 @@ Each run ends with one class, as an exit status and on the `--json` stream
 
 A run ended by SIGINT, SIGTERM or SIGHUP, or by Ctrl+C or a console close on
 Windows, ends by the signal, without a closing event.
+
+A run loses no output to the bound on its host's event log: it is the only
+reader, so the log drops nothing it has not read
+(`SessionHandle::keep_unread_events`). The agent is never held back, which could
+deadlock against tools and asks, so while stdout stalls the log grows by what is
+still to be printed.
 
 On `--json`, the run's opening input is `{"type":"prompt","text":…}`; later
 queued input stays `{"type":"steer","text":…}`. Canonical event lines (`prompt`,

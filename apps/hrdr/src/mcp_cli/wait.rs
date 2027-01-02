@@ -61,6 +61,9 @@ pub(crate) async fn session_wait(
     let timeout_ms = args.timeout_ms.unwrap_or(WAIT_DEFAULT_MS).min(WAIT_MAX_MS);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
     let mut cursor = from;
+    // Events the host log dropped before this call read them, over every page
+    // it went through.
+    let mut missed = 0_u64;
     let mut cancel = cancel;
     let mut progress_value = 0.0_f64;
     let mut next_progress = progress_token.as_ref().map(|_| tokio::time::Instant::now());
@@ -109,31 +112,42 @@ pub(crate) async fn session_wait(
             WaitTurn::Progress => continue,
             WaitTurn::Cancelled => {
                 if let Ok(page) = target.wait(cursor, Duration::ZERO).await {
+                    missed += page.missed_events;
                     let records = collect_records(page.events);
                     if !records.is_empty() || page.turn_ended.is_some() {
-                        let text = build_page(
-                            &records,
-                            page.next.get(),
-                            page.has_more,
-                            false,
-                            page.turn_ended.as_ref(),
-                            &page.snapshot,
+                        let text = with_missed(
+                            build_page(
+                                &records,
+                                page.next.get(),
+                                page.has_more,
+                                false,
+                                page.turn_ended.as_ref(),
+                                &page.snapshot,
+                            ),
+                            missed,
                         )
                         .to_string();
                         return Ok(text);
                     }
-                    return Ok(page_json(
-                        &[],
-                        page.next.get(),
-                        page.has_more,
-                        false,
-                        None,
-                        &page.snapshot,
+                    return Ok(with_missed(
+                        page_json(
+                            &[],
+                            page.next.get(),
+                            page.has_more,
+                            false,
+                            None,
+                            &page.snapshot,
+                        ),
+                        missed,
                     )
                     .to_string());
                 }
                 let snapshot = target.snapshot().await.map_err(session_error_text)?;
-                return Ok(page_json(&[], cursor.get(), false, false, None, &snapshot).to_string());
+                return Ok(with_missed(
+                    page_json(&[], cursor.get(), false, false, None, &snapshot),
+                    missed,
+                )
+                .to_string());
             }
             WaitTurn::Waited(result) => {
                 let page = match *result {
@@ -143,20 +157,26 @@ pub(crate) async fn session_wait(
                             Ok(snapshot) => snapshot,
                             Err(error) => return Err(session_error_text(error)),
                         };
-                        return Ok(
-                            page_json(&[], cursor.get(), false, false, None, &snapshot).to_string()
-                        );
+                        return Ok(with_missed(
+                            page_json(&[], cursor.get(), false, false, None, &snapshot),
+                            missed,
+                        )
+                        .to_string());
                     }
                     Err(error) => return Err(session_error_text(error)),
                 };
+                missed += page.missed_events;
                 if page.timed_out {
-                    return Ok(page_json(
-                        &[],
-                        page.next.get(),
-                        page.has_more,
-                        true,
-                        page.turn_ended.as_ref(),
-                        &page.snapshot,
+                    return Ok(with_missed(
+                        page_json(
+                            &[],
+                            page.next.get(),
+                            page.has_more,
+                            true,
+                            page.turn_ended.as_ref(),
+                            &page.snapshot,
+                        ),
+                        missed,
                     )
                     .to_string());
                 }
@@ -167,6 +187,7 @@ pub(crate) async fn session_wait(
                     turn_ended,
                     timed_out,
                     has_more,
+                    missed_events: _,
                 } = page;
                 let records = collect_records(events);
                 if records.is_empty() && turn_ended.is_none() {
@@ -174,25 +195,37 @@ pub(crate) async fn session_wait(
                     // waiting inside the same bounded timeout.
                     cursor = next;
                     if tokio::time::Instant::now() >= deadline {
-                        return Ok(
-                            page_json(&[], cursor.get(), has_more, true, None, &snapshot)
-                                .to_string(),
-                        );
+                        return Ok(with_missed(
+                            page_json(&[], cursor.get(), has_more, true, None, &snapshot),
+                            missed,
+                        )
+                        .to_string());
                     }
                     continue;
                 }
-                return Ok(build_page(
-                    &records,
-                    next.get(),
-                    has_more,
-                    timed_out,
-                    turn_ended.as_ref(),
-                    &snapshot,
+                return Ok(with_missed(
+                    build_page(
+                        &records,
+                        next.get(),
+                        has_more,
+                        timed_out,
+                        turn_ended.as_ref(),
+                        &snapshot,
+                    ),
+                    missed,
                 )
                 .to_string());
             }
         }
     }
+}
+
+/// Add `missed_events` to a wait page, when the host log dropped any.
+fn with_missed(mut page: Value, missed: u64) -> Value {
+    if missed > 0 {
+        page["missed_events"] = missed.into();
+    }
+    page
 }
 
 fn collect_records(events: Vec<SessionEvent>) -> Vec<(u64, Value)> {
@@ -310,4 +343,15 @@ async fn send_progress(state: &Arc<ServerState>, token: &Value, progress: f64) {
         "params": params,
     });
     let _ = state.send(&notification).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_page_names_missed_events_only_when_there_are_some() {
+        assert_eq!(with_missed(json!({}), 3), json!({ "missed_events": 3 }));
+        assert_eq!(with_missed(json!({}), 0), json!({}));
+    }
 }
