@@ -114,12 +114,23 @@ condition of slice 2 is not met: tools and replayed reasoning work.
   `max_output_tokens` was accepted once, but the docs say to omit it.
 - **Images** work.
 - **Usage:** no quota header on a response.
-- **Caching is unreliable:** of 43 requests that repeated a prefix of about
-  3,000 to 7,700 tokens, 2 reported cached tokens. Moving the prompt from
-  `instructions` to a `developer` message, waiting 12 seconds and adding tools
-  did not change that; `prompt_cache_options` is refused. Not compared with the
-  old login in the same test. Keep sending `prompt_cache_key`, and measure it in
-  a real session before landing.
+- **Caching needs a `session-id` header.** Without it, 2 of 43 requests that
+  repeated a prefix reported cached tokens. With a stable `session-id` per
+  conversation, every repeat hit, with all but about 25 tokens cached, on
+  `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-5.6-luna`. `thread-id` alone,
+  `x-codex-turn-state` alone and `prompt_cache_key` alone did nothing. OpenAI's
+  sign-in pages don't mention the header; the open-source Codex client sends it.
+- **Caching also needs the prompt in `input`.** On `gpt-6.2-sol`, text in
+  `instructions` is never cached, as OpenAI's
+  [caching guide](https://developers.openai.com/api/docs/guides/prompt-caching)
+  says of GPT-6.2 and later. A `developer` message after `additional_tools`, the
+  layout Responses Lite already uses, is.
+- **Busy server:** `subscription_sharing_user_unavailable` came back once in the
+  middle of a run, so the retry in slice 4 is needed.
+
+For slice 4: send `session-id` with the value of `prompt_cache_key`, not hrdr's
+session id, which a user can name; each agent keeps its own. Always put the
+prompt in a `developer` message. Check both in a real hrdr session with tools.
 
 ## Limits to write down for users
 
