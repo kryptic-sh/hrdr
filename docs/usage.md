@@ -42,10 +42,10 @@ Verified against the tree on 2027-01-01.
   what a backend reads off a model response, or off the refusal of one:
   `source`, `received_at`, `tier` and `pools`. `QuotaPool::lapsed` is an
   exhausted pool whose every meter's `resets_at` has passed; the TUI leaves such
-  a pool off the page, the `quota` map and the badge, whatever its source (a
-  Codex response, an ACP agent's snapshot or a 429). Snapshots and reports are
-  held in memory only (`App::provider_usage`, `AgentUsage::quota`), so changing
-  their shape needs no migration.
+  a pool off the page, the `quota` map and the badge, whatever its source (an
+  ACP agent's snapshot or a 429). Snapshots and reports are held in memory only
+  (`App::provider_usage`, `AgentUsage::quota`), so changing their shape needs no
+  migration.
 - **The local ledger** is `usage_ledger_path()`
   (`$XDG_DATA_HOME/hrdr/usage-ledger.jsonl`), one `UsageLedgerEntry` per model
   call, appended by `Agent::record_usage_ledger` from the normal, compaction and
@@ -54,24 +54,21 @@ Verified against the tree on 2027-01-01.
   sums rolling `WEEK_WINDOW_SECS` and `MONTH_WINDOW_SECS` totals.
 - **Collection** is `collect_connected_provider_usage`. Candidates are the
   configured model's provider, every `[providers.*]` entry, every
-  `BUILTIN_PROVIDERS` entry with a key or OAuth login, every provider in the
-  ledger, and every live ACP session. An ACP candidate becomes
+  `BUILTIN_PROVIDERS` entry with a key or a ChatGPT sign-in, every provider in
+  the ledger, and every live ACP session. An ACP candidate becomes
   `Acp { tier, pools }` from its live session (`AcpLiveQuota`: the tier, the
   pools, when they arrived and any error; see ACP agents below, and
   `ProviderUsageSnapshot::apply_acp_live`), with source `acp` when the agent
   reports quota or the request for it failed, and its billing and where it was
   resolved from the live session (the detected auth kind included), else the
-  provider's config (configured or preset default); the ChatGPT OAuth login
-  becomes `Subscription` with the tier and pools of the live Codex `QuotaReport`
-  passed in, if any, its `source` and `fetched_at` the report's own
-  (`response_headers` or `stream_event`, and when it arrived), nothing fetched
-  (before the first response, source `response_headers` and no `fetched_at`);
-  `deepseek` calls `fetch_deepseek_balance` (`/user/balance`); `openrouter`
-  calls `fetch_openrouter_key_usage` (`/api/v1/key`, `Prepaid` when
-  `limit_remaining` is set, else `Metered`, with remote weekly/monthly USD used
-  when larger than the ledger's and `usage_daily` as `today_cost_usd`); either
-  without an API key keeps source `http_fetch` with the error
-  `USAGE_NO_API_KEY_ERROR`, or with a key and no `base_url`,
+  provider's config (configured or preset default); a signed-in ChatGPT plan
+  becomes `Subscription` with no pools, source `none` and a link to the usage
+  page, nothing fetched; `deepseek` calls `fetch_deepseek_balance`
+  (`/user/balance`); `openrouter` calls `fetch_openrouter_key_usage`
+  (`/api/v1/key`, `Prepaid` when `limit_remaining` is set, else `Metered`, with
+  remote weekly/monthly USD used when larger than the ledger's and `usage_daily`
+  as `today_cost_usd`); either without an API key keeps source `http_fetch` with
+  the error `USAGE_NO_API_KEY_ERROR`, or with a key and no `base_url`,
   `USAGE_NO_BASE_URL_ERROR`; everything else is `Metered` with source `none`. A
   built-in preset's `console_url` and `usage_route` come from the table behind
   `builtin_provider` (`BuiltinUsageFacts`, read with `builtin_usage_facts` in
@@ -85,15 +82,6 @@ Verified against the tree on 2027-01-01.
   `AgentUsage::rate_limits` through `AgentEvent::Usage`. These are per-model API
   rate limits, not plan windows, and no usage card is built from them; the
   status line shows them as they are.
-- **Live Codex quota** comes from `crates/hrdr-llm/src/codex_quota.rs`. The
-  Codex backend replaces the client's quota slot with `codex_quota_from_headers`
-  on every successful response, before its body is read (a response without
-  quota headers clears it), and folds each `codex.rate_limits` stream event into
-  it with `QuotaReport::merge`, which replaces the pools the event names and
-  keeps the others. `Client::quota_report` reads the slot after the call, and
-  the report reaches `AgentUsage::quota` through `AgentEvent::Usage`, beside
-  `rate_limits`. The mapping is under
-  [ChatGPT OAuth (Codex)](#chatgpt-oauth-codex).
 - **OpenCode Go's spent limits** come from `crates/hrdr-llm/src/go_quota.rs`. A
   client whose `base_url` is Go (`is_opencode_go`: the `opencode.ai` host with a
   `go` path segment, which Zen's `/zen/v1` lacks) reads a non-success response
@@ -121,9 +109,7 @@ Verified against the tree on 2027-01-01.
   [OpenCode Go](#opencode-go).
 - **The TUI** (`crates/hrdr-tui/src/app/commands/usage_view.rs`): `usage_cmd`
   opens the page at once and starts `spawn_provider_usage_refresh`; `r` calls
-  `refresh_provider_usage`. `live_oauth_quota` takes `quota` from a
-  ChatGPT-OAuth pane, preferring the active pane, then the main pane, then the
-  sub-agents in order, and `collect_live_acp_quota` reads each pane's live ACP
+  `refresh_provider_usage`. `collect_live_acp_quota` reads each pane's live ACP
   quota handle from its `AgentHandle` without the agent's lock (the first pane
   on a provider keeps it), so a busy pane still contributes its connection. The
   refresh runs the collection on what each ACP connection holds while it asks
@@ -140,22 +126,22 @@ Verified against the tree on 2027-01-01.
   its cached snapshot, else its live `rate_limits`: the tier, the first two
   meters with a share used, and the worst of an exhausted pool, an `exceeded` or
   a `warning` meter, leaving out unavailable pools as hudr hides their buckets).
-  hudr labels a bucket it does not know by its key, so a ChatGPT account's
-  `codex` and `codex_other` limits, which both have `primary` and `secondary`,
-  show as `primary`, `secondary`, `codex_other/primary` and
-  `codex_other/secondary`; a report whose meter ids are distinct keeps bare ids.
-  hudr orders such buckets by key, not by pool. The page itself is the shared
-  report (below); `App::render_usage_page` hands it the panes, the cached cards,
-  the glyph mode and the width the modal gives its text (`terminal_width`,
-  `PAGE_ROW_COLS` before the first frame measures the terminal). When a refresh
-  lands, after the live ACP snapshots are applied, `apply_refusal_quotas` puts
-  the newest `too_many_requests` report each provider's panes hold (by
-  `received_at`) onto that provider's snapshot through `apply_refusal_quota`: a
-  `Metered` card becomes `Subscription` with the report's unlapsed pools, source
-  and time, and a card of any other kind is left alone; a card an earlier
-  refusal made takes the later one. A main-pane `Quota` event does the same, so
-  an open `/usage` page shows a refusal as it arrives. That is how `go`'s card
-  shows a spent limit; Zen's never does, as no Zen client fills its slot.
+  hudr labels a bucket it does not know by its key, so two pools such as `codex`
+  and `codex_other`, which both have `primary` and `secondary`, show as
+  `primary`, `secondary`, `codex_other/primary` and `codex_other/secondary`; a
+  report whose meter ids are distinct keeps bare ids. hudr orders such buckets
+  by key, not by pool. The page itself is the shared report (below);
+  `App::render_usage_page` hands it the panes, the cached cards, the glyph mode
+  and the width the modal gives its text (`terminal_width`, `PAGE_ROW_COLS`
+  before the first frame measures the terminal). When a refresh lands, after the
+  live ACP snapshots are applied, `apply_refusal_quotas` puts the newest
+  `too_many_requests` report each provider's panes hold (by `received_at`) onto
+  that provider's snapshot through `apply_refusal_quota`: a `Metered` card
+  becomes `Subscription` with the report's unlapsed pools, source and time, and
+  a card of any other kind is left alone; a card an earlier refusal made takes
+  the later one. A main-pane `Quota` event does the same, so an open `/usage`
+  page shows a refusal as it arrives. That is how `go`'s card shows a spent
+  limit; Zen's never does, as no Zen client fills its slot.
 - **The report** is built in `hrdr-agent`
   (`crates/hrdr-agent/src/usage_report.rs`), so the page and the agent's tool
   render one text. `render_usage_page` is the session summary (the panes' own
@@ -211,70 +197,23 @@ Verified against the tree on 2027-01-01.
   drops every other notification.
 - **The ACP tier** is read from `_meta.antigravity.tier` only (`acp_tier()` on
   `SessionNewResult` / `SessionLoadResult`).
-- **A refused Codex call reports no quota.** The `x-codex-*` headers are read
-  only off a successful response, so while the account is blocked (a 429) the
-  card and the bar keep the last successful reading, which can show a window
-  short of its limit. Reading the limit off the 429 would be the same capture
-  hrdr does for OpenCode Go (`go_quota.rs`).
 
 ## Sources by provider
 
-| Provider                          | Billing                                     | Source that exists                                                                                                              | hrdr reads it                                    |
-| --------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `claude` (API key)                | metered                                     | `anthropic-ratelimit-*` headers (API rate limits, not plan windows); an organization usage and cost API that needs an admin key | headers yes; usage API no, card neutral          |
-| Claude over ACP (`claude-acp`)    | metered (Enterprise login: subscription)    | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
-| `openai` (API key)                | metered                                     | no plan windows; an organization usage API that needs an admin key                                                              | ledger only, card neutral                        |
-| `openai` on ChatGPT OAuth (Codex) | subscription                                | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                                                      | yes                                              |
-| `openai` on the ChatGPT plan      | subscription                                | none: no quota header on a response; the account's usage page                                                                   | ledger only; console linked                      |
-| `go` (OpenCode Go)                | subscription (5h, weekly, monthly)          | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | the 429; route not yet, route and console shown  |
-| `zen` (OpenCode Zen)              | prepaid credits (console)                   | workspace CSV usage export (below)                                                                                              | not yet; route and console shown                 |
-| `command-code`                    | credits, 5h and weekly caps                 | none documented (below)                                                                                                         | ledger only; "none documented", console linked   |
-| `xai`                             | metered                                     | not investigated (no usage source in hrdr)                                                                                      | ledger only                                      |
-| `deepseek`                        | prepaid                                     | `GET /user/balance`                                                                                                             | yes                                              |
-| `openrouter`                      | prepaid or metered                          | `GET /api/v1/key`                                                                                                               | yes, `usage_daily` as today's spend (this key's) |
-| `local`                           | none                                        | none                                                                                                                            | ledger only                                      |
-| ACP presets and `kind = "acp"`    | per agent (`billing` or detected auth kind) | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status`                                  | context size, cost, tokens and quota             |
-
-### ChatGPT OAuth (Codex)
-
-Verified in `openai/codex` at `ad29dc197a`
-(`codex-rs/codex-api/src/rate_limits.rs`); OpenAI does not document these.
-
-- **Headers**, per limit family:
-  `x-codex-primary-{used-percent,window-minutes,reset-at}` and the same for
-  `secondary`, plus `x-codex-limit-name`. Other metered limits arrive as further
-  families named by their limit id (`x-<limit_id>-primary-…`;
-  `parse_all_rate_limits` collects them). Credits are
-  `x-codex-credits-{has-credits,unlimited,balance}`.
-  `x-codex-rate-limit-reached-type` says which limit was hit.
-- **SSE event** `{"type": "codex.rate_limits", …}` carries `plan_type`,
-  `rate_limits` with `primary` / `secondary` windows (`used_percent`,
-  `window_minutes`, `reset_at`), `credits` (`has_credits`, `unlimited`,
-  `balance`) and `limit_name` (`parse_rate_limit_event`).
-- Both arrive only with a model response, so nothing is known before the first
-  turn of a session.
-
-hrdr reads both (`codex_quota.rs`) with Codex's rules: a window needs its
-`used-percent` (a finite number), and a header window at `0` with no length and
-no reset time is the server's placeholder, not a window; credits need both
-flags. The event's limit id is `metered_limit_name`, else `limit_name`, else
-`codex`; ids are lowercased with `-` read as `_` (`x-codex-other-…` is
-`codex_other`). The mapping onto pools and meters is hrdr's:
-
-- Each limit is a pool with the limit's id, labelled with its `-limit-name` when
-  the headers send one (an event, which sends none, keeps the label the headers
-  gave). Its state is `exhausted` when a window is at 100% or more, else
-  `available`; meters carry no `status`, since Codex sends none.
-- `primary` and `secondary` are meters with those ids: `used_pct`, `window_secs`
-  (`window-minutes` × 60) labelled by the length (`5h`, `7d`), and `resets_at`.
-  A zero or negative length or reset time is no figure.
-- The credits are a `credits` pool, `available` while the account has credits or
-  they are unlimited (described as `unlimited`), else `unavailable` — a plan
-  without credits has not run out of any — with a `balance` meter (`remaining`,
-  unit `credits`) when a balance is sent.
-- `plan_type` (event only) is the card's tier, trimmed and otherwise as sent
-  (`plus`, `pro`, …); an empty one is no tier.
-- `x-codex-rate-limit-reached-type` and `x-codex-promo-message` are not read.
+| Provider                       | Billing                                     | Source that exists                                                                                                              | hrdr reads it                                    |
+| ------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `claude` (API key)             | metered                                     | `anthropic-ratelimit-*` headers (API rate limits, not plan windows); an organization usage and cost API that needs an admin key | headers yes; usage API no, card neutral          |
+| Claude over ACP (`claude-acp`) | metered (Enterprise login: subscription)    | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
+| `openai` (API key)             | metered                                     | no plan windows; an organization usage API that needs an admin key                                                              | ledger only, card neutral                        |
+| `openai` on the ChatGPT plan   | subscription                                | none: no quota header on a response; the account's usage page                                                                   | ledger only; console linked                      |
+| `go` (OpenCode Go)             | subscription (5h, weekly, monthly)          | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | the 429; route not yet, route and console shown  |
+| `zen` (OpenCode Zen)           | prepaid credits (console)                   | workspace CSV usage export (below)                                                                                              | not yet; route and console shown                 |
+| `command-code`                 | credits, 5h and weekly caps                 | none documented (below)                                                                                                         | ledger only; "none documented", console linked   |
+| `xai`                          | metered                                     | not investigated (no usage source in hrdr)                                                                                      | ledger only                                      |
+| `deepseek`                     | prepaid                                     | `GET /user/balance`                                                                                                             | yes                                              |
+| `openrouter`                   | prepaid or metered                          | `GET /api/v1/key`                                                                                                               | yes, `usage_daily` as today's spend (this key's) |
+| `local`                        | none                                        | none                                                                                                                            | ledger only                                      |
+| ACP presets and `kind = "acp"` | per agent (`billing` or detected auth kind) | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status`                                  | context size, cost, tokens and quota             |
 
 ### OpenCode Go
 
@@ -577,8 +516,6 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   replacing the flat quota windows `ProviderBilling` used to carry. It is a
   superset of every source above, and nothing persists the snapshot, so pre-1.0
   it is a clean break with no back-compat.
-- **ChatGPT OAuth reads the passive sources only:** the `x-codex-*` headers and
-  the `codex.rate_limits` event. See the declined poll below.
 - **OpenCode Go reads its usage route** (revised 2026-12-21; the first decision
   assumed Go had none and labelled it as having no remote usage source):
   `GET https://opencode.ai/zen/go/v1/usage` with the Go API key as a bearer
@@ -591,7 +528,7 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   so the adapter refuses individual and Team plan logins
   ([providers.md](providers.md#claude-acp-policy)). Claude's plan usage is read
   only over ACP, and hrdr has no native Anthropic subscription sign-in. hrdr's
-  only OAuth provider kind is `ResolvedProviderKind::ChatGptOAuth`, and
+  only sign-in provider kind is `ResolvedProviderKind::ChatGptPlan`, and
   subscription access to a vendor's models goes through that vendor's own
   unmodified CLI over ACP, as with Gemini
   ([providers.md](providers.md#gemini-oauth-policy)). The native alternatives —
@@ -674,12 +611,6 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
 
 ## Considered and declined
 
-- **Polling `chatgpt.com/backend-api/wham/usage`** with the user's OAuth token
-  and `ChatGPT-Account-Id`, so `/usage` would show Codex windows before the
-  first turn (declined 2026-12-21). The endpoint is undocumented and private to
-  OpenAI's own client, and calling it with the user's token is the same exposure
-  the blocked OpenAI dashboard-parity item is careful about; the headers and the
-  stream event carry the same windows with every response.
 - **Reading OpenCode Go's console** with a browser session cookie the user
   pastes (declined 2026-12-21): a server function behind cookie auth, not an
   API, and a session cookie is a credential hrdr should not hold.

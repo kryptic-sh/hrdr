@@ -1605,10 +1605,8 @@ impl super::App {
                 if from != name {
                     // A change of PROVIDER moves the endpoint. This is a placeholder
                     // until the switch's `Identity` posts the endpoint the agent really
-                    // adopted. It is the config's URL, without the OAuth rewrite, so an
-                    // OAuth resume onto `openai` briefly shows the API-key endpoint. A
-                    // refused switch puts back what the agent stayed on
-                    // (`SwitchCompletion::stayed_on`).
+                    // adopted. It is the config's URL. A refused switch puts back what
+                    // the agent stayed on (`SwitchCompletion::stayed_on`).
                     let now = self
                         .cfg
                         .resolve_provider(&name)

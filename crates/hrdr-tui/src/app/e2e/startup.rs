@@ -498,52 +498,10 @@ async fn a_resume_switch_moves_the_session_endpoint_to_the_resumed_provider() {
     );
 }
 
-/// A resume onto the built-in `openai` with an OpenAI OAuth login (and no key)
-/// leaves the pane on the Codex endpoint the agent is switched to, not on the
-/// provider's API-key endpoint from the config.
-///
-/// Regression: the switch judged "is the provider moving?" against the chrome,
-/// which a resume has already put on the saved identity, so it reported no
-/// endpoint, and the pane kept the config's `api.openai.com` — the endpoint
-/// without the OAuth derivation — while the agent talked to the Codex backend.
-#[tokio::test]
-async fn a_resume_onto_openai_oauth_shows_the_endpoint_the_agent_uses() {
-    let _data_home = isolated_data_home();
-    let creds = hrdr_agent::OAuthCreds {
-        access: "acc".into(),
-        refresh: "ref".into(),
-        expires_ms: u64::MAX / 2,
-        account_id: None,
-    };
-    hrdr_agent::save_oauth("openai", &creds, false).expect("seed openai oauth");
-    let mut h = Harness::new(vec![]).await;
-    let saved = hrdr_app::SessionState {
-        cwd: h.app.current_cwd(),
-        model: "openai://gpt-5.5".parse().unwrap(),
-        messages: vec![hrdr_agent::Message::system("sys")],
-        usage: hrdr_app::SessionUsage {
-            context_window: Some(STALE_SAVED_WINDOW),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    h.app.auto_resume_state(saved, "old".to_string());
-    h.settle_switch().await;
-    h.app.sync_panes();
-
-    let endpoint = h.app.agent.lock().await.endpoint_base_url();
-    assert_eq!(endpoint, hrdr_agent::CHATGPT_CODEX_BASE_URL);
-    assert_eq!(
-        h.app.state().base_url,
-        endpoint,
-        "the pane names the endpoint the agent talks to"
-    );
-}
-
 /// A `/model` switch that stays on one provider still moves the pane to the
-/// endpoint the agent adopts: here an OpenAI OAuth login appears between the
-/// launch and the switch, so `openai` moves from the endpoint it launched on to the
-/// Codex backend without its name changing.
+/// endpoint the agent adopts: here a ChatGPT sign-in appears between the launch
+/// and the switch, so `openai` leaves the endpoint it launched on without its
+/// name changing.
 ///
 /// Regression: the switch posted an endpoint only when the provider name changed,
 /// so the pane went on naming the old endpoint.
@@ -554,15 +512,9 @@ async fn a_same_provider_switch_shows_the_endpoint_the_agent_moves_to() {
         config.model = "openai://gpt-5".parse().unwrap()
     })
     .await;
-    let launched = h.app.state().base_url.clone();
-    assert_ne!(launched, hrdr_agent::CHATGPT_CODEX_BASE_URL);
-    let creds = hrdr_agent::OAuthCreds {
-        access: "acc".into(),
-        refresh: "ref".into(),
-        expires_ms: u64::MAX / 2,
-        account_id: None,
-    };
-    hrdr_agent::save_oauth("openai", &creds, false).expect("seed openai oauth");
+    let resource = hrdr_agent::chatgpt_sign_in::RESOURCE;
+    assert_ne!(h.app.state().base_url, resource);
+    super::chatgpt::user_plan_account();
 
     h.app
         .apply_model_choice_for_test("openai", "gpt-5.5", Some(400_000));
@@ -570,7 +522,7 @@ async fn a_same_provider_switch_shows_the_endpoint_the_agent_moves_to() {
     h.app.sync_panes();
 
     let endpoint = h.app.agent.lock().await.endpoint_base_url();
-    assert_eq!(endpoint, hrdr_agent::CHATGPT_CODEX_BASE_URL);
+    assert_eq!(endpoint, resource);
     assert_eq!(
         h.app.state().base_url,
         endpoint,

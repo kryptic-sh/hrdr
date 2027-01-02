@@ -3,6 +3,7 @@
 mod access;
 mod browser;
 mod id_token;
+mod old_login;
 mod sign_in;
 mod sign_out;
 mod store;
@@ -423,7 +424,7 @@ pub(super) const REGISTERED: &[(&str, &str)] = &[("code", "code-secret"), ("clie
 pub(crate) async fn register(mock: &Mock, sign_in: &ChatGptSignIn) -> AccountSummary {
     let pending = sign_in.begin(SignInTarget::New).unwrap();
     match answer(mock, pending, REGISTERED).await.unwrap() {
-        Finished::SignedIn(account) => account,
+        Finished::SignedIn(signed) => signed.account,
         Finished::Retry(_) => panic!("unexpected retry"),
     }
 }

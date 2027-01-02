@@ -4,20 +4,16 @@ use super::*;
 /// it would inherit from its parent and the sub-agent's own
 /// `(provider, base_url, model)`.
 ///
-/// The Codex endpoint's account catalog is authoritative and per-model, so a
-/// Codex sub-agent ALWAYS re-derives and never carries a wrong inherited preset —
-/// the reported overflow (a sub-agent told the old 400k, or a repoint's 272k
-/// preset, for a 128k model). A ChatGPT plan's catalog is the same, but its
-/// endpoint is also an API key's, so the caller settles it with
+/// Prefer `inherited`, which may be the parent's endpoint-probed value (a local
+/// server's `max_model_len` / `n_ctx`) or a user-configured window — both more
+/// exact for this model than a generic catalog — and fall back to the catalog
+/// only to fill a gap, never blinding the agent. (A stale `inherited` after a
+/// cross-provider `/model` switch is a pre-existing, separately-tracked
+/// limitation; correcting it needs the parent's live window published on the
+/// delegation runtime.) A ChatGPT plan's window is per model from the account's
+/// list, and its endpoint is also an API key's, so the caller settles it with
 /// [`chatgpt_plan_window`] before this.
 ///
-/// Every other endpoint keeps the pre-existing behaviour: prefer `inherited`,
-/// which may be the parent's endpoint-probed value (a local server's
-/// `max_model_len` / `n_ctx`) or a user-configured window — both more exact for
-/// this model than a generic catalog — and fall back to the catalog only to fill
-/// a gap, never blinding the agent. (A stale `inherited` after a cross-provider
-/// `/model` switch is a pre-existing, separately-tracked limitation; correcting it
-/// needs the parent's live window published on the delegation runtime.)
 /// This is **config**, not display: whatever it returns becomes the child's
 /// `AgentConfig::context_window`, which the child then treats as its configured
 /// window. What a *running* agent shows comes from the agent itself
@@ -29,9 +25,6 @@ pub(crate) fn child_context_window(
     base_url: &str,
     model: &str,
 ) -> Option<u32> {
-    if base_url == CHATGPT_CODEX_BASE_URL {
-        return context_window_for(provider, base_url, model);
-    }
     inherited.or_else(|| context_window_for(provider, base_url, model))
 }
 

@@ -214,19 +214,19 @@ timestamp, or `null` when it does not parse or the window has already reset),
 and `disabled` (always `false` for these header windows; nothing in the headers
 says a reported window is inactive). A bucket the provider omitted is left out,
 never reported as empty. A window whose limit is zero is left out too — there is
-no fraction to show, and `0%` would claim an exhaustion nobody reported. **A
-ChatGPT sign-in (Codex) and ACP agents that report quota** fill it from their
-quota pools instead: one entry per meter with a share used, `remaining_fraction`
-being `1 −` that share, `reset_in_seconds` counted from the meter's reset time,
-and `disabled` set for a meter of a pool its source reports as unavailable. Each
-entry is keyed by its meter id (`five_hour`, `primary`), or by `pool/meter` when
-an earlier pool already used that id (`codex_other/primary`), so pools sharing
-meter ids each get their own entry; hudr shows the key as the window's label.
-Sources and mapping are in [docs/usage.md](usage.md). **Other OpenAI-compatible
-endpoints** report per-call `usage` only: no account-quota endpoint is called,
-so the key is simply absent rather than guessed at. Quota appears only in the
-status-line document: the `--json` event stream (`hrdr run --json`) does not
-carry it.
+no fraction to show, and `0%` would claim an exhaustion nobody reported.
+**OpenCode Go's spent limits and ACP agents that report quota** fill it from
+their quota pools instead: one entry per meter with a share used,
+`remaining_fraction` being `1 −` that share, `reset_in_seconds` counted from the
+meter's reset time, and `disabled` set for a meter of a pool its source reports
+as unavailable. Each entry is keyed by its meter id (`five_hour`, `primary`), or
+by `pool/meter` when an earlier pool already used that id
+(`codex_other/primary`), so pools sharing meter ids each get their own entry;
+hudr shows the key as the window's label. Sources and mapping are in
+[docs/usage.md](usage.md). **Other OpenAI-compatible endpoints** report per-call
+`usage` only: no account-quota endpoint is called, so the key is simply absent
+rather than guessed at. Quota appears only in the status-line document: the
+`--json` event stream (`hrdr run --json`) does not carry it.
 
 Two costs to know about: the row is not clickable while a custom command renders
 it (the running-command count can no longer open the list), and

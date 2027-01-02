@@ -197,11 +197,6 @@ impl super::App {
         }
         // Enter the non-interruptible switch transaction.
         self.login_modal = Some(super::LoginModal::Switching { label });
-        // A ChatGPT OAuth login lands in the merged `openai` provider, which
-        // declares no default model; seed the subscription default so the switch
-        // below resolves a talkable model instead of stalling on `NeedsModel`
-        // (OpenRouter is a no-op here — it minted a key and keeps the picker).
-        hrdr_app::record_oauth_default_model(&outcome.provider);
         {
             let mut host = TuiHost {
                 app: self,
@@ -234,46 +229,16 @@ impl super::App {
                 )),
             }
         }
-        // Trigger a forced ChatGPT catalog refresh + open the picker (Task 5).
-        self.refresh_models_after_login(&outcome.provider);
+        // The credential just changed, so refetch the provider's real model list.
+        // If the switch above already opened the picker, its queued stale pass
+        // can overlap this forced single-provider fetch: the overlap is safe
+        // (idempotent GETs, atomic cache writes with the same credential).
+        TuiHost {
+            app: self,
+            from_hub: false,
+            hub_error: None,
+        }
+        .refresh_provider_models(&outcome.provider);
         self.login_modal = None;
-    }
-
-    /// After a successful login, force-refresh the catalog and open the model
-    /// picker so the entitled models appear without a restart. Login-forced, so
-    /// it may open a closed picker (a plain `/model` load never reopens one).
-    fn refresh_models_after_login(&mut self, provider: &str) {
-        // The credential just changed, so refetch this provider's real model list
-        // regardless of which provider it is; the ChatGPT branch below adds the
-        // account-catalog load on top. If the switch above already opened the
-        // picker, its queued stale pass can overlap this forced single-provider
-        // fetch: the overlap is intentional and safe (idempotent GETs, atomic
-        // cache writes with the same credential).
-        {
-            let mut host = TuiHost {
-                app: self,
-                from_hub: false,
-                hub_error: None,
-            };
-            host.refresh_provider_models(provider);
-        }
-        // The ChatGPT OAuth login now targets the merged `openai` provider.
-        if provider != "openai" {
-            return;
-        }
-        self.model_chatgpt.clear();
-        self.model_filter_provider = None;
-        let choices = self.build_model_choices();
-        self.model_gen = self.model_gen.wrapping_add(1);
-        self.model_source = None;
-        self.model_selector = Some(super::model_selector(choices));
-        // For `openai`, the forced provider refresh above already hit the Codex
-        // account catalog (writing the provider listing cache), and this load
-        // hits it again to surface the account rows/source/warning in the picker.
-        // The duplicate fetch is intentional: the picker needs the catalog
-        // result, while the provider refresh is the shared retry/cache path;
-        // both are idempotent and cache writes are atomic.
-        self.spawn_model_catalog_load(true);
-        self.spawn_acp_model_probe();
     }
 }

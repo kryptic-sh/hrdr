@@ -61,13 +61,13 @@ async fn browser_login_ignores_a_stale_login_id() {
     let mut h = Harness::new(vec![]).await;
     h.app.login_modal = Some(crate::app::LoginModal::Authorizing {
         login_id: 2,
-        provider: "openai".to_string(),
-        label: "ChatGPT".to_string(),
+        provider: "openrouter".to_string(),
+        label: "OpenRouter".to_string(),
     });
     // A late result from an older login (id 1) must not disturb id 2.
     h.app.on_browser_login(hrdr_app::BrowserLoginOutcome {
         login_id: 1,
-        provider: "openai".to_string(),
+        provider: "openrouter".to_string(),
         token_saved: true,
         error: None,
     });
@@ -87,8 +87,8 @@ async fn browser_login_esc_cancels_then_late_result_is_dropped() {
     let mut h = Harness::new(vec![]).await;
     h.app.login_modal = Some(crate::app::LoginModal::Authorizing {
         login_id: 1,
-        provider: "openai".to_string(),
-        label: "ChatGPT".to_string(),
+        provider: "openrouter".to_string(),
+        label: "OpenRouter".to_string(),
     });
     // A long-lived task stands in for the real callback/exchange future.
     let handle = tokio::spawn(async {
@@ -107,7 +107,7 @@ async fn browser_login_esc_cancels_then_late_result_is_dropped() {
     // The in-flight task's late result now matches nothing → no-op.
     h.app.on_browser_login(hrdr_app::BrowserLoginOutcome {
         login_id: 1,
-        provider: "openai".to_string(),
+        provider: "openrouter".to_string(),
         token_saved: true,
         error: None,
     });
@@ -117,27 +117,21 @@ async fn browser_login_esc_cancels_then_late_result_is_dropped() {
     );
 }
 
-/// A matching, successful ChatGPT browser login runs the switch transaction: the
-/// modal closes, a usable default model is seeded, and the model picker opens so
-/// the user can switch to another entitled model.
-///
-/// The login targets the merged built-in `openai` (the OAuth credential lives in
-/// the `openai` slot), which declares no default model — so the login slice seeds
-/// the ChatGPT subscription default (`gpt-5.5`) as the model last used on `openai`.
-/// The switch then lands on a talkable model instead of stalling on `NeedsModel`,
-/// and the picker still opens for a deliberate choice.
+/// A successful (matching) browser login switches to the provider and closes
+/// the modal. OpenRouter declares no default model, so nothing is recorded for
+/// it: picking one is the next step.
 #[tokio::test]
-async fn browser_login_success_seeds_default_and_opens_the_model_picker() {
+async fn a_successful_browser_login_switches_and_closes_the_modal() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     h.app.login_modal = Some(crate::app::LoginModal::Authorizing {
         login_id: 7,
-        provider: "openai".to_string(),
-        label: "ChatGPT subscription".to_string(),
+        provider: "openrouter".to_string(),
+        label: "OpenRouter".to_string(),
     });
     h.app.on_browser_login(hrdr_app::BrowserLoginOutcome {
         login_id: 7,
-        provider: "openai".to_string(),
+        provider: "openrouter".to_string(),
         token_saved: true,
         error: None,
     });
@@ -145,18 +139,12 @@ async fn browser_login_success_seeds_default_and_opens_the_model_picker() {
         h.app.login_modal.is_none(),
         "the switch transaction closed the modal"
     );
+    let told = h.app.toasts.last_body();
     assert!(
-        h.app.model_selector.is_some(),
-        "the post-login model picker opens to choose an entitled model"
+        told.as_ref()
+            .is_some_and(|t| t.contains("signed in to openrouter")),
+        "{told:?}"
     );
-    // The subscription default was seeded as the model last used on `openai`, so
-    // the session lands on a talkable model even without a picker choice.
-    let seeded = hrdr_agent::model_for_provider(
-        &hrdr_agent::ProviderName::new("openai"),
-        &hrdr_agent::AgentConfig::default(),
-    )
-    .expect("a default model is recorded for openai after ChatGPT login");
-    assert_eq!(seeded.model(), hrdr_agent::CHATGPT_DEFAULT_MODEL);
 }
 
 /// A failed (matching) browser login reports the error and closes the modal
@@ -166,12 +154,12 @@ async fn browser_login_failure_reports_and_closes() {
     let mut h = Harness::new(vec![]).await;
     h.app.login_modal = Some(crate::app::LoginModal::Authorizing {
         login_id: 3,
-        provider: "openai".to_string(),
-        label: "ChatGPT".to_string(),
+        provider: "openrouter".to_string(),
+        label: "OpenRouter".to_string(),
     });
     h.app.on_browser_login(hrdr_app::BrowserLoginOutcome {
         login_id: 3,
-        provider: "openai".to_string(),
+        provider: "openrouter".to_string(),
         token_saved: false,
         error: Some("authorization was rejected".to_string()),
     });

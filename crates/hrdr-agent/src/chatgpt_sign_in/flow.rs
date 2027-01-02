@@ -1,6 +1,7 @@
 //! One sign-in attempt: authorize, callback, exchange, validate, save.
 
 use std::fmt;
+use std::path::Path;
 
 use anyhow::{
     Context,
@@ -32,6 +33,8 @@ use super::{
     http,
     lock,
 };
+use crate::config::CHATGPT_PROVIDER_ALIASES;
+use crate::store_lock::StoreLock;
 
 /// Which account to sign in.
 #[derive(Debug, Clone, Copy)]
@@ -79,11 +82,21 @@ impl fmt::Display for SignInError {
 
 impl std::error::Error for SignInError {}
 
+/// A sign-in that was saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The account, now the active one.
+    pub account: AccountSummary,
+    /// Why the retired Codex login may still be in `auth.json`, when removing
+    /// it failed. The sign-in stands all the same, and the next one tries again.
+    pub old_login_error: Option<String>,
+}
+
 /// How [`PendingSignIn::finish`] ended.
 #[derive(Debug)]
 pub enum Finished {
     /// Signed in and saved, and now the active account.
-    SignedIn(AccountSummary),
+    SignedIn(SignedIn),
     /// OpenAI refused the code of a fresh registration. Open the new attempt's
     /// URL and finish it; it will not ask for another retry.
     Retry(Box<PendingSignIn>),
@@ -125,8 +138,8 @@ impl ChatGptSignIn {
         self.begin_on(host_id, target)
     }
 
-    /// [`Self::begin`] with the host id already read, which is the one step
-    /// that can block on another process.
+    /// [`Self::begin`] with the host id already read, as reading it can block
+    /// on another process.
     pub(super) fn begin_on(
         &self,
         host_id: String,
@@ -287,7 +300,16 @@ impl PendingSignIn {
                 now_secs: crate::unix_millis() / 1000,
             },
         )?;
-        let _lock = lock::acquire(&sign_in.credentials, sign_in.lock_timeout).await?;
+        let lock = lock::acquire(&sign_in.credentials, sign_in.lock_timeout).await?;
+        // The removal below must not wait: its lock is taken here, where giving
+        // up still changes nothing, and off the runtime, as the wait blocks.
+        let old_login = sign_in.credentials.with_file_name("auth.json");
+        let held = {
+            let path = old_login.clone();
+            tokio::task::spawn_blocking(move || crate::auth_store::lock_for_removal(&path, false))
+                .await
+                .map_err(|_| anyhow!("locking auth.json stopped unexpectedly"))?
+        };
         let mut file = store::load(&sign_in.credentials)?;
         let account = file.accounts.entry(client_id.clone()).or_default();
         if account.sub.as_ref().is_some_and(|sub| *sub != identity.sub) {
@@ -304,8 +326,28 @@ impl PendingSignIn {
         let account = account.clone();
         file.active = Some(client_id.clone());
         store::save(&sign_in.credentials, &file)?;
-        Ok(Finished::SignedIn(file.summary(&client_id, &account)))
+        drop(lock);
+        // Only now that the new sign-in is saved, and with no await left: a
+        // caller that gives up cannot lose the outcome in between.
+        let old_login_error = held
+            .and_then(|held| remove_old_login(&old_login, held))
+            .err()
+            .map(|e| e.to_string());
+        Ok(Finished::SignedIn(SignedIn {
+            account: file.summary(&client_id, &account),
+            old_login_error,
+        }))
     }
+}
+
+/// Drop the retired Codex login's tokens from `auth.json`, once a sign-in has
+/// replaced it. Older versions saved them under an alias of `openai`. An API key
+/// stays, as does every other provider's entry.
+fn remove_old_login(auth_json: &Path, held: Option<StoreLock>) -> anyhow::Result<bool> {
+    let names: Vec<&str> = std::iter::once("openai")
+        .chain(CHATGPT_PROVIDER_ALIASES.iter().copied())
+        .collect();
+    crate::auth_store::remove_oauth_at(auth_json, held, &names, false)
 }
 
 impl ChatGptSignIn {

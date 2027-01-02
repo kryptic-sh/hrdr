@@ -146,7 +146,6 @@ fn a_sign_in_moves_only_the_keyless_built_in_openai_onto_the_plan() {
         assert!(chatgpt_plan_signed_in());
         let plan = derived(&keyless);
         assert!(plan.is_chatgpt_plan());
-        assert!(!plan.is_codex_oauth());
         assert_eq!(plan.base_url(), crate::chatgpt_sign_in::RESOURCE);
         assert_eq!(plan.api_key(), None, "the token is never part of it");
         assert_eq!(plan.context_window(), Some(272_000), "not models.dev's");
@@ -203,15 +202,8 @@ async fn a_second_401_on_the_model_list_refuses_the_sign_in() {
 }
 
 #[test]
-fn an_unreadable_credential_file_keeps_openai_off_the_old_login() {
+fn an_unreadable_credential_file_keeps_openai_on_the_plan() {
     hrdr_test_support::with_test_env(|_| {
-        let old_login = crate::OAuthCreds {
-            access: "old-access".to_string(),
-            refresh: "old-refresh".to_string(),
-            expires_ms: u64::MAX,
-            account_id: None,
-        };
-        crate::save_oauth("openai", &old_login, false).unwrap();
         save_user_sign_in();
         let dir = crate::config_dir().unwrap();
         std::fs::write(dir.join("chatgpt-auth.json"), "{ not json").unwrap();
@@ -222,7 +214,48 @@ fn an_unreadable_credential_file_keeps_openai_off_the_old_login() {
         };
         let derived = crate::oauth_derived(ResolvedModel::from_config(&keyless));
         assert!(derived.is_chatgpt_plan());
-        assert!(!derived.is_codex_oauth());
+    });
+}
+
+#[test]
+fn an_agent_on_the_plan_knows_its_window_before_its_first_turn() {
+    hrdr_test_support::with_test_env(|_| {
+        save_user_sign_in();
+        let agent = crate::Agent::new(AgentConfig {
+            model: "openai://totally-fake-model-xyz".parse().unwrap(),
+            context_window: None,
+            ..Default::default()
+        })
+        .expect("an agent builds");
+        assert_eq!(agent.context_window(), Some(272_000));
+    });
+}
+
+#[test]
+fn a_code_mode_only_model_on_the_plan_is_flagged() {
+    hrdr_test_support::with_test_env(|_| {
+        save_user_sign_in();
+        cache_for_test(
+            "client",
+            "subject",
+            vec![ChatGptModel {
+                slug: "gpt-code-mode".to_string(),
+                tool_mode: Some("code_mode_only".to_string()),
+                ..ChatGptModel::default()
+            }],
+        );
+        let config = AgentConfig {
+            model: "openai://gpt-code-mode".parse().unwrap(),
+            ..Default::default()
+        };
+        let resolved = crate::oauth_derived(ResolvedModel::from_config(&config));
+        let notices = crate::preflight_notices(&config.providers, &resolved);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("code-mode interpreter")),
+            "{notices:?}"
+        );
     });
 }
 
@@ -291,7 +324,6 @@ fn the_plans_usage_card_names_no_source_and_links_to_the_page() {
             .unwrap();
         let cards = runtime.block_on(crate::collect_connected_provider_usage(
             &config,
-            None,
             &Default::default(),
         ));
         let card = cards

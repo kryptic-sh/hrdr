@@ -190,17 +190,13 @@ impl ProviderConfig {
 /// [`AgentConfig::resolve_provider`] — the SOLE trust gate. A provider that
 /// matches a user's `[providers.<name>]` entry resolves to `Custom` BEFORE the
 /// built-in fallback runs, so a custom provider spelled `chatgpt`/`codex`/
-/// `openai-oauth` can never earn `ChatGptOAuth` trust by name.
+/// `openai-oauth` can never earn `ChatGptPlan` trust by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedProviderKind {
     /// A user-defined `[providers.<name>]` entry. Never OAuth-trusted.
     Custom,
     /// A built-in preset that authenticates with an API key.
     BuiltIn,
-    /// The built-in ChatGPT subscription login (Codex OAuth). The only kind that
-    /// may read the canonical `chatgpt` OAuth credential slot or receive the
-    /// `Authorization`/`ChatGPT-Account-Id` header injection.
-    ChatGptOAuth,
     /// The built-in `openai` on a signed-in ChatGPT plan
     /// ([`crate::chatgpt_sign_in`]): the public Responses API. The only kind
     /// whose requests get that sign-in's token.
@@ -212,7 +208,7 @@ pub enum ResolvedProviderKind {
 pub enum ProviderAuthState {
     /// An API key is available (inline, env, saved `/login`, or shared parent).
     Key,
-    /// Trusted ChatGPT OAuth with usable or refreshable credentials.
+    /// A ChatGPT plan sign-in.
     OAuth,
     /// Signed in with ChatGPT, but the plan permission was declined: requests
     /// are refused until it is enabled.

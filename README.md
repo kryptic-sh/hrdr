@@ -47,7 +47,7 @@ at `http://localhost:8080/v1` (for example
 ## Highlights
 
 - **Provider-agnostic:** OpenAI-compatible chat completions, native Anthropic
-  Messages, OpenAI OAuth, ACP agents and custom `[providers.*]` tables. Every
+  Messages, ChatGPT plans, ACP agents and custom `[providers.*]` tables. Every
   model is one `provider://model` identity
   ([`docs/provider-setup.md`](docs/provider-setup.md)).
 - **Sandboxed by default:** native file, shell and web tools, plus MCP,
@@ -79,26 +79,28 @@ Built-in HTTP presets; common aliases fold onto the canonical name. Custom
 providers and six ACP presets are in
 [`docs/provider-setup.md`](docs/provider-setup.md).
 
-| Provider                      | Endpoint                                                                     | API key env                    |
-| ----------------------------- | ---------------------------------------------------------------------------- | ------------------------------ |
-| `zen` (`opencode`)            | `https://opencode.ai/zen/v1`                                                 | `OPENCODE_API_KEY`             |
-| `go` (`opencode-go`)          | `https://opencode.ai/zen/go/v1`                                              | `OPENCODE_API_KEY`             |
-| `openai` (`chatgpt`, `codex`) | `https://api.openai.com/v1` (OAuth: `https://chatgpt.com/backend-api/codex`) | `OPENAI_API_KEY` / OAuth       |
-| `openrouter`                  | `https://openrouter.ai/api/v1`                                               | `OPENROUTER_API_KEY`           |
-| `claude` (`anthropic`)        | `https://api.anthropic.com/v1` (native Messages)                             | `ANTHROPIC_API_KEY`            |
-| `deepseek`                    | `https://api.deepseek.com`                                                   | `DEEPSEEK_API_KEY`             |
-| `command-code`                | `https://api.commandcode.ai/provider/v1`                                     | `COMMAND_CODE_API_KEY`         |
-| `local` (`infr`)              | `http://localhost:8080/v1`                                                   | none (`HRDR_API_KEY` optional) |
+| Provider                      | Endpoint                                         | API key env                     |
+| ----------------------------- | ------------------------------------------------ | ------------------------------- |
+| `zen` (`opencode`)            | `https://opencode.ai/zen/v1`                     | `OPENCODE_API_KEY`              |
+| `go` (`opencode-go`)          | `https://opencode.ai/zen/go/v1`                  | `OPENCODE_API_KEY`              |
+| `openai` (`chatgpt`, `codex`) | `https://api.openai.com/v1`                      | `OPENAI_API_KEY` / ChatGPT plan |
+| `openrouter`                  | `https://openrouter.ai/api/v1`                   | `OPENROUTER_API_KEY`            |
+| `claude` (`anthropic`)        | `https://api.anthropic.com/v1` (native Messages) | `ANTHROPIC_API_KEY`             |
+| `deepseek`                    | `https://api.deepseek.com`                       | `DEEPSEEK_API_KEY`              |
+| `command-code`                | `https://api.commandcode.ai/provider/v1`         | `COMMAND_CODE_API_KEY`          |
+| `local` (`infr`)              | `http://localhost:8080/v1`                       | none (`HRDR_API_KEY` optional)  |
 
-An API key on `openai` talks to `api.openai.com`; a stored OpenAI OAuth login
-with no API key switches `openai` to `https://chatgpt.com/backend-api/codex`.
-Credentials saved by `/login` live in `auth.json`, separate from `config.toml`.
+`openai` uses an API key when one resolves, else the ChatGPT account signed in
+with `/login` → **Continue with ChatGPT**, on the same endpoint. API keys saved
+by `/login` live in `auth.json` and the ChatGPT sign-in in `chatgpt-auth.json`,
+both separate from `config.toml`.
 
 ## Configuration
 
 Config lives at `$XDG_CONFIG_HOME/hrdr/config.toml` (default
 `~/.config/hrdr/config.toml`). Unknown keys are startup errors and durations are
-seconds. Credentials are kept separately in `auth.json`.
+seconds. Credentials are kept separately, in `auth.json` and
+`chatgpt-auth.json`.
 
 References: [configuration](docs/configuration.md),
 [providers](docs/provider-setup.md), [sub-agents](docs/subagent-guide.md),

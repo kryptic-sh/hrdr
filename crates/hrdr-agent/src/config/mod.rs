@@ -70,7 +70,6 @@ use crate::model_ref::{
     ProviderName,
 };
 use crate::models::model_for_provider;
-use crate::oauth::has_oauth_credentials;
 use crate::session::SessionNaming;
 pub use hrdr_tools::NurtureConfig;
 
@@ -257,7 +256,6 @@ pub use provider_types::{
 };
 pub use providers::{
     BUILTIN_PROVIDERS,
-    CHATGPT_CODEX_BASE_URL,
     CHATGPT_DEFAULT_CONTEXT_WINDOW,
     CHATGPT_DEFAULT_MODEL,
     CHATGPT_PROVIDER_ALIASES,
@@ -266,7 +264,6 @@ pub use providers::{
     canonical_providers,
     is_chatgpt_plan,
     is_chatgpt_provider_name,
-    is_codex_oauth,
     is_local_endpoint,
     is_openai_oauth_capable,
     provider_alias_collision_error,

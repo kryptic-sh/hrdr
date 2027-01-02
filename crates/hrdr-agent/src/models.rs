@@ -111,7 +111,7 @@ fn configured_providers(config: &AgentConfig, active: Option<&str>) -> Vec<Confi
     }
     // Every built-in the machine is actually set up for. "Set up" is
     // [`provider_auth_state`], not "has an API key": a subscription login stores
-    // OAuth credentials and no key at all, so gating on a key hid ChatGPT from
+    // tokens and no key at all, so gating on a key hid ChatGPT from
     // the picker for exactly the users who had signed in to it — unless it
     // happened to be the active provider, which is pushed unconditionally below.
     // That is what made the selector look like it only knew the current provider.
@@ -1503,7 +1503,7 @@ mod tests {
         );
 
         // (2) No built-in declares a model of its own any more — the merged `openai`
-        //     included (its Codex default lives in `CHATGPT_DEFAULT_MODEL`, not the
+        //     included (its plan default lives in `CHATGPT_DEFAULT_MODEL`, not the
         //     preset). With nothing remembered, resolution falls through to (3).
         assert!(openai.model.is_none());
 

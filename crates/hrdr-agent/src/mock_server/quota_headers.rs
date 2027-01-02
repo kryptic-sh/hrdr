@@ -143,7 +143,7 @@ async fn an_openai_compatible_response_reports_no_quota() {
 /// it: `x-codex-*` headers for the default limit (named `GPT-5.5`), a second
 /// limit (`codex_other`) and the credits, and a `codex.rate_limits` event in
 /// the stream that updates the default limit and names the plan.
-pub(crate) fn codex_quota_response() -> MockResp {
+fn codex_quota_response() -> MockResp {
     MockResp::RawSseWithHeaders(
         [
             ("x-codex-primary-used-percent", "25"),
@@ -173,7 +173,7 @@ pub(crate) fn codex_quota_response() -> MockResp {
 
 /// Run one turn against `resp` on the Codex backend and return the counters
 /// its events left — what a frontend holds for the agent afterwards.
-pub(crate) async fn codex_turn_counters(resp: MockResp) -> crate::AgentUsage {
+async fn codex_turn_counters(resp: MockResp) -> crate::AgentUsage {
     let server = MockServer::start(vec![resp]).await;
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();

@@ -103,10 +103,10 @@ root once resolved.
 In `write` mode `$XDG_CACHE_HOME/hrdr` stays writable because the package caches
 grant `$XDG_CACHE_HOME` whole. It holds only the models.dev catalog
 (`models.json`: model metadata), the ChatGPT account catalog
-(`chatgpt_models.json`: model metadata and request framing flags for the same
-endpoint) and per-provider model lists (`providers/<name>.json`). Changing them
-cannot send a credential or prompt to another address, weaken the sandbox or run
-anything. `read` mode never grants `$XDG_CACHE_HOME` at all.
+(`chatgpt_plan_models.json`: model metadata and request framing flags for the
+same endpoint) and per-provider model lists (`providers/<name>.json`). Changing
+them cannot send a credential or prompt to another address, weaken the sandbox
+or run anything. `read` mode never grants `$XDG_CACHE_HOME` at all.
 
 ## Read mode's private cache
 

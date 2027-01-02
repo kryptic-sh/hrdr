@@ -21,8 +21,7 @@ Raised 2026-12-22.
   `set_model_ref` doc and "as at HEAD"); `history.rs`
   (`repair_dangling_tool_calls` doc fused above `UNPARSED_TOOL_CALL_NOTICE`);
   `hrdr-llm/src/client.rs` (`set_system_cache_split` carries `set_api_version`'s
-  doc); `model_catalog.rs` (`on_chatgpt_oauth` carries
-  `spawn_model_catalog_load`'s doc).
+  doc).
 - `transcript.rs` (`App::transcript`) and `alerts.rs` (`App::system`): stale
   paragraphs describe gone functions (busy `with_agent`; masked input) —
   **delete, do not move**.

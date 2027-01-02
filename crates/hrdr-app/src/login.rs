@@ -64,16 +64,9 @@ fn provider_label(name: &str) -> &'static str {
         "deepseek" => "DeepSeek",
         "command-code" => "Command Code",
         "xai" | "grok" => "xAI (Grok)",
-        "chatgpt" | "codex" | "openai-oauth" => "ChatGPT subscription",
         "local" => "self-hosted, no key",
         _ => "",
     }
-}
-
-/// Whether `name` authenticates via an OAuth browser flow rather than a pasted
-/// API key. The ChatGPT aliases are owned by `hrdr_agent`, not re-listed here.
-fn is_oauth_login(name: &str) -> bool {
-    name == "openrouter" || hrdr_agent::is_chatgpt_provider_name(name)
 }
 
 /// One login ROUTE the flow offers (one modal picker row). A provider can expose
@@ -101,10 +94,8 @@ pub fn login_provider_choices() -> Vec<LoginProviderChoice> {
     let mut out = Vec::new();
     for name in hrdr_agent::BUILTIN_PROVIDERS {
         match *name {
-            // OpenAI: paste an API key (standard endpoint), sign in with
-            // ChatGPT to use its plan, OR the older ChatGPT subscription
-            // browser login (Codex OAuth). Same provider slot; one credential
-            // replaces the other at resolve time (key beats a login).
+            // OpenAI: paste an API key, or sign in with ChatGPT to use its
+            // plan. Same provider; a key comes before the login.
             "openai" => {
                 out.push(LoginProviderChoice {
                     name: "openai".to_string(),
@@ -117,12 +108,6 @@ pub fn login_provider_choices() -> Vec<LoginProviderChoice> {
                     label: crate::CHATGPT_SIGN_IN_LABEL.to_string(),
                     detail: "your ChatGPT plan".to_string(),
                     route: LoginRoute::ChatGpt,
-                });
-                out.push(LoginProviderChoice {
-                    name: "openai".to_string(),
-                    label: "OpenAI/ChatGPT".to_string(),
-                    detail: "OAuth".to_string(),
-                    route: LoginRoute::Browser,
                 });
             }
             // OpenRouter: paste an API key OR a browser login that MINTS an API
@@ -198,10 +183,10 @@ pub enum LoginPick {
 /// routed to key entry, never a browser flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginRoute {
-    /// Trusted ChatGPT OAuth, or the built-in OpenRouter: a browser login.
+    /// The built-in OpenRouter: a browser login that mints a key.
     Browser,
-    /// "Continue with ChatGPT": its accounts and browser sign-in. Only the
-    /// picker row takes it; no typed name derives it.
+    /// "Continue with ChatGPT": its accounts and browser sign-in. The picker
+    /// row takes it, as does a typed ChatGPT alias.
     ChatGpt,
     /// A keyless self-hosted endpoint: apply directly, no key.
     Keyless,
@@ -211,17 +196,17 @@ pub enum LoginRoute {
 
 /// Route a resolved provider to its login flow by trust kind.
 ///
-/// - `ChatGptOAuth` (built-in ChatGPT only) → browser.
-/// - `BuiltIn` + an OAuth name (`openrouter`) → browser. `is_oauth_login` is
-///   name-based and true for a custom `openrouter` shadow too, so the `BuiltIn`
-///   kind is what distinguishes the built-in from a shadow.
+/// - `BuiltIn` + `openrouter` → browser.
+/// - `BuiltIn` + a ChatGPT alias (`chatgpt`, `codex`, …) → Continue with
+///   ChatGPT. The name alone is true of a custom shadow too, so the kind is
+///   what tells a built-in from one.
 /// - keyless (`remote == false`) → keyless.
 /// - everything else (remote key providers, all `Custom` shadows) → key.
 pub fn login_route(name: &str, resolved: &hrdr_agent::ResolvedProvider) -> LoginRoute {
     use hrdr_agent::ResolvedProviderKind as K;
     match resolved.kind {
-        K::ChatGptOAuth => LoginRoute::Browser,
-        K::BuiltIn if is_oauth_login(name) => LoginRoute::Browser,
+        K::BuiltIn if name == "openrouter" => LoginRoute::Browser,
+        K::BuiltIn if hrdr_agent::is_chatgpt_provider_name(name) => LoginRoute::ChatGpt,
         _ if !resolved.remote => LoginRoute::Keyless,
         _ => LoginRoute::Key,
     }
@@ -459,27 +444,26 @@ impl LoginWizard {
     }
 }
 
-/// Launch a browser OAuth login for `name`, returning a [`BrowserLoginStart`]
-/// whose `future` performs ONLY the callback + token exchange + credential save
-/// (no provider switch, no default persistence, no UI). The URL is printed +
+/// Launch OpenRouter's browser login, returning a [`BrowserLoginStart`] whose
+/// `future` performs ONLY the callback + token exchange + credential save (no
+/// provider switch, no default persistence, no UI). The URL is printed +
 /// opened here (via `open_browser`) and deliberately not carried in the returned
 /// value. `login_id` lets the caller reject a stale/duplicate login's result.
 ///
-/// The callback listener is bound BEFORE the browser opens, so a port that is
-/// already taken — e.g. pre-squatted by another local process — fails the login
-/// here (`Err`) instead of capturing the browser's redirect.
+/// The callback listener is bound BEFORE the browser opens, so a listener that
+/// cannot be bound fails the login here (`Err`) instead of losing the browser's
+/// redirect.
 ///
-/// `Ok(None)` only when `name` is not a browser-login provider (caller should have
-/// routed via the chosen row's [`LoginRoute`] first; see `browser_login_provider`).
+/// `Ok(None)` when `name` is not `openrouter` (the caller should have routed via
+/// the chosen row's [`LoginRoute`] first).
 pub fn browser_login_start(
     name: &str,
     login_id: u64,
     host: &mut dyn CommandHost,
 ) -> Result<Option<BrowserLoginStart>, String> {
-    // A browser login has only two shapes, keyed off the target slot.
-    let Some(target) = browser_login_provider(name) else {
+    if name != "openrouter" {
         return Ok(None);
-    };
+    }
     // The name picks the flow, but only a built-in may take it. A picker row's
     // route is fixed per built-in name, so without this a `[providers.openrouter]`
     // pointed elsewhere would get the key OpenRouter mints, stored in the slot
@@ -495,92 +479,39 @@ pub fn browser_login_start(
     }
     let unix_style_paths = host.unix_style_paths();
     let (verifier, challenge) = hrdr_agent::generate_pkce();
-
-    if target == "openrouter" {
-        let label = "OpenRouter";
-        // Bind the callback listener BEFORE opening the browser: a port that is
-        // already taken must fail the login here, not capture the redirect.
-        // OpenRouter's callback URL is constructed by us and handed to the
-        // provider, so any port works — ask the OS for an ephemeral one.
-        let listener = hrdr_agent::bind_callback_listener(0)
-            .map_err(|e| format!("cannot bind the OAuth callback listener: {e}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("cannot read the OAuth callback listener port: {e}"))?
-            .port();
-        // OpenRouter's OAuth PKCE flow carries `state` in the callback URL and
-        // echoes it back with `code` — mint one for CSRF defence, so a local
-        // prober can't inject a forged callback with an attacker's code.
-        let state = hrdr_agent::generate_state();
-        let callback = hrdr_agent::openrouter_callback_url(port, &state);
-        let url = hrdr_agent::openrouter_authorize_url(&callback, &challenge);
-        open_browser(&url, label, "5 minutes", host);
-        let future = Box::pin(async move {
-            let (token_saved, error) =
-                match openrouter_exchange_and_save(listener, &verifier, &state, unix_style_paths)
-                    .await
-                {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(login_failure(&e))),
-                };
-            BrowserLoginOutcome {
-                login_id,
-                provider: "openrouter".to_string(),
-                token_saved,
-                error,
-            }
-        });
-        return Ok(Some(BrowserLoginStart {
-            login_id,
-            provider: "openrouter".to_string(),
-            future,
-        }));
-    }
-
-    // The merged `openai` slot (target == "openai"): a ChatGPT (Codex)
-    // subscription login. The whole callback+exchange+save is wrapped in the
-    // 60-minute backstop (not the 5-minute OpenRouter deadline).
-    let label = "ChatGPT subscription";
-    // The OpenAI redirect URI is registered with the provider at this exact
-    // port, so it must bind 1455 — and must bind BEFORE the browser opens, so a
-    // pre-squatted port fails the login here instead of capturing the redirect.
-    let listener =
-        hrdr_agent::bind_callback_listener(hrdr_agent::OPENAI_OAUTH_PORT).map_err(|e| {
-            format!(
-                "cannot bind the OAuth callback listener on port {} (is another process using \
-                 it?): {e}",
-                hrdr_agent::OPENAI_OAUTH_PORT
-            )
-        })?;
+    // Bind the callback listener BEFORE opening the browser. OpenRouter's
+    // callback URL is constructed by us and handed to the provider, so any port
+    // works — ask the OS for an ephemeral one.
+    let listener = hrdr_agent::bind_callback_listener(0)
+        .map_err(|e| format!("cannot bind the OAuth callback listener: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("cannot read the OAuth callback listener port: {e}"))?
+        .port();
+    // OpenRouter's OAuth PKCE flow carries `state` in the callback URL and
+    // echoes it back with `code` — mint one for CSRF defence, so a local
+    // prober can't inject a forged callback with an attacker's code.
     let state = hrdr_agent::generate_state();
-    let redirect = hrdr_agent::OPENAI_REDIRECT_URI.to_string();
-    let url = hrdr_agent::openai_authorize_url(&redirect, &challenge, &state);
-    host.info(
-        "⚠ This signs in with your ChatGPT subscription for use in a third-party tool.".to_string(),
-    );
-    open_browser(&url, label, "60 minutes", host);
+    let callback = hrdr_agent::openrouter_callback_url(port, &state);
+    let url = hrdr_agent::openrouter_authorize_url(&callback, &challenge);
+    open_browser(&url, host);
     let future = Box::pin(async move {
-        let flow =
-            chatgpt_exchange_and_save(listener, &verifier, &state, &redirect, unix_style_paths);
         let (token_saved, error) =
-            match tokio::time::timeout(hrdr_agent::CHATGPT_LOGIN_BACKSTOP, flow).await {
-                Ok(Ok(())) => (true, None),
-                Ok(Err(e)) => (false, Some(login_failure(&e))),
-                Err(_) => (false, Some("ChatGPT login timed out".to_string())),
+            match openrouter_exchange_and_save(listener, &verifier, &state, unix_style_paths).await
+            {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(login_failure(&e))),
             };
-        // The OAuth credential is stored in — and resolved from — the merged
-        // `openai` slot, so the login outcome (and the switch it drives) targets
-        // `openai`, not the old `chatgpt` spelling.
         BrowserLoginOutcome {
             login_id,
-            provider: "openai".to_string(),
+            provider: "openrouter".to_string(),
             token_saved,
             error,
         }
     });
     Ok(Some(BrowserLoginStart {
         login_id,
-        provider: "openai".to_string(),
+        provider: "openrouter".to_string(),
         future,
     }))
 }
@@ -593,103 +524,20 @@ fn login_failure(e: &anyhow::Error) -> String {
     format!("{e:#}")
 }
 
-/// The provider slot a browser login targets, or `None` when `name` is not a
-/// browser-login provider (the caller should have routed via the chosen row's
-/// [`LoginRoute`] first; this is also the guard that keeps an unexpected name from
-/// silently launching an OAuth flow):
-///
-/// * `openrouter` → the `openrouter` key slot (PKCE mints an API key);
-/// * `openai` (and the `chatgpt`/`codex`/`openai-oauth` aliases, for a typed
-///   name) → the merged `openai` OAuth slot (the Codex subscription flow).
-fn browser_login_provider(name: &str) -> Option<&'static str> {
-    if name == "openrouter" {
-        Some("openrouter")
-    } else if name == "openai" || hrdr_agent::is_chatgpt_provider_name(name) {
-        Some("openai")
-    } else {
-        None
-    }
-}
-
-/// A sanitized completion line for a finished browser login, and (on success)
-/// persist the provider as the default. Shared by the non-TUI wizard path; the
-/// TUI additionally performs a live switch + model refresh.
-pub fn browser_login_completion_line(
-    outcome: &BrowserLoginOutcome,
-    unix_style_paths: bool,
-) -> String {
+/// A sanitized completion line for a finished browser login. Shared by the
+/// non-TUI wizard path; the TUI additionally performs a live switch + model
+/// refresh.
+pub fn browser_login_completion_line(outcome: &BrowserLoginOutcome) -> String {
     if outcome.token_saved {
-        // Seed a usable default model, so the next start (this path does no live
-        // switch) lands on a talkable model rather than stalling.
-        record_oauth_default_model(&outcome.provider);
-        // Persist the default as one `provider://model` value — never a separate
-        // `provider` key (the config loader rejects the old split layout). A
-        // provider with a known default model (ChatGPT) is persisted; one without
-        // (OpenRouter) is left for the user's `/model` pick to record.
-        let default_saved = if outcome.provider == "openai" {
-            hrdr_agent::persist_setting(
-                "model",
-                hrdr_agent::ConfigValue::Str(&format!(
-                    "openai://{}",
-                    hrdr_agent::CHATGPT_DEFAULT_MODEL
-                )),
-                unix_style_paths,
-            )
-            .map(drop)
-        } else {
-            Ok(())
-        };
-        match outcome.provider.as_str() {
-            "openrouter" => "✓ logged in to OpenRouter. Key saved — pick a model with /model \
-                             to use it now."
-                .to_string(),
-            _ => chatgpt_signed_in_line(default_saved),
-        }
+        // No model is known for it, so nothing is persisted: the `/model` pick
+        // records one.
+        "✓ logged in to OpenRouter. Key saved — pick a model with /model to use it now.".to_string()
     } else {
         format!(
             "{} login failed: {}",
             outcome.provider,
             outcome.error.as_deref().unwrap_or("unknown error")
         )
-    }
-}
-
-/// The line for a saved ChatGPT login, which also says whether the default model
-/// was saved: a config file that cannot be written must not read as "set as your
-/// default" when the next start will not use it.
-fn chatgpt_signed_in_line(default_saved: anyhow::Result<()>) -> String {
-    match default_saved {
-        Ok(()) => format!(
-            "✓ signed in with ChatGPT. Tokens saved and set as your default (model \
-             {}) — /model to switch models.",
-            hrdr_agent::CHATGPT_DEFAULT_MODEL
-        ),
-        Err(e) => format!(
-            "✓ signed in with ChatGPT. Tokens saved, but it could not be set as your \
-             default ({e:#}) — /model to pick a model."
-        ),
-    }
-}
-
-/// Seed the post-login default model for a browser login that landed OAuth
-/// credentials in the merged `openai` slot. That provider declares no default
-/// model, and a fresh ChatGPT OAuth login has none recorded on it either — so
-/// without this the provider switch stalls on `NeedsModel` and the session is left
-/// pointed at a provider it can't talk to. Records the ChatGPT subscription
-/// default ([`hrdr_agent::CHATGPT_DEFAULT_MODEL`], `gpt-5.5`) as the model last
-/// used on `openai`, so the switch (and the next start) lands on a talkable model.
-///
-/// Only `openai` (OAuth) gets a seeded default: OpenRouter mints an API key and
-/// keeps the pick-a-model prompt, matching how its key-entry row lands.
-pub fn record_oauth_default_model(provider: &str) {
-    if provider != "openai" {
-        return;
-    }
-    if let Ok(r) = hrdr_agent::ModelRef::new(
-        hrdr_agent::ProviderName::new("openai"),
-        hrdr_agent::CHATGPT_DEFAULT_MODEL,
-    ) {
-        hrdr_agent::record_last_model(&r);
     }
 }
 
@@ -707,27 +555,22 @@ fn start_oauth_login(name: &str, host: &mut dyn CommandHost) -> bool {
             return true;
         }
     };
-    let unix_style_paths = host.unix_style_paths();
     host.spawn_line(Box::pin(async move {
-        let outcome = start.future.await;
-        browser_login_completion_line(&outcome, unix_style_paths)
+        browser_login_completion_line(&start.future.await)
     }));
     true
 }
 
 /// Print the authorize URL (a fallback if the browser can't open) and launch it.
 ///
-/// `deadline` is the flow's own wait limit — the flows differ (OpenRouter holds
-/// the 5-minute callback deadline, ChatGPT the 60-minute backstop), so it is
-/// passed in rather than hardcoded into copy that would be wrong for one of them.
 /// Esc always abandons the wait; `/cancel` additionally works in the typed
 /// wizard, but the login modal swallows keys other than Esc, so Esc is what the
 /// copy leads with.
-fn open_browser(url: &str, label: &str, deadline: &str, host: &mut dyn CommandHost) {
+fn open_browser(url: &str, host: &mut dyn CommandHost) {
     host.info(format!(
-        "🔑 Opening your browser to authorize {label}…\n\
+        "🔑 Opening your browser to authorize OpenRouter…\n\
          If it doesn't open, visit:\n{url}\n\
-         Waiting for you to finish in the browser (up to {deadline}). Esc aborts."
+         Waiting for you to finish in the browser (up to 5 minutes). Esc aborts."
     ));
     host.open_browser(url);
 }
@@ -749,44 +592,6 @@ async fn openrouter_exchange_and_save(
     Ok(())
 }
 
-/// ChatGPT: wait for the callback code (no 5-minute inner deadline — the caller
-/// wraps the whole flow in the 60-minute backstop), exchange it for the
-/// access/refresh token set, and store it in the credential store under the
-/// merged `openai` slot (via the trust-gated [`hrdr_agent::save_oauth_for`], which
-/// canonicalizes `ChatGptOAuth` onto `openai` — the same slot resolution reads).
-/// Exchange/save only — the caller persists the default + performs the switch.
-/// The listener is bound by the caller before the browser opened.
-async fn chatgpt_exchange_and_save(
-    listener: std::net::TcpListener,
-    verifier: &str,
-    state: &str,
-    redirect: &str,
-    unix_style_paths: bool,
-) -> anyhow::Result<()> {
-    let code = hrdr_agent::await_oauth_code_on(listener, state, hrdr_agent::CHATGPT_LOGIN_BACKSTOP)
-        .await?;
-    let tokens = hrdr_agent::openai_exchange(&code, redirect, verifier).await?;
-    let account_id = tokens
-        .id_token
-        .as_deref()
-        .and_then(hrdr_agent::parse_account_id)
-        .or_else(|| hrdr_agent::parse_account_id(&tokens.access_token));
-    let creds = hrdr_agent::OAuthCreds {
-        access: tokens.access_token,
-        refresh: tokens.refresh_token,
-        expires_ms: hrdr_agent::unix_millis()
-            .saturating_add(tokens.expires_in.unwrap_or(3600).saturating_mul(1000)),
-        account_id,
-    };
-    hrdr_agent::save_oauth_for(
-        hrdr_agent::ResolvedProviderKind::ChatGptOAuth,
-        "openai",
-        &creds,
-        unix_style_paths,
-    )?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,10 +603,10 @@ mod tests {
         use hrdr_agent::AgentConfig;
 
         let cfg = AgentConfig::default();
-        // Built-in ChatGPT → browser.
+        // A typed ChatGPT alias → Continue with ChatGPT.
         assert_eq!(
             login_route("chatgpt", &cfg.resolve_provider("chatgpt").unwrap()),
-            LoginRoute::Browser
+            LoginRoute::ChatGpt
         );
         // Built-in OpenRouter → browser.
         assert_eq!(
@@ -819,7 +624,7 @@ mod tests {
             LoginRoute::Keyless
         );
 
-        // Custom shadows spelled like OAuth providers must NOT get a browser
+        // Custom shadows spelled like login providers must NOT get a sign-in
         // flow — they resolve to Custom and route to key entry.
         let mut providers = std::collections::HashMap::new();
         for shadow in ["chatgpt", "openrouter", "codex"] {
@@ -870,23 +675,18 @@ mod tests {
         assert_eq!(provider_label("grok"), "xAI (Grok)");
     }
 
-    /// The shared (non-TUI) completion line reports a failed browser login for
-    /// either provider, without leaking the sanitized error's boundaries.
+    /// The shared (non-TUI) completion line reports a failed browser login with
+    /// its reason.
     #[test]
-    fn browser_login_completion_reports_failure_for_both_providers() {
-        for provider in ["chatgpt", "openrouter"] {
-            let line = browser_login_completion_line(
-                &BrowserLoginOutcome {
-                    login_id: 0,
-                    provider: provider.to_string(),
-                    token_saved: false,
-                    error: Some("authorization was rejected".to_string()),
-                },
-                false,
-            );
-            assert!(line.contains(&format!("{provider} login failed")));
-            assert!(line.contains("authorization was rejected"));
-        }
+    fn a_failed_browser_login_is_reported_with_its_reason() {
+        let line = browser_login_completion_line(&BrowserLoginOutcome {
+            login_id: 0,
+            provider: "openrouter".to_string(),
+            token_saved: false,
+            error: Some("authorization was rejected".to_string()),
+        });
+        assert!(line.contains("openrouter login failed"));
+        assert!(line.contains("authorization was rejected"));
     }
 
     /// A browser login the provider refuses ends with a failed outcome naming
@@ -953,7 +753,7 @@ mod tests {
             Some("authorization failed: denied")
         );
         assert_eq!(
-            browser_login_completion_line(&outcome, false),
+            browser_login_completion_line(&outcome),
             "openrouter login failed: authorization failed: denied"
         );
     }
@@ -980,30 +780,6 @@ mod tests {
         assert_eq!(
             login_failure(&e),
             "requesting an OpenRouter API key: connection refused"
-        );
-    }
-
-    /// A ChatGPT login whose default could not be saved says so, with why,
-    /// rather than claiming the default was set.
-    #[test]
-    fn a_chatgpt_login_whose_default_was_not_saved_says_so() {
-        let saved = chatgpt_signed_in_line(Ok(()));
-        assert!(saved.contains("saved and set as your default"), "{saved}");
-
-        let failed = chatgpt_signed_in_line(Err(
-            anyhow::anyhow!("not valid TOML").context("reading config file ~/cfg.toml")
-        ));
-        assert!(
-            !failed.contains("saved and set as your default"),
-            "{failed}"
-        );
-        assert!(
-            failed.contains("could not be set as your default"),
-            "{failed}"
-        );
-        assert!(
-            failed.contains("reading config file ~/cfg.toml: not valid TOML"),
-            "the whole cause, not only its outer context: {failed}"
         );
     }
 
@@ -1042,36 +818,29 @@ mod tests {
         }
     }
 
-    /// `openai` and `openrouter` each expose TWO rows (one key, one browser) with
+    /// `openai` and `openrouter` each expose TWO rows (a key, and a sign-in) with
     /// distinguishable labels/details; every other built-in exposes exactly one,
     /// with its existing route.
     #[test]
-    fn login_choices_offer_key_and_browser_for_openai_and_openrouter() {
+    fn openai_and_openrouter_offer_a_key_and_a_sign_in() {
         let choices = login_provider_choices();
-        // `openai` has a third, checked first.
-        let chatgpt: Vec<&LoginProviderChoice> = choices
-            .iter()
-            .filter(|c| c.route == LoginRoute::ChatGpt)
-            .collect();
-        assert_eq!(chatgpt.len(), 1);
-        assert_eq!(chatgpt[0].name, "openai");
-        assert_eq!(chatgpt[0].label, "Continue with ChatGPT");
-        for provider in ["openai", "openrouter"] {
-            let rows: Vec<&LoginProviderChoice> = choices
-                .iter()
-                .filter(|c| c.name == provider && c.route != LoginRoute::ChatGpt)
-                .collect();
-            assert_eq!(rows.len(), 2, "{provider} offers a key and an OAuth row");
+        for (provider, route, label) in [
+            ("openai", LoginRoute::ChatGpt, "Continue with ChatGPT"),
+            ("openrouter", LoginRoute::Browser, "OpenRouter"),
+        ] {
+            let rows: Vec<&LoginProviderChoice> =
+                choices.iter().filter(|c| c.name == provider).collect();
+            assert_eq!(rows.len(), 2, "{provider} offers a key and a sign-in");
             let key = rows.iter().find(|c| c.route == LoginRoute::Key);
-            let browser = rows.iter().find(|c| c.route == LoginRoute::Browser);
-            let (key, browser) = (
+            let sign_in = rows.iter().find(|c| c.route == route);
+            let (key, sign_in) = (
                 key.unwrap_or_else(|| panic!("{provider} has a key row")),
-                browser.unwrap_or_else(|| panic!("{provider} has a browser row")),
+                sign_in.unwrap_or_else(|| panic!("{provider} has a sign-in row")),
             );
             assert_eq!(key.detail, "API Key");
-            assert_eq!(browser.detail, "OAuth");
+            assert_eq!(sign_in.label, label);
             assert_ne!(
-                key.detail, browser.detail,
+                key.detail, sign_in.detail,
                 "{provider} rows are distinguished by their auth method"
             );
         }
@@ -1102,93 +871,37 @@ mod tests {
         assert_eq!(zen.label, "OpenCode Zen/Go");
     }
 
-    /// A browser login for `openai` (and the ChatGPT aliases a typed name may use)
-    /// targets the merged `openai` OAuth slot — the Codex flow; `openrouter`
-    /// targets its own key slot — the PKCE flow; a non-browser name has none.
+    /// A browser row is fixed per built-in name, so a custom provider spelled
+    /// like it must be refused at the flow itself: otherwise the key OpenRouter
+    /// mints goes to the custom endpoint. The refusal comes before any listener
+    /// is bound or browser opened.
     #[test]
-    fn browser_login_targets_the_right_slot() {
-        assert_eq!(browser_login_provider("openai"), Some("openai"));
-        for alias in ["chatgpt", "codex", "openai-oauth"] {
-            assert_eq!(
-                browser_login_provider(alias),
-                Some("openai"),
-                "{alias} folds onto the openai OAuth slot"
-            );
-        }
-        assert_eq!(browser_login_provider("openrouter"), Some("openrouter"));
-        for keyed in ["zen", "go", "claude", "deepseek", "local"] {
-            assert_eq!(
-                browser_login_provider(keyed),
-                None,
-                "{keyed} has no browser flow"
-            );
-        }
-    }
-
-    /// A pre-squatted OpenAI callback port must fail the login BEFORE the
-    /// browser opens — the redirect would otherwise land on the squatter's
-    /// listener, and our own bind would fail afterwards anyway. The host's
-    /// recorded `info` lines are the observable: `open_browser` announces
-    /// itself, so its line must never appear.
-    #[test]
-    fn browser_login_refuses_a_pre_squatted_openai_port() {
-        let _squatter = std::net::TcpListener::bind(("127.0.0.1", hrdr_agent::OPENAI_OAUTH_PORT))
-            .expect("the test pre-squats the OpenAI callback port");
+    fn a_browser_login_is_refused_for_a_custom_provider_of_the_same_name() {
         let mut host = RouteTestHost::new();
-        let result = browser_login_start("openai", 0, &mut host);
-        let err = match result {
+        host.cfg.providers.insert(
+            "openrouter".to_string(),
+            hrdr_agent::ProviderConfig {
+                base_url: "https://proxy.example/v1".to_string(),
+                ..Default::default()
+            },
+        );
+        let err = match browser_login_start("openrouter", 0, &mut host) {
             Err(e) => e,
-            Ok(_) => panic!("a pre-squatted port must fail the login, not start one"),
+            Ok(_) => panic!("a custom provider must not get a browser login"),
         };
-        assert!(
-            err.contains("cannot bind the OAuth callback listener"),
-            "got: {err}"
+        assert_eq!(
+            err,
+            "'openrouter' is a custom provider in your config, so it has no browser login \
+             — log in to it with an API key"
         );
         assert!(
             !host
                 .info_lines
                 .iter()
                 .any(|l| l.contains("Opening your browser")),
-            "the browser must never open when the bind failed: {:?}",
+            "the browser must never open: {:?}",
             host.info_lines
         );
-    }
-
-    /// A browser row is fixed per built-in name, so a custom provider spelled
-    /// like one must be refused at the flow itself: otherwise the key OpenRouter
-    /// mints (or the ChatGPT default it sets) goes to the custom endpoint. The
-    /// refusal comes before any listener is bound or browser opened.
-    #[test]
-    fn a_browser_login_is_refused_for_a_custom_provider_of_the_same_name() {
-        for shadow in ["openrouter", "openai", "chatgpt"] {
-            let mut host = RouteTestHost::new();
-            host.cfg.providers.insert(
-                shadow.to_string(),
-                hrdr_agent::ProviderConfig {
-                    base_url: "https://proxy.example/v1".to_string(),
-                    ..Default::default()
-                },
-            );
-            let err = match browser_login_start(shadow, 0, &mut host) {
-                Err(e) => e,
-                Ok(_) => panic!("{shadow}: a custom provider must not get a browser login"),
-            };
-            assert_eq!(
-                err,
-                format!(
-                    "'{shadow}' is a custom provider in your config, so it has no browser login \
-                     — log in to it with an API key"
-                )
-            );
-            assert!(
-                !host
-                    .info_lines
-                    .iter()
-                    .any(|l| l.contains("Opening your browser")),
-                "{shadow}: the browser must never open: {:?}",
-                host.info_lines
-            );
-        }
     }
 
     /// The picker dispatches on the CHOSEN row's route: a Key row → key entry (for

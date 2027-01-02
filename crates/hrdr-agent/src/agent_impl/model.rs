@@ -4,15 +4,10 @@
 use super::*;
 
 pub(super) fn apply_chatgpt_model_capabilities(client: &mut Client, resolved: &ResolvedModel) {
-    let model = resolved.reference().model();
-    let metadata = if resolved.is_chatgpt_plan() {
-        crate::chatgpt_plan::cached_model(model)
-    } else {
-        resolved
-            .is_codex_oauth()
-            .then(|| chatgpt_models::cached_model(model))
-            .flatten()
-    };
+    let metadata = resolved
+        .is_chatgpt_plan()
+        .then(|| crate::chatgpt_plan::cached_model(resolved.reference().model()))
+        .flatten();
     apply_chatgpt_model_capabilities_from(client, resolved, metadata);
 }
 
@@ -21,18 +16,8 @@ pub(crate) fn apply_chatgpt_model_capabilities_from(
     resolved: &ResolvedModel,
     metadata: Option<ChatGptModel>,
 ) {
-    let metadata = if resolved.is_chatgpt_plan() {
-        metadata
-    } else {
-        resolved
-            .is_codex_oauth()
-            .then(|| {
-                metadata.or_else(|| {
-                    chatgpt_models::builtin_protocol_metadata(resolved.reference().model())
-                })
-            })
-            .flatten()
-    };
+    // A list's metadata describes the plan's models, not another endpoint's.
+    let metadata = metadata.filter(|_| resolved.is_chatgpt_plan());
     client.set_responses_lite(
         metadata
             .as_ref()
@@ -285,10 +270,10 @@ impl Agent {
             Some(provider_name.clone()),
             provider_gate_policy(&self.providers, &provider_name, resolved.base_url()),
         );
-        // Same for a rotating OAuth token: `/model` onto the ChatGPT login keys
+        // Same for a rotating OAuth token: `/model` onto the ChatGPT plan keys
         // the gate on provider and endpoint, not the token.
         self.client
-            .set_oauth_key_rotates(resolved.is_codex_oauth() || resolved.is_chatgpt_plan());
+            .set_oauth_key_rotates(resolved.is_chatgpt_plan());
         self.client.set_chatgpt_plan(resolved.is_chatgpt_plan());
         self.client
             .set_api_key(resolved.api_key().map(str::to_string));
@@ -343,7 +328,7 @@ impl Agent {
     }
 
     /// The current provider's trust identity — lets callers (health probe,
-    /// `/doctor`) special-case trusted ChatGPT OAuth without re-resolving.
+    /// `/doctor`) special-case a ChatGPT plan without re-resolving.
     pub fn provider_kind(&self) -> ResolvedProviderKind {
         self.resolved.kind()
     }
@@ -365,19 +350,15 @@ impl Agent {
     }
 
     /// Whether this agent can authenticate to its endpoint at all: it holds a
-    /// resolved API key, or it is on trusted ChatGPT OAuth (whose bearer is
-    /// injected into the client at request time rather than stored here).
+    /// resolved API key, or it is on a ChatGPT plan (whose token is added at
+    /// request time rather than stored here).
     ///
     /// Callers use this to avoid *making a call they know will fail* — an
     /// unauthenticated request to a provider that requires auth returns 401,
     /// which says nothing about the endpoint and everything about the missing
     /// credential.
     pub fn has_credential(&self) -> bool {
-        if matches!(
-            self.resolved.kind(),
-            ResolvedProviderKind::ChatGptOAuth | ResolvedProviderKind::ChatGptPlan
-        ) || self.resolved.is_acp()
-        {
+        if self.resolved.kind() == ResolvedProviderKind::ChatGptPlan || self.resolved.is_acp() {
             return true;
         }
         self.resolved.api_key().is_some()

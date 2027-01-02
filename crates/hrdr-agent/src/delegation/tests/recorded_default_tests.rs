@@ -499,6 +499,51 @@ fn rebuild(
 }
 
 #[tokio::test]
+async fn an_endpoint_mismatch_names_a_tool_the_session_has() {
+    let work = tempfile::tempdir().unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        subagents: true,
+        ..Default::default()
+    };
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &work.path().join("subagents"),
+        work.path(),
+        "000-explore",
+        work.path(),
+        base_url,
+        7,
+        "inspect auth",
+        "found bug in auth.rs",
+    );
+    record.base_url = "http://127.0.0.1:1/v1".to_string();
+
+    let err = rebuild(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &record,
+        &saved,
+    )
+    .err()
+    .expect("another endpoint must fail closed");
+    assert!(err.contains("does not match provider"), "{err}");
+    let named = err.split('`').nth(1).expect("a tool is named");
+    let session = Agent::new(parent_cfg).unwrap();
+    assert!(
+        session
+            .tools
+            .defs()
+            .iter()
+            .any(|d| d.function.name == named),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_reason() {
     let work = tempfile::tempdir().unwrap();
     let sub_dir = work.path().join("subagents");

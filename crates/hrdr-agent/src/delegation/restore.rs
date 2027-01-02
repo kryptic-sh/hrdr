@@ -188,7 +188,9 @@ pub fn rebuild_restored_agent(
         if resolved_shown != recorded {
             return Err(format!(
                 "recorded endpoint '{recorded}' does not match provider '{pname}' endpoint \
-                 '{resolved_shown}'"
+                 '{resolved_shown}'; the run can be read but not continued, so start a new \
+                 sub-agent with the `{}` tool for what is left",
+                super::task_tool::SubagentTool::NAME
             ));
         }
         base_url = resolved.base_url().to_string();

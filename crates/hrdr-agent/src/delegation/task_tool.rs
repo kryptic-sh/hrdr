@@ -302,10 +302,15 @@ impl SubagentTool {
     }
 }
 
+impl SubagentTool {
+    /// What a model calls the tool by.
+    pub(super) const NAME: &str = "agent";
+}
+
 #[async_trait::async_trait]
 impl hrdr_tools::Tool for SubagentTool {
     fn name(&self) -> &'static str {
-        "agent"
+        Self::NAME
     }
 
     /// `agent`, which the schema lists only when profiles are configured but

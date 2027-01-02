@@ -716,8 +716,8 @@ impl Client {
     /// Tell the client whether its API key is a rotating OAuth access token
     /// (`true`) rather than a stable credential.
     ///
-    /// A rotating token is refreshed into a *new* `api_key` mid-session (see
-    /// hrdr-agent's `refresh_oauth_if_needed`). The gate key hashes the key so
+    /// A rotating token is refreshed into a *new* `api_key` mid-session (a
+    /// ChatGPT plan's, before a request). The gate key hashes the key so
     /// two accounts at one endpoint get two limits, but hashing a rotating
     /// token would mint a fresh gate on every refresh — dropping the
     /// provider's cool-down, pacing and stagger and leaving the old gate in the

@@ -29,9 +29,11 @@ async fn a_registration_sends_the_documented_request_and_saves_the_account() {
     assert_eq!(param(&url, "id_token_hint"), None);
     assert_eq!(param(&url, "login_hint"), None);
 
-    let Finished::SignedIn(account) = answer(&mock, pending, REGISTERED).await.unwrap() else {
+    let Finished::SignedIn(signed) = answer(&mock, pending, REGISTERED).await.unwrap() else {
         panic!("unexpected retry");
     };
+    assert_eq!(signed.old_login_error, None);
+    let account = signed.account;
     assert_eq!(account.client_id, ISSUED);
     assert_eq!(account.sub.as_deref(), Some("subject-1"));
     assert_eq!(account.email.as_deref(), Some("user@example.com"));
@@ -138,7 +140,7 @@ async fn a_retried_sign_in_can_succeed() {
         panic!("expected a retry");
     };
     let finished = answer(&mock, *retry, &[("code", "c2")]).await.unwrap();
-    assert!(matches!(finished, Finished::SignedIn(account) if account.active));
+    assert!(matches!(finished, Finished::SignedIn(signed) if signed.account.active));
 }
 
 #[tokio::test]
@@ -191,7 +193,7 @@ async fn stray_requests_neither_end_nor_hijack_the_attempt() {
         assert_eq!(get(&real).await, 200);
     };
     let (finished, ()) = tokio::join!(pending.finish(), browser);
-    assert!(matches!(finished.unwrap(), Finished::SignedIn(a) if a.client_id == ISSUED));
+    assert!(matches!(finished.unwrap(), Finished::SignedIn(s) if s.account.client_id == ISSUED));
     assert_eq!(mock.requests_to("/token")[0]["code"], "code-secret");
 }
 

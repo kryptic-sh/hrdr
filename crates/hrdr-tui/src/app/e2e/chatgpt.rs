@@ -15,6 +15,7 @@ use hrdr_agent::chatgpt_sign_in::{
     ChatGptSignIn,
     RESOURCE,
     SignOut,
+    SignedIn,
 };
 use hrdr_app::{
     ChatGptAccount,
@@ -25,7 +26,7 @@ const MODELS: &str = r#"{"models":[{"slug":"gpt-5.5","visibility":"list"}]}"#;
 
 /// A plan account as the user's own sign-in, so that real agents run on the
 /// plan; its model list is a local server. Needs [`isolated_data_home`].
-fn user_plan_account() -> ChatGptSignIn {
+pub(super) fn user_plan_account() -> ChatGptSignIn {
     let config = hrdr_agent::config_file_path().expect("a config path");
     let dir = config.parent().expect("a config directory");
     std::fs::create_dir_all(dir).unwrap();
@@ -187,6 +188,30 @@ async fn cancelling_the_browser_wait_ends_the_task_and_a_late_failure_is_dropped
         outcome: Err("LATE".to_string()),
     }));
     assert!(h.app.popup.is_none());
+}
+
+#[tokio::test]
+async fn an_old_login_that_could_not_be_removed_is_said() {
+    let _data_home = isolated_data_home();
+    let sign_in = user_plan_account();
+    let mut h = openai_harness(None).await;
+    h.app.chatgpt = Some(sign_in);
+
+    h.app.on_turn_msg(TurnMsg::ChatGpt(ChatGptEvent::SignedIn {
+        login_id: 1,
+        outcome: Ok(SignedIn {
+            account: AccountSummary {
+                client_id: "client-a".to_string(),
+                sub: Some("a".to_string()),
+                email: Some("a@example.com".to_string()),
+                status: AccountStatus::SignedIn { plan_use: false },
+                active: true,
+            },
+            old_login_error: Some("WHY".to_string()),
+        }),
+    }));
+    let screen = h.render();
+    assert!(screen.contains("WHY"), "{screen}");
 }
 
 #[tokio::test]

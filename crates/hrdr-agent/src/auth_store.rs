@@ -1,12 +1,12 @@
 //! The unified credential store: a single `$XDG_CONFIG_HOME/hrdr/auth.json`.
 //!
-//! One flat JSON map, provider name → a tagged [`AuthEntry`] that is *either* a
-//! raw API key or a set of OAuth tokens:
+//! One flat JSON map, provider name → a tagged [`AuthEntry`]: a raw API key, or
+//! the OAuth tokens of the retired Codex login:
 //!
 //! ```json
 //! {
 //!   "openrouter": { "type": "key",   "key": "sk-or-..." },
-//!   "chatgpt":    { "type": "oauth", "access": "...", "refresh": "...",
+//!   "openai":     { "type": "oauth", "access": "...", "refresh": "...",
 //!                   "expires_ms": 1750000000000, "account_id": "..." }
 //! }
 //! ```
@@ -20,8 +20,7 @@
 //! * Every mutating operation holds the cross-process
 //!   [`StoreLock`](crate::store_lock::StoreLock) on `auth.json` across the whole
 //!   read-modify-write, so concurrent writers serialize instead of racing on a
-//!   stale snapshot. One lock on `auth.json` serializes *all* credential
-//!   writes (keys and OAuth alike).
+//!   stale snapshot.
 
 use std::collections::HashMap;
 use std::path::{
@@ -32,7 +31,6 @@ use std::sync::{
     LazyLock,
     Mutex,
 };
-use std::time::SystemTime;
 
 use anyhow::{
     Context,
@@ -44,25 +42,24 @@ use serde::{
 };
 use tokio::sync::watch;
 
-use crate::OAuthCreds;
 use crate::store_lock::StoreLock;
 
-/// One stored credential for a provider: either a raw API key or OAuth tokens.
+/// One stored credential for a provider: a raw API key, or the OAuth tokens of
+/// the retired Codex login.
 ///
-/// Internally tagged on `type` so the two shapes coexist in one flat map and a
-/// reader can tell them apart. `account_id` is optional (`#[serde(default)]`) so
-/// an OAuth entry saved without it still parses.
+/// Internally tagged on `type` so the two shapes coexist in one flat map. Nothing
+/// uses the tokens, and the variant stays all the same: [`load_map_at`] reads
+/// the whole map or none of it, so a file that still holds them would lose every
+/// key. `account_id` is `#[serde(default)]` for the entries saved without it.
 ///
-/// Deliberately NO `Debug` derive: both variants hold live secrets (the `Key`'s
-/// raw API key, the `Oauth`'s bearer + refresh tokens), and a `{:?}` (or `anyhow`
-/// context) must never leak them. Mirrors [`OAuthCreds`]/[`crate::oauth::OAuthAccess`],
-/// which omit `Debug` for the same reason.
+/// Deliberately NO `Debug` derive: both variants hold live secrets, and a `{:?}`
+/// (or `anyhow` context) must never leak them.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum AuthEntry {
     /// A raw API key.
     Key { key: String },
-    /// OAuth tokens. Mirrors [`OAuthCreds`].
+    /// The retired login's tokens.
     Oauth {
         access: String,
         refresh: String,
@@ -73,41 +70,12 @@ pub(crate) enum AuthEntry {
     },
 }
 
-impl From<OAuthCreds> for AuthEntry {
-    fn from(c: OAuthCreds) -> Self {
-        AuthEntry::Oauth {
-            access: c.access,
-            refresh: c.refresh,
-            expires_ms: c.expires_ms,
-            account_id: c.account_id,
-        }
-    }
-}
-
 impl AuthEntry {
     /// The raw API key, if this is a [`AuthEntry::Key`].
     fn as_key(&self) -> Option<&str> {
         match self {
             AuthEntry::Key { key } => Some(key),
             AuthEntry::Oauth { .. } => None,
-        }
-    }
-
-    /// The OAuth credentials, if this is an [`AuthEntry::Oauth`].
-    fn as_oauth(&self) -> Option<OAuthCreds> {
-        match self {
-            AuthEntry::Oauth {
-                access,
-                refresh,
-                expires_ms,
-                account_id,
-            } => Some(OAuthCreds {
-                access: access.clone(),
-                refresh: refresh.clone(),
-                expires_ms: *expires_ms,
-                account_id: account_id.clone(),
-            }),
-            AuthEntry::Key { .. } => None,
         }
     }
 }
@@ -272,140 +240,110 @@ pub(crate) fn save_key_at(
 }
 
 /// Remove `provider`'s API key if it is `expected`, preserving other entries:
-/// `false` when there is no such key. Compared and removed under the same lock
-/// as a save.
+/// `false` when there is no such key.
 pub(crate) fn remove_key_at(
     auth_json: &Path,
     provider: &str,
     expected: &str,
     unix_style_paths: bool,
 ) -> Result<bool> {
-    let shown = || hrdr_tools::display_path(auth_json, unix_style_paths);
-    if !auth_json.exists() {
+    let Some(held) = lock_for_removal(auth_json, unix_style_paths)? else {
         return Ok(false);
+    };
+    remove_entries(auth_json, &held, &[provider], unix_style_paths, |entry| {
+        entry.as_key() == Some(expected)
+    })
+}
+
+// ── The retired login ───────────────────────────────────────────────────────
+
+/// Remove the OAuth tokens under any of `providers`, preserving other entries,
+/// under the lock [`lock_for_removal`] gave: `false` when there are none. An API
+/// key is never removed.
+pub(crate) fn remove_oauth_at(
+    auth_json: &Path,
+    held: Option<StoreLock>,
+    providers: &[&str],
+    unix_style_paths: bool,
+) -> Result<bool> {
+    let Some(held) = held else {
+        return Ok(false);
+    };
+    remove_entries(auth_json, &held, providers, unix_style_paths, |entry| {
+        matches!(entry, AuthEntry::Oauth { .. })
+    })
+}
+
+/// The lock a removal is made under, the same as a save's; `None` when there is
+/// no file to remove from. Waiting for it blocks the thread.
+pub(crate) fn lock_for_removal(
+    auth_json: &Path,
+    unix_style_paths: bool,
+) -> Result<Option<StoreLock>> {
+    if !auth_json.exists() {
+        return Ok(None);
     }
-    let _lock = StoreLock::acquire(
+    StoreLock::acquire(
         auth_json,
         crate::store_lock::StoreKind::SmallFileRewrite,
         unix_style_paths,
-    )?;
+    )
+    .map(Some)
+}
+
+/// Remove each of `providers`' entries that `doomed` picks, in one rewrite.
+fn remove_entries(
+    auth_json: &Path,
+    _held: &StoreLock,
+    providers: &[&str],
+    unix_style_paths: bool,
+    doomed: impl Fn(&AuthEntry) -> bool,
+) -> Result<bool> {
+    let shown = || hrdr_tools::display_path(auth_json, unix_style_paths);
     let text = std::fs::read_to_string(auth_json)
         .with_context(|| format!("reading credential store {}", shown()))?;
     let mut map: HashMap<String, AuthEntry> = serde_json::from_str(&text)
         .with_context(|| format!("parsing existing credential store {}", shown()))?;
-    if map.get(provider).and_then(AuthEntry::as_key) != Some(expected) {
+    let removed: Vec<&str> = providers
+        .iter()
+        .copied()
+        .filter(|provider| map.get(*provider).is_some_and(&doomed))
+        .collect();
+    if removed.is_empty() {
         return Ok(false);
     }
-    map.remove(provider);
+    for provider in &removed {
+        map.remove(*provider);
+    }
     let json = serde_json::to_vec_pretty(&map).context("serializing auth.json")?;
     crate::write_atomic(auth_json, &json).with_context(|| format!("writing {}", shown()))?;
-    bump_credential_epoch(provider);
+    for provider in removed {
+        bump_credential_epoch(provider);
+    }
     Ok(true)
-}
-
-// ── OAuth entries ───────────────────────────────────────────────────────────
-
-/// The cached whole-map load, keyed by file path: each entry is the path's
-/// `modified()` time at read time plus the parsed map it produced.
-type OauthLoadCache = HashMap<PathBuf, (SystemTime, HashMap<String, AuthEntry>)>;
-
-/// Process-local cache for [`load_oauth_entry_at`]: the last-read whole map (per
-/// path) plus the `modified()` time of the file it came from. A hit skips the
-/// per-round `read_to_string` + parse of the whole store, which otherwise runs
-/// before every model call while ChatGPT OAuth is in force.
-///
-/// Keyed by path rather than a single global slot so the test harness's parallel
-/// `#[test]`s cannot clobber each other's entries (each test writes and reads its
-/// own tempdir `auth.json`). In production hrdr uses exactly one `auth.json`
-/// path, so the map holds one entry.
-///
-/// Coarse-clock caveat, stated honestly: on a filesystem whose mtime granularity
-/// is coarser than the write spacing, a write landing in the same tick as the
-/// last read is missed and the cache serves the pre-write map. For this path
-/// that degrades gracefully — a stale *expired* token triggers one extra
-/// refresh, a stale *unexpired* token is used for at most one round — which is
-/// why this cache does not need the `mtime_granularity_is_fine` probe that
-/// `hrdr-tools/src/memory.rs` uses for its durability-critical cache.
-static OAUTH_LOAD_CACHE: LazyLock<Mutex<OauthLoadCache>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// The stored OAuth credentials for `provider`, if the entry exists and is an
-/// OAuth (not key) entry.
-///
-/// Cached by path + mtime (see [`OAUTH_LOAD_CACHE`]): unchanged file → the
-/// cached map is served without re-reading disk. The locked read-modify-write
-/// save paths must always read fresh disk state, so the cache lives HERE, only
-/// on this read — [`load_map_at`] is never cached. A stat failure (a missing or
-/// unreadable file) is a miss, exactly the pre-cache empty-map behaviour: a
-/// deleted store means no credentials, and logout-by-delete must take effect
-/// without a restart — the cache never serves a file that is gone.
-pub(crate) fn load_oauth_entry_at(auth_json: &Path, provider: &str) -> Option<OAuthCreds> {
-    let mtime = std::fs::metadata(auth_json).and_then(|m| m.modified()).ok();
-    let mut cache = OAUTH_LOAD_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((cached_mtime, map)) = cache.get(auth_json)
-        && mtime == Some(*cached_mtime)
-    {
-        return map.get(provider).and_then(AuthEntry::as_oauth);
-    }
-    let map = load_map_at(auth_json);
-    if let Some(mtime) = mtime {
-        cache.insert(auth_json.to_path_buf(), (mtime, map.clone()));
-    }
-    map.get(provider).and_then(AuthEntry::as_oauth)
-}
-
-/// Clear the process-local [`OAUTH_LOAD_CACHE`] — test isolation: a test that
-/// writes `auth.json` and then loads it must start from an empty cache, or a
-/// recycled tempdir path landing in the same coarse mtime tick as a previous
-/// test's write could serve that test's map.
-#[cfg(test)]
-pub(crate) fn reset_oauth_cache_for_test() {
-    OAUTH_LOAD_CACHE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clear();
-}
-
-/// Serialize the tests that touch [`OAUTH_LOAD_CACHE`] against each other.
-///
-/// The harness runs `#[test]`s on parallel threads, and every affected test
-/// starts with [`reset_oauth_cache_for_test`] — if two run at once, one test's
-/// reset wipes the other's freshly cached entry mid-assertion. The cache test
-/// notices first (it asserts the cache's own contents), but any of them would
-/// be nondeterministic. Hold the returned guard for the whole test body so each
-/// test's cache lifecycle is its own.
-#[cfg(test)]
-pub(crate) fn oauth_cache_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Store `provider`'s OAuth `creds`, preserving other entries.
-pub(crate) fn save_oauth_entry_at(
-    auth_json: &Path,
-    provider: &str,
-    creds: &OAuthCreds,
-    unix_style_paths: bool,
-) -> Result<()> {
-    save_entry_at(
-        auth_json,
-        provider,
-        AuthEntry::from(creds.clone()),
-        unix_style_paths,
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn oauth(access: &str, refresh: &str, expires_ms: u64, account: Option<&str>) -> OAuthCreds {
-        OAuthCreds {
-            access: access.to_string(),
-            refresh: refresh.to_string(),
-            expires_ms,
-            account_id: account.map(str::to_string),
+    /// An entry of the retired login, as it was written.
+    fn old_login() -> AuthEntry {
+        AuthEntry::Oauth {
+            access: r"access\untouched".to_string(),
+            refresh: r"refresh\untouched".to_string(),
+            expires_ms: 42,
+            account_id: Some(r"account\untouched".to_string()),
         }
+    }
+
+    fn save_old_login(path: &Path, provider: &str) {
+        save_entry_at(path, provider, old_login(), false).unwrap();
+    }
+
+    fn remove_old(path: &Path, providers: &[&str]) -> bool {
+        let held = lock_for_removal(path, false).unwrap();
+        remove_oauth_at(path, held, providers, false).unwrap()
     }
 
     #[test]
@@ -420,85 +358,110 @@ mod tests {
         let keys = load_keys_at(&path);
         assert_eq!(keys.get("openai"), None);
         assert_eq!(keys["claude"], "sk-claude");
-        save_oauth_entry_at(&path, "openai", &oauth("a", "r", 1, None), false).unwrap();
-        assert!(!remove_key_at(&path, "openai", "a", false).unwrap());
-        assert!(std::fs::read_to_string(&path).unwrap().contains("openai"));
+        save_old_login(&path, "openai");
+        assert!(!remove_key_at(&path, "openai", r"access\untouched", false).unwrap());
+        assert!(load_map_at(&path)["openai"] == old_login());
     }
 
-    fn save_fixture(path: &Path, oauth_entry: bool, style: bool) -> Result<()> {
-        if oauth_entry {
-            save_oauth_entry_at(
-                path,
-                "openai",
-                &oauth(
-                    r"access\untouched",
-                    r"refresh\untouched",
-                    42,
-                    Some(r"account\untouched"),
-                ),
-                style,
-            )
-        } else {
-            save_key_at(path, "opencode", r"key\untouched", style)
-        }
+    #[test]
+    fn removing_an_old_login_leaves_every_other_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        assert!(!remove_old(&path, &["openai"]));
+        save_key_at(&path, "claude", "sk-claude", false).unwrap();
+        save_old_login(&path, "xai");
+        save_old_login(&path, "openai");
+        save_old_login(&path, "chatgpt");
+        save_key_at(&path, "codex", "sk-codex", false).unwrap();
+
+        let names = ["openai", "chatgpt", "codex"];
+        assert!(remove_old(&path, &names));
+        let map = load_map_at(&path);
+        assert!(!map.contains_key("openai"));
+        assert!(!map.contains_key("chatgpt"));
+        assert_eq!(map["codex"].as_key(), Some("sk-codex"));
+        assert!(map["xai"] == old_login());
+        assert_eq!(map["claude"].as_key(), Some("sk-claude"));
+        assert!(!remove_old(&path, &names));
+
+        // A key under the same name is not the old login.
+        save_key_at(&path, "openai", "sk-openai", false).unwrap();
+        assert!(!remove_old(&path, &names));
+        assert_eq!(load_keys_at(&path)["openai"], "sk-openai");
+    }
+
+    /// Dropping the variant would empty a file that still holds such an entry.
+    #[test]
+    fn a_file_with_an_old_login_keeps_its_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        std::fs::write(
+            &path,
+            r#"{"openai":{"type":"oauth","access":"a","refresh":"r","expires_ms":9},
+                "openrouter":{"type":"key","key":"sk-or"}}"#,
+        )
+        .unwrap();
+        assert_eq!(load_keys_at(&path)["openrouter"], "sk-or");
+        assert_eq!(load_keys_at(&path).get("openai"), None);
+        save_key_at(&path, "claude", "sk-claude", false).unwrap();
+        assert!(load_map_at(&path).contains_key("openai"));
+    }
+
+    fn save_fixture(path: &Path, style: bool) -> Result<()> {
+        save_key_at(path, "opencode", r"key\untouched", style)
     }
 
     #[test]
     fn credential_save_failure_labels_follow_style() {
         for style in [false, true] {
-            for oauth_entry in [false, true] {
-                let dir = tempfile::tempdir().unwrap();
-                let parent = dir.path().join("blocked");
-                let original = b"not a directory";
-                std::fs::write(&parent, original).unwrap();
-                let path = parent.join("auth.json");
-                let err = save_fixture(&path, oauth_entry, style).unwrap_err();
-                assert_eq!(
-                    err.to_string(),
-                    format!("creating {}", hrdr_tools::display_path(&parent, style))
-                );
-                assert_eq!(std::fs::read(&parent).unwrap(), original);
+            let dir = tempfile::tempdir().unwrap();
+            let parent = dir.path().join("blocked");
+            let original = b"not a directory";
+            std::fs::write(&parent, original).unwrap();
+            let path = parent.join("auth.json");
+            let err = save_fixture(&path, style).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("creating {}", hrdr_tools::display_path(&parent, style))
+            );
+            assert_eq!(std::fs::read(&parent).unwrap(), original);
 
-                let path = dir.path().join("auth.json");
-                for (original, reason) in [
-                    (&b"\xff\xfe"[..], "reading credential store"),
-                    (
-                        &b"{ not valid json\n"[..],
-                        "parsing existing credential store",
-                    ),
-                ] {
-                    std::fs::write(&path, original).unwrap();
-                    let err = save_fixture(&path, oauth_entry, style).unwrap_err();
-                    assert_eq!(
-                        err.to_string(),
-                        format!("{reason} {}", hrdr_tools::display_path(&path, style))
-                    );
-                    assert_eq!(std::fs::read(&path).unwrap(), original);
-                    assert!(!format!("{err:#}").contains("untouched"));
-                }
-
-                let original = b"{}";
+            let path = dir.path().join("auth.json");
+            for (original, reason) in [
+                (&b"\xff\xfe"[..], "reading credential store"),
+                (
+                    &b"{ not valid json\n"[..],
+                    "parsing existing credential store",
+                ),
+            ] {
                 std::fs::write(&path, original).unwrap();
-                let lock = StoreLock::acquire(
-                    &path,
-                    crate::store_lock::StoreKind::SmallFileRewrite,
-                    style,
-                )
-                .unwrap();
-                let lock_path = hrdr_llm::sibling_with_suffix(&path, ".lock");
-                let lock_bytes = std::fs::read(&lock_path).unwrap();
-                let err = save_fixture(&path, oauth_entry, style).unwrap_err();
+                let err = save_fixture(&path, style).unwrap_err();
                 assert_eq!(
                     err.to_string(),
-                    format!(
-                        "timed out acquiring lock {} (held by another process?)",
-                        hrdr_tools::display_path(&lock_path, style)
-                    )
+                    format!("{reason} {}", hrdr_tools::display_path(&path, style))
                 );
                 assert_eq!(std::fs::read(&path).unwrap(), original);
-                assert_eq!(std::fs::read(&lock_path).unwrap(), lock_bytes);
-                drop(lock);
+                assert!(!format!("{err:#}").contains("untouched"));
             }
+
+            let original = b"{}";
+            std::fs::write(&path, original).unwrap();
+            let lock =
+                StoreLock::acquire(&path, crate::store_lock::StoreKind::SmallFileRewrite, style)
+                    .unwrap();
+            let lock_path = hrdr_llm::sibling_with_suffix(&path, ".lock");
+            let lock_bytes = std::fs::read(&lock_path).unwrap();
+            let err = save_fixture(&path, style).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "timed out acquiring lock {} (held by another process?)",
+                    hrdr_tools::display_path(&lock_path, style)
+                )
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert_eq!(std::fs::read(&lock_path).unwrap(), lock_bytes);
+            drop(lock);
         }
     }
 
@@ -506,25 +469,23 @@ mod tests {
     #[test]
     fn credential_save_write_failure_labels_follow_style() {
         for style in [false, true] {
-            for oauth_entry in [false, true] {
-                let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join("auth.json");
-                let original = b"{}";
-                std::fs::write(&path, original).unwrap();
-                let permissions = std::fs::metadata(&path).unwrap().permissions();
-                let mut readonly = permissions.clone();
-                readonly.set_readonly(true);
-                std::fs::set_permissions(&path, readonly).unwrap();
-                let result = save_fixture(&path, oauth_entry, style);
-                std::fs::set_permissions(&path, permissions).unwrap();
-                let err = result.unwrap_err();
-                assert_eq!(
-                    err.to_string(),
-                    format!("writing {}", hrdr_tools::display_path(&path, style))
-                );
-                assert_eq!(std::fs::read(&path).unwrap(), original);
-                assert!(!format!("{err:#}").contains("untouched"));
-            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("auth.json");
+            let original = b"{}";
+            std::fs::write(&path, original).unwrap();
+            let permissions = std::fs::metadata(&path).unwrap().permissions();
+            let mut readonly = permissions.clone();
+            readonly.set_readonly(true);
+            std::fs::set_permissions(&path, readonly).unwrap();
+            let result = save_fixture(&path, style);
+            std::fs::set_permissions(&path, permissions).unwrap();
+            let err = result.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("writing {}", hrdr_tools::display_path(&path, style))
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert!(!format!("{err:#}").contains("untouched"));
         }
     }
 
@@ -548,38 +509,12 @@ mod tests {
         {
             for style in [false, true] {
                 let path = crate::save_auth_token("zen", r"key\untouched", style).unwrap();
-                let creds = oauth(
-                    r"access\untouched",
-                    r"refresh\untouched",
-                    42,
-                    Some(r"account\untouched"),
-                );
-                assert_eq!(
-                    crate::save_oauth_for(
-                        crate::ResolvedProviderKind::ChatGptOAuth,
-                        "codex",
-                        &creds,
-                        style
-                    )
-                    .unwrap(),
-                    path
-                );
-                crate::save_oauth_for(
-                    crate::ResolvedProviderKind::Custom,
-                    "custom\\provider",
-                    &creds,
-                    style,
-                )
-                .unwrap();
                 let map = load_map_at(&path);
                 assert_eq!(
                     map.get("opencode").unwrap().as_key(),
                     Some(r"key\untouched")
                 );
-                assert!(map.get("openai").unwrap().as_oauth() == Some(creds.clone()));
-                assert!(map.get("custom\\provider").unwrap().as_oauth() == Some(creds.clone()));
                 assert!(!map.contains_key("zen"));
-                assert!(!map.contains_key("codex"));
 
                 // Aliases save under their canonical store key and read back
                 // through that spelling alone.
@@ -631,39 +566,9 @@ mod tests {
     }
 
     #[test]
-    fn oauth_entry_round_trips() {
-        let e = AuthEntry::from(oauth("acc", "ref", 123, Some("acct")));
-        let json = serde_json::to_string(&e).unwrap();
-        let back: AuthEntry = serde_json::from_str(&json).unwrap();
-        assert!(back == e);
-        assert!(back.as_oauth() == Some(oauth("acc", "ref", 123, Some("acct"))));
-    }
-
-    #[test]
-    fn oauth_entry_without_account_id_still_parses() {
-        // `account_id` is `#[serde(default)]` — an entry missing it deserializes
-        // with `account_id: None`.
-        let json = r#"{"type":"oauth","access":"a","refresh":"r","expires_ms":9}"#;
-        let e: AuthEntry = serde_json::from_str(json).unwrap();
-        assert!(e.as_oauth() == Some(oauth("a", "r", 9, None)));
-    }
-
-    #[test]
-    fn mixed_map_round_trips() {
-        let mut map: HashMap<String, AuthEntry> = HashMap::new();
-        map.insert(
-            "openrouter".to_string(),
-            AuthEntry::Key {
-                key: "sk-or".to_string(),
-            },
-        );
-        map.insert(
-            "chatgpt".to_string(),
-            AuthEntry::from(oauth("acc", "ref", 1, Some("acct"))),
-        );
-        let json = serde_json::to_vec_pretty(&map).unwrap();
-        let back: HashMap<String, AuthEntry> = serde_json::from_slice(&json).unwrap();
-        assert!(back == map);
+    fn an_old_login_entry_round_trips() {
+        let json = serde_json::to_string(&old_login()).unwrap();
+        assert!(serde_json::from_str::<AuthEntry>(&json).unwrap() == old_login());
     }
 
     // ── Save / load ──────────────────────────────────────────────────────────
@@ -682,88 +587,9 @@ mod tests {
     }
 
     #[test]
-    fn save_and_load_oauth() {
-        let _guard = oauth_cache_test_guard();
-        reset_oauth_cache_for_test();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let creds = oauth("acc", "ref", 42, Some("acct"));
-        save_oauth_entry_at(&path, "chatgpt", &creds, false).unwrap();
-        assert!(load_oauth_entry_at(&path, "chatgpt") == Some(creds));
-        // A key entry is not returned as OAuth, and vice-versa.
-        save_key_at(&path, "openai", "sk-oai", false).unwrap();
-        assert!(load_oauth_entry_at(&path, "openai").is_none());
-        assert_eq!(load_keys_at(&path).get("chatgpt"), None);
-    }
-
-    #[test]
-    fn keys_and_oauth_share_one_file() {
-        let _guard = oauth_cache_test_guard();
-        reset_oauth_cache_for_test();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        save_key_at(&path, "openrouter", "sk-or", false).unwrap();
-        save_oauth_entry_at(&path, "chatgpt", &oauth("acc", "ref", 1, None), false).unwrap();
-        // Both live in one map: the key survives an OAuth write and vice-versa.
-        assert_eq!(
-            load_keys_at(&path).get("openrouter").map(String::as_str),
-            Some("sk-or")
-        );
-        assert_eq!(load_oauth_entry_at(&path, "chatgpt").unwrap().access, "acc");
-    }
-
-    #[test]
     fn load_missing_file_is_empty() {
-        let _guard = oauth_cache_test_guard();
-        reset_oauth_cache_for_test();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        assert!(load_keys_at(&path).is_empty());
-        assert!(load_oauth_entry_at(&path, "chatgpt").is_none());
-    }
-
-    /// The cache serves only an existing, unchanged file. A rewrite (an mtime
-    /// bump) must be picked up, never served stale; a missing file is a miss —
-    /// a deleted store means no credentials (logout-by-delete must take effect
-    /// without a restart); and the test-only reset empties the cache so a later
-    /// same-path write is re-read.
-    #[test]
-    fn oauth_load_cache_hits_only_on_unchanged_files() {
-        let _guard = oauth_cache_test_guard();
-        reset_oauth_cache_for_test();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let creds = oauth("acc", "ref", 42, Some("acct"));
-        save_oauth_entry_at(&path, "chatgpt", &creds, false).unwrap();
-        // First load reads disk and populates the cache.
-        assert!(load_oauth_entry_at(&path, "chatgpt") == Some(creds.clone()));
-        assert!(
-            OAUTH_LOAD_CACHE.lock().unwrap().contains_key(&path),
-            "the first load populated the cache"
-        );
-        assert!(
-            load_oauth_entry_at(&path, "chatgpt") == Some(creds.clone()),
-            "an unchanged file keeps resolving from the cache"
-        );
-        // A rewrite bumps the mtime: the new credentials must come through.
-        let newer = oauth("acc2", "ref2", 43, Some("acct2"));
-        save_oauth_entry_at(&path, "chatgpt", &newer, false).unwrap();
-        assert!(
-            load_oauth_entry_at(&path, "chatgpt") == Some(newer),
-            "an mtime change invalidates the cache"
-        );
-        // A deleted store means no credentials — the cache must not serve a
-        // file that is gone.
-        std::fs::remove_file(&path).unwrap();
-        assert!(
-            load_oauth_entry_at(&path, "chatgpt").is_none(),
-            "a deleted auth.json reads as no credentials, not as stale cache"
-        );
-        // ...and the reset empties the cache, so a later same-path write is
-        // re-read rather than served from a recycled tempdir entry.
-        reset_oauth_cache_for_test();
-        assert!(OAUTH_LOAD_CACHE.lock().unwrap().is_empty());
-        assert!(load_oauth_entry_at(&path, "chatgpt").is_none());
+        assert!(load_keys_at(&dir.path().join("auth.json")).is_empty());
     }
 
     #[test]
@@ -784,7 +610,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
         save_key_at(&path, "openai", "sk", false).unwrap();
-        save_oauth_entry_at(&path, "chatgpt", &oauth("a", "r", 1, None), false).unwrap();
+        save_old_login(&path, "openai");
+        remove_old(&path, &["openai"]);
         let leftovers: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok())

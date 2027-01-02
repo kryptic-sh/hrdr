@@ -88,8 +88,7 @@ the host id stay on the user's machine.
    active account, a choice between saved accounts, and a sign-out command.
 6. **Clean-up.** Delete the Codex client id, endpoint, catalog pin and Responses
    Lite code that nothing uses, the "Codex catalog pin" section of `AGENTS.md`,
-   its note in `docs/providers.md`, and the
-   [usage dashboard item](../backlog/openai-usage-dashboard-parity.md). No
+   its note in `docs/providers.md`, and the usage dashboard backlog item. No
    fallback to the old login: an old credential asks for a new sign-in.
    `Breaking` changelog entries for the login and for the processors slice 1
    drops.

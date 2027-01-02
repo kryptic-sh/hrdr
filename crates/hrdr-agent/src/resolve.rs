@@ -28,14 +28,9 @@ use crate::model_ref::{
 use crate::{
     AgentConfig,
     BUILTIN_PROVIDERS,
-    CHATGPT_CODEX_BASE_URL,
     ProviderConfig,
     ResolvedProviderKind,
-    chatgpt_models,
-    has_oauth_credentials,
     is_chatgpt_plan,
-    is_codex_oauth,
-    is_openai_oauth_capable,
     resolve_api_key_or_public,
     resolve_provider_in,
 };
@@ -65,8 +60,8 @@ pub struct AuthContext<'a> {
 ///
 /// * the trust [`kind`](Self::kind) comes from [`AgentConfig::resolve_provider`],
 ///   the sole trust gate — a `[providers.chatgpt]` entry shadows the built-in and
-///   resolves `Custom`, so [`is_codex_oauth`](Self::is_codex_oauth) is `false` for
-///   it however it is spelled;
+///   resolves `Custom`, so [`is_chatgpt_plan`](Self::is_chatgpt_plan) is `false`
+///   for it however it is spelled;
 /// * the [`context_window`](Self::context_window) is the window derived from
 ///   `(endpoint, model)` — NOT the final precedence answer. See that accessor. It
 ///   is derived on every read, not at resolve time, so a catalog that lands after
@@ -94,8 +89,7 @@ impl ResolvedModel {
     }
 
     /// The API key, if one is available (a keyless local endpoint, or a
-    /// ChatGPT-OAuth provider whose Bearer token comes from the stored OAuth
-    /// credentials instead, resolves `None`).
+    /// ChatGPT plan, whose token comes from the saved sign-in, resolves `None`).
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
     }
@@ -159,21 +153,6 @@ impl ResolvedModel {
         )
     }
 
-    /// Whether this is the REAL Codex OAuth endpoint — the double gate, in one
-    /// place: the trusted [`ResolvedProviderKind::ChatGptOAuth`] kind AND the
-    /// canonical [`CHATGPT_CODEX_BASE_URL`].
-    ///
-    /// Both halves are required. The kind alone is not enough (a built-in
-    /// `chatgpt` provider repointed at another URL must not have the OAuth Bearer
-    /// or the `ChatGPT-Account-Id` header injected into it), and the URL alone is
-    /// not enough (a `[providers.*]` entry pointed at the Codex URL is `Custom` —
-    /// it never earns the account's credentials).
-    ///
-    /// The conjunction itself lives in [`is_codex_oauth`](crate::is_codex_oauth).
-    pub fn is_codex_oauth(&self) -> bool {
-        is_codex_oauth(self.kind, &self.base_url)
-    }
-
     /// Whether this is the ChatGPT plan login: the gate of
     /// [`is_chatgpt_plan`](crate::is_chatgpt_plan), which its token needs.
     pub fn is_chatgpt_plan(&self) -> bool {
@@ -222,7 +201,7 @@ impl ResolvedModel {
 ///    parent's key, and that last one ONLY when the base URLs match.
 /// 3. base URL / API version / headers / kind, straight off the resolved preset.
 /// 4. the derived context window — [`context_window_for`](crate::context_window_for),
-///    which gates the ChatGPT account catalog on the ENDPOINT, not the name.
+///    from models.dev; a ChatGPT plan's comes from the account's model list.
 ///
 /// `parent` is the caller's key-inheritance context (see [`AuthContext`]);
 /// `None` for a top-level agent that inherits from nobody.
@@ -276,40 +255,27 @@ pub fn resolve_in(
     })
 }
 
-/// The auth-derived endpoint switch for the merged built-in `openai` provider —
-/// the ONE impure adjustment that [`resolve_in`] cannot make.
+/// The auth-derived switch for the merged built-in `openai` provider — the ONE
+/// impure adjustment that [`resolve_in`] cannot make.
 ///
-/// [`resolve_in`] is deliberately PURE: it never reads the stored OAuth
-/// credentials, so it cannot know whether the built-in `openai` should talk to
-/// `api.openai.com` (API key) or the Codex backend (OAuth). This runs at the
-/// layers that DO know the OAuth-readiness — [`Agent::new`](crate::Agent) and
-/// [`Agent::set_model_ref`](crate::Agent::set_model_ref) — and rewrites a
-/// resolved `openai` into its OAuth form when, and only when:
+/// [`resolve_in`] is deliberately PURE: it never reads the stored sign-in, so it
+/// cannot know whether the built-in `openai` is on an API key or on a ChatGPT
+/// plan. This runs at the layers that DO know — [`Agent::new`](crate::Agent) and
+/// [`Agent::set_model_ref`](crate::Agent::set_model_ref) — and turns a resolved
+/// `openai` into [`ResolvedProviderKind::ChatGptPlan`] when, and only when:
 ///
 /// * it is the built-in `openai` ([`ResolvedProviderKind::BuiltIn`]) — a custom
 ///   `[providers.openai]` shadow (kind `Custom`) is left untouched;
-/// * it resolved NO API key (an inline / `key_env` / stored key beats OAuth); and
-/// * a stored OpenAI OAuth credential exists (in the fixed `openai` slot).
+/// * it resolved NO API key (an inline / `key_env` / stored key beats the
+///   sign-in); and
+/// * a ChatGPT plan account ([`crate::chatgpt_sign_in`]) is signed in.
 ///
-/// In that case the endpoint becomes [`CHATGPT_CODEX_BASE_URL`], the kind becomes
-/// [`ResolvedProviderKind::ChatGptOAuth`], and the window is re-derived against
-/// the Codex endpoint (the account catalog). Every other resolved model — a key
-/// on `openai`, any non-`openai` provider — passes through unchanged.
-///
-/// A signed-in ChatGPT plan account ([`crate::chatgpt_sign_in`]) comes first:
-/// it makes the same keyless `openai` a
-/// [`ResolvedProviderKind::ChatGptPlan`] on the public API.
+/// Every other resolved model passes through unchanged.
 pub fn oauth_derived(resolved: ResolvedModel) -> ResolvedModel {
     if takes_chatgpt_login(&resolved) && crate::chatgpt_plan_signed_in() {
         return plan_derived_with(resolved, true);
     }
-    // Impure, as the plan's check above is: read the fixed `openai` OAuth slot.
-    // Which providers may switch, and key-beats-oauth, are the pure cores'.
-    let oauth_ready = has_oauth_credentials(
-        ResolvedProviderKind::ChatGptOAuth,
-        resolved.reference.provider().as_str(),
-    );
-    oauth_derived_with(resolved, oauth_ready)
+    resolved
 }
 
 /// Whether `resolved` is what a ChatGPT login applies to: the built-in `openai`
@@ -320,7 +286,7 @@ fn takes_chatgpt_login(resolved: &ResolvedModel) -> bool {
         && resolved.api_key.is_none()
 }
 
-/// Pure core of [`oauth_derived`]'s plan half.
+/// Pure core of [`oauth_derived`].
 pub(crate) fn plan_derived_with(resolved: ResolvedModel, signed_in: bool) -> ResolvedModel {
     if !(signed_in && takes_chatgpt_login(&resolved)) {
         return resolved;
@@ -328,27 +294,6 @@ pub(crate) fn plan_derived_with(resolved: ResolvedModel, signed_in: bool) -> Res
     ResolvedModel {
         base_url: chatgpt_sign_in::RESOURCE.to_string(),
         kind: ResolvedProviderKind::ChatGptPlan,
-        ..resolved
-    }
-}
-
-/// Pure core of [`oauth_derived`]: `oauth_ready` is the caller-supplied bit
-/// saying OpenAI OAuth credentials are stored and ready. The structural guards —
-/// built-in `openai`, no resolved API key — stay here, so a stray `true` can
-/// never switch a keyed `openai`, a custom shadow, or any other provider onto the
-/// Codex endpoint.
-pub(crate) fn oauth_derived_with(resolved: ResolvedModel, oauth_ready: bool) -> ResolvedModel {
-    let name = resolved.reference.provider().as_str();
-    let switch = oauth_ready
-        && resolved.kind == ResolvedProviderKind::BuiltIn
-        && is_openai_oauth_capable(resolved.kind, name)
-        && resolved.api_key.is_none();
-    if !switch {
-        return resolved;
-    }
-    ResolvedModel {
-        base_url: CHATGPT_CODEX_BASE_URL.to_string(),
-        kind: ResolvedProviderKind::ChatGptOAuth,
         ..resolved
     }
 }
@@ -368,22 +313,15 @@ fn sorted_headers(headers: &HashMap<String, String>) -> Vec<(String, String)> {
 /// [`resolve`] and [`context_window_for`](crate::context_window_for) (which
 /// delegates here — one implementation, two entry points).
 ///
-/// The ChatGPT branch is gated on the **endpoint**, not the provider name: only
-/// the real Codex endpoint reads the account catalog cache (the only place
-/// subscription windows live — `/v1/models` 401s there and models.dev lists the
-/// differently-windowed API models of the same ids), with the built-in preset as a
-/// cold-cache floor. Every other endpoint resolves from models.dev through
+/// The window comes from the models.dev catalog, through
 /// [`catalog_provider_key`], since the catalog is keyed by ITS names (`opencode`,
-/// `anthropic`), not hrdr's (`zen`, `claude`).
+/// `anthropic`), not hrdr's (`zen`, `claude`). A ChatGPT plan's is not derived
+/// here: [`ResolvedModel::context_window`] reads the account's model list.
 pub(crate) fn derived_context_window(
     provider: Option<&str>,
     base_url: &str,
     model: &str,
 ) -> Option<u32> {
-    if base_url == CHATGPT_CODEX_BASE_URL {
-        return chatgpt_models::cached_context_window(model)
-            .or(Some(crate::CHATGPT_DEFAULT_CONTEXT_WINDOW));
-    }
     hrdr_llm::catalog::context_window_cached(catalog_provider_key(provider).as_deref(), model)
 }
 
@@ -430,19 +368,17 @@ mod tests {
         assert_eq!(url("claude"), "https://api.anthropic.com/v1");
         assert_eq!(url("deepseek"), "https://api.deepseek.com");
         assert_eq!(url("xai"), "https://api.x.ai/v1");
-        // `chatgpt`/`codex` fold onto the merged `openai` provider, which — with
-        // no OAuth credential in scope — resolves to the STANDARD OpenAI endpoint.
+        // `chatgpt`/`codex` fold onto the merged `openai` provider, which
+        // resolves to the STANDARD OpenAI endpoint.
         assert_eq!(url("chatgpt"), "https://api.openai.com/v1");
         assert_eq!(url("codex"), "https://api.openai.com/v1");
         assert_eq!(url("local"), "http://localhost:8080/v1");
-        // `resolve` is pure — it never reads the stored OAuth credentials — so
-        // NO built-in resolves to the Codex endpoint on its own. The
-        // auth-derived switch (`oauth_derived`) is what turns `openai` into
-        // ChatGPT OAuth, and only when a credential is present (exercised in
-        // its own test below).
+        // `resolve` is pure — it never reads the saved sign-in — so NO built-in
+        // resolves to the plan on its own. The auth-derived switch
+        // (`oauth_derived`) is what does that (exercised below).
         for name in BUILTIN_PROVIDERS {
             let m = resolve(&r(&format!("{name}://m")), &cfg(), None).unwrap();
-            assert!(!m.is_codex_oauth(), "{name}");
+            assert!(!m.is_chatgpt_plan(), "{name}");
         }
         // Aliases fold before resolution: `anthropic://` IS `claude://`.
         assert_eq!(
@@ -463,7 +399,7 @@ mod tests {
 
     /// THE TRUST GATE: a `[providers.chatgpt]` entry shadows the built-in — the
     /// name buys nothing. It resolves `Custom`, so it can never be handed the
-    /// account's OAuth Bearer, however it is spelled.
+    /// account's token, however it is spelled.
     #[test]
     fn a_config_entry_named_chatgpt_shadows_the_builtin_and_is_never_oauth() {
         const URL: &str = "http://localhost:9099/v1";
@@ -471,11 +407,9 @@ mod tests {
         let m = resolve(&r("chatgpt://gpt-5.5"), &cfg, None).unwrap();
         assert_eq!(m.kind(), ResolvedProviderKind::Custom, "user entry wins");
         assert_eq!(m.base_url(), URL);
-        assert!(!m.is_codex_oauth(), "the double gate holds on the kind");
-        // And it windows like any other endpoint: models.dev, never the account
-        // catalog / preset floor. Deterministic on a slug no catalog knows — the
-        // shadowed endpoint yields nothing, where the real Codex one would have
-        // yielded its 272k floor.
+        assert!(!m.is_chatgpt_plan(), "the double gate holds on the kind");
+        // And it windows like any other endpoint: models.dev. Deterministic on a
+        // slug no catalog knows.
         let fake = resolve(&r("chatgpt://totally-fake-model-xyz"), &cfg, None).unwrap();
         assert_eq!(fake.context_window(), None);
         assert_eq!(
@@ -486,7 +420,7 @@ mod tests {
         assert!(
             !resolve(&r("codex://gpt-5.5"), &cfg, None)
                 .unwrap()
-                .is_codex_oauth()
+                .is_chatgpt_plan()
         );
     }
 
@@ -533,19 +467,18 @@ mod tests {
                     ResolvedProviderKind::Custom,
                     "{name}: a user-defined entry is Custom"
                 );
-                assert!(!m.is_codex_oauth(), "{name}");
+                assert!(!m.is_chatgpt_plan(), "{name}");
             }
         }
     }
 
-    /// BUG 1c, pinned: `[providers.codex]` SHADOWS the ChatGPT built-in.
+    /// BUG 1c, pinned: `[providers.codex]` SHADOWS the `openai` built-in.
     ///
     /// The shadow the design leans on ("a user-defined entry is Custom — never
     /// OAuth-trusted, even when spelled `chatgpt`/`codex`/`openai-oauth`") held only
     /// for the literal spelling `chatgpt`. A `codex` entry folded to `chatgpt`, missed
-    /// the raw-keyed map, and resolved the BUILT-IN `ChatGptOAuth` preset — so the
-    /// account's OAuth bearer and `ChatGPT-Account-Id` header were injected into an
-    /// endpoint the user had configured as their own.
+    /// the raw-keyed map, and resolved the BUILT-IN preset — so the account's token
+    /// was sent to an endpoint the user had configured as their own.
     #[test]
     fn a_config_entry_named_codex_shadows_the_builtin_and_is_never_oauth() {
         const URL: &str = "http://localhost:9099/v1";
@@ -558,49 +491,21 @@ mod tests {
                     ResolvedProviderKind::Custom,
                     "[providers.{spelling}] resolved via {name}"
                 );
-                assert_eq!(m.base_url(), URL, "the user's endpoint, not Codex's");
+                assert_eq!(m.base_url(), URL, "the user's endpoint, not OpenAI's");
                 assert!(
-                    !m.is_codex_oauth(),
-                    "[providers.{spelling}] must never earn the account's OAuth trust"
+                    !m.is_chatgpt_plan(),
+                    "[providers.{spelling}] must never earn the account's trust"
                 );
                 assert_eq!(m.api_key(), None, "and no key it was never given");
             }
         }
         // …while an UNSHADOWED `codex://` folds onto the built-in `openai`.
-        // Pure `resolve` never reads the stored OAuth credentials, so it lands
-        // on the standard OpenAI endpoint (BuiltIn); the Codex switch is
-        // `oauth_derived`'s job.
+        // Pure `resolve` never reads the saved sign-in, so it lands on the
+        // standard OpenAI endpoint (BuiltIn).
         let m = resolve(&r("codex://gpt-5.5"), &cfg(), None).unwrap();
         assert_eq!(m.kind(), ResolvedProviderKind::BuiltIn);
         assert_eq!(m.base_url(), "https://api.openai.com/v1");
-        assert!(!m.is_codex_oauth());
-    }
-
-    /// The surprising-but-correct interaction, pinned: the TRUST gate keys on the
-    /// name-vs-config shadow, the WINDOW gate keys on the endpoint. A custom
-    /// provider aimed at the real Codex URL is therefore `Custom` (no OAuth) yet
-    /// reads its window from the ChatGPT account cache.
-    #[test]
-    fn a_custom_provider_at_the_codex_url_is_custom_but_windows_from_the_account_cache() {
-        let cfg = cfg_with("myproxy", provider_config(CHATGPT_CODEX_BASE_URL));
-        let m = resolve(&r("myproxy://totally-fake-model-xyz"), &cfg, None).unwrap();
-        assert_eq!(m.kind(), ResolvedProviderKind::Custom);
-        assert!(
-            !m.is_codex_oauth(),
-            "the endpoint is right but the kind is not — no OAuth credentials for it"
-        );
-        // …and yet: the window comes from the account catalog (preset floor for an
-        // uncached slug), because `context_window_for` gates on the endpoint.
-        assert_eq!(m.context_window(), Some(272_000));
-        assert_eq!(
-            m.context_window(),
-            context_window_for(
-                Some("myproxy"),
-                CHATGPT_CODEX_BASE_URL,
-                "totally-fake-model-xyz"
-            ),
-            "parity with today's function, surprise included",
-        );
+        assert!(!m.is_chatgpt_plan());
     }
 
     /// KEY PRECEDENCE, in full: inline → `key_env` → (the `/login` store) → the
@@ -674,24 +579,11 @@ mod tests {
         );
     }
 
-    /// The window is derived from the ENDPOINT, and non-Codex endpoints go through
-    /// the models.dev CATALOG key (`zen` → `opencode`), never the raw app name.
+    /// The window goes through the models.dev CATALOG key (`zen` → `opencode`),
+    /// never the raw app name.
     #[test]
     fn context_window_derives_from_the_endpoint_and_the_catalog_key() {
-        // The Codex endpoint: an uncached slug lands on the 272k floor — models.dev
-        // is never consulted for it. Gated on the ENDPOINT, not the name, so it
-        // holds for whatever provider points there (here asked directly, since pure
-        // `resolve` no longer produces the Codex endpoint without an OAuth switch).
-        assert_eq!(
-            context_window_for(
-                Some("openai"),
-                CHATGPT_CODEX_BASE_URL,
-                "totally-fake-model-xyz"
-            ),
-            Some(crate::CHATGPT_DEFAULT_CONTEXT_WINDOW)
-        );
-
-        // Everyone else: models.dev, keyed by the CATALOG name. Asserted against the
+        // models.dev, keyed by the CATALOG name. Asserted against the
         // catalog directly, so it holds with or without a cached models.json.
         for (provider, catalog_key) in [
             ("zen", Some("opencode")),
@@ -761,14 +653,13 @@ mod tests {
         );
     }
 
-    /// THE AUTH-DERIVED SWITCH: the built-in `openai` with no resolved key but a
-    /// stored OAuth credential becomes the ChatGPT/Codex endpoint. Driven through
-    /// the pure core (`oauth_derived_with`) so it needs no HOME.
+    /// THE AUTH-DERIVED SWITCH: the built-in `openai` with no resolved key and a
+    /// signed-in account is on the plan. Driven through the pure core
+    /// (`plan_derived_with`) so it needs no HOME.
     #[test]
-    fn oauth_derived_switches_keyless_openai_to_the_codex_endpoint() {
-        // With a key: the built-in `openai` that inherited a key (here from a
-        // same-endpoint parent) never switches — a key beats OAuth. Prove
-        // pass-through even when the store says "ready".
+    fn a_sign_in_switches_keyless_openai_to_the_plan() {
+        // A built-in `openai` that inherited a key (here from a same-endpoint
+        // parent) never switches: a key beats the sign-in.
         let parent = AuthContext {
             api_key: Some("sk-parent"),
             base_url: "https://api.openai.com/v1",
@@ -776,70 +667,42 @@ mod tests {
         let with_key = resolve(&r("openai://gpt-5.5"), &cfg(), Some(&parent)).unwrap();
         assert_eq!(with_key.kind(), ResolvedProviderKind::BuiltIn);
         assert_eq!(with_key.api_key(), Some("sk-parent"));
-        let after = oauth_derived_with(with_key.clone(), true);
+        let after = plan_derived_with(with_key.clone(), true);
         assert_eq!(after, with_key, "a resolved key blocks the switch");
 
-        // Keyless built-in `openai` + ready stored OAuth credentials → the
-        // Codex endpoint.
         let keyless = resolve(&r("openai://gpt-5.5"), &cfg(), None).unwrap();
         assert_eq!(keyless.kind(), ResolvedProviderKind::BuiltIn);
-        assert_eq!(keyless.base_url(), "https://api.openai.com/v1");
-        assert!(!keyless.is_codex_oauth());
-        let switched = oauth_derived_with(keyless.clone(), true);
-        assert_eq!(switched.base_url(), CHATGPT_CODEX_BASE_URL);
-        assert_eq!(switched.kind(), ResolvedProviderKind::ChatGptOAuth);
-        assert!(switched.is_codex_oauth(), "the double gate now passes");
-        // The window re-derives against the Codex endpoint (account-catalog floor).
-        assert_eq!(
-            switched.context_window(),
-            Some(crate::CHATGPT_DEFAULT_CONTEXT_WINDOW)
-        );
+        assert!(!keyless.is_chatgpt_plan());
+        let switched = plan_derived_with(keyless.clone(), true);
+        assert_eq!(switched.base_url(), "https://api.openai.com/v1");
+        assert_eq!(switched.kind(), ResolvedProviderKind::ChatGptPlan);
+        assert!(switched.is_chatgpt_plan(), "the double gate now passes");
         // The identity itself is untouched — same provider name and model.
         assert_eq!(switched.reference(), keyless.reference());
 
-        // No credential (store not ready) → unchanged, on standard OpenAI.
-        assert_eq!(oauth_derived_with(keyless.clone(), false), keyless);
+        // Not signed in → unchanged.
+        assert_eq!(plan_derived_with(keyless.clone(), false), keyless);
 
         // The `codex://`/`chatgpt://` spellings fold onto `openai`, so they switch
         // the same way.
         for alias in ["codex", "chatgpt", "openai-oauth"] {
             let m = resolve(&r(&format!("{alias}://gpt-5.5")), &cfg(), None).unwrap();
-            assert!(oauth_derived_with(m, true).is_codex_oauth(), "{alias}");
+            assert!(plan_derived_with(m, true).is_chatgpt_plan(), "{alias}");
         }
     }
 
     /// The switch never fires for a non-`openai` provider or a custom shadow, even
     /// if a caller hands the core a stray `true`.
     #[test]
-    fn oauth_derived_never_switches_non_openai_or_a_custom_shadow() {
+    fn a_sign_in_never_switches_non_openai_or_a_custom_shadow() {
         // A different built-in.
         let claude = resolve(&r("claude://opus"), &cfg(), None).unwrap();
-        assert_eq!(oauth_derived_with(claude.clone(), true), claude);
+        assert_eq!(plan_derived_with(claude.clone(), true), claude);
 
         // A custom `[providers.openai]` shadow resolves `Custom` — never switched.
         let cfg = cfg_with("openai", provider_config("http://localhost:9099/v1"));
         let shadow = resolve(&r("openai://gpt-5.5"), &cfg, None).unwrap();
         assert_eq!(shadow.kind(), ResolvedProviderKind::Custom);
-        assert_eq!(oauth_derived_with(shadow.clone(), true), shadow);
-    }
-
-    #[test]
-    fn chatgpt_codex_base_url_owns_the_endpoint_literal() {
-        assert_eq!(
-            CHATGPT_CODEX_BASE_URL,
-            "https://chatgpt.com/backend-api/codex"
-        );
-        // The Codex endpoint is no longer a static preset — it is the auth-derived
-        // form of the built-in `openai`. Drive the switch (store treated as ready)
-        // to confirm the constant is what it lands on.
-        let cfg = AgentConfig::default();
-        let base = resolve(&r("openai://gpt-5.5"), &cfg, None).unwrap();
-        assert_eq!(base.base_url(), "https://api.openai.com/v1");
-        let switched = oauth_derived_with(base.clone(), true);
-        assert_eq!(switched.base_url(), CHATGPT_CODEX_BASE_URL);
-        assert_eq!(switched.kind(), ResolvedProviderKind::ChatGptOAuth);
-        // And the real store-reading wrapper is a no-op with no credential present.
-        let unswitched = oauth_derived(base);
-        assert_eq!(unswitched.base_url(), "https://api.openai.com/v1");
+        assert_eq!(plan_derived_with(shadow.clone(), true), shadow);
     }
 }

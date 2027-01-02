@@ -456,13 +456,13 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
     };
     config.base_url = p.base_url.clone();
     // Key precedence: inline > key_env var > credential saved by `/login`.
-    // Unified readiness folds in trusted ChatGPT OAuth: a built-in ChatGPT login
-    // with usable/refreshable credentials is `OAuth` (no key), so it must not draw
-    // the missing-key warning. Only a genuinely unconfigured remote provider
-    // (`Missing`) warns; the copy is unchanged. `_or_public` supplies Zen's
-    // anonymous key when nothing else resolves, so a logged-out session can still
-    // run its free models — `auth_state` stays `Anonymous` rather than `Key`, so
-    // the picker knows to narrow to those.
+    // Unified readiness folds in the ChatGPT sign-in: a signed-in `openai` is
+    // `OAuth` (no key), so it must not draw the missing-key warning. Only a
+    // genuinely unconfigured remote provider (`Missing`) warns; the copy is
+    // unchanged. `_or_public` supplies Zen's anonymous key when nothing else
+    // resolves, so a logged-out session can still run its free models —
+    // `auth_state` stays `Anonymous` rather than `Key`, so the picker knows to
+    // narrow to those.
     let auth_state = hrdr_agent::provider_auth_state(&name, &p, None, None);
     if let Some(key) = hrdr_agent::resolve_api_key_or_public(&name, &p, None, None) {
         config.api_key = Some(key);
@@ -479,11 +479,15 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
             "hrdr: using the API key from ${var} (environment) for '{name}' — overrides any /login credential"
         );
     }
-    // Stamp the provider's flat preset — EXCEPT for the Codex endpoint, whose preset
-    // is only right for its default model (gpt-5.5 = 272k) and would over-state a
-    // smaller entitled model (a 128k codex model). Codex is resolved per-model below,
-    // once the final model is known.
-    if config.context_window.is_none() && p.base_url != hrdr_agent::CHATGPT_CODEX_BASE_URL {
+    // The context window (drives the status bar's "X of Y" + the
+    // auto-compaction threshold): an explicit config/provider value wins; else
+    // `Agent::new` takes the models.dev catalog's, network-free; else the
+    // endpoint's own advertisement (vLLM's `max_model_len`, llama.cpp's
+    // `/props` n_ctx, …) is learned in the background — the TUI probes it via
+    // `spawn_context_probe`, and `hrdr run` awaits it inside `run_headless`
+    // before the turn. Nothing here waits on the network: a slow or
+    // firewall-DROPped endpoint must not hold first paint open.
+    if config.context_window.is_none() {
         config.context_window = p.context_window;
     }
     config.headers = p.headers.into_iter().collect();
@@ -677,32 +681,6 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
                     run_exit::USAGE
                 };
             }
-        }
-    }
-
-    // Resolve the context window (drives the status bar's "X of Y" + the
-    // auto-compaction threshold). Precedence: an explicit config/provider value
-    // wins; else the models.dev catalog answers network-free (`Agent::new` picks
-    // it up and publishes it before the first frame); else the endpoint's own
-    // advertisement (vLLM's `max_model_len`, llama.cpp's `/props` n_ctx, …) is
-    // learned in the background — the TUI probes it via `spawn_context_probe`,
-    // and `hrdr run` awaits it inside `run_headless` before the turn.
-    //
-    // Nothing here waits on the network: a slow or firewall-DROPped endpoint must
-    // not hold first paint open, and the probe that used to sit here cost every
-    // launch a `GET /v1/models` (plus `/props`) round trip — up to the whole 3s
-    // budget — for a window the catalog often already knows.
-    if config.context_window.is_none() {
-        // The Codex endpoint 401s on `/v1/models`, so a server probe can't read
-        // it. Resolve per-model from the account catalog cache instead — now
-        // that the final model is known — falling back to the preset floor.
-        // Network-free.
-        if config.base_url == hrdr_agent::CHATGPT_CODEX_BASE_URL {
-            config.context_window = hrdr_agent::context_window_for(
-                Some(config.model.provider().as_str()),
-                &config.base_url,
-                config.model.model(),
-            );
         }
     }
 
