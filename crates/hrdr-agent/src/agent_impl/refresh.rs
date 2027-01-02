@@ -295,6 +295,13 @@ impl Agent {
         // Rebuild the policy for the new folder in EVERY mode: leaving it rooted at
         // the old folder would leave `write`/`read` confinement behind the agent's
         // actual cwd and jail reading a folder the agent no longer works in.
+        self.rebuild_sandbox_policy(mode);
+        self.refresh_system();
+    }
+
+    /// Root the sandbox policy at the agent's folder and its own scratch and
+    /// tool-output directories.
+    pub(super) fn rebuild_sandbox_policy(&mut self, mode: hrdr_tools::SandboxMode) {
         let (scratch, output) = match &self.isolated_dirs {
             Some((scratch, output)) => (scratch.clone(), output.clone()),
             None => (
@@ -316,7 +323,6 @@ impl Agent {
             self.project_instructions,
         ));
         self.ctx.sandbox = Arc::new(sandbox);
-        self.refresh_system();
     }
 
     /// The rendered system prompt currently in effect (message 0).
