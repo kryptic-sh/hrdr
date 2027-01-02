@@ -23,6 +23,7 @@ mod profiles;
 mod release;
 mod restore;
 mod slots;
+mod snapshot;
 mod steer;
 mod task_config;
 mod task_tool;
@@ -91,6 +92,7 @@ pub(crate) use slots::{
     SubagentSlots,
     slot_tree,
 };
+use snapshot::RunSnapshot;
 pub(crate) use steer::send_subagent_instruction;
 pub use task_config::config_for_agent_profile;
 #[cfg(test)]
@@ -108,7 +110,6 @@ use task_tool::resolve_subagent_cwd;
 #[cfg(test)]
 use worker::SPAWN_REFUSED;
 use worker::{
-    RunSnapshot,
     WorkerStart,
     spawn_background,
     spawn_retained_worker,
