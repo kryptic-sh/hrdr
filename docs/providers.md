@@ -358,6 +358,24 @@ which endpoint produced it.
   evidence hrdr is broken on any provider.** This is a known-good design for
   when a provider rejects a schema, not work.
 
+## ChatGPT prompt-cache routing
+
+- **`session-id` header:** a request on the ChatGPT plan login, or to the
+  ChatGPT Codex endpoint, carries `session-id: <prompt_cache_key>`, so that a
+  conversation's requests reach the same prompt cache. OpenAI does not document
+  the header; the open-source Codex client sends it.
+- **What was measured** (2027-01-02), on `https://api.openai.com/v1/responses`
+  with a ChatGPT sign-in token: without the header 2 of 43 requests that
+  repeated a prefix reported cached tokens; with one stable `session-id` per
+  conversation every repeat hit. `prompt_cache_key`, `thread-id` or
+  `x-codex-turn-state` alone did nothing. The old `chatgpt.com` Codex endpoint
+  is expected to behave the same; that is not measured.
+- **The value is the cache key,** not the client's session id
+  (`Client::set_session_id`), which can be a name the user chose. `/clear` mints
+  a new one. No key, no header; a configured `session-id` extra header replaces
+  ours; xAI and API-key endpoints do not get it (`apply_chatgpt_session_header`
+  in `crates/hrdr-llm/src/client/auth.rs`).
+
 ## Small behaviours worth knowing
 
 - **`parse_imf_fixdate` ignores the weekday.** It splits on `", "` and discards

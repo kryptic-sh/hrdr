@@ -137,7 +137,7 @@ pub(crate) fn build_body(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_body_with_mode(
+pub(crate) fn build_body_with_mode(
     model: &str,
     effort: Option<&str>,
     temperature: Option<f32>,
@@ -361,6 +361,44 @@ fn split_instructions_and_input(messages: &[ChatMessage]) -> (String, Vec<Value>
     (instructions.join("\n\n"), input)
 }
 
+/// The `POST {base_url}/responses` request for `body`, with its headers.
+fn build_request(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: Option<&str>,
+    body: &Value,
+    responses_lite: bool,
+    chatgpt_plan: bool,
+    extra_headers: &[(String, String)],
+) -> reqwest::RequestBuilder {
+    let mut req = http.post(format!("{base_url}/responses"));
+    // The Codex endpoint identifies the client via `originator` and expects it;
+    // the same header goes to xAI's. The documented ChatGPT plan route takes no
+    // Codex header.
+    if !chatgpt_plan {
+        req = req.header("originator", "hrdr");
+    }
+    req = req.json(body);
+    if responses_lite && !chatgpt_plan {
+        req = req.header("x-openai-internal-codex-responses-lite", "true");
+    }
+    if let Some(key) = api_key {
+        req = req.bearer_auth(key);
+    }
+    // Provider-configured extra headers carry `ChatGPT-Account-Id` (and anything
+    // else the integrator sets via `Client::set_headers`). Auth-type names are
+    // filtered out, so the Bearer above stays the only credential on the request
+    // (see `crate::client::apply_extra_headers`).
+    let req = crate::client::apply_extra_headers(req, extra_headers);
+    crate::client::apply_chatgpt_session_header(
+        req,
+        base_url,
+        chatgpt_plan,
+        body["prompt_cache_key"].as_str(),
+        extra_headers,
+    )
+}
+
 /// Stream a completion from the Responses API, yielding OpenAI-shaped
 /// [`ChatChunk`]s.
 ///
@@ -392,40 +430,38 @@ pub(crate) async fn chat_stream(
     max_tokens: Option<u32>,
     prompt_cache_key: Option<&str>,
     responses_lite: bool,
+    chatgpt_plan: bool,
     extra_headers: &[(String, String)],
     messages: &[ChatMessage],
     tools: &[ToolDef],
     timeouts: crate::client::StreamTimeouts,
 ) -> Result<crate::ChatStream> {
-    let body = build_body_with_mode(
-        model,
-        effort,
-        temperature,
-        top_p,
-        max_tokens,
-        prompt_cache_key,
-        messages,
-        tools,
-        responses_lite,
-    );
+    let body = if chatgpt_plan {
+        // No temperature, top_p or output cap: the route refuses them.
+        crate::chatgpt_plan::build_body(model, effort, prompt_cache_key, messages, tools)
+    } else {
+        build_body_with_mode(
+            model,
+            effort,
+            temperature,
+            top_p,
+            max_tokens,
+            prompt_cache_key,
+            messages,
+            tools,
+            responses_lite,
+        )
+    };
     let url = format!("{base_url}/responses");
-    let mut req = http
-        .post(&url)
-        // The Codex endpoint identifies the client via `originator` and expects
-        // it; the same header goes to every Responses endpoint, xAI's included.
-        .header("originator", "hrdr")
-        .json(&body);
-    if responses_lite {
-        req = req.header("x-openai-internal-codex-responses-lite", "true");
-    }
-    if let Some(key) = api_key {
-        req = req.bearer_auth(key);
-    }
-    // Provider-configured extra headers carry `ChatGPT-Account-Id` (and anything
-    // else the integrator sets via `Client::set_headers`). Auth-type names are
-    // filtered out, so the Bearer above stays the only credential on the request
-    // (see `crate::client::apply_extra_headers`).
-    req = crate::client::apply_extra_headers(req, extra_headers);
+    let req = build_request(
+        http,
+        base_url,
+        api_key,
+        &body,
+        responses_lite,
+        chatgpt_plan,
+        extra_headers,
+    );
 
     // Log before the send, not after: the round-trip and the status check below
     // both happen here, so logging afterwards would miss exactly the requests
@@ -441,7 +477,11 @@ pub(crate) async fn chat_stream(
     // the status is read: an exhausted window blocks on a 200 too.
     gate.record_response_headers(resp.headers());
     if !resp.status().is_success() {
-        return Err(crate::client::error_from_response(resp, base_url).await);
+        return Err(if chatgpt_plan {
+            crate::chatgpt_plan::error_from_response(resp, base_url).await
+        } else {
+            crate::client::error_from_response(resp, base_url).await
+        });
     }
 
     // The response's own `Retry-After`, read before the body is consumed and
@@ -728,6 +768,7 @@ fn map_event(
                 .and_then(error_message)
                 .unwrap_or_else(|| "response failed".to_string());
             let code = err_obj.and_then(|e| e.get("code")).and_then(Value::as_str);
+            let msg = crate::chatgpt_plan::with_hint(code, err_obj, msg);
             Err(anyhow::Error::new(crate::client::ChatError {
                 status: None,
                 retry_after,
@@ -773,6 +814,7 @@ fn map_event(
             // (bounded below) so the failure stays diagnosable instead of the
             // dead-end "unknown error".
             let msg = known.unwrap_or_else(|| format!("{UNRECOGNIZED_EVENT}{ev}"));
+            let msg = crate::chatgpt_plan::with_hint(code, Some(err_obj), msg);
             let error = crate::client::ChatError {
                 status: None,
                 retry_after,
@@ -892,15 +934,18 @@ fn join_code_message(code: Option<&str>, message: Option<&str>) -> Option<String
     }
 }
 
-/// Classify a Codex error code as transient or terminal. Only clearly transient
-/// codes (rate limit, server overload/error, timeout) are marked retryable; all
-/// others (auth, bad request, etc.) are terminal (`Other`).
+/// Classify a Responses error code. Only clearly transient codes (rate limit,
+/// server overload/error, timeout) are marked retryable; ChatGPT plan codes are
+/// classified by [`crate::chatgpt_plan::error_kind`]; all others (auth, bad
+/// request, etc.) are terminal (`Other`).
 fn classify_codex_error(code: Option<&str>) -> crate::client::ChatErrorKind {
     match code {
         Some("rate_limit_exceeded" | "server_error" | "server_is_overloaded" | "timeout") => {
             crate::client::ChatErrorKind::Transient
         }
-        _ => crate::client::ChatErrorKind::Other,
+        _ => code
+            .and_then(crate::chatgpt_plan::error_kind)
+            .unwrap_or(crate::client::ChatErrorKind::Other),
     }
 }
 
@@ -1378,6 +1423,109 @@ mod tests {
         );
         assert_eq!(first["prompt_cache_key"], second["prompt_cache_key"]);
         assert_eq!(first["prompt_cache_key"], "hrdr-agent-0f1e2d3c");
+    }
+
+    const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+
+    /// The request [`build_request`] makes for a conversation holding
+    /// `messages`, built but never sent: the endpoint is recognised by its URL,
+    /// so no loopback server can stand in for it.
+    fn built_request(
+        base_url: &str,
+        key: Option<&str>,
+        messages: &[ChatMessage],
+        extra_headers: &[(String, String)],
+    ) -> reqwest::Request {
+        let body = build_body("gpt-5.6", None, None, None, None, key, messages, &[]);
+        build_request(
+            &crate::client_builder().build().unwrap(),
+            base_url,
+            Some("test-token"),
+            &body,
+            false,
+            false,
+            extra_headers,
+        )
+        .build()
+        .expect("the request builds")
+    }
+
+    fn session_ids(request: &reqwest::Request) -> Vec<&str> {
+        request
+            .headers()
+            .get_all("session-id")
+            .iter()
+            .map(|value| value.to_str().expect("an ASCII header"))
+            .collect()
+    }
+
+    #[test]
+    fn a_chatgpt_request_names_its_prompt_cache_key_as_the_session_id() {
+        let request = built_request(CHATGPT_BASE_URL, Some("0f1e2d3c"), &[user("hi")], &[]);
+        let bytes = request.body().and_then(|body| body.as_bytes()).unwrap();
+        let body: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(
+            session_ids(&request),
+            [body["prompt_cache_key"].as_str().unwrap()]
+        );
+        assert_eq!(session_ids(&request), ["0f1e2d3c"]);
+    }
+
+    #[test]
+    fn a_chatgpt_conversation_keeps_one_session_id_across_requests() {
+        let key = Some("0f1e2d3c");
+        let first = built_request(CHATGPT_BASE_URL, key, &[user("one")], &[]);
+        let second = built_request(CHATGPT_BASE_URL, key, &[user("one"), user("two")], &[]);
+        assert_eq!(session_ids(&first), ["0f1e2d3c"]);
+        assert_eq!(session_ids(&second), session_ids(&first));
+    }
+
+    #[test]
+    fn an_xai_request_carries_no_session_id() {
+        let request = built_request("https://api.x.ai/v1", Some("0f1e2d3c"), &[user("hi")], &[]);
+        assert!(session_ids(&request).is_empty());
+    }
+
+    #[test]
+    fn a_chatgpt_request_without_a_cache_key_carries_no_session_id() {
+        let request = built_request(CHATGPT_BASE_URL, None, &[user("hi")], &[]);
+        assert!(session_ids(&request).is_empty());
+    }
+
+    #[test]
+    fn a_configured_session_id_header_replaces_ours() {
+        let configured = [("Session-Id".to_string(), "operator".to_string())];
+        let request = built_request(
+            CHATGPT_BASE_URL,
+            Some("0f1e2d3c"),
+            &[user("hi")],
+            &configured,
+        );
+        assert_eq!(session_ids(&request), ["operator"]);
+    }
+
+    #[test]
+    fn a_plan_request_takes_the_session_id_and_no_codex_header() {
+        let body = build_body("m", None, None, None, None, Some("key"), &[user("hi")], &[]);
+        let request = build_request(
+            &crate::client_builder().build().unwrap(),
+            "https://api.openai.com/v1",
+            Some("test-token"),
+            &body,
+            true,
+            true,
+            &[],
+        )
+        .build()
+        .expect("the request builds");
+        assert_eq!(session_ids(&request), ["key"]);
+        for private in [
+            "originator",
+            "x-openai-internal-codex-responses-lite",
+            "chatgpt-account-id",
+        ] {
+            assert!(!request.headers().contains_key(private), "{private}");
+        }
     }
 
     #[test]

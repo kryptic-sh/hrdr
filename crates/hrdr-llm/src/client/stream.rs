@@ -11,10 +11,7 @@ use futures_util::{
     StreamExt,
 };
 
-use super::errors::{
-    CHAT_ENDPOINT_PHRASE,
-    error_and_body_from_response,
-};
+use super::errors::CHAT_ENDPOINT_PHRASE;
 use super::retry_after::retry_after_unix;
 use super::{
     Backend,
@@ -22,6 +19,7 @@ use super::{
     ChatErrorKind,
     Client,
     classify_status,
+    error_and_body_from_response,
     error_from_response,
     log_wire,
     now_unix,
@@ -195,6 +193,7 @@ impl Client {
                 // `Client::set_prompt_cache_key`.
                 self.prompt_cache_key.as_deref(),
                 self.responses_lite,
+                self.chatgpt_plan,
                 // `ChatGPT-Account-Id` rides here (set via `set_headers`);
                 // `originator: hrdr` + `Authorization: Bearer` are added inside.
                 &self.extra_headers,
