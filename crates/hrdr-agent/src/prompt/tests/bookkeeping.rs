@@ -194,6 +194,7 @@ fn a_writing_agent_works_in_small_slices() {
             "Work in small slices, and keep commits small",
             "reviewable in one read",
             "a move or rename lands apart from the behaviour change",
+            "split that growth into the next slice",
         ] {
             assert_eq!(says(&prompt, rule), writes, "{who}: {rule:?}");
         }

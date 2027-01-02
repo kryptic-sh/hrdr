@@ -22,4 +22,8 @@ Committing:
   thousand get a skim, and a bisect that lands on a small commit names the
   cause. A message that needs "and" to say what the commit does usually means
   two commits, and a move or rename lands apart from the behaviour change that
-  follows it.
+  follows it. If a slice grows a second concern while it is in progress — a new
+  requirement, or a finding from review that is not the slice's starting concern
+  — split that growth into the next slice instead of landing it with the current
+  one: the main agent takes it as the next slice, and a sub-agent reports it to
+  its parent, so the slice stays in scope and converges.
