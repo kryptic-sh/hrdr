@@ -50,6 +50,16 @@ impl Agent {
         // A cleared conversation is a NEW conversation: it must not keep the
         // previous one's gateway session id (OpenCode / Command Code), or the
         // gateway would group two unrelated conversations together.
+        // Nor its prompt-cache key, which the ChatGPT plan also sends as the
+        // `session-id` header. A key the endpoint refused stays dropped.
+        self.prompt_cache_key = new_prompt_cache_key();
+        if !self
+            .unsupported_params
+            .contains(&hrdr_llm::UnsupportedParam::PromptCacheKey)
+        {
+            self.client
+                .set_prompt_cache_key(Some(self.prompt_cache_key.clone()));
+        }
         self.session_id = new_prompt_cache_key();
         self.client.set_session_id(Some(self.session_id.clone()));
         self.ctx.session_id = Some(self.session_id.clone());

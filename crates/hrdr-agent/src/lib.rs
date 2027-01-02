@@ -766,8 +766,8 @@ pub struct Agent {
     /// quietly start paying full uncached input price for the rest of the
     /// session.
     ///
-    /// Minted per `Agent`, which is exactly the conversation's lifetime: it is
-    /// created with the history and dies with it. A delegated sub-agent builds
+    /// One per conversation: minted with the `Agent` and anew by
+    /// [`Agent::clear`], which starts a new history. A delegated sub-agent builds
     /// its own `Agent` through this same constructor and so gets its own key —
     /// correct, because its prompt prefix differs from the parent's by persona
     /// and cwd, and a shared key would ask OpenAI to route two different prefixes
