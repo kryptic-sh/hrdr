@@ -1,6 +1,7 @@
 //! The shared harness: a mock OpenAI, test-only signing keys and a "browser".
 
 mod access;
+mod browser;
 mod id_token;
 mod sign_in;
 mod sign_out;
@@ -140,7 +141,7 @@ pub(crate) struct MockState {
     /// Answer token and revocation requests with a redirect to this server.
     pub(super) redirect_to: Option<String>,
     /// Keep a revocation waiting this long.
-    pub(super) hold_revoke: Duration,
+    pub(crate) hold_revoke: Duration,
     refresh_tokens_used: Vec<String>,
     issued: u32,
 }

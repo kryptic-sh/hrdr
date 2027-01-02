@@ -66,6 +66,14 @@ pub fn save_auth_token(
     Ok(path)
 }
 
+/// Forget `provider`'s saved API key, reporting whether there was one. An OAuth
+/// entry under the same name is left alone.
+pub fn remove_auth_token(provider: &str, unix_style_paths: bool) -> anyhow::Result<bool> {
+    let path =
+        auth_file_path().ok_or_else(|| anyhow::anyhow!("no HOME to locate the auth file"))?;
+    crate::auth_store::remove_key_at(&path, &auth_key(provider), unix_style_paths)
+}
+
 pub use hrdr_llm::fs::write_atomic;
 
 /// Create `dir` (and any missing parents) and, on Unix, tighten it to owner-only

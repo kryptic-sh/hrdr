@@ -9,6 +9,7 @@ use anyhow::{
 };
 use serde::Deserialize;
 
+use super::access::InFlight;
 use super::secret::Secret;
 use super::{
     ChatGptSignIn,
@@ -42,21 +43,30 @@ impl ChatGptSignIn {
     /// Sign the account out, keeping its client id and this machine's host id.
     ///
     /// The tokens are cleared before the revocation is sent, which is done
-    /// without the lock: nothing else waits on it, and dropping the future
-    /// only leaves the revocation unconfirmed.
+    /// without the lock: nothing else waits on it. The work is a task of its
+    /// own, which dropping the future does not stop.
     ///
-    /// Wait for it to return before quitting or offering sign-in again:
-    /// [`ChatGptSignIn::wait_for_refreshes`] does not cover it.
+    /// Wait for it to return before offering sign-in again, and for
+    /// [`ChatGptSignIn::wait_for_refreshes`] before quitting.
     ///
     /// # Errors
     ///
     /// When there is no such account or the credential file cannot be changed.
     pub async fn sign_out(&self, client_id: &str) -> Result<SignOut> {
-        let refresh = self.forget_tokens(client_id).await?;
-        Ok(match refresh {
-            Some(refresh) => self.revoke(client_id, &refresh).await,
-            None => SignOut::NothingToRevoke,
+        // Counted before the task first runs.
+        let counted = InFlight::new(&self.credentials);
+        let sign_in = self.clone();
+        let client_id = client_id.to_string();
+        tokio::spawn(async move {
+            let _counted = counted;
+            let refresh = sign_in.forget_tokens(&client_id).await?;
+            anyhow::Ok(match refresh {
+                Some(refresh) => sign_in.revoke(&client_id, &refresh).await,
+                None => SignOut::NothingToRevoke,
+            })
         })
+        .await
+        .map_err(|_| anyhow!("the sign-out stopped unexpectedly"))?
     }
 
     /// Clear the account's tokens, giving the refresh token to revoke.

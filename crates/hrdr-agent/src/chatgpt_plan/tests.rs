@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use super::account::model_for;
 use super::models::{
     cache_for_test,
     catalog,
@@ -296,4 +297,45 @@ fn the_plans_usage_card_names_no_source_and_links_to_the_page() {
             Some(hrdr_llm::CHATGPT_USAGE_URL)
         );
     });
+}
+
+#[tokio::test]
+async fn an_account_keeps_a_listed_model_and_otherwise_gets_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Mock::start().await;
+    let mut sign_in = auth.sign_in(dir.path());
+    register(&auth, &sign_in).await;
+    sign_in.set_api_base(model_server(Arc::default(), 0).await);
+    let cache = dir.path().join("models.json");
+    // The first: listed. Then not listed, and nothing chosen: the default
+    // rule, here the first row.
+    for (current, chosen) in [
+        (Some("a-second"), "a-second"),
+        (Some("elsewhere"), "z-first"),
+        (None, "z-first"),
+    ] {
+        let got = model_for(&sign_in, Some(&cache), current).await;
+        assert_eq!(got.as_deref(), Ok(chosen), "{current:?}");
+    }
+}
+
+#[tokio::test]
+async fn quitting_gives_up_on_a_wait_past_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Mock::start().await;
+    let sign_in = auth.sign_in(dir.path());
+    register(&auth, &sign_in).await;
+    auth.state().hold_revoke = std::time::Duration::from_secs(5);
+    let revoking = async {
+        while auth.requests_to("/revoke").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        outcome = sign_in.sign_out("oaiapp_test") => panic!("ended early: {outcome:?}"),
+        () = revoking => {}
+    }
+    let started = std::time::Instant::now();
+    wait_within(&sign_in, std::time::Duration::from_millis(100)).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }
