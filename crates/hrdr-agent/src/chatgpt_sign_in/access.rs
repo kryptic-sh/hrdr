@@ -141,7 +141,7 @@ fn held_off() -> MutexGuard<'static, HashMap<AccountKey, Instant>> {
     HELD_OFF.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Refresh tasks under way, counted per credential file.
+/// Refresh and sign-out tasks under way, counted per credential file.
 static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, watch::Sender<usize>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -154,11 +154,11 @@ fn in_flight(credentials: &Path) -> watch::Sender<usize> {
         .clone()
 }
 
-/// Counts one refresh task until it ends or its runtime drops it.
-struct InFlight(watch::Sender<usize>);
+/// Counts one refresh or sign-out task until it ends or its runtime drops it.
+pub(super) struct InFlight(watch::Sender<usize>);
 
 impl InFlight {
-    fn new(credentials: &Path) -> Self {
+    pub(super) fn new(credentials: &Path) -> Self {
         let count = in_flight(credentials);
         count.send_modify(|n| *n += 1);
         Self(count)
@@ -241,14 +241,16 @@ impl ChatGptSignIn {
         }
     }
 
-    /// Wait until no refresh of these credentials is under way in this process.
-    /// Await it before quitting: a refresh cut off by the runtime shutting down
-    /// can lose the rotated token, and the account must then sign in again.
+    /// Wait until no refresh or sign-out of these credentials is under way in
+    /// this process. Await it before quitting: a refresh cut off by the runtime
+    /// shutting down can lose the rotated token, and the account must then sign
+    /// in again; a sign-out cut off can leave the session unrevoked.
     ///
     /// Once the callers of [`Self::access_token`] and
-    /// [`Self::refresh_refused`] are gone, this takes no longer than the one
-    /// request already sent, which the HTTP timeout (30 s) cuts off. It does
-    /// not wait for [`Self::sign_out`].
+    /// [`Self::refresh_refused`] are gone, a refresh takes no longer than the
+    /// one request already sent, which the HTTP timeout (30 s) cuts off. A
+    /// sign-out may first queue for the lock, so a caller that must end bounds
+    /// the wait.
     pub async fn wait_for_refreshes(&self) {
         let mut count = in_flight(&self.credentials).subscribe();
         // The sender lives in the static, so the wait cannot fail.

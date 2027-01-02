@@ -271,6 +271,38 @@ pub(crate) fn save_key_at(
     )
 }
 
+/// Remove `provider`'s API key if it is `expected`, preserving other entries:
+/// `false` when there is no such key. Compared and removed under the same lock
+/// as a save.
+pub(crate) fn remove_key_at(
+    auth_json: &Path,
+    provider: &str,
+    expected: &str,
+    unix_style_paths: bool,
+) -> Result<bool> {
+    let shown = || hrdr_tools::display_path(auth_json, unix_style_paths);
+    if !auth_json.exists() {
+        return Ok(false);
+    }
+    let _lock = StoreLock::acquire(
+        auth_json,
+        crate::store_lock::StoreKind::SmallFileRewrite,
+        unix_style_paths,
+    )?;
+    let text = std::fs::read_to_string(auth_json)
+        .with_context(|| format!("reading credential store {}", shown()))?;
+    let mut map: HashMap<String, AuthEntry> = serde_json::from_str(&text)
+        .with_context(|| format!("parsing existing credential store {}", shown()))?;
+    if map.get(provider).and_then(AuthEntry::as_key) != Some(expected) {
+        return Ok(false);
+    }
+    map.remove(provider);
+    let json = serde_json::to_vec_pretty(&map).context("serializing auth.json")?;
+    crate::write_atomic(auth_json, &json).with_context(|| format!("writing {}", shown()))?;
+    bump_credential_epoch(provider);
+    Ok(true)
+}
+
 // ── OAuth entries ───────────────────────────────────────────────────────────
 
 /// The cached whole-map load, keyed by file path: each entry is the path's
@@ -374,6 +406,23 @@ mod tests {
             expires_ms,
             account_id: account.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn removing_a_key_leaves_other_entries_and_an_oauth_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        assert!(!remove_key_at(&path, "openai", "sk-openai", false).unwrap());
+        save_key_at(&path, "openai", "sk-openai", false).unwrap();
+        save_key_at(&path, "claude", "sk-claude", false).unwrap();
+        assert!(!remove_key_at(&path, "openai", "sk-older", false).unwrap());
+        assert!(remove_key_at(&path, "openai", "sk-openai", false).unwrap());
+        let keys = load_keys_at(&path);
+        assert_eq!(keys.get("openai"), None);
+        assert_eq!(keys["claude"], "sk-claude");
+        save_oauth_entry_at(&path, "openai", &oauth("a", "r", 1, None), false).unwrap();
+        assert!(!remove_key_at(&path, "openai", "a", false).unwrap());
+        assert!(std::fs::read_to_string(&path).unwrap().contains("openai"));
     }
 
     fn save_fixture(path: &Path, oauth_entry: bool, style: bool) -> Result<()> {

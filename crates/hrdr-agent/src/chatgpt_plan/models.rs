@@ -70,7 +70,7 @@ pub(super) fn cache_for_test(client_id: &str, sub: &str, models: Vec<ChatGptMode
     write_cache(&cache_path().expect("a cache directory"), &cache).expect("writes the cache");
 }
 
-fn cache_path() -> Option<PathBuf> {
+pub(super) fn cache_path() -> Option<PathBuf> {
     Some(
         hjkl_xdg::cache_dir("hrdr")
             .ok()?
@@ -174,11 +174,21 @@ pub(super) async fn catalog(
     path: Option<&Path>,
     force: bool,
 ) -> ChatGptCatalogResult {
+    catalog_as(sign_in, path, force, &TurnAccount::default()).await
+}
+
+/// [`catalog`] asked with the account `turn` pins, if it pins one.
+pub(super) async fn catalog_as(
+    sign_in: &ChatGptSignIn,
+    path: Option<&Path>,
+    force: bool,
+    turn: &TurnAccount,
+) -> ChatGptCatalogResult {
     let cached_for = |digest: &str| {
         path.and_then(load_cache)
             .filter(|cache| cache.account_digest == digest)
     };
-    let access = match plan_access(sign_in, &TurnAccount::default()).await {
+    let access = match plan_access(sign_in, turn).await {
         Ok(access) => access,
         Err(e) => {
             // Nothing to send with: the active account's own last list.

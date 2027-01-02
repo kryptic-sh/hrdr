@@ -2,6 +2,10 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use super::account::{
+    model_for,
+    verified_model_for,
+};
 use super::models::{
     cache_for_test,
     catalog,
@@ -87,7 +91,9 @@ async fn the_model_list_keeps_the_listed_rows_in_server_order_and_caches_them() 
     let mut sign_in = auth.sign_in(dir.path());
     register(&auth, &sign_in).await;
     let requests = Arc::default();
-    sign_in.set_api_base(model_server(Arc::clone(&requests), 0).await);
+    sign_in
+        .set_api_base_for_test(model_server(Arc::clone(&requests), 0).await)
+        .unwrap();
     let cache = dir.path().join("models.json");
 
     let first = catalog(&sign_in, Some(&cache), false).await;
@@ -171,7 +177,9 @@ async fn refused_catalog(refusals: usize) -> (crate::ChatGptCatalogResult, Vec<S
     let mut sign_in = auth.sign_in(dir.path());
     register(&auth, &sign_in).await;
     let requests = Arc::default();
-    sign_in.set_api_base(model_server(Arc::clone(&requests), refusals).await);
+    sign_in
+        .set_api_base_for_test(model_server(Arc::clone(&requests), refusals).await)
+        .unwrap();
     let result = catalog(&sign_in, None, true).await;
     let requests = requests.lock().unwrap().clone();
     (result, requests)
@@ -296,4 +304,115 @@ fn the_plans_usage_card_names_no_source_and_links_to_the_page() {
             Some(hrdr_llm::CHATGPT_USAGE_URL)
         );
     });
+}
+
+#[tokio::test]
+async fn an_account_keeps_a_listed_model_and_otherwise_gets_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Mock::start().await;
+    let mut sign_in = auth.sign_in(dir.path());
+    register(&auth, &sign_in).await;
+    sign_in
+        .set_api_base_for_test(model_server(Arc::default(), 0).await)
+        .unwrap();
+    let cache = dir.path().join("models.json");
+    // The first: listed. Then not listed, and nothing chosen: the default
+    // rule, here the first row.
+    for (current, chosen) in [
+        (Some("a-second"), "a-second"),
+        (Some("elsewhere"), "z-first"),
+        (None, "z-first"),
+    ] {
+        let got = model_for(&sign_in, Some(&cache), current).await;
+        assert_eq!(got.as_deref(), Ok(chosen), "{current:?}");
+    }
+}
+
+#[tokio::test]
+async fn quitting_gives_up_on_a_wait_past_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Mock::start().await;
+    let sign_in = auth.sign_in(dir.path());
+    register(&auth, &sign_in).await;
+    auth.state().hold_revoke = std::time::Duration::from_secs(5);
+    let revoking = async {
+        while auth.requests_to("/revoke").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        outcome = sign_in.sign_out("oaiapp_test") => panic!("ended early: {outcome:?}"),
+        () = revoking => {}
+    }
+    let started = std::time::Instant::now();
+    wait_within(&sign_in, std::time::Duration::from_millis(100)).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}
+
+#[test]
+fn deriving_a_login_anew_leaves_a_config_key_alone() {
+    hrdr_test_support::with_test_env(|_| {
+        let agent = |api_key: Option<&str>| {
+            crate::Agent::new(AgentConfig {
+                model: "openai://gpt-5.5".parse().unwrap(),
+                base_url: crate::chatgpt_sign_in::RESOURCE.to_string(),
+                api_key: api_key.map(str::to_string),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        // `$OPENAI_API_KEY` would keep every agent off the plan.
+        if std::env::var_os("OPENAI_API_KEY").is_some() {
+            return;
+        }
+        save_user_sign_in();
+        let mut keyed = agent(Some("sk-config"));
+        assert!(!keyed.rederive_openai_login(None).unwrap());
+        assert_eq!(keyed.resolved().api_key(), Some("sk-config"));
+
+        let mut plan = agent(None);
+        assert!(plan.resolved().is_chatgpt_plan());
+        plan.set_context_window(Some(1234));
+        assert!(
+            !plan.rederive_openai_login(None).unwrap(),
+            "nothing changed"
+        );
+        assert_eq!(plan.context_window(), Some(1234));
+        let file = crate::config_dir().unwrap().join("chatgpt-auth.json");
+        std::fs::remove_file(&file).unwrap();
+        assert!(plan.rederive_openai_login(None).unwrap());
+        assert!(!plan.resolved().is_chatgpt_plan());
+
+        // The saved key that was removed is let go of.
+        save_user_sign_in();
+        assert!(keyed.rederive_openai_login(Some("sk-config")).unwrap());
+        assert!(keyed.resolved().is_chatgpt_plan());
+        assert_eq!(keyed.resolved().api_key(), None);
+    });
+}
+
+#[tokio::test]
+async fn a_verified_model_list_is_asked_with_the_named_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = json!({"version": 1, "active": "second", "accounts": {
+        "first": {"sub": "one", "email": null, "id_token": null, "tokens": {
+            "access": "token-first", "refresh": null, "expires_at_ms": u64::MAX,
+            "earliest_refresh_at_ms": null, "scopes": ["chatgpt.tokens.use.direct"]}},
+        "second": {"sub": "two", "email": null, "id_token": null, "tokens": {
+            "access": "token-second", "refresh": null, "expires_at_ms": u64::MAX,
+            "earliest_refresh_at_ms": null, "scopes": ["chatgpt.tokens.use.direct"]}},
+    }});
+    std::fs::write(dir.path().join("chatgpt-auth.json"), file.to_string()).unwrap();
+    let mut sign_in = ChatGptSignIn::at(dir.path(), dir.path());
+    let requests = Arc::<std::sync::Mutex<Vec<String>>>::default();
+    sign_in
+        .set_api_base_for_test(model_server(Arc::clone(&requests), 0).await)
+        .unwrap();
+    let cache = dir.path().join("models.json");
+    verified_model_for(&sign_in, Some(&cache), "first", None)
+        .await
+        .unwrap();
+    let asked = requests.lock().unwrap().join("\n");
+    assert!(asked.contains("bearer token-first"), "{asked}");
+    assert!(!asked.contains("token-second"), "{asked}");
 }

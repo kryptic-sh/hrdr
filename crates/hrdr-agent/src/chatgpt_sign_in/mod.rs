@@ -8,7 +8,8 @@
 //!
 //! Everything starts from a [`ChatGptSignIn`]:
 //!
-//! 1. [`ChatGptSignIn::begin`] starts an attempt; open
+//! 1. [`ChatGptSignIn::sign_in_in_browser`] does the next two steps, or
+//!    [`ChatGptSignIn::begin`] starts an attempt; open
 //!    [`PendingSignIn::authorize_url`] in a browser.
 //! 2. [`PendingSignIn::finish`] waits for the callback and saves the account.
 //!    It may answer [`Finished::Retry`]: open the new URL and call it again.
@@ -20,19 +21,25 @@
 //! Before quitting, await [`ChatGptSignIn::wait_for_refreshes`].
 
 mod access;
+mod browser;
 mod callback;
 mod flow;
 mod host_id;
 mod http;
 mod id_token;
 mod lock;
+mod notice;
 mod secret;
 mod sign_out;
 mod store;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::path::PathBuf;
+use std::net::IpAddr;
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::Duration;
 
 use anyhow::{
@@ -144,7 +151,12 @@ impl ChatGptSignIn {
     pub fn from_user_dirs() -> Result<Self> {
         let config = crate::config_dir().ok_or_else(|| anyhow!("no config directory"))?;
         let data = hjkl_xdg::data_dir("hrdr").map_err(|_| anyhow!("no data directory"))?;
-        Ok(Self {
+        Ok(Self::at(&config, &data))
+    }
+
+    /// The handle on the files under a config and a data directory.
+    pub fn at(config: &Path, data: &Path) -> Self {
+        Self {
             endpoints: Endpoints::default(),
             credentials: config.join("chatgpt-auth.json"),
             host_id: data.join("chatgpt-host.json"),
@@ -153,7 +165,7 @@ impl ChatGptSignIn {
             early_refresh_timeout: EARLY_REFRESH_TIMEOUT,
             early_refresh_retry_delay: EARLY_REFRESH_RETRY_DELAY,
             revoke_timeout: REVOKE_TIMEOUT,
-        })
+        }
     }
 
     /// Every saved account, signed in or not.
@@ -179,10 +191,26 @@ impl ChatGptSignIn {
         &self.endpoints.resource
     }
 
-    /// Point the API requests of a test at a server of its own.
-    #[cfg(test)]
-    pub(crate) fn set_api_base(&mut self, base: String) {
+    /// Point the API requests of a test at a server of its own. They carry the
+    /// access token, so only a loopback address is taken.
+    ///
+    /// # Errors
+    ///
+    /// When `base` is not a URL whose host is a loopback IP address.
+    #[doc(hidden)]
+    pub fn set_api_base_for_test(&mut self, base: String) -> Result<()> {
+        let url = reqwest::Url::parse(&base)?;
+        let loopback = url.host_str().is_some_and(|host| {
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        });
+        if !loopback {
+            return Err(anyhow!("a test API base must be a loopback address"));
+        }
         self.endpoints.resource = base;
+        Ok(())
     }
 
     /// Make the saved account `client_id` the active one.
