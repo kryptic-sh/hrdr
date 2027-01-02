@@ -193,6 +193,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   until they are rewritten, so rotate such a key or remove those files
   (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`,
   `docs/security.md`, `docs/provider-setup.md`).
+- **The read tools refuse hrdr's old credential files:** `oauth.json` and
+  `auth.toml`, which versions up to 0.6.2 wrote and an upgrade could leave
+  behind, are guarded like `auth.json`. If you have them, delete them.
 - **The read tools refuse a guarded file's temporary copy:** a file left behind
   by an interrupted atomic write (`.<name>.hrdr-tmp-<pid>-<seq>`) is treated as
   `<name>` is, so the credential store's is refused like the store

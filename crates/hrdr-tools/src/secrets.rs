@@ -86,9 +86,13 @@ fn reason_by_name(path: &std::path::Path) -> Option<&'static str> {
     let is = |p: &str, f: &str| parent == p.as_bytes() && file == f.as_bytes();
     let file_is = |f: &str| file == f.as_bytes();
 
-    // hrdr credential store: `<config>/hrdr/auth.json` (XDG or ~/.config). Holds
-    // raw API keys / OAuth tokens.
-    if is("hrdr", "auth.json") {
+    // hrdr credential stores in `<config>/hrdr` (XDG or ~/.config), holding raw
+    // API keys / OAuth tokens. `oauth.json` and `auth.toml` are no longer
+    // written, but versions up to 0.6.2 did and the files stay on disk.
+    if ["auth.json", "oauth.json", "auth.toml"]
+        .iter()
+        .any(|name| is("hrdr", name))
+    {
         return Some("hrdr credential store");
     }
 
@@ -412,6 +416,8 @@ mod tests {
     #[test]
     fn secret_file_reason_matches_credential_patterns() {
         assert!(secret_file_reason(Path::new("/home/u/.config/hrdr/auth.json")).is_some());
+        assert!(secret_file_reason(Path::new("/home/u/.config/hrdr/oauth.json")).is_some());
+        assert!(secret_file_reason(Path::new("/home/u/.config/hrdr/auth.toml")).is_some());
         assert!(secret_file_reason(Path::new("/home/u/.ssh/id_ed25519")).is_some());
         assert!(secret_file_reason(Path::new("/home/u/.aws/credentials")).is_some());
         assert!(secret_file_reason(Path::new("/home/u/.config/gh/hosts.yml")).is_some());
@@ -456,6 +462,8 @@ mod tests {
     fn a_temporary_file_is_refused_as_its_target_is() {
         for path in [
             "/home/u/.config/hrdr/auth.json",
+            "/home/u/.config/hrdr/oauth.json",
+            "/home/u/.config/hrdr/auth.toml",
             "/home/u/.config/gh/hosts.yml",
             "/home/u/.aws/credentials",
             "/srv/app/.env",
