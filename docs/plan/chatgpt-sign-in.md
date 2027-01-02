@@ -91,6 +91,36 @@ the host id stay on the user's machine.
    `Breaking` changelog entries for the login and for the processors slice 1
    drops.
 
+## What the live check found (2027-01-02)
+
+A Python probe signed in on a real ChatGPT plan and ran short requests. The stop
+condition of slice 2 is not met: tools and replayed reasoning work.
+
+- **Registration:** both first exchanges, with a newly issued id, were refused
+  with `invalid_grant` and no description. The one sign-in then made with the
+  saved issued id worked. The cause is unknown. Save the issued id as soon as
+  the callback arrives, and on that refusal authorize again with it, once.
+- **Callback:** it also carries `iss`, which must match when present. The ID
+  token is RS256.
+- **Models:** nine listed, `gpt-6.3-astra` first. `gpt-5.5` is not among them.
+  An entry has the context window and reasoning levels, and every one says
+  `use_responses_lite`.
+- **Tools:** a namespace, `additional_tools` and flat function tools were all
+  accepted, without the private `x-openai-internal-codex-responses-lite` header.
+- **Reasoning:** on `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-5.6-luna`, encrypted
+  reasoning came back and was accepted on replay without its `id`. A corrupted
+  copy got `invalid_encrypted_content`, so the server does read it.
+- **Fields:** `temperature` is refused with `{"detail": "..."}`.
+  `max_output_tokens` was accepted once, but the docs say to omit it.
+- **Images** work.
+- **Usage:** no quota header on a response.
+- **Caching is unreliable:** of 43 requests that repeated a prefix of about
+  3,000 to 7,700 tokens, 2 reported cached tokens. Moving the prompt from
+  `instructions` to a `developer` message, waiting 12 seconds and adding tools
+  did not change that; `prompt_cache_options` is refused. Not compared with the
+  old login in the same test. Keep sending `prompt_cache_key`, and measure it in
+  a real session before landing.
+
 ## Limits to write down for users
 
 - **Over SSH or on a VM:** the callback reaches the machine with the browser, so
