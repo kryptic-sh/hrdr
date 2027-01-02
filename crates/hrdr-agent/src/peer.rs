@@ -242,6 +242,9 @@ mod tests {
         })
         .unwrap();
         agent.ctx.memory_project = Some(memory);
+        // The test replaces the derived project root, so drop the claimer that
+        // would keep resolving the original one.
+        agent.ctx.memory_project_claim = None;
         agent.event_hooks = std::sync::Arc::new(vec![hrdr_tools::EventHook {
             event: hrdr_tools::HookEvent::UserPrompt,
             on: "*".into(),

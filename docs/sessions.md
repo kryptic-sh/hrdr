@@ -194,15 +194,18 @@ The durable contract every writer of session files has to match
   slug: `/a/b-c` and `/a/b/c`) is not taken, and the cwd uses the hash-suffixed
   name instead, whose own marker is written the same way but not checked (a
   different cwd there would be a SHA-256 prefix collision, not handled). The
-  marker is created with `create_new`, and a racing claim that loses re-resolves
-  to its own name rather than overwriting the winner's marker. The marker is a
-  dotfile with no data extension, so nothing that lists memory (`*.md`) or
-  session (`*.json`) files, or retention, reads it as data. On Windows the whole
-  path is lowercased before folding (owner's decision, 2026-12-21): NTFS and FAT
-  compare names case-insensitively by default, and a shell can start in any
-  spelling of any component. The accepted cost: in a case-sensitive directory on
-  Windows (per-directory case sensitivity, off by default), siblings whose names
-  differ only in case collide on one slug. Elsewhere the path is kept as is.
+  marker is written atomically (a sibling temp file hard-linked into place, so a
+  reader never sees a partial one), and a racing claim that loses re-resolves to
+  its own name rather than overwriting the winner's marker; an empty marker an
+  interrupted write left counts as unclaimed and is repaired in place, so the
+  plain folder is kept instead of abandoned. The marker is a dotfile with no
+  data extension, so nothing that lists memory (`*.md`) or session (`*.json`)
+  files, or retention, reads it as data. On Windows the whole path is lowercased
+  before folding (owner's decision, 2026-12-21): NTFS and FAT compare names
+  case-insensitively by default, and a shell can start in any spelling of any
+  component. The accepted cost: in a case-sensitive directory on Windows
+  (per-directory case sensitivity, off by default), siblings whose names differ
+  only in case collide on one slug. Elsewhere the path is kept as is.
   Per-project memory (`<memory>/projects/<slug>`) resolves through the same
   `paths::project_dir` rule. A slug is computed in the style of the node it
   belongs to: `cwd_slug_with(cwd, windows)` takes that style as a parameter, and
@@ -233,22 +236,23 @@ The durable contract every writer of session files has to match
   `memory/projects/<old-slug>/` folder sharing its name, into the new folder,
   reporting what moved and what was left. The old name matches when its prefix
   is the old flatten form, cut to fit beside the suffix, so a long cwd's
-  truncated old name still matches. A folder the sweep can never attribute (a
-  memory folder no session folder names a cwd for, a session folder whose files
-  record no or contradictory cwds, a name that disagrees with its cwd) is left
-  for on-demand adoption and recorded in `.cwd-migration.reported` under the
-  data root, so it is reported once rather than on every launch; a move that
-  failed is reported again on the next sweep. New-format folders carry the
-  marker, so a later run finds nothing to move. The sweep runs in the launches
-  that load config (`hrdr` for the TUI, `hrdr run`, and the config subcommands);
-  `hrdr hub`, `hrdr __peer ...` and `hrdr acp-mcp-proxy` return before it and do
-  not sweep. A session outside the folder its recorded cwd resolves to
-  (`in_its_session_dir`: an old slug, or the flat layout directly under the
-  root) is not listed by `list_sessions`, and neither the picker, `/resume`
-  (`resolve_session`) nor auto-resume reaches it: `/resume <id>` answers
-  `no session matching '<id>'`. As defence in depth, `Session::open_path` /
-  `open_path_tail_first` also refuse it with an error naming its folder
-  (`refuse_stale_folder`), since saving it would write to
+  truncated old name still matches. A folder the sweep can never finish — one it
+  cannot attribute (a memory folder no session folder names a cwd for, a session
+  folder whose files record no or contradictory cwds, a name that disagrees with
+  its cwd), or a merged source left whole because it holds an entry the merge
+  does not copy (a symlink or special file) — is left in place and recorded in
+  `.cwd-migration.reported` under the data root, so it is reported once rather
+  than on every launch; a move that failed is reported again on the next sweep.
+  New-format folders carry the marker, so a later run finds nothing to move. The
+  sweep runs in the launches that load config (`hrdr` for the TUI, `hrdr run`,
+  and the config subcommands); `hrdr hub`, `hrdr __peer ...` and
+  `hrdr acp-mcp-proxy` return before it and do not sweep. A session outside the
+  folder its recorded cwd resolves to (`in_its_session_dir`: an old slug, or the
+  flat layout directly under the root) is not listed by `list_sessions`, and
+  neither the picker, `/resume` (`resolve_session`) nor auto-resume reaches it:
+  `/resume <id>` answers `no session matching '<id>'`. As defence in depth,
+  `Session::open_path` / `open_path_tail_first` also refuse it with an error
+  naming its folder (`refuse_stale_folder`), since saving it would write to
   `SessionStore::cwd_dir(cwd)` and split it across two folders. An unparseable
   file has no cwd to check and is still listed as an error row. Not handled:
   macOS paths are kept as is although APFS is case-insensitive by default. The

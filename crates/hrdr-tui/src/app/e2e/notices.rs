@@ -436,7 +436,7 @@ async fn startup_notices_survive_auto_resume_as_toasts() {
     assert!(
         !h.app.transcript().iter().any(|e| matches!(
             &e.kind,
-            EntryKind::System(s) if s == "migrated an old session folder"
+            EntryKind::System(s) | EntryKind::Notice(s) if s == "migrated an old session folder"
         )),
         "and not a transcript entry that the resume would drop"
     );

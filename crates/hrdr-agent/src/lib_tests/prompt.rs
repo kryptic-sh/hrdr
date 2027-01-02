@@ -150,6 +150,9 @@ async fn opening_turn_recalls_matching_memory_body_into_model_history() {
     })
     .unwrap();
     agent.ctx.memory_project = Some(mem_dir);
+    // The test replaces the derived project root, so drop the claimer that
+    // would keep resolving the original one.
+    agent.ctx.memory_project_claim = None;
 
     // Opening turn whose text matches the memory.
     let typed = "how do I deploy the widget service?";
@@ -634,6 +637,103 @@ fn explicit_memory_roots_override_cwd_derivation() {
     assert_eq!(agent.ctx.memory_global.as_deref(), Some(glob.as_path()));
 }
 
+/// A delegated sub-agent inherits the parent's project root and marker, so a
+/// `memory_write` in the child claims the parent's folder with the parent's
+/// cwd instead of leaving it unclaimed.
+#[tokio::test]
+async fn an_inherited_memory_marker_claims_the_parents_folder_on_write() {
+    use hrdr_tools::Tool as _;
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("project");
+    let glob = dir.path().join("global");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&glob).unwrap();
+    let agent = Agent::new(AgentConfig {
+        memory: true,
+        memory_roots: Some((proj.clone(), glob)),
+        memory_project_marker: Some("/parent/repo".to_string()),
+        cwd: dir.path().join("crates/foo"),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        agent.ctx.memory_project_marker.as_deref(),
+        Some("/parent/repo")
+    );
+    hrdr_tools::MemoryWriteTool
+        .execute(
+            serde_json::json!({"name": "shared", "description": "d", "body": "b"}),
+            &agent.ctx,
+        )
+        .await
+        .unwrap();
+    assert!(proj.join("shared.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(proj.join(hrdr_tools::CWD_MARKER_FILE)).unwrap(),
+        "/parent/repo"
+    );
+}
+
+/// Recall and in-place prompt refresh resolve the project memory folder through
+/// the context's claimer: when a colliding cwd claimed the plain folder after
+/// the session started, both read this cwd's hash-suffixed sibling, not the
+/// other cwd's memories.
+#[tokio::test]
+async fn recall_and_prompt_refresh_follow_the_claim_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("memory");
+    let projects = base.join("projects");
+    let cwd = "/home/me/proj";
+    let other = "/home/me-proj";
+    let plain = projects.join("-home-me-proj");
+    let hashed = plain.with_file_name(format!(
+        "-home-me-proj-{}",
+        &hrdr_llm::sha256_hex(cwd.as_bytes())[..16]
+    ));
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(
+        plain.join("theirs.md"),
+        "---\nname: theirs\ndescription: other cwd memory\ntype: project\n---\n\nTHEIRS_BODY_MARKER\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&hashed).unwrap();
+    std::fs::write(
+        hashed.join("mine.md"),
+        "---\nname: mine\ndescription: hashed widget memory\ntype: project\n---\n\nMINE_BODY_MARKER\n",
+    )
+    .unwrap();
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: std::path::PathBuf::from(cwd),
+        memory_dir: Some(base.clone()),
+        memory: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(agent.ctx.memory_project.as_deref(), Some(plain.as_path()));
+    let claimed = crate::claim_project_dir_with(&projects, other, cfg!(windows)).unwrap();
+    assert_eq!(claimed.path, plain);
+
+    agent.messages = Arc::new(vec![ChatMessage::system("stale prompt".to_string())]);
+    agent.refresh_system_prompt_in_place();
+    let prompt = agent.messages[0].content.as_deref().unwrap_or_default();
+    assert!(prompt.contains("hashed widget memory"), "{prompt}");
+    assert!(!prompt.contains("other cwd memory"), "{prompt}");
+
+    let mut events = Vec::new();
+    agent
+        .deliver_user_message(
+            crate::Envelope::user(crate::Steer::plain("how do I use the hashed widget")),
+            /*opening*/ true,
+            &mut |e| events.push(e),
+        )
+        .await
+        .unwrap();
+    let content = agent.messages().last().unwrap().content.clone().unwrap();
+    assert!(content.contains("MINE_BODY_MARKER"), "{content}");
+    assert!(!content.contains("THEIRS_BODY_MARKER"), "{content}");
+}
+
 /// Compaction rebuilds the system prompt so a note saved *this* session is in
 /// the index afterwards. Without this the note is on disk, absent from the
 /// index, and gone from the history compaction just summarized away — saved
@@ -657,6 +757,7 @@ fn compaction_refreshes_the_memory_index() {
     .unwrap();
     agent.memory_enabled = true;
     agent.ctx.memory_project = Some(proj.clone());
+    agent.ctx.memory_project_claim = None;
     agent.ctx.memory_global = Some(glob.clone());
     agent.messages = Arc::new(vec![ChatMessage::system("stale prompt".to_string())]);
 
@@ -701,6 +802,7 @@ fn the_prompt_index_is_derived_from_the_memory_files() {
     .unwrap();
     agent.memory_enabled = true;
     agent.ctx.memory_project = Some(proj.clone());
+    agent.ctx.memory_project_claim = None;
     agent.ctx.memory_global = Some(glob.clone());
     agent.messages = Arc::new(vec![ChatMessage::system("stale prompt".to_string())]);
 

@@ -52,10 +52,15 @@ impl Agent {
     /// the note on disk, missing from the index, and no longer in the
     /// conversation — saved and then invisible.
     ///
-    /// Re-reads from the memory roots already resolved for this cwd, so it does
-    /// no path resolution and cannot change scope.
+    /// Re-reads through the context's claimer, so a project folder another
+    /// colliding cwd claimed since session start re-resolves to the
+    /// hash-suffixed sibling; a resolution error falls back to the stored root.
     pub(crate) fn refresh_system_prompt_in_place(&mut self) {
-        let memory = match (&self.ctx.memory_project, &self.ctx.memory_global) {
+        let project = hrdr_tools::memory::project_root(&self.ctx, false)
+            .ok()
+            .flatten()
+            .or_else(|| self.ctx.memory_project.clone());
+        let memory = match (&project, &self.ctx.memory_global) {
             (Some(proj), Some(glob)) if self.memory_enabled => {
                 gather_memory(proj, glob, self.ctx.unix_style_paths)
             }

@@ -1459,12 +1459,12 @@ fn scoped_root(ctx: &ToolContext, scope: &str, root: &Path, create: bool) -> Res
 }
 
 /// Claim the project memory root for the cwd it was resolved for: write the
-/// root's [`CWD_MARKER_FILE`](crate::CWD_MARKER_FILE) with `create_new` before
-/// any memory file lands in it, so a concurrent claim by a colliding cwd is
-/// never overwritten. An empty marker (an interrupted write) is repaired with
-/// this cwd's value; a marker naming another cwd is left alone. No-op for the
-/// global scope, for a root with no marker set, and — unless `create` — when
-/// the root does not exist yet.
+/// root's [`CWD_MARKER_FILE`](crate::CWD_MARKER_FILE) before any memory file
+/// lands in it, through the shared [`claim_cwd_marker`](crate::claim_cwd_marker)
+/// rule. An empty marker (an interrupted write) is repaired with this cwd's
+/// value; a marker naming another cwd is left alone. No-op for the global
+/// scope, for a root with no marker set, and — unless `create` — when the root
+/// does not exist yet.
 fn claim_project_root(scope: &str, root: &Path, ctx: &ToolContext, create: bool) -> Result<()> {
     if scope != "project" {
         return Ok(());
@@ -1475,40 +1475,8 @@ fn claim_project_root(scope: &str, root: &Path, ctx: &ToolContext, create: bool)
     if !create && !root.is_dir() {
         return Ok(());
     }
-    std::fs::create_dir_all(root)?;
-    let path = root.join(crate::CWD_MARKER_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(existing) if existing == marker => return Ok(()),
-        Ok(existing) if existing.trim().is_empty() => {
-            hrdr_llm::write_atomic(&path, marker.as_bytes())?;
-            return Ok(());
-        }
-        Ok(_) => return Ok(()),
-        Err(_) => {}
-    }
-    use std::io::Write;
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(mut file) => {
-            file.write_all(marker.as_bytes())?;
-            file.sync_all()?;
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            match std::fs::read_to_string(&path) {
-                Ok(existing) if existing == marker => Ok(()),
-                Ok(existing) if existing.trim().is_empty() => {
-                    hrdr_llm::write_atomic(&path, marker.as_bytes())?;
-                    Ok(())
-                }
-                _ => Ok(()),
-            }
-        }
-        Err(error) => Err(error.into()),
-    }
+    crate::claim_cwd_marker(root, marker)?;
+    Ok(())
 }
 
 /// `memory_view` with no name: the derived pointer index, or the scope's own

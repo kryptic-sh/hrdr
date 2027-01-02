@@ -14,7 +14,10 @@ extern crate hrdr_test_support;
 #[cfg(test)]
 mod test_env;
 
-use std::path::PathBuf;
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::{
     Arc,
     Mutex,
@@ -358,6 +361,97 @@ pub mod fuzz {
 /// folders apart. A dotfile with no data extension, so nothing that lists
 /// memory (`*.md`) or session (`*.json`) files reads it.
 pub const CWD_MARKER_FILE: &str = ".cwd";
+
+/// What [`claim_cwd_marker`] found or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerClaim {
+    /// The folder is claimed for the cwd asked about: the marker already named
+    /// it, or was written (or an empty one repaired) now.
+    Claimed,
+    /// The marker names a different cwd; it was left untouched.
+    OtherCwd,
+}
+
+/// Claim `dir` for `normalized` by writing `dir`'s [`CWD_MARKER_FILE`] before
+/// any data lands in the folder, the one claim rule both the session store and
+/// the memory tools use.
+///
+/// A missing marker is created atomically — written to a sibling temp file and
+/// hard-linked into place, which fails if a marker already exists — so a
+/// racing claimer cannot overwrite the winner's marker and a reader never sees
+/// a zero-byte or partial one. An empty or whitespace-only marker (an
+/// interrupted write) counts as unclaimed and is repaired in place with
+/// `normalized`, so the plain folder is kept rather than abandoned for the
+/// hash-suffixed sibling. A marker naming another cwd returns
+/// [`MarkerClaim::OtherCwd`] and is never overwritten.
+///
+/// # Errors
+///
+/// Returns an error when `dir` cannot be created, the marker cannot be read or
+/// written, or the temp file cannot be made.
+pub fn claim_cwd_marker(dir: &Path, normalized: &str) -> std::io::Result<MarkerClaim> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(CWD_MARKER_FILE);
+    // Two passes: the second covers a marker that appeared or changed between
+    // our read and our create/repair.
+    for _ in 0..2 {
+        match std::fs::read_to_string(&path) {
+            Ok(content) if content == normalized => return Ok(MarkerClaim::Claimed),
+            Ok(content) if content.trim().is_empty() => {
+                hrdr_llm::write_atomic(&path, normalized.as_bytes())?;
+                return Ok(MarkerClaim::Claimed);
+            }
+            Ok(_) => return Ok(MarkerClaim::OtherCwd),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if create_cwd_marker(&path, normalized)? {
+                    return Ok(MarkerClaim::Claimed);
+                }
+                // Another cwd created it first; re-read to see whose it is.
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(content) if content == normalized => Ok(MarkerClaim::Claimed),
+        Ok(content) if content.trim().is_empty() => {
+            hrdr_llm::write_atomic(&path, normalized.as_bytes())?;
+            Ok(MarkerClaim::Claimed)
+        }
+        Ok(_) => Ok(MarkerClaim::OtherCwd),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(MarkerClaim::OtherCwd),
+        Err(error) => Err(error),
+    }
+}
+
+/// Create the marker at `path` with `normalized`, atomically: write a hidden
+/// sibling temp file whole, then `hard_link` it into place. Returns `false`
+/// when the marker already exists (another claimer won); the temp file is
+/// removed either way.
+fn create_cwd_marker(path: &Path, normalized: &str) -> std::io::Result<bool> {
+    use std::io::Write;
+    let tmp = hrdr_llm::unique_sibling_path(path);
+    let mut file = hrdr_llm::owner_only_options()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let write_result = (|| -> std::io::Result<()> {
+        file.write_all(normalized.as_bytes())?;
+        file.flush()?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// Whether `name` is a Windows reserved device name (`CON`, `PRN`, `AUX`,
 /// `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`), case-insensitively and before any
@@ -1929,5 +2023,56 @@ mod tests {
             );
             assert!(label.ends_with('…'), "{label}");
         }
+    }
+
+    /// Claiming a folder writes the marker whole (atomically, leaving no temp
+    /// file behind), repairs an empty marker in place, and leaves another
+    /// cwd's marker alone.
+    #[test]
+    fn claim_cwd_marker_creates_repairs_and_respects_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("proj");
+        assert_eq!(
+            claim_cwd_marker(&folder, "/work/a").unwrap(),
+            MarkerClaim::Claimed
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join(CWD_MARKER_FILE)).unwrap(),
+            "/work/a"
+        );
+        assert_eq!(
+            claim_cwd_marker(&folder, "/work/a").unwrap(),
+            MarkerClaim::Claimed,
+            "the owner re-claims freely"
+        );
+        assert_eq!(
+            claim_cwd_marker(&folder, "/work/b").unwrap(),
+            MarkerClaim::OtherCwd
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join(CWD_MARKER_FILE)).unwrap(),
+            "/work/a",
+            "another cwd never overwrites the marker"
+        );
+        let names: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![CWD_MARKER_FILE.to_string()], "{names:?}");
+
+        // An empty marker (an interrupted write) counts as unclaimed and is
+        // repaired in place for the folder's cwd.
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join(CWD_MARKER_FILE), "  \n").unwrap();
+        assert_eq!(
+            claim_cwd_marker(&empty, "/work/a").unwrap(),
+            MarkerClaim::Claimed
+        );
+        assert_eq!(
+            std::fs::read_to_string(empty.join(CWD_MARKER_FILE)).unwrap(),
+            "/work/a"
+        );
     }
 }

@@ -120,19 +120,28 @@ impl Agent {
         // small files and best-effort — safe to call here without `spawn_blocking`.
         // The transcript/`Steered` display stays `msg.display`; a mid-turn steer
         // never recalls (guarded on `opening`, exactly like the hook).
+        // The project root goes through the context's claimer so a folder a
+        // colliding cwd claimed since session start re-resolves to its hashed
+        // sibling; a failed resolution falls back to the stored root instead of
+        // dropping recall.
         if opening
             && self.memory_enabled
             && self.sandbox_mode != hrdr_tools::SandboxMode::Jail
             && !query.trim().is_empty()
-            && let Some(block) = hrdr_tools::memory::recall(
-                self.ctx.memory_project.as_deref(),
+        {
+            let project_memory = hrdr_tools::memory::project_root(&self.ctx, false)
+                .ok()
+                .flatten()
+                .or_else(|| self.ctx.memory_project.clone());
+            if let Some(block) = hrdr_tools::memory::recall(
+                project_memory.as_deref(),
                 self.ctx.memory_global.as_deref(),
                 &query,
                 MEMORY_RECALL_BUDGET,
-            )
-        {
-            sent.push_str("\n\n");
-            sent.push_str(&block);
+            ) {
+                sent.push_str("\n\n");
+                sent.push_str(&block);
+            }
         }
         // The model reads the expanded (`sent`) form; the transcript shows what was
         // typed (`display`). The origin marker records WHO sent a message, not when

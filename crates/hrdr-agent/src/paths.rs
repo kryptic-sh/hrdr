@@ -9,7 +9,6 @@
 
 use std::borrow::Cow;
 use std::io;
-use std::io::Write;
 use std::path::{
     Path,
     PathBuf,
@@ -193,7 +192,8 @@ pub fn normalize_cwd(cwd: &str, windows: bool) -> Cow<'_, str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectDir {
     /// The folder for the cwd. A lookup may return a path that does not exist
-    /// yet; the caller creating the folder claims it with [`claim_normalized_dir`].
+    /// yet; the caller creating the folder claims it with
+    /// [`claim_project_dir_with`].
     pub path: PathBuf,
     /// The folder's name (a single path component).
     pub slug: String,
@@ -272,26 +272,10 @@ fn resolve_project_dir(root: &Path, cwd: &str, windows: bool) -> ProjectDir {
     }
 }
 
-/// Create `dir` and claim it for `normalized`: write its `cwd` marker with
-/// `create_new`, so two colliding cwds racing for the same folder cannot both
-/// overwrite the marker. Returns `true` when the folder is (now) claimed for
-/// `normalized`, `false` when another cwd's marker is there.
-pub(crate) fn claim_normalized_dir(dir: &Path, normalized: &str) -> io::Result<bool> {
-    std::fs::create_dir_all(dir)?;
-    match marker_state(dir, normalized) {
-        MarkerState::Mine => Ok(true),
-        MarkerState::Other => Ok(false),
-        MarkerState::Missing => match write_cwd_marker_new(dir, normalized) {
-            Ok(true) => Ok(true),
-            Ok(false) => Ok(marker_state(dir, normalized) == MarkerState::Mine),
-            Err(error) => Err(error),
-        },
-    }
-}
-
-/// Resolve `cwd`'s folder under `root` and claim it for `cwd`, re-resolving to
-/// the hash-suffixed sibling when a concurrent claimer took the plain folder
-/// between resolution and the marker write.
+/// Create `dir` and claim it for `normalized` (see
+/// [`hrdr_tools::claim_cwd_marker`]), re-resolving to the hash-suffixed sibling
+/// when a concurrent claimer took the plain folder between resolution and the
+/// marker write.
 pub(crate) fn claim_project_dir_with(
     root: &Path,
     cwd: &str,
@@ -301,7 +285,9 @@ pub(crate) fn claim_project_dir_with(
     let normalized = normalized.as_ref();
     for _ in 0..2 {
         let resolved = resolve_project_dir(root, cwd, windows);
-        if claim_normalized_dir(&resolved.path, normalized)? {
+        if hrdr_tools::claim_cwd_marker(&resolved.path, normalized)?
+            == hrdr_tools::MarkerClaim::Claimed
+        {
             return Ok(resolved);
         }
     }
@@ -322,8 +308,8 @@ enum MarkerState {
     Mine,
     /// The folder exists and its marker names another cwd.
     Other,
-    /// No folder, or a folder with no marker yet: unclaimed, so this cwd may
-    /// claim it.
+    /// No folder, no marker yet, or an empty marker an interrupted write left:
+    /// unclaimed, so this cwd may claim (or repair) it.
     Missing,
 }
 
@@ -337,6 +323,7 @@ fn marker_state(dir: &Path, normalized: &str) -> MarkerState {
     }
     match std::fs::read_to_string(dir.join(CWD_MARKER_FILE)) {
         Ok(content) if content == normalized => MarkerState::Mine,
+        Ok(content) if content.trim().is_empty() => MarkerState::Missing,
         Ok(_) => MarkerState::Other,
         Err(_) => MarkerState::Missing,
     }
@@ -564,30 +551,10 @@ fn source_is_newer(src: &Path, dest: &Path) -> io::Result<bool> {
     Ok(src_mtime.is_ok_and(|mtime| mtime > dest_mtime))
 }
 
-/// Write the `cwd` marker naming `normalized` into `dir` (which must exist).
+/// Write the `cwd` marker naming `normalized` into `dir` (which must exist),
+/// replacing any existing content atomically (temp file + rename).
 pub(crate) fn write_cwd_marker(dir: &Path, normalized: &str) -> io::Result<()> {
     hrdr_llm::write_atomic(&dir.join(CWD_MARKER_FILE), normalized.as_bytes())
-}
-
-/// Write `dir`'s `cwd` marker only if none exists (`create_new`). Returns
-/// `Ok(false)` when the file already exists — the caller re-reads it to see
-/// whose it is; a marker is written whole on a fresh create so a reader never
-/// sees a partial value.
-fn write_cwd_marker_new(dir: &Path, normalized: &str) -> io::Result<bool> {
-    let path = dir.join(CWD_MARKER_FILE);
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(mut file) => {
-            file.write_all(normalized.as_bytes())?;
-            file.sync_all()?;
-            Ok(true)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 /// Display form of `dir`, with the home directory collapsed to `~`.
@@ -1407,6 +1374,71 @@ mod tests {
         assert_eq!(resolved.path, new);
         assert!(!legacy.exists());
         assert_eq!(std::fs::read_to_string(new.join("old.md")).unwrap(), "old");
+    }
+
+    /// An empty marker (an interrupted write) leaves the folder unclaimed:
+    /// resolution keeps the plain folder, and claiming repairs the marker in
+    /// place instead of sending the cwd to the hash-suffixed sibling.
+    #[test]
+    fn an_empty_marker_is_repaired_and_the_plain_folder_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = "/home/me/proj";
+        let plain = root.path().join("-home-me-proj");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join(CWD_MARKER_FILE), "  \n").unwrap();
+        std::fs::write(plain.join("note.md"), "kept").unwrap();
+
+        let resolved = project_dir(root.path(), cwd);
+        assert_eq!(resolved.path, plain, "empty marker counts as unclaimed");
+        assert_eq!(resolved.slug, "-home-me-proj");
+
+        let claimed = claim_project_dir_with(root.path(), cwd, cfg!(windows)).unwrap();
+        assert_eq!(claimed.path, plain);
+        assert_eq!(
+            std::fs::read_to_string(plain.join(CWD_MARKER_FILE)).unwrap(),
+            cwd
+        );
+        assert_eq!(
+            std::fs::read_to_string(plain.join("note.md")).unwrap(),
+            "kept"
+        );
+        let names: Vec<String> = std::fs::read_dir(root.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["-home-me-proj".to_string()], "{names:?}");
+    }
+
+    /// An old folder for a long cwd carries the truncated flatten prefix; the
+    /// on-demand resolver still recognises it and adopts it into the hashed
+    /// name the long cwd gets.
+    #[test]
+    fn a_long_cwd_legacy_folder_matches_its_truncated_old_prefix() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = format!("/home/me/{}", "long-segment/".repeat(20));
+        let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
+        let prefix = legacy_flatten_prefix(&normalized);
+        let legacy = root.path().join(format!("{prefix}-0123456789abcdef"));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("note.md"), "old memory").unwrap();
+
+        let plain = plain_slug_of_normalized(&normalized, cfg!(windows));
+        assert!(plain.len() > CWD_SLUG_MAX_BYTES, "{plain}");
+        let hashed = hashed_slug_of(&plain, &normalized);
+        let resolved = project_dir(root.path(), &cwd);
+        assert_eq!(resolved.slug, hashed);
+        assert_eq!(resolved.path, root.path().join(&hashed));
+        assert!(resolved.legacy.is_empty(), "{:?}", resolved.legacy);
+        assert!(!legacy.exists(), "the truncated old folder was adopted");
+        assert_eq!(
+            std::fs::read_to_string(resolved.path.join("note.md")).unwrap(),
+            "old memory"
+        );
+        assert_eq!(
+            std::fs::read_to_string(resolved.path.join(CWD_MARKER_FILE)).unwrap(),
+            cwd
+        );
     }
 
     // ---- in_git_repo ----

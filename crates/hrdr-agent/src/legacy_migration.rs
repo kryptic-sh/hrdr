@@ -53,14 +53,15 @@ pub struct LegacyMigrationReport {
     pub migrated: Vec<(PathBuf, PathBuf)>,
     /// Old folders left where they are, each with the reason.
     pub skipped: Vec<String>,
-    /// Another live instance held the migration lock, so this start did
-    /// nothing.
+    /// This start did not sweep: another live instance held the migration lock,
+    /// or there was no data root to sweep yet (the lock is not created there),
+    /// or the lock could not be created.
     pub locked: bool,
 }
 
 impl LegacyMigrationReport {
     /// Human-readable lines naming what happened, or none when the sweep had
-    /// nothing to do (or another instance held the lock).
+    /// nothing to do (or this start was skipped).
     pub fn notice_lines(&self) -> Vec<String> {
         if self.locked {
             return Vec::new();
@@ -152,8 +153,10 @@ fn acquire_migration_lock(data_root: &Path) -> Option<MigrationLock> {
 /// `memory_projects_root` (when given) that can be tied to its cwd.
 ///
 /// Non-blocking and idempotent: an instance that finds the lock held skips the
-/// sweep (`locked`), a second run after success finds nothing to move, and a
-/// folder that cannot be attributed or moved is left in place and reported.
+/// sweep (`locked`), an instance with no data root yet (or one whose lock
+/// cannot be created) also reports `locked` and sweeps nothing, a second run
+/// after success finds nothing to move, and a folder that cannot be attributed
+/// or moved is left in place and reported.
 pub fn migrate_legacy_project_dirs(
     sessions_root: &Path,
     memory_projects_root: Option<&Path>,
@@ -168,6 +171,27 @@ pub fn migrate_legacy_project_dirs(
     run_migration(sessions_root, memory_projects_root)
 }
 
+/// Sweep state threaded through the folder walk: the report being built, the
+/// paths already reported (so a folder the sweep can never finish is reported
+/// once), and whether that set grew and needs saving.
+struct SweepState<'a> {
+    report: &'a mut LegacyMigrationReport,
+    reported: &'a mut BTreeSet<String>,
+    reported_changed: &'a mut bool,
+}
+
+impl SweepState<'_> {
+    /// Record a skipped folder the sweep cannot fix on a retry, reporting it
+    /// only the first time its path is seen.
+    fn report_skip_once(&mut self, path: &Path, line: String) {
+        let key = path.display().to_string();
+        if self.reported.insert(key) {
+            *self.reported_changed = true;
+            self.report.skipped.push(line);
+        }
+    }
+}
+
 fn run_migration(
     sessions_root: &Path,
     memory_projects_root: Option<&Path>,
@@ -177,6 +201,11 @@ fn run_migration(
     let data_root = sessions_root.parent().unwrap_or(sessions_root);
     let mut reported = load_reported(data_root);
     let mut reported_changed = false;
+    let mut state = SweepState {
+        report: &mut report,
+        reported: &mut reported,
+        reported_changed: &mut reported_changed,
+    };
 
     // Old sessions folders, each tied to the cwd its session files record.
     let mut by_cwd: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
@@ -185,23 +214,14 @@ fn run_migration(
         let cwd = match session_folder_cwd(&path, windows) {
             Ok(cwd) => cwd,
             Err(reason) => {
-                report_skip_once(
-                    &mut report,
-                    &mut reported,
-                    &mut reported_changed,
-                    &path,
-                    format!("{}: {reason}", path.display()),
-                );
+                state.report_skip_once(&path, format!("{}: {reason}", path.display()));
                 continue;
             }
         };
         let normalized = normalize_cwd(&cwd, windows).into_owned();
         let expected = legacy_flatten_prefix(&normalized);
         if split_legacy_name(&name).map(|(prefix, _)| prefix) != Some(expected.as_str()) {
-            report_skip_once(
-                &mut report,
-                &mut reported,
-                &mut reported_changed,
+            state.report_skip_once(
                 &path,
                 format!(
                     "{}: folder name does not match its sessions' cwd {}",
@@ -219,14 +239,7 @@ fn run_migration(
             .push(path);
     }
     for (normalized, (cwd, folders)) in &by_cwd {
-        migrate_group(
-            sessions_root,
-            cwd,
-            normalized,
-            folders,
-            windows,
-            &mut report,
-        );
+        migrate_group(sessions_root, cwd, normalized, folders, windows, &mut state);
     }
 
     // Project-memory folders share the old slug with the sessions folder of
@@ -236,10 +249,7 @@ fn run_migration(
         let mut memory_by_cwd: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
         for (name, path) in legacy_folders(memory_root) {
             let Some(cwd) = cwd_by_folder_name.get(&name) else {
-                report_skip_once(
-                    &mut report,
-                    &mut reported,
-                    &mut reported_changed,
+                state.report_skip_once(
                     &path,
                     format!(
                         "{}: no session folder names its cwd; left for on-demand adoption",
@@ -256,29 +266,13 @@ fn run_migration(
                 .push(path);
         }
         for (normalized, (cwd, folders)) in &memory_by_cwd {
-            migrate_group(memory_root, cwd, normalized, folders, windows, &mut report);
+            migrate_group(memory_root, cwd, normalized, folders, windows, &mut state);
         }
     }
     if reported_changed {
         save_reported(data_root, &reported);
     }
     report
-}
-
-/// Record a skipped folder the sweep cannot fix on a retry, reporting it only
-/// the first time its path is seen.
-fn report_skip_once(
-    report: &mut LegacyMigrationReport,
-    reported: &mut BTreeSet<String>,
-    changed: &mut bool,
-    path: &Path,
-    line: String,
-) {
-    let key = path.display().to_string();
-    if reported.insert(key) {
-        *changed = true;
-        report.skipped.push(line);
-    }
 }
 
 fn load_reported(data_root: &Path) -> BTreeSet<String> {
@@ -307,26 +301,39 @@ fn migrate_group(
     normalized: &str,
     folders: &[PathBuf],
     windows: bool,
-    report: &mut LegacyMigrationReport,
+    state: &mut SweepState<'_>,
 ) {
     let dest = project_dir_path_with(root, cwd, windows);
     match adopt_legacy_folders(&dest, folders, normalized) {
-        Ok(_) => {
+        Ok(leftover) => {
             for old in folders {
-                if old.exists() {
-                    report.skipped.push(format!(
+                if leftover.contains(old) {
+                    // Merged as far as the merge goes, but an entry it does
+                    // not copy (a symlink or other special file) keeps the
+                    // source whole; reported once like any other folder the
+                    // sweep can never finish.
+                    state.report_skip_once(
+                        old,
+                        format!(
+                            "{}: left in place: merge into {} skipped an entry that is not a plain file or folder",
+                            old.display(),
+                            dest.display()
+                        ),
+                    );
+                } else if old.exists() {
+                    state.report.skipped.push(format!(
                         "{}: left in place (could not be removed after merging into {})",
                         old.display(),
                         dest.display()
                     ));
                 } else {
-                    report.migrated.push((old.clone(), dest.clone()));
+                    state.report.migrated.push((old.clone(), dest.clone()));
                 }
             }
         }
         Err(error) => {
             for old in folders {
-                report.skipped.push(format!(
+                state.report.skipped.push(format!(
                     "{}: move to {} failed: {error}",
                     old.display(),
                     dest.display()
@@ -523,6 +530,67 @@ mod tests {
         );
         let fourth = migrate_legacy_project_dirs(&sessions, Some(&memory));
         assert!(fourth.skipped.is_empty(), "{:?}", fourth.skipped);
+    }
+
+    /// A legacy folder that holds a symlink is merged but left whole; the sweep
+    /// says why and reports it once, not on every launch.
+    #[test]
+    fn a_legacy_folder_with_a_symlink_is_reported_once_and_left_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let digest = hrdr_llm::sha256_hex(CWD.as_bytes());
+        let first = sessions.join(format!("home-me-proj-{}", &digest[..16]));
+        let second = sessions.join("home-me-proj-0123456789abcdef");
+        write_session(&first.join("s1.json"), CWD, 1);
+        write_session(&second.join("s2.json"), CWD, 2);
+        let target = tmp.path().join("outside.md");
+        std::fs::write(&target, "outside").unwrap();
+        if !hrdr_test_support::symlink_or_skip(&target, &second.join("link.md")) {
+            return;
+        }
+
+        let first_report = migrate_legacy_project_dirs(&sessions, None);
+        assert!(!first_report.locked);
+        assert!(
+            first_report.migrated.iter().any(|(old, _)| old == &first),
+            "{:?}",
+            first_report.migrated
+        );
+        assert!(
+            first_report
+                .skipped
+                .iter()
+                .any(|line| line.contains("home-me-proj-0123456789abcdef")
+                    && line.contains("not a plain file or folder")),
+            "{:?}",
+            first_report.skipped
+        );
+        let plain = sessions.join("-home-me-proj");
+        assert!(plain.join("s1.json").is_file());
+        assert!(plain.join("s2.json").is_file(), "regular files merged");
+        assert!(
+            second.is_dir(),
+            "the folder holding the symlink stays whole"
+        );
+        assert!(second.join("link.md").symlink_metadata().is_ok());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(MIGRATION_REPORTED_NAME)).unwrap(),
+            format!("{}\n", second.display())
+        );
+
+        let second_report = migrate_legacy_project_dirs(&sessions, None);
+        assert!(!second_report.locked);
+        assert!(
+            second_report.migrated.is_empty(),
+            "{:?}",
+            second_report.migrated
+        );
+        assert!(
+            second_report.skipped.is_empty(),
+            "reported once, not every launch: {:?}",
+            second_report.skipped
+        );
+        assert!(second.is_dir());
     }
 
     #[test]

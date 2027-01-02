@@ -809,4 +809,147 @@ mod tests {
         assert!(mem.global.as_deref().unwrap().contains("okf global fact"));
         assert!(mem.project.as_deref().unwrap().contains("okf project fact"));
     }
+
+    /// A tool context shaped like a main agent's: the claimer is the closure
+    /// `memory_dirs` builds, which the memory tools call on every access.
+    fn claimed_context(dirs: &super::MemoryDirs, cwd: &str) -> hrdr_tools::ToolContext {
+        let mut ctx = hrdr_tools::ToolContext::new(cwd);
+        ctx.memory_project = Some(dirs.project.clone());
+        ctx.memory_global = Some(dirs.global.clone());
+        ctx.memory_project_marker = dirs.marker.clone();
+        ctx.memory_project_legacy = dirs.legacy.clone();
+        ctx.memory_project_claim = dirs.claim.clone();
+        ctx
+    }
+
+    /// An empty `.cwd` marker in the plain project folder is repaired in place,
+    /// not read as another cwd's: through the main agent's claimer, `memory_view`
+    /// still sees the plain folder's memory and `memory_write` keeps it there.
+    #[tokio::test]
+    async fn an_empty_marker_is_repaired_through_the_claim_closure() {
+        use hrdr_tools::Tool as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("memory");
+        let projects = base.join("projects");
+        let cwd = "/home/me/proj";
+        let plain = projects.join("-home-me-proj");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join(hrdr_tools::CWD_MARKER_FILE), "").unwrap();
+        std::fs::write(
+            plain.join("note.md"),
+            "---\nname: note\ndescription: an earlier memory\ntype: project\n---\n\nbody\n",
+        )
+        .unwrap();
+
+        let roots = super::memory_dirs(std::path::Path::new(cwd), Some(&base)).unwrap();
+        assert_eq!(roots.project, plain, "an empty marker counts as unclaimed");
+        assert!(
+            roots.claim.is_some(),
+            "the main-agent context has a claimer"
+        );
+        let ctx = claimed_context(&roots, cwd);
+
+        let view = hrdr_tools::MemoryViewTool
+            .execute(serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            view.contains("- [note](note.md) — an earlier memory"),
+            "{view}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(plain.join(hrdr_tools::CWD_MARKER_FILE)).unwrap(),
+            "",
+            "a read leaves the marker as it found it"
+        );
+
+        hrdr_tools::MemoryWriteTool
+            .execute(
+                serde_json::json!({"name": "second", "description": "d", "body": "b"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            plain.join("second.md").is_file(),
+            "the write stays in the plain folder"
+        );
+        assert_eq!(
+            std::fs::read_to_string(plain.join(hrdr_tools::CWD_MARKER_FILE)).unwrap(),
+            cwd,
+            "the write claims the plain folder and repairs its empty marker"
+        );
+        let hashed = plain.with_file_name(format!(
+            "-home-me-proj-{}",
+            &hrdr_llm::sha256_hex(cwd.as_bytes())[..16]
+        ));
+        assert!(!hashed.exists(), "no hash-suffixed sibling was created");
+    }
+
+    /// A colliding cwd that claims the plain folder after the context was built
+    /// sends the memory tools to this cwd's hash-suffixed sibling: a read sees
+    /// the sibling's empty scope (not the other cwd's memories) and a write
+    /// lands there under this cwd's marker.
+    #[tokio::test]
+    async fn a_colliding_cwd_claim_moves_memory_tools_to_the_hashed_sibling() {
+        use hrdr_tools::Tool as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("memory");
+        let projects = base.join("projects");
+        let cwd = "/home/me/proj";
+        let other = "/home/me-proj";
+        let plain = projects.join("-home-me-proj");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(
+            plain.join("theirs.md"),
+            "---\nname: theirs\ndescription: the other cwd's memory\ntype: project\n---\n\nbody\n",
+        )
+        .unwrap();
+
+        let roots = super::memory_dirs(std::path::Path::new(cwd), Some(&base)).unwrap();
+        assert_eq!(roots.project, plain);
+        let ctx = claimed_context(&roots, cwd);
+        // Between context creation and the tool calls, the colliding cwd claims
+        // the plain folder.
+        let claimed = crate::claim_project_dir_with(&projects, other, cfg!(windows)).unwrap();
+        assert_eq!(claimed.path, plain);
+
+        let view = hrdr_tools::MemoryViewTool
+            .execute(serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(view.starts_with("(no project memory yet"), "{view}");
+        assert!(
+            !view.contains("theirs"),
+            "the other cwd's memory is not this cwd's: {view}"
+        );
+
+        hrdr_tools::MemoryWriteTool
+            .execute(
+                serde_json::json!({"name": "mine", "description": "d", "body": "b"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let hashed = plain.with_file_name(format!(
+            "-home-me-proj-{}",
+            &hrdr_llm::sha256_hex(cwd.as_bytes())[..16]
+        ));
+        assert!(
+            hashed.join("mine.md").is_file(),
+            "the write lands in the hashed sibling"
+        );
+        assert_eq!(
+            std::fs::read_to_string(hashed.join(hrdr_tools::CWD_MARKER_FILE)).unwrap(),
+            cwd
+        );
+        assert!(
+            !plain.join("mine.md").exists(),
+            "the other cwd's folder is untouched"
+        );
+        assert_eq!(
+            std::fs::read_to_string(plain.join(hrdr_tools::CWD_MARKER_FILE)).unwrap(),
+            other
+        );
+    }
 }
