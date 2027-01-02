@@ -139,7 +139,7 @@ mod sse;
 mod version;
 
 fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    hrdr_llm::client_builder()
         .no_proxy()
         .build()
         .expect("build reqwest client")

@@ -237,7 +237,7 @@ impl McpClient {
         // servers. SSRF defense is instead applied at the endpoint URL (SSE
         // `endpoint` event) — the only server-supplied, untrusted URL we POST
         // to — via host-matching + `is_blocked_host` in `connect_sse`.
-        reqwest::Client::builder()
+        hrdr_llm::client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| {
@@ -798,7 +798,7 @@ mod tests {
             }
         });
 
-        let http = reqwest::Client::builder()
+        let http = hrdr_llm::client_builder()
             .build()
             .expect("building a plain client must not fail in tests");
         let client = McpClient {

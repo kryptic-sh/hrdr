@@ -250,7 +250,7 @@ impl Client {
         let backend = detect_backend_for_model(&base_url, &model);
         let opencode_go = is_opencode_go(&base_url);
         Ok(Self {
-            http: reqwest::Client::builder()
+            http: crate::client_builder()
                 .timeout(Duration::from_secs(300))
                 // Never follow a redirect: a 307/308 replay carries the auth
                 // headers (`x-api-key`/`api-key`/Bearer) verbatim to the new
@@ -448,7 +448,7 @@ impl Client {
     /// response-header and idle-chunk deadlines are configured separately with
     /// [`Self::set_stream_timeouts`]. A build error keeps the current client.
     pub fn set_timeout(&mut self, connect: Option<std::time::Duration>) {
-        let mut builder = reqwest::Client::builder();
+        let mut builder = crate::client_builder();
         if let Some(dur) = connect {
             builder = builder.connect_timeout(dur);
         }

@@ -106,7 +106,7 @@ impl reqwest::dns::Resolve for SsrfGuardResolver {
 /// so the guarded and trusted clients below can't drift on anything but the
 /// DNS resolver / redirect policy that actually distinguishes them.
 fn base_client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    hrdr_llm::client_builder()
         .user_agent(USER_AGENT)
         .timeout(HTTP_TIMEOUT)
 }

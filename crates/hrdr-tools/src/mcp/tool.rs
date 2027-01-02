@@ -144,7 +144,7 @@ mod tests {
                 secrets: Vec::new(),
                 next_id: AtomicU64::new(1),
                 transport: Transport::Http(HttpTransport {
-                    http: reqwest::Client::new(),
+                    http: hrdr_llm::client_builder().build().expect("client"),
                     url: "http://127.0.0.1:1/mcp".to_string(),
                     headers: reqwest::header::HeaderMap::new(),
                     session: std::sync::Mutex::new(None),

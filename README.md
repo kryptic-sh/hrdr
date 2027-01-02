@@ -111,7 +111,10 @@ References: [configuration](docs/configuration.md),
 Built and tested in CI on Linux, macOS, and Windows (clippy, build, nextest and
 doctests on all three; fmt, doc, audit, deny and machete on Linux). Prebuilt
 macOS binaries are for Apple Silicon (`aarch64-apple-darwin`); there are no
-Intel Mac builds.
+Intel Mac builds. HTTPS needs an `x86_64` processor with AVX2 and ADX (most
+since about 2014) or an `aarch64` one with the cryptography extensions (not
+Raspberry Pi 4 and older): see the
+[full list](docs/install.md#platform-support).
 
 | OS      | Shells                                                                 | Sandbox for shell commands                                                      |
 | ------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------- |

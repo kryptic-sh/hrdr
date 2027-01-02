@@ -570,7 +570,7 @@ async fn load() -> Option<Value> {
 /// nicety, never a reason to fail a session.
 async fn fetch() -> Option<Value> {
     let base = std::env::var("HRDR_MODELS_URL").unwrap_or_else(|_| DEFAULT_URL.to_string());
-    let client = reqwest::Client::builder()
+    let client = crate::client_builder()
         .timeout(FETCH_TIMEOUT)
         .user_agent(concat!("hrdr/", env!("CARGO_PKG_VERSION")))
         .build()

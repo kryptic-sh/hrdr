@@ -654,7 +654,7 @@ enum ReadError<E> {
 /// Perform the catalog HTTP request and classify the outcome. Isolated so the
 /// decision logic in [`resolve_catalog`] stays pure and testable.
 async fn fetch_catalog(access: &OAuthAccess, etag: Option<String>) -> FetchOutcome {
-    let client = match reqwest::Client::builder()
+    let client = match hrdr_llm::client_builder()
         .timeout(CATALOG_HTTP_TIMEOUT)
         // The catalog endpoint does not redirect. Refuse to follow one: reqwest
         // strips `Authorization` across origins, but NOT our custom

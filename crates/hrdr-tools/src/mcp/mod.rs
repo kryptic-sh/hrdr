@@ -584,7 +584,7 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
             next_id: std::sync::atomic::AtomicU64::new(1),
             closed: Default::default(),
             transport: Transport::Http(super::HttpTransport {
-                http: reqwest::Client::new(),
+                http: hrdr_llm::client_builder().build().expect("client"),
                 url: format!("http://{addr}/mcp"),
                 headers: reqwest::header::HeaderMap::new(),
                 session: std::sync::Mutex::new(None),
