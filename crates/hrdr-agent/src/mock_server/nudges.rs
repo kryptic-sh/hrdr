@@ -1233,7 +1233,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
-        agent: Some(AgentHandle::new(sub)),
+        agent: crate::AgentState::Loaded(AgentHandle::new(sub)),
         mailbox: Mailbox::new(),
         running: true,
         compacting: false,
@@ -1246,6 +1246,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 }
 

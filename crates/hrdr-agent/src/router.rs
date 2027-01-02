@@ -519,7 +519,7 @@ impl Router<'_> {
                 .iter()
                 .find(|e| e.key == from_key)
                 .ok_or(Refused::SenderUnregistered)?;
-            if from.owns_session() || from.is_view_only_restored() {
+            if from.owns_session() || from.is_view_only() {
                 return Err(Refused::SenderNotSubagent);
             }
             let bg_id = from.bg_id.ok_or(Refused::SenderNotSubagent)?;
@@ -702,8 +702,9 @@ fn steerable(e: &AgentEntry) -> Result<Option<Arc<tokio::sync::Notify>>, Refused
     if e.running {
         return Ok(None);
     }
-    match (&e.retention.linger, &e.agent) {
-        (Some(linger), Some(_)) => Ok(Some(Arc::clone(linger))),
+    match &e.retention.linger {
+        // Unloaded or not: the run's task loads it.
+        Some(linger) if !e.is_view_only() => Ok(Some(Arc::clone(linger))),
         _ => Err(Refused::Retired),
     }
 }
@@ -717,7 +718,7 @@ fn resolve(entries: &[AgentEntry], to: AgentId) -> Result<usize, Refused> {
     };
     if let Some(index) = entries
         .iter()
-        .position(|e| addressed(e) && !e.is_view_only_restored())
+        .position(|e| addressed(e) && !e.is_view_only())
     {
         return Ok(index);
     }
@@ -740,7 +741,7 @@ fn check_sibling_sender(
     let granted = from.is_some_and(|from| {
         entries.iter().any(|e| {
             matches!(from, AgentId::Task(id) if e.bg_id == Some(id))
-                && !e.is_view_only_restored()
+                && !e.is_view_only()
                 && e.peer_access
         })
     });

@@ -217,7 +217,7 @@ impl SubagentTool {
              delegated and end your turn — only continue working once the delegated work is \
              finished and reviewed. Never poll or wait. Issue several `agent` calls at once to \
              run sub-agents in **parallel** (batch them before ending your turn). A finished task \
-             stays steerable for its retention window from the moment it settles (`session_message` \
+             stays steerable until you release it (`session_message` \
              with `target` `task#<id>`, also for the user typing into its pane), even though its \
              report may reach you \
              later: that runs more work on the same agent with the context it already built — \
@@ -683,6 +683,7 @@ impl hrdr_tools::Tool for SubagentTool {
         }
 
         let ack = spawn_background(
+            ctx.resolved_cwd.clone(),
             cfg,
             relative_cwd,
             prompt,

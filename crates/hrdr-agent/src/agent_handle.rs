@@ -419,6 +419,34 @@ impl AgentHandle {
         kept
     }
 
+    /// How many clones of this handle exist.
+    pub(crate) fn holders(&self) -> usize {
+        Arc::strong_count(&self.inner)
+    }
+
+    /// Whether work is queued for the next holder of the lock.
+    pub(crate) fn has_pending(&self) -> bool {
+        !self
+            .inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ops
+            .is_empty()
+    }
+
+    /// Whether both handles are to one agent.
+    #[cfg(test)]
+    pub(crate) fn is_same_agent(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// A reference that does not keep the agent alive, for a test of that.
+    #[cfg(test)]
+    pub(crate) fn downgrade(&self) -> std::sync::Weak<impl Sized + use<>> {
+        Arc::downgrade(&self.inner)
+    }
+
     /// Lock the agent, applying any pending work first.
     pub async fn lock(&self) -> AgentGuard<'_> {
         let mut inner = self.inner.agent.lock().await;
@@ -720,6 +748,7 @@ mod tests {
             auth_methods: Vec::new(),
             cost: Arc::new(Mutex::new(crate::acp::cost::AcpCostTracker::default())),
             reported_no_cost: false,
+            reopenable: false,
             supports_image_prompt: true,
             _mcp_bridge: None,
         }

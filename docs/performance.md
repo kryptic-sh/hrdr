@@ -1497,8 +1497,10 @@ every delta. A host without panes now keeps none.
   worse: a tool result's footer doubles a string just large enough, and the
   per-round copy that `History` forced had been undoing that.
 
-**What is left.** Each finished run still held costs about 1.8MiB more than a
-run of no tool round (`history-panes`, 530MiB in use against 178), which
-unloading finished agents would remove. Freed memory still goes back to the
-system only on `malloc_trim`: with every run released, RSS stayed at 628MiB
-until the trim and was 124MiB after it.
+**What was left.** Each finished run still held cost about 1.8MiB more than a
+run of no tool round (`history-panes`, 530MiB in use against 178). Finished
+agents are now unloaded ([agents.md](agents.md#unloading-a-finished-run)); what
+that saves is not measured yet. Freed memory goes back to the system only on
+`malloc_trim`: with every run released, RSS stayed at 628MiB until the trim and
+was 124MiB after it. hrdr now trims, off the UI's thread, after agents are
+dropped.

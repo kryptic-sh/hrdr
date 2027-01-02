@@ -72,7 +72,7 @@ impl TaskReleaseTool {
                         .map(|stem| stem.as_str().to_string()),
                 );
                 let identity = identity.map(|(dir, stem)| (dir.relative().clone(), stem));
-                (e.key, e.label.clone(), e.agent.clone(), identity)
+                (e.key, e.label.clone(), e.agent.loaded().cloned(), identity)
             })
         });
         // The worker is aborted below, which drops its end-of-run stamp, so a
@@ -122,7 +122,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
     }
     fn description(&self) -> &'static str {
         "Release a finished background sub-agent (or all releasable finished sub-agents with \
-         `all: true`), ending its retention window now. Drops its live agent, mailbox, and \
+         `all: true`), so it takes no more prompts. Drops its live agent, mailbox, and \
          background row, and stops the background commands it still runs, while leaving its \
          transcript on disk untouched. Refuses a running sub-agent (use `agent_cancel` to stop \
          one) and refuses a sub-agent whose report has not been delivered yet."

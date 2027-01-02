@@ -28,6 +28,7 @@ mod snapshot;
 mod steer;
 mod task_config;
 mod task_tool;
+mod unload;
 mod worker;
 mod workspace_map;
 
@@ -112,6 +113,11 @@ pub(crate) use task_config::{
 pub(crate) use task_tool::SubagentTool;
 #[cfg(test)]
 use task_tool::resolve_subagent_cwd;
+pub use unload::Residency;
+#[cfg(test)]
+pub(crate) use unload::Unload;
+#[cfg(test)]
+pub(crate) use worker::PANIC_FOR_TEST;
 #[cfg(test)]
 use worker::SPAWN_REFUSED;
 use worker::{

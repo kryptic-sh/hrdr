@@ -181,8 +181,8 @@ pub(crate) use registry::TurnEnd;
 pub use registry::{
     AgentEntry,
     AgentRegistry,
+    AgentState,
     CrossSessionPeerContext,
-    DeclineReason,
     EventLog,
     EventTap,
     MAIN_KEY,
@@ -343,6 +343,7 @@ pub use redact::{
     secrets_from_config,
 };
 mod compaction;
+mod trim;
 mod turn_state;
 pub use compaction::{
     AutoCompactThreshold,
@@ -382,6 +383,7 @@ pub(crate) use delegation::{
     subagent_base_config,
 };
 pub use delegation::{
+    Residency,
     builtin_subagent_profiles,
     config_for_agent_profile,
     rebuild_restored_agent,
@@ -1088,6 +1090,8 @@ pub struct Agent {
     /// [`SessionState`] and awaiting reattachment on the next ACP turn via
     /// `session/resume` or `session/load`.
     pending_acp_resume: Option<PersistedAcpSession>,
+    /// The ACP mode to set once the resumed session is open.
+    pending_acp_mode: Option<String>,
     /// Optional pre-connected ACP client injected by callers/tests via
     /// [`Agent::set_acp_client`] to avoid spawning an external subprocess.
     acp_client_override: Option<Arc<acp::AcpClient>>,

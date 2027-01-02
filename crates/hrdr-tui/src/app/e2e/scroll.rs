@@ -390,7 +390,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(hrdr_agent::AgentHandle::new(sub)),
+        agent: hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,
@@ -403,6 +403,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.registry.record(
         1,

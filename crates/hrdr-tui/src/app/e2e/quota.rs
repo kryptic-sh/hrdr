@@ -319,7 +319,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: None,
+        agent: hrdr_agent::AgentState::Unloaded,
         mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
@@ -332,6 +332,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     let agy_key = h.app.registry.next_id();
@@ -364,7 +365,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: None,
+        agent: hrdr_agent::AgentState::Unloaded,
         mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
@@ -377,6 +378,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     // Before any `/usage` snapshot arrives, the live `rate_limits` fallback

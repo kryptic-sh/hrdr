@@ -34,6 +34,7 @@ mod record;
 mod retention;
 mod runs;
 mod spend;
+mod state;
 mod tap;
 mod turns;
 
@@ -69,11 +70,11 @@ pub(crate) use record::{
     record_event_on_entry,
 };
 pub use retention::{
-    DeclineReason,
     ReleaseOutcome,
     Retention,
     TurnEnd,
 };
+pub use state::AgentState;
 pub use tap::EventTap;
 pub(crate) use tap::notify;
 pub(crate) use turns::panic_message;
@@ -144,13 +145,12 @@ pub struct AgentRegistry {
     /// Replaced wholesale when a session is adopted ([`Self::set_subagent_runs`]):
     /// the runs of the session just left are not the adopted one's.
     runs: Arc<Mutex<Vec<crate::PersistedSubagentRun>>>,
-    /// How long a finished delegated run stays addressable: the configured
-    /// sub-agent retention window (`retention_subagent_purge_after`, resolved by
-    /// [`AgentConfig::subagent_retention_window`]) unless a test or a frontend
-    /// overrides it. [`std::time::Duration::MAX`] is the config's never-release
-    /// sentinel: such a run stays until the process ends. The same window decides
-    /// when its `BackgroundTask` row may be pruned and when the run's own task
-    /// stops waiting for one more prompt.
+    /// How long a finished delegated run can be resumed from disk: the
+    /// configured sub-agent retention window (`retention_subagent_purge_after`,
+    /// resolved by [`AgentConfig::subagent_retention_window`]) unless a test or
+    /// a frontend overrides it. [`std::time::Duration::MAX`] is the config's
+    /// never-purge sentinel. The same window decides when the row of a run that
+    /// takes no more prompts may be pruned.
     retention_window: Arc<Mutex<std::time::Duration>>,
     /// How long a finished background `shell` command keeps its registry row so
     /// `/background` can still show its output
@@ -263,7 +263,7 @@ impl AgentRegistry {
         let released = self.with(|v| {
             v.iter_mut()
                 .find(|e| e.key == MAIN_KEY)
-                .and_then(|e| e.agent.take())
+                .map(|e| std::mem::replace(&mut e.agent, AgentState::Unloaded))
         });
         // Outside the registry's lock: dropping it can drop the agent.
         drop(released);
@@ -308,7 +308,7 @@ impl AgentRegistry {
         self.with(|entries| {
             entries
                 .iter()
-                .filter(|e| !e.is_view_only_restored())
+                .filter(|e| !e.is_view_only())
                 .map(|e| {
                     let owner = if e.owns_session() {
                         None
@@ -454,7 +454,7 @@ impl AgentRegistry {
                 turn: crate::TurnStats::default(),
                 // Nobody delegated to it and nothing waits on its answer — the
                 // reason `done`/`delivered` below are meaningless for it.
-                agent: Some(agent),
+                agent: AgentState::Loaded(agent),
                 mailbox,
                 running: false,
                 compacting: false,
@@ -477,6 +477,7 @@ impl AgentRegistry {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         });
     }
@@ -524,7 +525,7 @@ impl AgentRegistry {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
-                agent: None,
+                agent: AgentState::Unloaded,
                 mailbox,
                 running: false,
                 compacting: false,
@@ -537,6 +538,7 @@ impl AgentRegistry {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         });
     }
@@ -550,18 +552,20 @@ impl AgentRegistry {
         });
     }
 
-    /// The mailbox and agent handle for `key`, if it is still live.
+    /// The mailbox and agent handle for `key`, if it is still live. Loads an
+    /// unloaded agent, which blocks ([`Self::load`]).
     ///
     /// `None` when the key names no entry **and** when it names a restored
     /// (view-only) row: such a row has no `Agent` of its own, and handing out
     /// anything else — the session's agent, a freshly built one — would run a turn
     /// on the wrong agent, or on one with a tool scope the restored run never had.
     pub fn handle(&self, key: u64) -> Option<(AgentHandle, Arc<Mailbox>)> {
-        self.with(|v| {
+        let mailbox = self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| Some((e.agent.clone()?, Arc::clone(&e.mailbox))))
-        })
+                .map(|e| Arc::clone(&e.mailbox))
+        })?;
+        Some((self.load(key).ok()?, mailbox))
     }
 
     /// The frontend key of background sub-agent `bg_id`, if it still has a live

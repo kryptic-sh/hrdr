@@ -1602,7 +1602,7 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: Some(AgentHandle::new(agent)),
+            agent: crate::AgentState::Loaded(AgentHandle::new(agent)),
             mailbox: crate::Mailbox::new(),
             running: false,
             compacting: false,
@@ -1615,6 +1615,7 @@ mod tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
 
         let mut panes = PaneSet::new();
@@ -1665,7 +1666,7 @@ mod tests {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
-                agent: Some(AgentHandle::new(agent)),
+                agent: crate::AgentState::Loaded(AgentHandle::new(agent)),
                 mailbox: crate::Mailbox::new(),
                 running: false,
                 compacting: false,
@@ -1678,6 +1679,7 @@ mod tests {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         }
         live

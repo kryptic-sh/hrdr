@@ -493,7 +493,8 @@ The durable contract every writer of session files has to match
   - **The same process** sends the request the run would have sent: the saved
     system prompt and cache split go back verbatim, with the saved context
     window, and a jailed run gets back the private folders its caller held in
-    memory.
+    memory. This is how an unloaded run comes back
+    ([agents.md](agents.md#unloading-a-finished-run)).
   - **A new process** (`restore_subagent_run`, which also refuses past the
     retention window and on a compressed transcript) rebuilds the system prompt
     from the saved persona and settings, since the sandbox, folders and project

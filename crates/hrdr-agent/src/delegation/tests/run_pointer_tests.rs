@@ -76,6 +76,7 @@ impl SpawnCall {
         let (handles, live) = (Arc::clone(&self.handles), self.live.clone());
         async move {
             spawn_background(
+                cfg.cwd.clone(),
                 cfg,
                 SessionRelativePath::default(),
                 "look".to_string(),
@@ -212,6 +213,7 @@ async fn a_spawn_records_the_transcript_it_opened() {
     ))));
 
     spawn_background(
+        cfg.cwd.clone(),
         cfg,
         SessionRelativePath::default(),
         "look".to_string(),
@@ -337,6 +339,7 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
     ))));
 
     let ack = spawn_background(
+        cfg.cwd.clone(),
         cfg,
         SessionRelativePath::default(),
         "look".to_string(),
@@ -424,6 +427,7 @@ async fn a_spawn_through_a_symlinked_folder_stores_a_session_relative_cwd() {
     ))));
 
     spawn_background(
+        cfg.cwd.clone(),
         cfg,
         SessionRelativePath::default(),
         "look".to_string(),

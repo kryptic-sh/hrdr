@@ -1498,7 +1498,7 @@ async fn resuming_with_a_sub_agent_pane_focused_switches_the_main_agent() {
     })
     .unwrap();
     let mut entry = subagent_entry(1, "call-1".to_string(), false);
-    entry.agent = Some(hrdr_agent::AgentHandle::new(sub));
+    entry.agent = hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(sub));
     h.app.registry.register(entry);
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));
@@ -1638,7 +1638,7 @@ async fn launch_auto_resume_with_a_sub_agent_pane_focused_switches_the_main_agen
     })
     .unwrap();
     let mut entry = subagent_entry(1, "call-1".to_string(), false);
-    entry.agent = Some(hrdr_agent::AgentHandle::new(sub));
+    entry.agent = hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(sub));
     h.app.registry.register(entry);
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));

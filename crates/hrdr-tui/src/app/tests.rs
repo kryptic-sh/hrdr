@@ -117,7 +117,7 @@ fn app_viewing_a_sub_agent() -> (App, u64, tempfile::TempDir) {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(hrdr_agent::AgentHandle::new(sub)),
+        agent: hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
@@ -130,6 +130,7 @@ fn app_viewing_a_sub_agent() -> (App, u64, tempfile::TempDir) {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     // The pane only exists once the registry has been folded in.
     app.sync_panes();

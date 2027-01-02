@@ -148,11 +148,7 @@ impl AgentRegistry {
             let Some(e) = v.iter_mut().find(|e| e.key == key) else {
                 return false;
             };
-            if e.owns_session()
-                || e.bg_id.is_none()
-                || e.is_view_only_restored()
-                || e.agent.is_none()
-            {
+            if e.owns_session() || e.bg_id.is_none() || e.is_view_only() {
                 return false;
             }
             if enabled
@@ -175,7 +171,7 @@ impl AgentRegistry {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .is_some_and(|e| !e.owns_session() && !e.is_view_only_restored() && e.peer_access)
+                .is_some_and(|e| !e.owns_session() && !e.is_view_only() && e.peer_access)
         })
     }
 
@@ -188,8 +184,7 @@ impl AgentRegistry {
                 .filter_map(|e| {
                     if e.owns_session()
                         || e.key == caller_key
-                        || e.is_view_only_restored()
-                        || e.agent.is_none()
+                        || e.is_view_only()
                         || (!e.running && e.retention.linger.is_none())
                     {
                         return None;

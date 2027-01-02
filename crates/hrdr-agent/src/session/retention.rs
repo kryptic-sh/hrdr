@@ -195,8 +195,8 @@ pub fn sweep_sessions_with_policy_in(store: &SessionStore, policy: &RetentionPol
 /// are in `keep` (a `<dir>/<stem>` path, without the `.jsonl` suffix) untouched.
 ///
 /// A finished sub-agent run's `End` frame is not final while this process still
-/// holds the run: a prompt inside its retention window runs another stretch that
-/// appends to the same file, and compressing or purging it would unlink the
+/// holds the run: a further prompt runs another stretch that appends to the same
+/// file, and compressing or purging it would unlink the
 /// plaintext the writer still holds. The frontend's retention worker passes
 /// [`AgentRegistry::retained_transcript_stems`] here; a caller with no live runs
 /// (a headless sweep, a test) uses [`sweep_sessions_with_policy`] instead.
