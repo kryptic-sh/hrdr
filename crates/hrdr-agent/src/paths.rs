@@ -340,11 +340,23 @@ pub(crate) fn old_flatten_prefix(normalized: &str) -> String {
     }
 }
 
-/// The readable part an old-scheme folder name actually carried: the flattened
-/// cwd as it fit the old cap, cut to `readable_prefix` — a long cwd's legacy
-/// folder was named from the truncated prefix, not the whole flattened path.
+/// [`old_flatten_prefix`] cut to `readable_prefix`: what the old scheme put in
+/// a folder name once it capped the slug length.
 pub(crate) fn legacy_flatten_prefix(normalized: &str) -> String {
     readable_prefix(&old_flatten_prefix(normalized)).to_string()
+}
+
+/// Whether the old-scheme folder name `<prefix>-<suffix>` could be this cwd's.
+///
+/// A prefix that is the whole flattened path takes any suffix: releases named
+/// folders that way, with a `DefaultHasher` suffix (before 0.33.0) that cannot
+/// be recomputed. A prefix cut by the length cap must carry this cwd's SHA-256
+/// suffix, since other paths share the cut and every capped name was written
+/// after the switch to SHA-256.
+pub(crate) fn is_legacy_name(prefix: &str, suffix: &str, normalized: &str) -> bool {
+    prefix == old_flatten_prefix(normalized)
+        || (prefix == legacy_flatten_prefix(normalized)
+            && suffix.eq_ignore_ascii_case(&sha_prefix(normalized)))
 }
 
 /// Split a folder name of the old scheme (`<old-flatten>-<16 hex>`) into its
@@ -367,7 +379,6 @@ fn legacy_candidates(
     plain_slug: &str,
     chosen_slug: &str,
 ) -> Vec<PathBuf> {
-    let expected = legacy_flatten_prefix(normalized);
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -386,10 +397,10 @@ fn legacy_candidates(
         if name == plain_slug || name == chosen_slug {
             continue;
         }
-        let Some((prefix, _)) = split_legacy_name(name) else {
+        let Some((prefix, suffix)) = split_legacy_name(name) else {
             continue;
         };
-        if prefix != expected {
+        if !is_legacy_name(prefix, suffix, normalized) {
             continue;
         }
         let path = entry.path();
@@ -625,7 +636,10 @@ mod tests {
         assert_eq!(cwd_slug("/home/me/projects/foo"), "-home-me-projects-foo");
         // `_`, `.` and case are kept on Unix, so paths that used to flatten
         // alike keep readable, distinct folders.
-        assert_eq!(cwd_slug("/home/me/My_Project.v2"), "-home-me-My_Project.v2");
+        assert_eq!(
+            cwd_slug_with("/home/me/My_Project.v2", false),
+            "-home-me-My_Project.v2"
+        );
         assert_ne!(cwd_slug("/work/foo-bar"), cwd_slug("/work/foo_bar"));
         // Characters Windows rejects become `-` on every platform.
         assert_eq!(
@@ -1026,9 +1040,15 @@ mod tests {
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("note.md"), "old memory").unwrap();
 
+        // Windows folds the case of both the folder name and the marker.
+        let (slug, marker) = if cfg!(windows) {
+            ("-home-me-my_proj", "/home/me/my_proj")
+        } else {
+            ("-home-me-My_Proj", cwd)
+        };
         let resolved = project_dir(root.path(), cwd);
-        assert_eq!(resolved.slug, "-home-me-My_Proj");
-        assert_eq!(resolved.path, root.path().join("-home-me-My_Proj"));
+        assert_eq!(resolved.slug, slug);
+        assert_eq!(resolved.path, root.path().join(slug));
         assert!(resolved.legacy.is_empty());
         assert!(!legacy.exists(), "the legacy folder was moved");
         assert_eq!(
@@ -1037,7 +1057,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(resolved.path.join(CWD_MARKER_FILE)).unwrap(),
-            cwd
+            marker
         );
     }
 
@@ -1419,7 +1439,8 @@ mod tests {
         let cwd = format!("/home/me/{}", "long-segment/".repeat(20));
         let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
         let prefix = legacy_flatten_prefix(&normalized);
-        let legacy = root.path().join(format!("{prefix}-0123456789abcdef"));
+        let suffix = sha_prefix(&normalized);
+        let legacy = root.path().join(format!("{prefix}-{suffix}"));
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("note.md"), "old memory").unwrap();
 
@@ -1438,6 +1459,46 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(resolved.path.join(CWD_MARKER_FILE)).unwrap(),
             cwd
+        );
+    }
+
+    /// Other paths share a cut prefix, so a cut name with another suffix is not
+    /// this cwd's, even as the only candidate.
+    #[test]
+    fn a_cut_legacy_folder_with_another_suffix_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = format!("/home/me/{}", "long-segment/".repeat(20));
+        let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
+        let prefix = legacy_flatten_prefix(&normalized);
+        let other = root.path().join(format!("{prefix}-0123456789abcdef"));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("note.md"), "another project's").unwrap();
+
+        let resolved = project_dir(root.path(), &cwd);
+        assert!(resolved.legacy.is_empty(), "{:?}", resolved.legacy);
+        assert!(other.join("note.md").is_file(), "the folder stays");
+        assert!(!resolved.path.exists(), "nothing was adopted");
+    }
+
+    /// Releases named an old folder from the whole flattened cwd, with no
+    /// length cap, so a long cwd's folder is still recognised under that name.
+    #[test]
+    fn a_long_cwd_legacy_folder_named_before_the_length_cap_is_adopted() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = format!("/home/me/{}", "long-segment/".repeat(9));
+        let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
+        let prefix = old_flatten_prefix(&normalized);
+        assert_ne!(prefix, legacy_flatten_prefix(&normalized), "{prefix}");
+        let legacy = root.path().join(format!("{prefix}-0123456789abcdef"));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("note.md"), "old memory").unwrap();
+
+        let resolved = project_dir(root.path(), &cwd);
+        assert!(resolved.legacy.is_empty(), "{:?}", resolved.legacy);
+        assert!(!legacy.exists(), "the uncapped old folder was adopted");
+        assert_eq!(
+            std::fs::read_to_string(resolved.path.join("note.md")).unwrap(),
+            "old memory"
         );
     }
 

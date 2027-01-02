@@ -345,10 +345,11 @@ async fn a_delegated_run_of_many_rounds_records_no_history_event() {
     ]));
     let server = MockServer::start(responses).await;
     let ts_dir = tempfile::tempdir().unwrap();
-    let tool = transcript_tool(server.base_url(), dir.path(), ts_dir.path());
+    let live = super::AgentRegistry::new();
+    let tool = transcript_tool_on(server.base_url(), dir.path(), ts_dir.path(), live.clone());
     let tapped = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&tapped);
-    tool.live.set_event_tap(Some(std::sync::Arc::new(
+    live.set_event_tap(Some(std::sync::Arc::new(
         move |_key: u64, event: &crate::StampedEvent| {
             sink.lock().unwrap().push(event.event().clone());
         },
@@ -375,8 +376,8 @@ async fn a_delegated_run_of_many_rounds_records_no_history_event() {
             .any(|e| matches!(e, AgentEvent::History { .. })),
         "the tap saw a History from a delegated run"
     );
-    let key = tool.live.with(|entries| entries[0].key);
-    let (logged, _) = tool.live.events_since(key, 0).unwrap();
+    let key = live.with(|entries| entries[0].key);
+    let (logged, _) = live.events_since(key, 0).unwrap();
     assert!(
         !logged
             .iter()

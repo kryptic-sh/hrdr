@@ -1450,11 +1450,15 @@ Before the fixes, in MiB:
 | `history-panes`     | 35 rounds, drained by TUI panes      | 572  | 520    |
 | `history-sandboxed` | the same under the write sandbox     | 644  | 598    |
 | `history-kept`      | 35 rounds, entry logs never drained  | 4210 | 4183   |
+| `history-tapped`    | drained by panes, host's log kept    | 4415 | 4448   |
 
 - **A log that keeps `History` events is the cost in size.** Each one held the
   history of its round, and the next round copied the history to extend it:
-  20.9MiB per run in `history-kept`. A session host's event log kept them all,
-  and that variant stands in for it.
+  20.9MiB per run in `history-kept`.
+- **A session host's event log kept them all**, which is the TUI's shape
+  (`history-tapped`): 708,600 events, 7,000 of them `History` holding 3,125MB.
+  After releasing every run, 3934MiB stayed in use, and 5.3MiB once the host's
+  log was dropped.
 - **`MALLOC_ARENA_MAX=2` changes nothing.**
 - **Freed memory is not returned to the system.** After releasing every run, RSS
   stayed at 4207, 417 and 566MiB for `history-kept`, `history-compacted` and
@@ -1470,3 +1474,7 @@ the history from a one-place slot
 **Fixed: a session host's event log grew without a bound.** It kept every event
 of every agent for the life of the session. It now keeps the newest
 ([mcp-server.md](mcp-server.md#limits)). Not measured yet.
+
+**Fixed: the agents' own event logs grew without a bound outside the TUI.** Only
+a pane replaying them compacted them, so `hrdr run`, `hrdr mcp` and ACP kept
+every delta. A host without panes now keeps none. Not measured yet.

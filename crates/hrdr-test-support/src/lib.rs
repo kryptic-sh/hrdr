@@ -290,7 +290,12 @@ pub fn tempdir() -> tempfile::TempDir {
 /// socket under it to fit `sun_path` on macOS, and which the exit dtor and the
 /// next run's sweep remove with the sandbox.
 pub fn ipc_tempdir() -> tempfile::TempDir {
-    tempfile::tempdir_in(ipc_parent(&sandbox_root())).expect("an IPC temp dir is creatable")
+    // A short name: a session socket sits several components below it.
+    tempfile::Builder::new()
+        .prefix("t")
+        .rand_bytes(4)
+        .tempdir_in(ipc_parent(&sandbox_root()))
+        .expect("an IPC temp dir is creatable")
 }
 
 /// Keep a test's private temp dir alive until the test binary exits.
@@ -786,6 +791,21 @@ fn with_sigint(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    /// A session owner's socket is
+    /// `<dir>/sessions/hrdr-ipc-<uid>/<pid>-<32 hex>`, and macOS caps it at 104
+    /// bytes with `/tmp` spelled `/private/tmp`. Measured with five-digit pids.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_socket_under_an_ipc_tempdir_fits_macos_sun_path() {
+        let dir = super::ipc_tempdir();
+        let name = dir.path().file_name().expect("a named dir").len();
+        let longest = "/private/tmp/hrdr-test-ipc-99999/".len()
+            + name
+            + "/sessions/hrdr-ipc-501/99999-".len()
+            + 32;
+        assert!(longest < 104, "{longest} bytes");
+    }
 
     /// The private root outlives the call, inside the sandbox: a sibling test
     /// that resolved a path through the swapped variables while `f` ran may

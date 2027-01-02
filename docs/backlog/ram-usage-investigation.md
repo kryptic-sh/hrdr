@@ -14,30 +14,6 @@ before slicing a fix.
   nothing for the other shapes: several open sessions, a long-running session
   with big tool results, the hub server with many connected sessions and replay
   rings, `hrdr run`, `hrdr mcp`, `hrdr acp`, and sub-agent panes.
-- A large case was seen on 2027-01-02, not explained: an interactive TUI session
-  (Linux, `--yolo`), open for over a day, held 6.9 GB in swap and, within hours,
-  7.2 GB plus 0.5 GB resident. Its virtual size grew from 9.0 to 9.6 GiB between
-  07:50 and 12:01 on three minutes of CPU time, so memory is kept while the
-  process is mostly idle. Its version is unknown. Two `hrdr mcp` processes of
-  0.41.0 held about 102 MB after 28 minutes and 79 MB after 82 minutes.
-- That session's files: 22 MB for the main transcript (55,877 lines), and 262
-  saved sub-agent runs with 203 MB of state (median 0.7 MB) and 238 MB of
-  transcripts.
-- **Confirmed by reading:** `AgentRegistry::prune` keeps a finished, delivered
-  sub-agent with its whole `Agent` (messages, tools, client) for
-  `DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER`, 7 days, unless `agent_release` drops
-  it. So none of that session's sub-agents could age out within its one day.
-- **Not explained yet:** 7.7 GB over 262 runs is about 29 MB each, far more than
-  0.7 MB of saved state. Candidates to measure: what an idle `Agent` holds
-  besides its messages, copies made by snapshots and saves, and memory that the
-  allocator keeps (the binary uses the system allocator and never trims it). The
-  event logs are not one in the TUI, where `PaneSet::sync` compacts them.
-- A quick reproduction to try: resume a copy of a session with many unreleased
-  runs under a private data directory and compare memory before and after
-  releasing them. It needs no model call.
-- If a large one appears again, save these before it ends:
-  `/proc/<pid>/cmdline`, `status` and `smaps_rollup`, and
-  `ps -o etime= -p <pid>`. No core dump: memory can hold secrets.
 - No attribution: which allocator users (messages, transcript, pane state,
   render caches, caches keyed by path, replay rings, PWA) hold the RSS and
   whether it grows with time, session count or compaction.

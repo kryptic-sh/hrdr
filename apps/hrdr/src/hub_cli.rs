@@ -2162,49 +2162,46 @@ mod tests {
         let (peer, _) = paired_peer("paired");
         let args = parse_hub(&[]).expect("parse bare hub");
 
+        // A state dir must be absolute, and Windows wants a drive for that.
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let flag_dir = format!("{root}/var/lib/hrdr-hub");
+        let env_dir = format!("{root}/srv/env-state");
+        let config_dir = format!("{root}/srv/config-state");
+
         // Flag over environment over `[hub] state_dir`.
-        let flag_args = parse_hub(&["--state-dir", "/var/lib/hrdr-hub"]).expect("parse state dir");
+        let flag_args = parse_hub(&["--state-dir", &flag_dir]).expect("parse state dir");
         let resolved = super::resolve_hub_options(
             &flag_args,
             |k| match k {
-                "HRDR_HUB_STATE_DIR" => Some("/srv/env-state".to_string()),
+                "HRDR_HUB_STATE_DIR" => Some(env_dir.clone()),
                 _ => None,
             },
             std::slice::from_ref(&peer),
             &hub_config_with_server_addrs(),
         )
         .expect("resolve flag state dir");
-        assert_eq!(
-            resolved.config.state_dir,
-            Some(PathBuf::from("/var/lib/hrdr-hub"))
-        );
+        assert_eq!(resolved.config.state_dir, Some(PathBuf::from(&flag_dir)));
 
         let resolved = super::resolve_hub_options(
             &args,
             |k| match k {
-                "HRDR_HUB_STATE_DIR" => Some("  /srv/env-state  ".to_string()),
+                "HRDR_HUB_STATE_DIR" => Some(format!("  {env_dir}  ")),
                 _ => None,
             },
             std::slice::from_ref(&peer),
             &hub_config_with_server_addrs(),
         )
         .expect("resolve env state dir");
-        assert_eq!(
-            resolved.config.state_dir,
-            Some(PathBuf::from("/srv/env-state"))
-        );
+        assert_eq!(resolved.config.state_dir, Some(PathBuf::from(&env_dir)));
 
         let config = HubConfig {
-            state_dir: Some(PathBuf::from("/srv/config-state")),
+            state_dir: Some(PathBuf::from(&config_dir)),
             ..hub_config_with_server_addrs()
         };
         let resolved =
             super::resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer), &config)
                 .expect("resolve config state dir");
-        assert_eq!(
-            resolved.config.state_dir,
-            Some(PathBuf::from("/srv/config-state"))
-        );
+        assert_eq!(resolved.config.state_dir, Some(PathBuf::from(&config_dir)));
 
         // Nothing configured: the XDG data dir the local hrdr uses.
         let resolved = resolve_hub_options(&args, |_| None, std::slice::from_ref(&peer))

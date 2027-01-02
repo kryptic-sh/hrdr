@@ -115,7 +115,9 @@ impl Agent {
                         ));
                     }
                 }
-                Err(e) => notices.push(format!("MCP '{}' failed: {e}", cfg.name)),
+                // The chain of causes, which the client gives without the
+                // server's URL and credentials: the notice is transcribed.
+                Err(e) => notices.push(format!("MCP '{}' failed: {e:#}", cfg.name)),
             }
         }
         // Nothing is reported for a replaced agent.

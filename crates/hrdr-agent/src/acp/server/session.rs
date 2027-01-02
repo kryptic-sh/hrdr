@@ -619,17 +619,9 @@ pub(super) async fn run_prompt(
                 missed = page.missed_events,
                 "the host log dropped events before this prompt read them"
             );
-            let gap = hrdr_transcript::Event {
-                seq: 0,
-                at_ms: 0,
-                body: hrdr_transcript::EventBody::Notice(format!(
-                    "{} events were dropped before they could be sent",
-                    page.missed_events
-                )),
-            };
-            for update in &translator.push_record(&gap) {
-                send_update(state, &session.id, update).await?;
-            }
+        }
+        for update in &gap_updates(&mut translator, page.missed_events) {
+            send_update(state, &session.id, update).await?;
         }
         for event in page.events {
             match event.body {
@@ -993,6 +985,15 @@ fn session_error_to_rpc(error: SessionError) -> RpcError {
         SessionError::Busy { .. } => RpcError::invalid_params(error.to_string()),
         other => RpcError::internal(format!("session error: {other}")),
     }
+}
+
+/// What a client is sent for `missed` events the host log dropped before this
+/// prompt read them: a notice, which only a client that takes notices gets.
+fn gap_updates(translator: &mut UpdateTranslator, missed: u64) -> Vec<OutgoingUpdate> {
+    if missed == 0 {
+        return Vec::new();
+    }
+    translator.push_record(&crate::missed_events_record(missed))
 }
 
 #[cfg(test)]
@@ -2006,5 +2007,17 @@ mod tests {
             }
             other => panic!("expected the tool call the first turn left open, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_gap_in_the_host_log_is_sent_as_a_notice_to_a_client_that_takes_them() {
+        let translator = || UpdateTranslator::new(PathBuf::from("/repo"), false);
+        let updates = gap_updates(&mut translator().with_notices(true), 3);
+        let [OutgoingUpdate::Notice(notice)] = updates.as_slice() else {
+            panic!("{updates:?}");
+        };
+        assert_eq!(notice.title, crate::missed_events_notice(3));
+        assert!(gap_updates(&mut translator().with_notices(true), 0).is_empty());
+        assert!(gap_updates(&mut translator(), 3).is_empty());
     }
 }

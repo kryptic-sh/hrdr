@@ -1,5 +1,7 @@
+use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::atomic::{
     AtomicBool,
     AtomicU64,
@@ -32,6 +34,7 @@ use tokio::sync::{
 use hrdr_llm::SseDecoder;
 
 use crate::Tool;
+use crate::redact_secrets;
 
 use super::McpClient;
 use super::protocol::{
@@ -46,6 +49,10 @@ use super::protocol::{
     jsonrpc_result,
     read_bounded_line,
     skip_line,
+};
+use super::secrets::{
+    env_secrets,
+    url_secrets,
 };
 use super::{
     CALL_TIMEOUT,
@@ -72,6 +79,19 @@ use super::{
     rpc_error_message,
     sanitize_tool_name,
 };
+
+/// How many of the latest SSE message endpoints are redacted from errors.
+const SSE_ENDPOINTS_KEPT: usize = 16;
+
+fn remember_endpoint(endpoints: &std::sync::Mutex<VecDeque<String>>, url: &str) {
+    let mut endpoints = endpoints.lock().unwrap_or_else(PoisonError::into_inner);
+    if endpoints.back().is_none_or(|last| last != url) {
+        endpoints.push_back(url.to_string());
+    }
+    if endpoints.len() > SSE_ENDPOINTS_KEPT {
+        endpoints.pop_front();
+    }
+}
 
 impl McpClient {
     /// Spawn `command args…` (with extra `env`) and connect over stdio.
@@ -184,6 +204,7 @@ impl McpClient {
 
         let client = Arc::new(Self {
             server: server.to_string(),
+            secrets: env_secrets(env),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             transport: Transport::Stdio(StdioTransport {
@@ -235,6 +256,7 @@ impl McpClient {
         let http = Self::build_http(server)?;
         let client = Arc::new(Self {
             server: server.to_string(),
+            secrets: url_secrets(url, headers),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             transport: Transport::Http(HttpTransport {
@@ -257,22 +279,25 @@ impl McpClient {
     ) -> Result<(Arc<Self>, Vec<Arc<dyn Tool>>)> {
         let http = Self::build_http(server)?;
         let map = build_headers(headers)?;
-        let base =
-            reqwest::Url::parse(sse_url).with_context(|| format!("bad MCP url '{sse_url}'"))?;
+        let base = reqwest::Url::parse(sse_url).context("bad MCP url")?;
         let resp = http
             .get(sse_url)
             .headers(map.clone())
             .header(ACCEPT, "text/event-stream")
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("opening SSE stream")?
             .error_for_status()
+            .map_err(reqwest::Error::without_url)
             .context("opening SSE stream")?;
 
         let pending: Pending = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let (ep_tx, ep_rx) = watch::channel::<Option<String>>(None);
+        let endpoints = Arc::new(std::sync::Mutex::new(VecDeque::new()));
         let reader = {
             let pending = pending.clone();
+            let endpoints = endpoints.clone();
             let task = tokio::spawn(async move {
                 let mut stream = resp.bytes_stream();
                 // Use the shared SseDecoder for byte-safe incremental parsing:
@@ -316,6 +341,7 @@ impl McpClient {
                                 // would break legitimate local MCP servers.
                                 // The host-match is the definitive guard.
                                 if base.host_str() == u.host_str() {
+                                    remember_endpoint(&endpoints, u.as_str());
                                     let _ = ep_tx.send(Some(u.to_string()));
                                 }
                                 // else: endpoint URL rejected (host mismatch).
@@ -350,12 +376,14 @@ impl McpClient {
 
         let client = Arc::new(Self {
             server: server.to_string(),
+            secrets: url_secrets(sse_url, headers),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             transport: Transport::Sse(SseTransport {
                 http,
                 headers: map,
                 post_url: ep_rx,
+                endpoints,
                 pending,
                 reader,
             }),
@@ -465,6 +493,20 @@ impl McpClient {
         }
     }
 
+    /// `text`, sent by the server in an error, without what it is reached with.
+    fn redact(&self, text: &str) -> String {
+        let mut secrets = self.secrets.clone();
+        // The server names these, and a late reply can quote one it has since
+        // renamed.
+        if let Transport::Sse(t) = &self.transport {
+            let endpoints = t.endpoints.lock().unwrap_or_else(PoisonError::into_inner);
+            for url in endpoints.iter() {
+                secrets.extend(url_secrets(url, &[]));
+            }
+        }
+        redact_secrets(text, &secrets)
+    }
+
     /// Send a JSON-RPC request over whichever transport, and extract its result.
     pub(crate) async fn request(
         &self,
@@ -479,12 +521,13 @@ impl McpClient {
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let msg = match &self.transport {
             Transport::Stdio(t) => stdio_request(t, id, req, timeout).await,
-            Transport::Http(t) => http_request(t, id, req, timeout).await,
+            Transport::Http(t) => http_request(t, id, req, timeout, &self.secrets).await,
             Transport::Sse(t) => sse_request(t, id, req, timeout).await,
         }
         .with_context(|| format!("MCP '{}' {method}", self.server))?;
         if let Some(err) = msg.get("error") {
-            bail!("MCP '{}' {method}: {}", self.server, rpc_error_message(err));
+            let err = self.redact(&rpc_error_message(err));
+            bail!("MCP '{}' {method}: {err}", self.server);
         }
         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
     }
@@ -599,7 +642,7 @@ impl McpClient {
                 if text.is_empty() {
                     "tool reported an error".to_string()
                 } else {
-                    text
+                    self.redact(&text)
                 }
             );
         }
@@ -760,6 +803,7 @@ mod tests {
             .expect("building a plain client must not fail in tests");
         let client = McpClient {
             server: "hung".to_string(),
+            secrets: Vec::new(),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             transport: Transport::Http(HttpTransport {

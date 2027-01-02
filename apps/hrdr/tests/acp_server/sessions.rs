@@ -308,7 +308,7 @@ fn a_second_process_lists_and_loads_a_saved_session_replaying_history() {
                 entry.session_id, session_id,
                 "the ACP session id is stable across processes"
             );
-            assert_eq!(entry.cwd, canonical(&project).display().to_string());
+            assert_eq!(entry.cwd, hrdr_tools::wire_path(&canonical(&project), true));
             assert!(
                 entry
                     .updated_at

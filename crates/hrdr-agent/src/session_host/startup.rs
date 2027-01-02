@@ -411,6 +411,9 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         registry.attach_transcript(MAIN_KEY, &transcript);
     }
     stream::install_event_tap(&registry, Arc::clone(&events));
+    // This host has no panes: only the TUI, which attaches, replays the agents'
+    // own logs.
+    registry.discard_event_logs();
     params.startup_notices.extend(mcp_notices);
     params.startup_notices.extend(hook_notes);
     for notice in params.startup_notices {

@@ -112,3 +112,82 @@ fn a_history_that_lost_its_oldest_records_says_so_first() {
     );
     assert!(history.len() < 20);
 }
+
+#[tokio::test]
+async fn a_log_keeping_unread_events_drops_only_what_its_reader_has_read() {
+    let log = HostEvents::new(Vec::new());
+    log.keep_unread();
+    for _ in 0..40 {
+        log.push(record("x".repeat(MEBIBYTE)));
+    }
+    let (held, missed) = log.since(EventCursor::new(0));
+    assert_eq!((held.len(), missed), (40, 0), "the reader has read nothing");
+
+    let page = log.wait(EventCursor::new(40), Duration::ZERO).await;
+    assert!(page.events.is_empty());
+    log.push(record("next".to_string()));
+    let (held, missed) = log.since(EventCursor::new(40));
+    assert_eq!((held.len(), missed), (1, 0));
+    assert!(
+        log.since(EventCursor::new(0)).1 > 0,
+        "what was read is dropped"
+    );
+}
+
+#[test]
+fn a_report_keeps_the_end_of_an_answer_too_long_to_keep_whole() {
+    let log = HostEvents::new(Vec::new());
+    log.push(record("start".to_string()));
+    log.push(record("x".repeat(report::FINAL_TEXT_MAX_BYTES)));
+    log.push(record("end".to_string()));
+    let (summary, _) = log.report(EventCursor::new(0));
+    assert!(summary.final_text.starts_with('['), "the loss is said");
+    assert!(summary.final_text.ends_with("end"));
+    assert!(!summary.final_text.contains("start"));
+}
+
+#[test]
+fn a_report_keeps_a_long_answer_of_small_deltas_whole_and_starts_at_any_of_them() {
+    let log = HostEvents::new(Vec::new());
+    let deltas = report::FINAL_TEXT_MAX_BYTES / 4;
+    for _ in 0..deltas {
+        log.push(record("abc".to_string()));
+    }
+    let (summary, _) = log.report(EventCursor::new(0));
+    assert_eq!(summary.final_text.len(), 3 * deltas);
+    assert!(summary.final_text.starts_with("abc"));
+
+    let (summary, _) = log.report(EventCursor::new(deltas as u64 - 2));
+    assert_eq!(summary.final_text, "abcabc");
+}
+
+#[test]
+fn a_report_says_that_it_cut_a_long_tool_error() {
+    let log = HostEvents::new(Vec::new());
+    log.push(SessionEventBody::Record {
+        agent: AgentRef::Main,
+        record: hrdr_transcript::Event {
+            seq: 1,
+            at_ms: 0,
+            body: EventBody::ToolEnd {
+                id: "call_1".to_string(),
+                name: "shell".to_string(),
+                result: "x".repeat(MEBIBYTE),
+                ok: false,
+            },
+        },
+    });
+    let (summary, _) = log.report(EventCursor::new(0));
+    let error = summary.tool_error.expect("the tool failed");
+    assert!(error.len() < MEBIBYTE);
+    assert!(error.ends_with("was dropped]"), "the cut is said");
+}
+
+#[test]
+fn a_report_says_that_one_oversized_delta_was_cut_after_dropping_older_text() {
+    let log = HostEvents::new(Vec::new());
+    log.push(record("a".to_string()));
+    log.push(record("x".repeat(report::FINAL_TEXT_MAX_BYTES + 1)));
+    let (summary, _) = log.report(EventCursor::new(1));
+    assert!(summary.final_text.starts_with('['), "the cut is said");
+}

@@ -33,6 +33,17 @@ fn transcript_tool(
     cwd: &std::path::Path,
     ts_dir: &std::path::Path,
 ) -> SubagentTool {
+    transcript_tool_on(base_url, cwd, ts_dir, super::AgentRegistry::new())
+}
+
+/// [`transcript_tool`] registering its runs in `live`, for a test that watches
+/// them.
+fn transcript_tool_on(
+    base_url: String,
+    cwd: &std::path::Path,
+    ts_dir: &std::path::Path,
+    live: super::AgentRegistry,
+) -> SubagentTool {
     let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
         test_child_dir(ts_dir),
     ))));
@@ -51,7 +62,7 @@ fn transcript_tool(
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         None,
         cell,
-        super::AgentRegistry::new(),
+        live,
     )
 }
 

@@ -237,41 +237,43 @@ The durable contract every writer of session files has to match
   `<flattened>-<16 hex>` (lowercase, every non-alphanumeric folded to `-`, a
   `DefaultHasher` or SHA-256 suffix). Resolution adopts them: a folder whose
   hash suffix is the cwd's SHA-256 prefix is certainly its own; a lone candidate
-  for a cwd with no plain folder yet is taken as its own (the old
-  `DefaultHasher` suffix cannot be recomputed); several unverifiable candidates,
-  or candidates beside an existing plain folder, are ambiguous and left in place
-  (`ProjectDir::legacy`, which `memory_view` names). A lone folder is renamed
-  into the plain name, several are merged recursively with newer content winning
-  and the newer file never deleted, and the `cwd` marker is written. A merge
-  that skips an entry it does not copy (a symlink or special file) leaves that
-  source folder whole and returns it, so nothing is deleted unmerged. Startup
-  runs the same adoption as a one-time sweep (`migrate_legacy_project_dirs` in
-  `legacy_migration.rs`): under a non-blocking `.cwd-migration.lock` under the
-  data root (stale-reaped, released on drop; the sweep only takes it when the
-  data root already exists, never creating it), the first instance launched
-  reads each old `sessions/<old-slug>/` folder's cwd from its session files —
-  deduped on the normalized cwd, so a Windows folder holding two case spellings
-  of one directory is one cwd — and moves or merges it, plus the
-  `memory/projects/<old-slug>/` folder sharing its name, into the new folder,
-  reporting what moved and what was left. The old name matches when its prefix
-  is the old flatten form, cut to fit beside the suffix, so a long cwd's
-  truncated old name still matches. A folder the sweep can never finish — one it
-  cannot attribute (a memory folder no session folder names a cwd for, a session
-  folder whose files record no or contradictory cwds, a name that disagrees with
-  its cwd), or a merged source left whole because it holds an entry the merge
-  does not copy (a symlink or special file) — is left in place and recorded in
-  `.cwd-migration.reported` under the data root, so it is reported once rather
-  than on every launch; a move that failed is reported again on the next sweep.
-  New-format folders carry the marker, so a later run finds nothing to move. The
-  sweep runs in the launches that load config (`hrdr` for the TUI, `hrdr run`,
-  and the config subcommands); `hrdr hub`, `hrdr __peer ...` and
-  `hrdr acp-mcp-proxy` return before it and do not sweep. A session outside the
-  folder its recorded cwd resolves to (`in_its_session_dir`: an old slug, or the
-  flat layout directly under the root) is not listed by `list_sessions`, and
-  neither the picker, `/resume` (`resolve_session`) nor auto-resume reaches it:
-  `/resume <id>` answers `no session matching '<id>'`. As defence in depth,
-  `Session::open_path` / `open_path_tail_first` also refuse it with an error
-  naming its folder (`refuse_stale_folder`), since saving it would write to
+  named from the whole path for a cwd with no plain folder yet is taken as its
+  own (the old `DefaultHasher` suffix cannot be recomputed); several
+  unverifiable candidates, or candidates beside an existing plain folder, are
+  ambiguous and left in place (`ProjectDir::legacy`, which `memory_view` names).
+  A lone folder is renamed into the plain name, several are merged recursively
+  with newer content winning and the newer file never deleted, and the `cwd`
+  marker is written. A merge that skips an entry it does not copy (a symlink or
+  special file) leaves that source folder whole and returns it, so nothing is
+  deleted unmerged. Startup runs the same adoption as a one-time sweep
+  (`migrate_legacy_project_dirs` in `legacy_migration.rs`): under a non-blocking
+  `.cwd-migration.lock` under the data root (stale-reaped, released on drop; the
+  sweep only takes it when the data root already exists, never creating it), the
+  first instance launched reads each old `sessions/<old-slug>/` folder's cwd
+  from its session files — deduped on the normalized cwd, so a Windows folder
+  holding two case spellings of one directory is one cwd — and moves or merges
+  it, plus the `memory/projects/<old-slug>/` folder sharing its name, into the
+  new folder, reporting what moved and what was left. The old name matches when
+  its prefix is the whole old flatten form (as releases wrote it, with no length
+  cap), or that form cut to fit beside the suffix and the suffix is the cwd's
+  SHA-256 prefix, since other paths share a cut prefix. A folder the sweep can
+  never finish — one it cannot attribute (a memory folder no session folder
+  names a cwd for, a session folder whose files record no or contradictory cwds,
+  a name that disagrees with its cwd), or a merged source left whole because it
+  holds an entry the merge does not copy (a symlink or special file) — is left
+  in place and recorded in `.cwd-migration.reported` under the data root, so it
+  is reported once rather than on every launch; a move that failed is reported
+  again on the next sweep. New-format folders carry the marker, so a later run
+  finds nothing to move. The sweep runs in the launches that load config (`hrdr`
+  for the TUI, `hrdr run`, and the config subcommands); `hrdr hub`,
+  `hrdr __peer ...` and `hrdr acp-mcp-proxy` return before it and do not sweep.
+  A session outside the folder its recorded cwd resolves to
+  (`in_its_session_dir`: an old slug, or the flat layout directly under the
+  root) is not listed by `list_sessions`, and neither the picker, `/resume`
+  (`resolve_session`) nor auto-resume reaches it: `/resume <id>` answers
+  `no session matching '<id>'`. As defence in depth, `Session::open_path` /
+  `open_path_tail_first` also refuse it with an error naming its folder
+  (`refuse_stale_folder`), since saving it would write to
   `SessionStore::cwd_dir(cwd)` and split it across two folders. An unparseable
   file has no cwd to check and is still listed as an error row. Not handled:
   macOS paths are kept as is although APFS is case-insensitive by default. The
@@ -527,6 +529,12 @@ Each run ends with one class, as an exit status and on the `--json` stream
 
 A run ended by SIGINT, SIGTERM or SIGHUP, or by Ctrl+C or a console close on
 Windows, ends by the signal, without a closing event.
+
+A run loses no output to the bound on its host's event log: it is the only
+reader, so the log drops nothing it has not read
+(`SessionHandle::keep_unread_events`). The agent is never held back, which could
+deadlock against tools and asks, so while stdout stalls the log grows by what is
+still to be printed.
 
 On `--json`, the run's opening input is `{"type":"prompt","text":…}`; later
 queued input stays `{"type":"steer","text":…}`. Canonical event lines (`prompt`,

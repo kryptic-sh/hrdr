@@ -746,6 +746,8 @@ pub(super) struct WireWaitOutcome {
     turn_ended: Option<TurnOutcome>,
     timed_out: bool,
     has_more: bool,
+    /// Absent from an owner started by an older version.
+    #[serde(default)]
     missed_events: u64,
 }
 

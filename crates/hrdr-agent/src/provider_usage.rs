@@ -581,6 +581,7 @@ pub async fn fetch_deepseek_balance(
         .send()
         .await
         .map_err(|err| {
+            let err = err.without_url();
             redact_secret(&format!("DeepSeek balance request failed: {err}"), api_key)
         })?;
 
@@ -662,7 +663,10 @@ pub async fn fetch_openrouter_key_usage(
         .timeout(PROVIDER_USAGE_HTTP_TIMEOUT)
         .send()
         .await
-        .map_err(|err| redact_secret(&format!("OpenRouter key request failed: {err}"), api_key))?;
+        .map_err(|err| {
+            let err = err.without_url();
+            redact_secret(&format!("OpenRouter key request failed: {err}"), api_key)
+        })?;
 
     if !resp.status().is_success() {
         return Err(format!(
@@ -1947,6 +1951,27 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .expect("build no_proxy test client")
+    }
+
+    #[tokio::test]
+    async fn a_failed_usage_request_quotes_no_url_credential() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let base_url = format!("http://127.0.0.1:{port}/v1?key=fake-query-key");
+        let client = test_http_client();
+        let errors = [
+            fetch_deepseek_balance(&client, &base_url, "fake-api-key")
+                .await
+                .expect_err("nothing listens"),
+            fetch_openrouter_key_usage(&client, &base_url, "fake-api-key")
+                .await
+                .expect_err("nothing listens"),
+        ];
+        for error in errors {
+            assert!(error.contains("request failed"), "{error}");
+            assert!(!error.contains("fake-query-key"), "{error}");
+        }
     }
 
     #[tokio::test]

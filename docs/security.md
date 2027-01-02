@@ -8,6 +8,11 @@ what is protected, how, and what was deliberately left alone.
 Correct today, fragile — explicitly not vulnerabilities, and each a live
 property of code that still exists. Read before "simplifying" any of them.
 
+**Temporary files:** `secret_file_reason` judges an atomic write's temporary
+file by its target's name, through `hrdr_llm::temp_target_name`, which sits with
+`unique_sibling_path`. Keep: a write that stages a file beside its target takes
+the name from `unique_sibling_path`.
+
 **From the 2026-12-24 jailed-read audit:** `read`, `ls`, `grep`'s candidate file
 reads, `@file`/`@dir` mentions, pasted paths, `task`/`session_message`
 attachments, `hrdr __peer send --attach` and the status bar's `.git/HEAD` read
@@ -111,6 +116,23 @@ per-agent scratch and tool-output roots, no memory index/recall/probe, and
 - **`boundary_nonce` uses `DefaultHasher`** (`hrdr-tools/src/lib.rs`) — sound
   because the final `contains` check makes a collision a redraw, not a boundary
   failure; keep it that way (never hash the body itself).
+
+- **MCP errors are redacted where the client builds them** (`hrdr-tools`,
+  `mcp`), so every consumer gets the same text: reqwest errors drop their URL,
+  and server-sent error text (status and decoding bodies, JSON-RPC errors,
+  `isError` results) has the server's credentials redacted before it is cut to
+  length: header values, the URL's credentials, and the `env` values named as
+  credentials. Keep: a new request or body read there calls `without_url`, and a
+  new error quoting the server goes through the redaction. Successful results
+  are left as sent.
+
+- **A provider endpoint is shown only in its display form**
+  (`hrdr_llm::display_endpoint`: no userinfo, query or fragment), in messages,
+  the wire log's `url` and session files. Keep: a new place that shows or saves
+  a `base_url` calls it, a new provider request calls `without_url`, and a new
+  error quoting a server's reply is scrubbed against the configured URL before
+  its text is cut (`Client::chat_stream` does it for every backend). A saved
+  endpoint is for comparing and showing; requests take the configured one.
 
 ## Trust gate decisions
 

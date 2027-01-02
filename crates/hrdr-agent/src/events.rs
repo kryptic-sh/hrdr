@@ -26,18 +26,29 @@ impl HistorySlot {
     }
 
     /// Ask for snapshots from now on: a reader that will [`Self::take`] them.
+    /// A snapshot left for an earlier reader is dropped.
     pub fn arm(&self) {
-        self.state().armed = true;
+        let stale = {
+            let mut state = self.state();
+            state.armed = true;
+            state.latest.take()
+        };
+        drop(stale);
     }
 
     /// Replace the held snapshot, when a reader wants one. It shares the
     /// history: the history is copied only if it changes before the reader has
     /// taken and dropped this.
     pub fn publish(&self, messages: &Arc<Vec<ChatMessage>>) {
-        let mut state = self.state();
-        if state.armed {
-            state.latest = Some(Arc::clone(messages));
-        }
+        let replaced = {
+            let mut state = self.state();
+            if !state.armed {
+                return;
+            }
+            state.latest.replace(Arc::clone(messages))
+        };
+        // Outside the lock: the last handle on a history frees all of it.
+        drop(replaced);
     }
 
     /// The newest snapshot not yet taken.

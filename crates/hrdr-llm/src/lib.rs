@@ -18,6 +18,7 @@ pub mod catalog;
 mod client;
 mod codex;
 mod codex_quota;
+mod endpoint;
 pub mod fs;
 mod go_quota;
 pub mod media;
@@ -26,6 +27,7 @@ mod pdf;
 mod quota;
 mod ratelimit;
 mod retry;
+pub mod secrets;
 pub mod sse;
 mod types;
 
@@ -46,11 +48,13 @@ pub use client::{
     take_client_warning,
     url_host,
 };
+pub use endpoint::display_endpoint;
 pub use fs::{
     is_hrdr_temp_name,
     owner_only_options,
     owner_only_options_no_follow,
     sibling_with_suffix,
+    temp_target_name,
     unique_sibling_path,
     write_atomic,
 };

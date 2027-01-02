@@ -500,8 +500,8 @@ pub struct SessionReport {
     pub cost_partial: bool,
     /// A failed tool, guardrail or turn error after `from_cursor`, if any.
     pub error: Option<String>,
-    /// How many events after `from_cursor` the host log no longer holds, so
-    /// are not reflected above.
+    /// How many events after `from_cursor` the host log no longer holds. The
+    /// fields above are kept apart from the log and still cover them.
     #[serde(default)]
     pub missed_events: u64,
 }

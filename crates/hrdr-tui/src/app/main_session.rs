@@ -494,6 +494,22 @@ fn spawn_session_pump(
             match handle.wait(cursor, Duration::from_millis(500)).await {
                 Ok(page) => {
                     cursor = page.next;
+                    // The transcript does not come from here, but the hub's
+                    // feed does: say there what it will not get.
+                    if page.missed_events > 0 {
+                        let gap = SessionEvent {
+                            cursor: page.next,
+                            body: SessionEventBody::Live {
+                                agent: AgentRef::Main,
+                                event: AgentEvent::Notice(hrdr_agent::missed_events_notice(
+                                    page.missed_events,
+                                )),
+                            },
+                        };
+                        if tx.send(TurnMsg::Session(generation, gap)).await.is_err() {
+                            return;
+                        }
+                    }
                     for event in page.events {
                         if let SessionEventBody::Ask { ask } = &event.body
                             && ask.agent == AgentRef::Main

@@ -23,7 +23,7 @@ use std::path::{
 use crate::paths::{
     CWD_MARKER_FILE,
     adopt_legacy_folders,
-    legacy_flatten_prefix,
+    is_legacy_name,
     normalize_cwd,
     project_dir_path_with,
     split_legacy_name,
@@ -219,8 +219,9 @@ fn run_migration(
             }
         };
         let normalized = normalize_cwd(&cwd, windows).into_owned();
-        let expected = legacy_flatten_prefix(&normalized);
-        if split_legacy_name(&name).map(|(prefix, _)| prefix) != Some(expected.as_str()) {
+        if !split_legacy_name(&name)
+            .is_some_and(|(prefix, suffix)| is_legacy_name(prefix, suffix, &normalized))
+        {
             state.report_skip_once(
                 &path,
                 format!(
@@ -427,6 +428,10 @@ fn session_folder_cwd(dir: &Path, windows: bool) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::{
+        legacy_flatten_prefix,
+        old_flatten_prefix,
+    };
 
     const CWD: &str = "/home/me/proj";
 
@@ -841,7 +846,9 @@ mod tests {
             "the old name was truncated: {} bytes",
             prefix.len()
         );
-        let old = sessions.join(format!("{prefix}-0123456789abcdef"));
+        let digest = hrdr_llm::sha256_hex(normalized.as_bytes());
+        let suffix = &digest[..crate::paths::CWD_SLUG_HASH_HEX_CHARS];
+        let old = sessions.join(format!("{prefix}-{suffix}"));
         write_session(&old.join("s.json"), &cwd, 1);
         let report = migrate_legacy_project_dirs(&sessions, None);
         assert!(!report.locked);
@@ -854,6 +861,23 @@ mod tests {
             std::fs::read_to_string(new.join(CWD_MARKER_FILE)).unwrap(),
             cwd
         );
+    }
+
+    #[test]
+    fn a_long_cwd_legacy_folder_named_before_the_length_cap_is_migrated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let cwd = format!("/home/me/{}", "long-segment/".repeat(9));
+        let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
+        let prefix = old_flatten_prefix(&normalized);
+        assert_ne!(prefix, legacy_flatten_prefix(&normalized), "{prefix}");
+        let old = sessions.join(format!("{prefix}-0123456789abcdef"));
+        write_session(&old.join("s.json"), &cwd, 1);
+        let report = migrate_legacy_project_dirs(&sessions, None);
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        assert_eq!(report.migrated.len(), 1, "{:?}", report.migrated);
+        assert!(!old.exists(), "the old folder is gone");
+        assert!(report.migrated[0].1.join("s.json").is_file());
     }
 
     #[test]

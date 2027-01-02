@@ -5,7 +5,9 @@
 //! ([`SessionEventBody::Record`] and [`SessionEventBody::Live`]) and what a
 //! waiter must not miss (everything else) are bounded apart, so no amount of
 //! output pushes a turn's end out. A reader sees what it missed as
-//! `missed_events`: every cursor is one event, so a hole is countable.
+//! `missed_events`: every cursor is one event, so a hole is countable. A host
+//! whose log has one reader keeps what that reader has not read yet, whatever
+//! the limits ([`HostEvents::keep_unread`]).
 
 use std::collections::{
     HashMap,
@@ -35,6 +37,25 @@ const STREAMED_EVENT_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Most turn, ask and close events one log keeps.
 const CONTROL_EVENT_CAPACITY: usize = 1_024;
 
+mod report;
+use report::ReportState;
+pub(super) use report::Summary;
+
+/// What a reader is told in place of `missed` events it did not get.
+pub fn missed_events_notice(missed: u64) -> String {
+    format!("{missed} events were dropped before they could be read")
+}
+
+/// [`missed_events_notice`] as a transcript event, for a reader that renders
+/// records.
+pub fn missed_events_record(missed: u64) -> hrdr_transcript::Event {
+    hrdr_transcript::Event {
+        seq: 0,
+        at_ms: 0,
+        body: hrdr_transcript::EventBody::Notice(missed_events_notice(missed)),
+    }
+}
+
 struct Streamed {
     event: SessionEvent,
     bytes: usize,
@@ -48,16 +69,42 @@ struct EventLogState {
     head: u64,
     /// How many records of each agent were dropped, for [`HostEvents::recorded`].
     dropped_records: HashMap<AgentRef, usize>,
+    report: ReportState,
+    /// The newest cursor the only reader has read, when what it has not read is
+    /// not to be dropped. `None` drops the oldest whether read or not.
+    read_to: Option<EventCursor>,
 }
 
 impl EventLogState {
+    /// Whether `event` may be dropped to keep within the limits.
+    fn droppable(read_to: Option<EventCursor>, event: &SessionEvent) -> bool {
+        read_to.is_none_or(|read_to| event.cursor <= read_to)
+    }
+
     fn append(&mut self, event: SessionEvent) {
+        match &event.body {
+            SessionEventBody::Record {
+                agent: AgentRef::Main,
+                record,
+            } => self.report.record(event.cursor, &record.body),
+            SessionEventBody::TurnEnded {
+                agent: AgentRef::Main,
+                outcome,
+                ..
+            } => self.report.turn_ended(event.cursor, outcome),
+            _ => {}
+        }
         if !matches!(
             event.body,
             SessionEventBody::Record { .. } | SessionEventBody::Live { .. }
         ) {
             self.control.push_back(event);
-            if self.control.len() > CONTROL_EVENT_CAPACITY {
+            while self.control.len() > CONTROL_EVENT_CAPACITY
+                && self
+                    .control
+                    .front()
+                    .is_some_and(|oldest| Self::droppable(self.read_to, oldest))
+            {
                 self.control.pop_front();
             }
             return;
@@ -68,6 +115,10 @@ impl EventLogState {
         while self.streamed.len() > 1
             && (self.streamed.len() > STREAMED_EVENT_CAPACITY
                 || self.streamed_bytes > STREAMED_EVENT_MAX_BYTES)
+            && self
+                .streamed
+                .front()
+                .is_some_and(|oldest| Self::droppable(self.read_to, &oldest.event))
         {
             let Some(oldest) = self.streamed.pop_front() else {
                 break;
@@ -120,8 +171,8 @@ fn event_bytes(event: &SessionEvent) -> usize {
             EventBody::Reasoning(text)
             | EventBody::Text(text)
             | EventBody::Notice(text)
-            | EventBody::Steered(text)
-            | EventBody::PeerDelivered { text, .. } => text.len(),
+            | EventBody::Steered(text) => text.len(),
+            EventBody::PeerDelivered { sender, text } => peer_bytes(sender) + text.len(),
             EventBody::ToolStart { id, name, args } => id.len() + name.len() + args.len(),
             EventBody::ToolOutput { id, chunk } => id.len() + chunk.len(),
             EventBody::ToolEnd {
@@ -134,11 +185,30 @@ fn event_bytes(event: &SessionEvent) -> usize {
             ..
         } => todos
             .iter()
-            .map(|todo| size_of_val(todo) + todo.content.len() + todo.status.len())
+            .map(|todo| {
+                size_of_val(todo)
+                    + todo.content.len()
+                    + todo.status.len()
+                    + todo.evidence.as_ref().map_or(0, String::len)
+            })
             .sum(),
+        SessionEventBody::Live {
+            event: crate::AgentEvent::Retry(notice),
+            ..
+        } => notice.cause.len(),
         _ => 0,
     };
     size_of::<SessionEvent>() + text
+}
+
+/// The text a peer's identity owns.
+fn peer_bytes(peer: &hrdr_transcript::PeerIdentity) -> usize {
+    peer.session_id.len()
+        + peer.session_name.len()
+        + peer.cwd.len()
+        + peer.agent.len()
+        + peer.machine.as_ref().map_or(0, String::len)
+        + peer.fingerprint.as_ref().map_or(0, String::len)
 }
 
 /// One bounded page read out of the host event log.
@@ -178,6 +248,24 @@ impl HostEvents {
         drop(state);
         self.notify.notify_waiters();
         cursor
+    }
+
+    /// Drop nothing its reader has not read, whatever the limits: for a host
+    /// whose log has one reader, which then misses nothing. The reader says how
+    /// far it got by the cursor it next waits from. Nothing blocks a producer,
+    /// so while the reader stalls the log grows by what is still to be read.
+    pub(super) fn keep_unread(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.read_to.get_or_insert(EventCursor::new(0));
+    }
+
+    /// What a report from `from` says, and how many events after it were
+    /// dropped.
+    pub(super) fn report(&self, from: EventCursor) -> (Summary, u64) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = state.after(from).count();
+        let missed = missed(from, EventCursor::new(state.head), held);
+        (state.report.since(from), missed)
     }
 
     /// The cursor of the newest event, or zero when the log is empty.
@@ -241,6 +329,7 @@ impl HostEvents {
 
     /// Every event still held after `from`, in order, and how many after it
     /// were dropped.
+    #[cfg(test)]
     pub(super) fn since(&self, from: EventCursor) -> (Vec<SessionEvent>, u64) {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let events: Vec<SessionEvent> = state.after(from).cloned().collect();
@@ -249,7 +338,10 @@ impl HostEvents {
     }
 
     fn page(&self, from: EventCursor, timed_out: bool) -> EventPage {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(read_to) = &mut state.read_to {
+            *read_to = (*read_to).max(from);
+        }
         let head = state.head;
         if head <= from.get() {
             return EventPage {

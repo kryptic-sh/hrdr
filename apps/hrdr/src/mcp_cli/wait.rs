@@ -344,3 +344,14 @@ async fn send_progress(state: &Arc<ServerState>, token: &Value, progress: f64) {
     });
     let _ = state.send(&notification).await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_page_names_missed_events_only_when_there_are_some() {
+        assert_eq!(with_missed(json!({}), 3), json!({ "missed_events": 3 }));
+        assert_eq!(with_missed(json!({}), 0), json!({}));
+    }
+}

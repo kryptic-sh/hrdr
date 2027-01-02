@@ -175,6 +175,9 @@ pub(crate) async fn run_headless(
         }
     };
     leave_the_end_to_the_signal().await;
+    // This loop is the log's only reader, and what it prints is the run's
+    // output: a slow pipe must delay it, never lose it.
+    handle.keep_unread_events();
 
     let mut cursor = EventCursor::new(0);
     let mut first_input = true;
@@ -188,7 +191,13 @@ pub(crate) async fn run_headless(
         Ok(page) => {
             leave_the_end_to_the_signal().await;
             cursor = page.next;
-            note_missed_events(page.missed_events, json, quiet, &mut first_input);
+            note_missed_events(
+                page.missed_events,
+                json,
+                first_input,
+                &mut std::io::stdout(),
+                &mut std::io::stderr(),
+            );
             for event in page.events {
                 match event.body {
                     SessionEventBody::Record {
@@ -308,7 +317,13 @@ pub(crate) async fn run_headless(
         };
         leave_the_end_to_the_signal().await;
         cursor = page.next;
-        note_missed_events(page.missed_events, json, quiet, &mut first_input);
+        note_missed_events(
+            page.missed_events,
+            json,
+            first_input,
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        );
         for event in page.events {
             match event.body {
                 SessionEventBody::Record {
@@ -445,19 +460,24 @@ pub(crate) async fn run_headless(
 }
 
 /// Say that output is missing, when the host log dropped events this run had
-/// not read yet.
-fn note_missed_events(missed: u64, json: bool, quiet: bool, first_input: &mut bool) {
+/// not read yet: on `err` whatever `--quiet` says, and as a record on `out` too
+/// under `--json`.
+fn note_missed_events(
+    missed: u64,
+    json: bool,
+    first_input: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) {
     if missed == 0 {
         return;
     }
-    let gap = hrdr_agent::Event {
-        seq: 0,
-        at_ms: 0,
-        body: EventBody::Notice(format!(
-            "{missed} events were dropped before they were read"
-        )),
-    };
-    render_record(&gap, json, quiet, first_input);
+    if json && let Some(line) = record_json(&hrdr_agent::missed_events_record(missed), first_input)
+    {
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+    let _ = writeln!(err, "warning: {}", hrdr_agent::missed_events_notice(missed));
 }
 
 /// Render one main-agent canonical record: `--json` event or default chrome.
@@ -996,7 +1016,23 @@ mod tests {
     use super::{
         HeartbeatSink,
         heartbeat_sink,
+        note_missed_events,
     };
+
+    #[test]
+    fn a_gap_in_the_output_is_said_on_stderr_even_without_chrome() {
+        for json in [false, true] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            note_missed_events(3, json, false, &mut out, &mut err);
+            let err = String::from_utf8(err).unwrap();
+            assert!(err.contains("3 events were dropped"), "{err}");
+            assert_eq!(!out.is_empty(), json, "{json}");
+
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            note_missed_events(0, json, false, &mut out, &mut err);
+            assert!(out.is_empty() && err.is_empty());
+        }
+    }
 
     #[test]
     fn heartbeat_sink_routes_json_chrome_and_quiet() {

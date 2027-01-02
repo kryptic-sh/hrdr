@@ -21,7 +21,10 @@ use super::ask::{
     AnswerOutcome,
     AskBroker,
 };
-use super::events::HostEvents;
+use super::events::{
+    HostEvents,
+    Summary,
+};
 use super::stream;
 use super::turns;
 use super::types::{
@@ -842,55 +845,14 @@ impl SessionHost {
     /// The session's report from `from` (zero for the whole log): final text,
     /// last turn outcome, usage and any failed tool or turn error.
     pub(super) fn report(&self, from: EventCursor) -> SessionReport {
-        let (events, missed_events) = self.events.since(from);
-        let mut final_text = String::new();
-        let mut turn_end = None;
-        let mut tool_error: Option<String> = None;
-        let mut failed_in_turn = false;
-        for event in &events {
-            match &event.body {
-                SessionEventBody::Record {
-                    agent: AgentRef::Main,
-                    record,
-                } => match &record.body {
-                    hrdr_transcript::EventBody::Text(text) => final_text.push_str(text),
-                    hrdr_transcript::EventBody::Steered(_) => {
-                        final_text.clear();
-                        tool_error = None;
-                        failed_in_turn = false;
-                    }
-                    hrdr_transcript::EventBody::ToolStart { .. }
-                    | hrdr_transcript::EventBody::PeerDelivered { .. } => final_text.clear(),
-                    hrdr_transcript::EventBody::ToolEnd {
-                        name, ok, result, ..
-                    } => {
-                        final_text.clear();
-                        if !ok {
-                            tool_error = Some(format!("tool `{name}` failed: {result}"));
-                            failed_in_turn = true;
-                        }
-                    }
-                    hrdr_transcript::EventBody::Reasoning(_)
-                    | hrdr_transcript::EventBody::ToolOutput { .. }
-                    | hrdr_transcript::EventBody::Notice(_)
-                    | hrdr_transcript::EventBody::PeerRelayed { .. } => {}
-                },
-                SessionEventBody::TurnEnded {
-                    agent: AgentRef::Main,
-                    outcome,
-                    ..
-                } => {
-                    if matches!(outcome, TurnOutcome::Ended(_)) && !failed_in_turn {
-                        tool_error = None;
-                    }
-                    failed_in_turn = false;
-                    turn_end = Some(outcome.clone());
-                }
-                _ => {}
-            }
-        }
+        let (summary, missed_events) = self.events.report(from);
+        let Summary {
+            mut final_text,
+            turn_end,
+            tool_error,
+        } = summary;
         if from == EventCursor::new(0)
-            && events.is_empty()
+            && self.events.head() == from
             && let Ok(history) = self.history(&AgentRef::Main)
         {
             for record in &history {
@@ -926,6 +888,11 @@ impl SessionHost {
             error,
             missed_events,
         }
+    }
+
+    /// [`HostEvents::keep_unread`].
+    pub(super) fn keep_unread_events(&self) {
+        self.events.keep_unread();
     }
 
     /// Wait for events after `from`, at most `timeout`, returning a bounded page
@@ -1253,6 +1220,13 @@ impl SessionHandle {
         timeout: Duration,
     ) -> Result<WaitOutcome, SessionError> {
         self.inner.wait(from, timeout).await
+    }
+
+    /// Promise that this handle's [`Self::wait`] is the session's only event
+    /// reader, so the host drops nothing it has not been given yet. The log
+    /// then grows while that reader stalls.
+    pub fn keep_unread_events(&self) {
+        self.inner.keep_unread_events();
     }
 
     /// Close the session: cancel running turns, persist the final state, run

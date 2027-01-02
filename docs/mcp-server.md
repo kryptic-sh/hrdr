@@ -467,14 +467,18 @@ Result:
 ```
 
 `missed_events` is present when the host log had already dropped events after
-`from_cursor`; `final_text` and `error` then reflect only what is left.
+`from_cursor`. `final_text`, `turn_end` and `error` still cover them: the host
+folds the main agent's as events arrive, so sub-agent output cannot push them
+out. A `final_text` over 1 MiB keeps its end and says that its beginning was
+dropped.
 
 `error` is omitted when nothing failed. A failed tool (including a guardrail or
 `ask` refusal) or a failed turn becomes `error` so the calling model can act on
 or relay it; a turn that completed normally with a failed tool still reports
 that tool's error. `error` reflects the latest main turn in the window: it is
 cleared when a later turn starts and when that turn ends cleanly without a
-failed tool. Out-of-band `Notice` records do not clear `final_text`.
+failed tool. Out-of-band `Notice` records do not clear `final_text`. A failed
+tool's message over 16 KiB is cut there and says so.
 
 `from_cursor` is per live host process, not a durable transcript cursor: the
 host event log starts fresh when `hrdr mcp` restarts and resumes a session. On a

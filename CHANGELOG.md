@@ -150,6 +150,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An MCP server that does not connect is reported with the cause,** not only
+  the step that failed (`crates/hrdr-agent`).
 - **Full-page modals hide the composer and take its input:** while a popup,
   selector, login modal or the `ask` page owns the page the input pane is not
   drawn, a paste no longer reaches the editor (the login key field excepted),
@@ -178,6 +180,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-tools`, `crates/hrdr-agent`).
 - The TUI e2e `await_body` helper pumps while idle so a prompt queued behind an
   ended turn starts (`crates/hrdr-tui`).
+
+### Security
+
+- **A provider `base_url` is shown without its userinfo and query:** errors,
+  retry labels, `/status`, `/doctor`, `/login` and resume notices, the wire
+  log's `url` and saved session files now give the scheme, host, port and path
+  only, and a server reply that quotes the configured query is redacted.
+  Requests are unchanged, except that a restored sub-agent now uses its own
+  provider's key, and is not continued when that provider is no longer
+  configured. Session files and wire logs written earlier keep the old value
+  until they are rewritten, so rotate such a key or remove those files
+  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`,
+  `docs/security.md`, `docs/provider-setup.md`).
+- **The read tools refuse a guarded file's temporary copy:** a file left behind
+  by an interrupted atomic write (`.<name>.hrdr-tmp-<pid>-<seq>`) is treated as
+  `<name>` is, so the credential store's is refused like the store
+  (`crates/hrdr-tools`).
+- **MCP errors and connect notices no longer quote what a server is reached
+  with:** errors from an `[[mcp]]` server with a `url` leave out its URL, and
+  text a server sends back in an error has the configured header values and
+  tokens, the URL's userinfo, query values, path and long path segments (the SSE
+  message endpoint's too), and the credential-named `env` values of a `command`
+  server replaced with `[redacted]`. A successful tool result is passed on as
+  the server sent it (`crates/hrdr-tools`).
+- **SearXNG errors no longer quote `SEARXNG_URL`,** which can carry a password
+  (`crates/hrdr-tools`).
 
 ## [0.41.0] - 2027-01-02
 
@@ -210,10 +238,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   would push the folder name past `CWD_SLUG_MAX_BYTES` (the `-<hash>` suffix
   included) now gets a truncated prefix beside the same full-path hash suffix,
   where before the folder was named after the whole path (and past the
-  filesystem's name limit the first autosave failed with `ENAMETOOLONG`).
-  Sessions for cwds whose previous slug sat between the cap and the limit stay
-  in their old folder: `/resume` will not list them. Start hrdr once in that
-  project to create the new folder, then move the old folder's files into it
+  filesystem's name limit the first autosave failed with `ENAMETOOLONG`). Old
+  folders are adopted automatically, as the plain-slug entry above says
   (`crates/hrdr-agent`).
 - `TranscriptMutation` gained a public `ops: Vec<EntryOp>` field and is no
   longer `Copy`; construct it through `TranscriptMutation::changed`,
