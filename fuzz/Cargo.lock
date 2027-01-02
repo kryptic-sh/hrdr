@@ -1590,6 +1590,7 @@ dependencies = [
  "hrdr-llm",
  "hrdr-transcript",
  "ignore",
+ "jiff",
  "landlock",
  "libc",
  "rand 0.10.5",
