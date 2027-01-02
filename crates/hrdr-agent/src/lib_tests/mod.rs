@@ -29,6 +29,7 @@ mod background;
 mod config;
 mod identity;
 mod jail_part_b;
+mod mcp_notice;
 mod messages;
 mod prompt;
 mod rebirth_tests;
