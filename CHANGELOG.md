@@ -85,6 +85,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **System prompt: a slice that grows splits into the next slice:** when a slice
+  grows a second concern while it is in progress — a new requirement, or a
+  finding from review that is not the slice's starting concern —
+  `templates/committing.md` tells the agent to split that growth into the next
+  slice instead of landing it with the current one, so the slice stays in scope
+  and converges: the main agent takes it as the next slice, and a sub-agent
+  reports it to its parent (`crates/hrdr-agent`).
 - **Status bar right side keeps the context gauge rightmost:** hrdr reorders
   hudr's default right side to `TokensIn, TokensOut, Quota, Context` and puts
   the sandbox badge (YOLO/READ/WRITE) before the quota bars, so a badge whose
