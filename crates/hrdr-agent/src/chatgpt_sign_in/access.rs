@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::File;
 use std::path::{
     Path,
     PathBuf,
@@ -153,9 +154,11 @@ impl ChatGptSignIn {
     /// A token due for refresh but not yet expired is returned as it is when
     /// the refresh is slow, fails or cannot get the lock.
     ///
-    /// The refresh is a task of its own, so dropping this future does not stop
-    /// it between spending a refresh token and saving the replacement. Ending
-    /// the runtime does: see [`ChatGptSignIn::wait_for_refreshes`].
+    /// Dropping this future while it queues for the lock cancels the refresh.
+    /// Once the lock is held, the refresh is a task of its own, so dropping the
+    /// future does not stop it between spending a refresh token and saving the
+    /// replacement. Ending the runtime does: see
+    /// [`ChatGptSignIn::wait_for_refreshes`].
     ///
     /// # Errors
     ///
@@ -170,12 +173,12 @@ impl ChatGptSignIn {
             if !due(tokens) {
                 return access(client_id, account, tokens);
             }
-            if crate::unix_millis() < tokens.expires_at_ms {
+            if !expired(tokens.expires_at_ms) {
                 let stored = access(client_id, account, tokens)?;
                 if too_early(tokens) {
                     return Ok(stored);
                 }
-                return self.refresh_early(stored).await;
+                return self.refresh_early(stored, tokens.expires_at_ms).await;
             }
         }
         self.refresh_apart(client_id, None, self.lock_timeout).await
@@ -183,7 +186,11 @@ impl ChatGptSignIn {
 
     /// Refresh a token that still works, without making its caller pay for a
     /// refresh that cannot be had.
-    async fn refresh_early(&self, stored: Access) -> Result<Access, AccessError> {
+    async fn refresh_early(
+        &self,
+        stored: Access,
+        expires_at_ms: u64,
+    ) -> Result<Access, AccessError> {
         {
             let mut held = held_off();
             let key = self.account_key(&stored.client_id);
@@ -193,17 +200,29 @@ impl ChatGptSignIn {
             }
             held.insert(key, now + self.early_refresh_retry_delay);
         }
-        let refresh = self.refresh_apart(&stored.client_id, None, self.early_refresh_timeout);
-        // On a timeout the task carries on, and saves what it gets.
-        match tokio::time::timeout(self.early_refresh_timeout, refresh).await {
-            Err(_) | Ok(Err(AccessError::Failed(_))) => Ok(stored),
+        let client_id = stored.client_id.clone();
+        let refresh = self.refresh_apart(&client_id, None, self.early_refresh_timeout);
+        tokio::pin!(refresh);
+        let outcome = match tokio::time::timeout(self.early_refresh_timeout, &mut refresh).await {
+            // Giving up here leaves a request already sent to finish.
+            Err(_) if !expired(expires_at_ms) => return Ok(stored),
+            Err(_) => refresh.await,
             Ok(outcome) => outcome,
+        };
+        match outcome {
+            Err(AccessError::Failed(_)) if !expired(expires_at_ms) => Ok(stored),
+            outcome => outcome,
         }
     }
 
     /// Wait until no refresh of these credentials is under way in this process.
     /// Await it before quitting: a refresh cut off by the runtime shutting down
     /// can lose the rotated token, and the account must then sign in again.
+    ///
+    /// Once the callers of [`Self::access_token`] and
+    /// [`Self::refresh_refused`] are gone, this takes no longer than the one
+    /// request already sent, which the HTTP timeout (30 s) cuts off. It does
+    /// not wait for [`Self::sign_out`].
     pub async fn wait_for_refreshes(&self) {
         let mut count = in_flight(&self.credentials).subscribe();
         // The sender lives in the static, so the wait cannot fail.
@@ -226,22 +245,25 @@ impl ChatGptSignIn {
             .await
     }
 
-    /// Run the refresh as its own task, which a cancelled caller cannot stop.
+    /// Take the lock, then run the refresh as its own task, which a cancelled
+    /// caller cannot stop. A caller dropped while queueing leaves nothing
+    /// behind.
     async fn refresh_apart(
         &self,
         client_id: &str,
         refused: Option<Secret>,
         lock_timeout: Duration,
     ) -> Result<Access, AccessError> {
+        let lock = lock::acquire(&self.credentials, lock_timeout).await?;
+        // Nothing is awaited from here to the spawn, which takes the lock: a
+        // dropped caller either never had it or has already handed it over.
         let sign_in = self.clone();
         let client_id = client_id.to_string();
         // Counted before the task first runs.
         let counted = InFlight::new(&self.credentials);
         tokio::spawn(async move {
             let _counted = counted;
-            sign_in
-                .refresh_locked(&client_id, refused, lock_timeout)
-                .await
+            sign_in.refresh_locked(lock, &client_id, refused).await
         })
         .await
         .map_err(|_| anyhow!("the token refresh stopped unexpectedly"))?
@@ -255,11 +277,10 @@ impl ChatGptSignIn {
     /// used and its spent refresh token is not.
     async fn refresh_locked(
         &self,
+        _lock: File,
         client_id: &str,
         refused: Option<Secret>,
-        lock_timeout: Duration,
     ) -> Result<Access, AccessError> {
-        let _lock = lock::acquire(&self.credentials, lock_timeout).await?;
         let mut file = store::load(&self.credentials)?;
         self.save_held_tokens(&mut file, client_id)?;
         let account = file
@@ -318,8 +339,9 @@ impl ChatGptSignIn {
                 store::save(&self.credentials, &file)?;
                 Err(AccessError::SignInAgain)
             }
-            // The stored token still works for a while.
-            Err(_) if usable => {
+            // The stored token still works for a while; asked again, since
+            // the request took time.
+            Err(_) if !forced && !expired(tokens.expires_at_ms) => {
                 held_off().insert(
                     self.account_key(client_id),
                     Instant::now() + self.early_refresh_retry_delay,
@@ -355,6 +377,10 @@ impl ChatGptSignIn {
         }
         Ok(())
     }
+}
+
+fn expired(expires_at_ms: u64) -> bool {
+    crate::unix_millis() >= expires_at_ms
 }
 
 fn due(tokens: &Tokens) -> bool {

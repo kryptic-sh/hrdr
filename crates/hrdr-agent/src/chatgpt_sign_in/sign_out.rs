@@ -1,4 +1,4 @@
-//! Sign-out: revoke the renewable session, then forget the tokens.
+//! Sign-out: forget the tokens, then revoke the renewable session.
 
 use std::time::Duration;
 
@@ -44,6 +44,9 @@ impl ChatGptSignIn {
     /// The tokens are cleared before the revocation is sent, which is done
     /// without the lock: nothing else waits on it, and dropping the future
     /// only leaves the revocation unconfirmed.
+    ///
+    /// Wait for it to return before quitting or offering sign-in again:
+    /// [`ChatGptSignIn::wait_for_refreshes`] does not cover it.
     ///
     /// # Errors
     ///
