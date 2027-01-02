@@ -181,6 +181,7 @@ pub(crate) use registry::TurnEnd;
 pub use registry::{
     AgentEntry,
     AgentRegistry,
+    AgentState,
     CrossSessionPeerContext,
     DeclineReason,
     EventLog,

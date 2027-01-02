@@ -269,7 +269,7 @@ async fn a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set
     let _ = await_background(&tool, &ctx).await;
 
     let agent = live
-        .with(|entries| entries.first().and_then(|e| e.agent.clone()))
+        .with(|entries| entries.first().and_then(|e| e.agent.loaded().cloned()))
         .expect("the prisoner run is registered");
     let agent = agent.lock().await;
     assert!(
@@ -571,7 +571,7 @@ async fn delegated_prisoner_and_custom_profiles_follow_flags_via_the_agent_tool(
             .with(|entries| {
                 entries
                     .last()
-                    .map(|e| (e.sandbox, e.agent.clone().expect("agent handle")))
+                    .map(|e| (e.sandbox, e.agent.loaded().cloned().expect("agent handle")))
             })
             .expect("registered entry");
         assert_eq!(

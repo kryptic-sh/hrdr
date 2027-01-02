@@ -30,7 +30,7 @@ pub(crate) fn send_subagent_instruction(
         let view_only_reason = live.with(|entries| {
             entries.iter().find_map(|e| {
                 let restored = e.restored.as_ref()?;
-                (e.is_view_only_restored() && restored.record.spawn_bg_id == id).then(|| {
+                (e.is_view_only() && restored.record.spawn_bg_id == id).then(|| {
                     (
                         restored.record.label.clone(),
                         restored.rebuild_error.clone(),

@@ -150,8 +150,8 @@ impl AgentRegistry {
             };
             if e.owns_session()
                 || e.bg_id.is_none()
-                || e.is_view_only_restored()
-                || e.agent.is_none()
+                || e.is_view_only()
+                || e.agent.loaded().is_none()
             {
                 return false;
             }
@@ -175,7 +175,7 @@ impl AgentRegistry {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .is_some_and(|e| !e.owns_session() && !e.is_view_only_restored() && e.peer_access)
+                .is_some_and(|e| !e.owns_session() && !e.is_view_only() && e.peer_access)
         })
     }
 
@@ -188,8 +188,8 @@ impl AgentRegistry {
                 .filter_map(|e| {
                     if e.owns_session()
                         || e.key == caller_key
-                        || e.is_view_only_restored()
-                        || e.agent.is_none()
+                        || e.is_view_only()
+                        || e.agent.loaded().is_none()
                         || (!e.running && e.retention.linger.is_none())
                     {
                         return None;

@@ -72,7 +72,7 @@ impl TaskReleaseTool {
                         .map(|stem| stem.as_str().to_string()),
                 );
                 let identity = identity.map(|(dir, stem)| (dir.relative().clone(), stem));
-                (e.key, e.label.clone(), e.agent.clone(), identity)
+                (e.key, e.label.clone(), e.agent.loaded().cloned(), identity)
             })
         });
         // The worker is aborted below, which drops its end-of-run stamp, so a

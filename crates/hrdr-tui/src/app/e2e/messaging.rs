@@ -1357,7 +1357,7 @@ fn register_subagent_entry(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(hrdr_agent::AgentHandle::new(agent)),
+        agent: hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(agent)),
         mailbox: mailbox.clone(),
         running: true,
         compacting: false,

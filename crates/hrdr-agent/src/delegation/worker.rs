@@ -225,7 +225,7 @@ pub(super) async fn spawn_background(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(sub.clone()),
+        agent: AgentState::Loaded(sub.clone()),
         mailbox: Arc::clone(&mailbox),
         running: true,
         compacting: false,

@@ -9,14 +9,12 @@ use std::sync::{
 #[cfg(doc)]
 use super::AgentRegistry;
 use super::{
+    AgentState,
     EventLog,
     MAIN_KEY,
     Retention,
 };
-use crate::{
-    AgentHandle,
-    Mailbox,
-};
+use crate::Mailbox;
 
 /// A sub-agent run that came back from a saved session: the durable record it was
 /// spawned with, and the transcript it was showing when the process ended.
@@ -135,14 +133,13 @@ pub struct AgentEntry {
     /// The agent itself, retained so a frontend can drive a further turn on it
     /// once its delegated task has landed.
     ///
-    /// `None` for a run **restored** from a saved session ([`AgentEntry::restored`]):
-    /// nothing builds an `Agent` for it until slice 2 rebuilds one from the scope
-    /// that run was spawned with. A restored entry that held a default-built agent
+    /// [`AgentState::ViewOnly`] for a run **restored** from a saved session
+    /// ([`AgentEntry::restored`]) that no `Agent` could be rebuilt for. A restored entry that held a default-built agent
     /// would carry the full write-capable tool set a read-only run never had — the
     /// tool set is decided at construction, so "we only hold it, never run it" is
     /// not a guarantee, and the run is view-only until the scope can be rebuilt
     /// exactly.
-    pub agent: Option<AgentHandle>,
+    pub agent: AgentState,
     /// The mailbox its `run` is draining. Push here to inject a message into the
     /// turn already in flight.
     pub mailbox: Arc<Mailbox>,
@@ -227,12 +224,11 @@ impl AgentEntry {
     }
 
     /// Whether this entry is a **view-only** restored run — history from a
-    /// previous session with no live [`crate::Agent`] behind it. A restored run
-    /// that rebuilt into a live steerable agent still keeps its [`Self::restored`]
-    /// history for initial pane seeding, so `agent.is_none()` is what
-    /// distinguishes view-only history from a live rebuilt run.
-    pub fn is_view_only_restored(&self) -> bool {
-        self.restored.is_some() && self.agent.is_none()
+    /// previous session with no [`crate::Agent`] to drive. A restored run that
+    /// rebuilt into a live one still keeps its [`Self::restored`] history for
+    /// initial pane seeding.
+    pub fn is_view_only(&self) -> bool {
+        matches!(self.agent, AgentState::ViewOnly)
     }
 
     /// Whether this entry may be dropped: its work is done, its caller has its
@@ -244,7 +240,7 @@ impl AgentEntry {
         // it would delete the only view of a transcript that still exists on disk
         // (nothing re-registers it until the next adopt).
         !self.owns_session()
-            && !self.is_view_only_restored()
+            && !self.is_view_only()
             && !self.running
             && self.done
             && self.delivered

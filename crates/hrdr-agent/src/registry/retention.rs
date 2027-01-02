@@ -459,7 +459,7 @@ impl AgentRegistry {
                 return Err(ReleaseOutcome::NotFound);
             };
             let e = &v[pos];
-            if e.owns_session() || e.bg_id.is_none() || e.is_view_only_restored() {
+            if e.owns_session() || e.bg_id.is_none() || e.is_view_only() {
                 return Err(ReleaseOutcome::NotFound);
             }
             if e.running || !e.done || (e.retention.linger.is_some() && !e.mailbox.is_empty()) {

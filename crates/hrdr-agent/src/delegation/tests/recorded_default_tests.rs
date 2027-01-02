@@ -108,7 +108,7 @@ pub(super) fn register_bg_subagent(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
-        agent: Some(AgentHandle::new(agent)),
+        agent: crate::AgentState::Loaded(AgentHandle::new(agent)),
         mailbox: crate::Mailbox::new(),
         running,
         compacting: false,
@@ -940,7 +940,7 @@ async fn a_restored_subagent_keeps_its_canonical_folder_when_resumed_elsewhere()
             entries
                 .iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is registered");
     let restored = restored.lock().await;
@@ -1044,7 +1044,7 @@ async fn an_uncanonical_record_inside_the_live_folder_restores_to_the_resolved_p
             entries
                 .iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is registered");
     let restored = restored.lock().await;
@@ -1235,7 +1235,7 @@ async fn a_session_opened_through_a_symlink_starts_and_restores_subagents() {
             entries
                 .iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is registered");
     let restored = restored.lock().await;
@@ -1307,7 +1307,7 @@ async fn after_a_cwd_change_the_new_folder_is_the_one_subagents_are_held_to() {
             entries
                 .iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is registered");
     assert_eq!(restored.lock().await.ctx.cwd, canonical_new_sub);
@@ -1534,7 +1534,7 @@ async fn a_restored_jailed_subagent_gets_no_language_server_from_its_parent() {
             entries
                 .iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is registered");
     let agent = agent.lock().await;
@@ -1837,7 +1837,7 @@ fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u6
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(AgentHandle::new(
+        agent: crate::AgentState::Loaded(AgentHandle::new(
             Agent::new(AgentConfig::default()).unwrap(),
         )),
         mailbox: Mailbox::new(),
@@ -2235,7 +2235,7 @@ async fn a_restored_subagent_roots_its_policy_at_the_validated_cwd() {
         .with(|v| {
             v.iter()
                 .find(|e| e.restored.is_some())
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is live");
     let restored = restored.lock().await;
@@ -2402,7 +2402,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
         .with(|v| {
             v.iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is live");
     assert!(
@@ -2528,7 +2528,7 @@ async fn a_restored_writer_waits_for_its_tree_while_the_cap_has_room() {
         .with(|v| {
             v.iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("the restored run is live");
     assert!(
@@ -3395,7 +3395,7 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
         .with(|v| {
             v.iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("agent handle");
     assert_eq!(
@@ -3802,7 +3802,7 @@ async fn a_restore_after_a_model_switch_keeps_the_runs_own_provider() {
             entries
                 .iter()
                 .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
+                .and_then(|e| e.agent.loaded().cloned())
         })
         .expect("a live agent");
     let restored = restored.lock().await;

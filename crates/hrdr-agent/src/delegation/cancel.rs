@@ -386,7 +386,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         let agents: Vec<_> = self.live.with(|v| {
             v.iter()
                 .filter(|e| e.bg_id == Some(id))
-                .filter_map(|e| e.agent.clone())
+                .filter_map(|e| e.agent.loaded().cloned())
                 .collect()
         });
         for agent in agents {

@@ -185,7 +185,7 @@ impl SettledRun {
         assert!(result.contains("sub work done"), "{result}");
 
         let agent = live
-            .with(|v| v.iter().find_map(|e| e.agent.clone()))
+            .with(|v| v.iter().find_map(|e| e.agent.loaded().cloned()))
             .expect("the run's agent is held");
         let record = live.subagent_runs().remove(0);
         let session_dir = ts_dir.path().parent().unwrap().to_path_buf();

@@ -322,7 +322,7 @@ fn register_probe(live: &AgentRegistry, bg_id: u64, running: bool) -> u64 {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(AgentHandle::new(
+        agent: crate::AgentState::Loaded(AgentHandle::new(
             Agent::new(AgentConfig::default()).unwrap(),
         )),
         mailbox: Mailbox::new(),

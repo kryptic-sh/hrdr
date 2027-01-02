@@ -672,7 +672,7 @@ async fn subagent_background_commands_appear_session_wide_in_status_panel_list_a
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: None,
+        agent: hrdr_agent::AgentState::Unloaded,
         mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,

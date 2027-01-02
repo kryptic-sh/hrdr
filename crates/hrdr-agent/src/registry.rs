@@ -34,6 +34,7 @@ mod record;
 mod retention;
 mod runs;
 mod spend;
+mod state;
 mod tap;
 mod turns;
 
@@ -74,6 +75,7 @@ pub use retention::{
     Retention,
     TurnEnd,
 };
+pub use state::AgentState;
 pub use tap::EventTap;
 pub(crate) use tap::notify;
 pub(crate) use turns::panic_message;
@@ -263,7 +265,7 @@ impl AgentRegistry {
         let released = self.with(|v| {
             v.iter_mut()
                 .find(|e| e.key == MAIN_KEY)
-                .and_then(|e| e.agent.take())
+                .map(|e| std::mem::replace(&mut e.agent, AgentState::Unloaded))
         });
         // Outside the registry's lock: dropping it can drop the agent.
         drop(released);
@@ -308,7 +310,7 @@ impl AgentRegistry {
         self.with(|entries| {
             entries
                 .iter()
-                .filter(|e| !e.is_view_only_restored())
+                .filter(|e| !e.is_view_only())
                 .map(|e| {
                     let owner = if e.owns_session() {
                         None
@@ -454,7 +456,7 @@ impl AgentRegistry {
                 turn: crate::TurnStats::default(),
                 // Nobody delegated to it and nothing waits on its answer — the
                 // reason `done`/`delivered` below are meaningless for it.
-                agent: Some(agent),
+                agent: AgentState::Loaded(agent),
                 mailbox,
                 running: false,
                 compacting: false,
@@ -524,7 +526,7 @@ impl AgentRegistry {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
-                agent: None,
+                agent: AgentState::Unloaded,
                 mailbox,
                 running: false,
                 compacting: false,
@@ -560,7 +562,7 @@ impl AgentRegistry {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| Some((e.agent.clone()?, Arc::clone(&e.mailbox))))
+                .and_then(|e| Some((e.agent.loaded()?.clone(), Arc::clone(&e.mailbox))))
         })
     }
 

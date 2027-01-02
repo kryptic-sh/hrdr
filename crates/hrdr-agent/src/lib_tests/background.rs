@@ -947,7 +947,7 @@ async fn drain_background_keeps_the_row_of_a_still_addressable_run() {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: TurnStats::default(),
-            agent: Some(AgentHandle::new(
+            agent: crate::AgentState::Loaded(AgentHandle::new(
                 Agent::new(AgentConfig::default()).unwrap(),
             )),
             mailbox: crate::Mailbox::new(),
@@ -1404,7 +1404,7 @@ fn background_abort_cleans_up_registry_and_live() {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: TurnStats::default(),
-                agent: Some(AgentHandle::new(
+                agent: crate::AgentState::Loaded(AgentHandle::new(
                     Agent::new(AgentConfig::default()).unwrap(),
                 )),
                 mailbox: crate::Mailbox::new(),
@@ -1530,7 +1530,7 @@ fn clear_removes_all_background_entries_keeps_main() {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: TurnStats::default(),
-                agent: Some(AgentHandle::new(
+                agent: crate::AgentState::Loaded(AgentHandle::new(
                     Agent::new(AgentConfig::default()).unwrap(),
                 )),
                 mailbox: crate::Mailbox::new(),

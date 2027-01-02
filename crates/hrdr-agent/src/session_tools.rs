@@ -1186,7 +1186,7 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: None,
+            agent: crate::AgentState::Unloaded,
             mailbox: crate::Mailbox::new(),
             running: true,
             compacting: false,
@@ -1409,7 +1409,7 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: Some(AgentHandle::new(
+            agent: crate::AgentState::Loaded(AgentHandle::new(
                 crate::Agent::new(AgentConfig::default()).unwrap(),
             )),
             mailbox: crate::Mailbox::new(),

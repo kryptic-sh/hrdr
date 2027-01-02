@@ -113,7 +113,7 @@ pub(crate) fn entry(key: u64) -> AgentEntry {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
-        agent: Some(AgentHandle::new(agent)),
+        agent: crate::AgentState::Loaded(AgentHandle::new(agent)),
         mailbox: Mailbox::new(),
         running: true,
         compacting: false,
@@ -289,7 +289,7 @@ fn a_restored_run_is_a_view_only_row() {
             "the confinement it ran under, not a default"
         );
         assert!(
-            e.agent.is_none(),
+            e.agent.loaded().is_none(),
             "no Agent is built for a restored run — a default one would carry \
                  the full write-capable tool set"
         );

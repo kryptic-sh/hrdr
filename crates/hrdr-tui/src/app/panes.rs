@@ -70,7 +70,7 @@ impl App {
                     entries
                         .iter()
                         .find(|e| {
-                            e.is_view_only_restored()
+                            e.is_view_only()
                                 && e.transcript_dir.as_ref() == Some(dir)
                                 && e.transcript_stem.as_ref() == Some(stem)
                         })
@@ -143,7 +143,7 @@ impl App {
                     .iter()
                     .find(|e| e.key == active.key())
                     .and_then(|e| {
-                        if e.is_view_only_restored() {
+                        if e.is_view_only() {
                             return None;
                         }
                         Some((e.key, e.transcript_dir.clone()?, e.transcript_stem.clone()?))

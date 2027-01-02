@@ -311,7 +311,7 @@ impl Agent {
         }
         let already_live = self.registry.with(|v| {
             v.iter().any(|e| {
-                e.agent.is_some()
+                !e.is_view_only()
                     && e.transcript_dir.as_ref().map(ChildTranscriptDir::relative)
                         == Some(&record.transcript_dir)
                     && e.transcript_stem
@@ -413,7 +413,7 @@ impl Agent {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: TurnStats::default(),
-            agent: Some(sub.clone()),
+            agent: AgentState::Loaded(sub.clone()),
             mailbox: Arc::clone(&mailbox),
             running: false,
             compacting: false,
