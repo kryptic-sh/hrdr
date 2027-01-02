@@ -37,15 +37,14 @@ Verified against the tree on 2027-01-01.
   `status` (`QuotaMeterStatus`: `ok`, `warning`, `exceeded`, or `unknown` for a
   status hrdr does not know, which is shown as neutral).
   `QuotaMeter::percent_used` is `used_pct`, else `used / limit`. `UsageSource`
-  says where the remote figures came from: `response_headers`, `stream_event`,
-  `acp`, `too_many_requests` (a 429), `http_fetch` or `none`. A `QuotaReport` is
-  what a backend reads off a model response, or off the refusal of one:
-  `source`, `received_at`, `tier` and `pools`. `QuotaPool::lapsed` is an
-  exhausted pool whose every meter's `resets_at` has passed; the TUI leaves such
-  a pool off the page, the `quota` map and the badge, whatever its source (an
-  ACP agent's snapshot or a 429). Snapshots and reports are held in memory only
-  (`App::provider_usage`, `AgentUsage::quota`), so changing their shape needs no
-  migration.
+  says where the remote figures came from: `acp`, `too_many_requests` (a 429),
+  `http_fetch` or `none`. A `QuotaReport` is what a backend reads off the
+  refusal of a model request: `source`, `received_at` and `pools`.
+  `QuotaPool::lapsed` is an exhausted pool whose every meter's `resets_at` has
+  passed; the TUI leaves such a pool off the page, the `quota` map and the
+  badge, whatever its source (an ACP agent's snapshot or a 429). Snapshots and
+  reports are held in memory only (`App::provider_usage`, `AgentUsage::quota`),
+  so changing their shape needs no migration.
 - **The local ledger** is `usage_ledger_path()`
   (`$XDG_DATA_HOME/hrdr/usage-ledger.jsonl`), one `UsageLedgerEntry` per model
   call, appended by `Agent::record_usage_ledger` from the normal, compaction and

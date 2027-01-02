@@ -1,7 +1,6 @@
 //! OpenAI **Responses API** backend (`POST {base_url}/responses`).
 //!
-//! This is the wire the ChatGPT/Codex OAuth token talks to
-//! (`https://chatgpt.com/backend-api/codex/responses`). hrdr's internal
+//! This is the wire a ChatGPT plan login and xAI's API talk. hrdr's internal
 //! conversation is OpenAI *chat-completions*-shaped (`role`/`content`/
 //! `tool_calls`/`tool_call_id`); the Responses API is a different protocol —
 //! `system` hoisted to a top-level `instructions` string, history carried as a
@@ -23,11 +22,8 @@
 //! its entire plan on every tool round. See [`build_body`] for why that is
 //! correct here when feeding back prior reasoning is wrong everywhere else.
 //!
-//! Auth: `Authorization: Bearer <access_token>`, plus (when present as
-//! provider-configured extra headers) `ChatGPT-Account-Id: <id>`. `originator:
-//! hrdr` is always sent. The OAuth access token arrives as the client's
-//! `api_key`; the account id arrives via [`crate::Client::set_headers`] (the
-//! existing extra-headers mechanism) — no hrdr-agent dependency is introduced.
+//! Auth: `Authorization: Bearer <token>`, the client's `api_key`: an API key or
+//! a plan's access token. `originator: hrdr` is sent except on a ChatGPT plan.
 //!
 //! [`Accumulator`]: crate::Accumulator
 
@@ -58,7 +54,7 @@ use crate::types::{
 /// history.
 ///
 /// - Every `Role::System` message is hoisted into the top-level `instructions`
-///   string (joined with blank lines), matching how the Codex endpoint consumes
+///   string (joined with blank lines), matching how the Responses API consumes
 ///   the system prompt.
 /// - `Role::User` → `{ role:"user", content:[{type:"input_text", text}] }`.
 /// - `Role::Assistant` → its captured `responses_reasoning_items` verbatim
@@ -112,7 +108,6 @@ use crate::types::{
 ///
 /// [`ChatMessage::responses_reasoning_items`]: crate::ChatMessage::responses_reasoning_items
 #[allow(clippy::too_many_arguments)]
-#[cfg(test)]
 pub(crate) fn build_body(
     model: &str,
     effort: Option<&str>,
@@ -163,30 +158,28 @@ pub(crate) fn build_body_with_mode(
                 object.insert("namespace".to_string(), json!("functions"));
             }
         }
-        let additional_tools = if functions.is_empty() {
-            Vec::new()
-        } else {
-            vec![json!({
-                "type": "namespace",
-                "name": "functions",
-                "description": "",
-                "tools": functions,
-            })]
-        };
-        input.insert(
-            0,
-            json!({
-                "type": "additional_tools",
-                "role": "developer",
-                "tools": additional_tools,
-            }),
-        );
         if !instructions.is_empty() {
             input.insert(
-                1,
+                0,
                 json!({
                     "role": "developer",
                     "content": [{ "type": "input_text", "text": instructions }],
+                }),
+            );
+        }
+        // Ahead of the prompt, and left out when there are no tools.
+        if !functions.is_empty() {
+            input.insert(
+                0,
+                json!({
+                    "type": "additional_tools",
+                    "role": "developer",
+                    "tools": [{
+                        "type": "namespace",
+                        "name": "functions",
+                        "description": "",
+                        "tools": functions,
+                    }],
                 }),
             );
         }
@@ -204,14 +197,11 @@ pub(crate) fn build_body_with_mode(
         body["instructions"] = json!(instructions);
     }
 
+    // Responses Lite in full also sends `reasoning.context` and
+    // `parallel_tool_calls: false`. The plan route is not known to take them,
+    // and parallel calls are the API's default, which hrdr runs.
     if let Some(level) = effort.and_then(crate::normalize_effort) {
-        body["reasoning"] = if responses_lite {
-            json!({ "effort": level, "context": "all_turns" })
-        } else {
-            json!({ "effort": level })
-        };
-    } else if responses_lite {
-        body["reasoning"] = json!({ "context": "all_turns" });
+        body["reasoning"] = json!({ "effort": level });
     }
     if let Some(n) = max_tokens {
         body["max_output_tokens"] = json!(n);
@@ -226,9 +216,7 @@ pub(crate) fn build_body_with_mode(
         body["prompt_cache_key"] = json!(key);
     }
 
-    if responses_lite {
-        body["parallel_tool_calls"] = json!(false);
-    } else if !tools.is_empty() {
+    if !responses_lite && !tools.is_empty() {
         body["tools"] = Value::Array(tools.iter().map(function_tool).collect());
     }
 
@@ -367,32 +355,26 @@ fn build_request(
     base_url: &str,
     api_key: Option<&str>,
     body: &Value,
-    responses_lite: bool,
     chatgpt_plan: bool,
     extra_headers: &[(String, String)],
 ) -> reqwest::RequestBuilder {
     let mut req = http.post(format!("{base_url}/responses"));
-    // The Codex endpoint identifies the client via `originator` and expects it;
-    // the same header goes to xAI's. The documented ChatGPT plan route takes no
-    // Codex header.
+    // `originator` names the client. The documented ChatGPT plan route takes no
+    // such header.
     if !chatgpt_plan {
         req = req.header("originator", "hrdr");
     }
     req = req.json(body);
-    if responses_lite && !chatgpt_plan {
-        req = req.header("x-openai-internal-codex-responses-lite", "true");
-    }
     if let Some(key) = api_key {
         req = req.bearer_auth(key);
     }
-    // Provider-configured extra headers carry `ChatGPT-Account-Id` (and anything
-    // else the integrator sets via `Client::set_headers`). Auth-type names are
-    // filtered out, so the Bearer above stays the only credential on the request
-    // (see `crate::client::apply_extra_headers`).
+    // Provider-configured extra headers are whatever the integrator sets via
+    // `Client::set_headers`. Auth-type names are filtered out, so the Bearer
+    // above stays the only credential on the request (see
+    // `crate::client::apply_extra_headers`).
     let req = crate::client::apply_extra_headers(req, extra_headers);
     crate::client::apply_chatgpt_session_header(
         req,
-        base_url,
         chatgpt_plan,
         body["prompt_cache_key"].as_str(),
         extra_headers,
@@ -408,18 +390,12 @@ fn build_request(
 /// `error_response` / `sse` wire-log records (see [`crate::client::log_wire`]),
 /// mirroring [`crate::anthropic::chat_stream`].
 ///
-/// `quota` is the client's shared slot for the account's plan windows: the
-/// response's `x-codex-*` headers replace it before the body is consumed, and
-/// each `codex.rate_limits` event in the stream is folded into it as it
-/// arrives (see [`crate::codex_quota`]).
-///
 /// `gate` is the client's admission gate for this provider: the response's
 /// rate-limit headers are reported to it on arrival so it paces the requests
 /// that follow.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn chat_stream(
     http: &reqwest::Client,
-    quota: &std::sync::Arc<std::sync::Mutex<Option<crate::QuotaReport>>>,
     gate: &crate::ProviderGate,
     base_url: &str,
     api_key: Option<&str>,
@@ -429,7 +405,6 @@ pub(crate) async fn chat_stream(
     top_p: Option<f32>,
     max_tokens: Option<u32>,
     prompt_cache_key: Option<&str>,
-    responses_lite: bool,
     chatgpt_plan: bool,
     extra_headers: &[(String, String)],
     messages: &[ChatMessage],
@@ -440,7 +415,7 @@ pub(crate) async fn chat_stream(
         // No temperature, top_p or output cap: the route refuses them.
         crate::chatgpt_plan::build_body(model, effort, prompt_cache_key, messages, tools)
     } else {
-        build_body_with_mode(
+        build_body(
             model,
             effort,
             temperature,
@@ -449,19 +424,10 @@ pub(crate) async fn chat_stream(
             prompt_cache_key,
             messages,
             tools,
-            responses_lite,
         )
     };
     let url = format!("{base_url}/responses");
-    let req = build_request(
-        http,
-        base_url,
-        api_key,
-        &body,
-        responses_lite,
-        chatgpt_plan,
-        extra_headers,
-    );
+    let req = build_request(http, base_url, api_key, &body, chatgpt_plan, extra_headers);
 
     // Log before the send, not after: the round-trip and the status check below
     // both happen here, so logging afterwards would miss exactly the requests
@@ -492,14 +458,6 @@ pub(crate) async fn chat_stream(
     // rather than the usual rescue; the text scan in `retry_after_hint` is what
     // catches the common phrasing.
     let retry_after = crate::client::retry_after_from_headers(resp.headers());
-    // The account's plan windows, read off the same response before the body is
-    // consumed. Stored unconditionally, as the Anthropic backend stores its
-    // rate limits: a response that carries none means the account reported
-    // none, and an older reading left standing would describe usage that has
-    // moved on.
-    *quota.lock().unwrap_or_else(|p| p.into_inner()) =
-        crate::codex_quota::codex_quota_from_headers(resp.headers(), crate::client::now_unix());
-    let quota = std::sync::Arc::clone(quota);
     let idle = timeouts.idle;
     let base_url = base_url.to_string();
     let stream = async_stream::try_stream! {
@@ -534,13 +492,6 @@ pub(crate) async fn chat_stream(
                 let ev: Value = serde_json::from_str(data)
                     .with_context(|| format!("decoding stream event: {}", crate::endpoint::quoted(&base_url, data)))?;
                 let out = map_event(&mut state, &ev, retry_after)?;
-                if let Some(update) = state.quota_update.take() {
-                    let mut slot = quota.lock().unwrap_or_else(|p| p.into_inner());
-                    match slot.as_mut() {
-                        Some(report) => report.merge(update),
-                        None => *slot = Some(update),
-                    }
-                }
                 if let Some(out) = out {
                     yield out;
                 }
@@ -604,9 +555,6 @@ struct StreamState {
     /// budget — the synthetic chunk that carries these has no choices, so the
     /// Accumulator's byte check never sees them (see `capture_reasoning_item`).
     captured_bytes: usize,
-    /// The reading a `codex.rate_limits` event just gave, for [`chat_stream`]
-    /// to fold into the client's quota slot and clear.
-    quota_update: Option<crate::QuotaReport>,
     /// The endpoint, whose credentials a quoted event must not show.
     base_url: String,
 }
@@ -627,20 +575,13 @@ fn map_event(
 ) -> Result<Option<ChatChunk>> {
     let kind = ev.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
-        // The account's plan windows, for the client's quota slot; nothing for
-        // the accumulator.
-        "codex.rate_limits" => {
-            state.quota_update =
-                crate::codex_quota::codex_quota_from_event(ev, crate::client::now_unix());
-            Ok(None)
-        }
         // Incremental assistant text.
         "response.output_text.delta" => {
             let delta = ev.get("delta").and_then(Value::as_str).unwrap_or("");
             Ok((!delta.is_empty()).then(|| text_chunk(delta.to_string())))
         }
         // Incremental reasoning summary/text (only surfaced when the server
-        // streams it; the Codex models may or may not).
+        // streams it; a model may or may not).
         "response.reasoning_text.delta"
         | "response.reasoning_summary_text.delta"
         | "response.reasoning_summary.delta" => {
@@ -1139,7 +1080,7 @@ mod tests {
             Some("max"),
             None,
             None,
-            Some(8192),
+            None,
             Some("conversation-key"),
             &[sys("base instructions"), user("go")],
             &tools,
@@ -1148,13 +1089,9 @@ mod tests {
 
         assert!(body.get("instructions").is_none(), "{body}");
         assert!(body.get("tools").is_none(), "{body}");
-        assert_eq!(body["parallel_tool_calls"], false);
+        assert!(body.get("parallel_tool_calls").is_none(), "{body}");
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
-        assert_eq!(
-            body["reasoning"],
-            json!({"effort": "max", "context": "all_turns"})
-        );
-        assert_eq!(body["max_output_tokens"], 8192);
+        assert_eq!(body["reasoning"], json!({"effort": "max"}));
         assert_eq!(body["prompt_cache_key"], "conversation-key");
         assert_eq!(body["input"][0]["type"], "additional_tools");
         assert_eq!(body["input"][0]["role"], "developer");
@@ -1179,7 +1116,7 @@ mod tests {
             &[],
             true,
         );
-        let image = &image_body["input"][1]["content"][0];
+        let image = &image_body["input"][0]["content"][0];
         assert_eq!(image["type"], "input_image");
         assert!(image.get("detail").is_none(), "{image_body}");
 
@@ -1194,7 +1131,7 @@ mod tests {
             &[],
             true,
         );
-        assert_eq!(ultra["reasoning"], json!({"context": "all_turns"}));
+        assert!(ultra.get("reasoning").is_none(), "{ultra}");
     }
 
     /// `build_body` with everything optional left off.
@@ -1425,11 +1362,11 @@ mod tests {
         assert_eq!(first["prompt_cache_key"], "hrdr-agent-0f1e2d3c");
     }
 
-    const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+    const PLAN_BASE_URL: &str = "https://api.openai.com/v1";
 
     /// The request [`build_request`] makes for a conversation holding
-    /// `messages`, built but never sent: the endpoint is recognised by its URL,
-    /// so no loopback server can stand in for it.
+    /// `messages`, built but never sent: a plan request unless the URL is
+    /// another provider's.
     fn built_request(
         base_url: &str,
         key: Option<&str>,
@@ -1442,8 +1379,7 @@ mod tests {
             base_url,
             Some("test-token"),
             &body,
-            false,
-            false,
+            base_url == PLAN_BASE_URL,
             extra_headers,
         )
         .build()
@@ -1461,7 +1397,7 @@ mod tests {
 
     #[test]
     fn a_chatgpt_request_names_its_prompt_cache_key_as_the_session_id() {
-        let request = built_request(CHATGPT_BASE_URL, Some("0f1e2d3c"), &[user("hi")], &[]);
+        let request = built_request(PLAN_BASE_URL, Some("0f1e2d3c"), &[user("hi")], &[]);
         let bytes = request.body().and_then(|body| body.as_bytes()).unwrap();
         let body: Value = serde_json::from_slice(bytes).unwrap();
         assert_eq!(
@@ -1474,8 +1410,8 @@ mod tests {
     #[test]
     fn a_chatgpt_conversation_keeps_one_session_id_across_requests() {
         let key = Some("0f1e2d3c");
-        let first = built_request(CHATGPT_BASE_URL, key, &[user("one")], &[]);
-        let second = built_request(CHATGPT_BASE_URL, key, &[user("one"), user("two")], &[]);
+        let first = built_request(PLAN_BASE_URL, key, &[user("one")], &[]);
+        let second = built_request(PLAN_BASE_URL, key, &[user("one"), user("two")], &[]);
         assert_eq!(session_ids(&first), ["0f1e2d3c"]);
         assert_eq!(session_ids(&second), session_ids(&first));
     }
@@ -1488,24 +1424,19 @@ mod tests {
 
     #[test]
     fn a_chatgpt_request_without_a_cache_key_carries_no_session_id() {
-        let request = built_request(CHATGPT_BASE_URL, None, &[user("hi")], &[]);
+        let request = built_request(PLAN_BASE_URL, None, &[user("hi")], &[]);
         assert!(session_ids(&request).is_empty());
     }
 
     #[test]
     fn a_configured_session_id_header_replaces_ours() {
         let configured = [("Session-Id".to_string(), "operator".to_string())];
-        let request = built_request(
-            CHATGPT_BASE_URL,
-            Some("0f1e2d3c"),
-            &[user("hi")],
-            &configured,
-        );
+        let request = built_request(PLAN_BASE_URL, Some("0f1e2d3c"), &[user("hi")], &configured);
         assert_eq!(session_ids(&request), ["operator"]);
     }
 
     #[test]
-    fn a_plan_request_takes_the_session_id_and_no_codex_header() {
+    fn a_plan_request_takes_the_session_id_and_no_originator() {
         let body = build_body("m", None, None, None, None, Some("key"), &[user("hi")], &[]);
         let request = build_request(
             &crate::client_builder().build().unwrap(),
@@ -1513,19 +1444,12 @@ mod tests {
             Some("test-token"),
             &body,
             true,
-            true,
             &[],
         )
         .build()
         .expect("the request builds");
         assert_eq!(session_ids(&request), ["key"]);
-        for private in [
-            "originator",
-            "x-openai-internal-codex-responses-lite",
-            "chatgpt-account-id",
-        ] {
-            assert!(!request.headers().contains_key(private), "{private}");
-        }
+        assert!(!request.headers().contains_key("originator"));
     }
 
     #[test]
@@ -2211,19 +2135,7 @@ mod tests {
     /// the byte loop above (the reasoning-item flush, the missing-terminator
     /// truncation error) is reachable from a test only this way.
     async fn codex_stream(body: &'static str) -> (Vec<ChatChunk>, Option<anyhow::Error>) {
-        let (chunks, err, _) = codex_stream_with_headers("", body).await;
-        (chunks, err)
-    }
-
-    /// [`codex_stream`] with `headers` (each `Name: value\r\n`-terminated) on
-    /// the response, also handing back the client, whose quota slot the
-    /// response and its stream have filled by then.
-    async fn codex_stream_with_headers(
-        headers: &'static str,
-        body: &'static str,
-    ) -> (Vec<ChatChunk>, Option<anyhow::Error>, crate::Client) {
-        let base_url =
-            crate::client::serve_response_with_headers("HTTP/1.1 200 OK", headers, body).await;
+        let base_url = crate::client::serve_response("HTTP/1.1 200 OK", body).await;
         let mut client = crate::Client::new(base_url, Some("test-token".to_string()), "gpt-5.5");
         client.set_backend_for_test(crate::client::Backend::Responses);
         let mut stream = client
@@ -2237,66 +2149,7 @@ mod tests {
                 Err(e) => err = Some(e),
             }
         }
-        (chunks, err, client)
-    }
-
-    /// The response's `x-codex-*` headers fill the client's quota slot, and a
-    /// `codex.rate_limits` event later in the stream updates the limit it names
-    /// and the credits and adds the plan, leaving the other limit as the
-    /// headers reported it.
-    #[tokio::test]
-    async fn the_quota_headers_and_the_rate_limits_event_reach_the_clients_quota_slot() {
-        let headers = "x-codex-primary-used-percent: 10\r\n\
-                       x-codex-primary-window-minutes: 300\r\n\
-                       x-codex-limit-name: GPT-5.5\r\n\
-                       x-codex-other-primary-used-percent: 20\r\n";
-        let body = "event: codex.rate_limits\n\
-                    data: {\"type\":\"codex.rate_limits\",\"plan_type\":\"pro\",\"rate_limits\":{\"primary\":{\"used_percent\":35.0,\"window_minutes\":300,\"reset_at\":1800003600},\"secondary\":{\"used_percent\":5.0,\"window_minutes\":10080}},\"credits\":{\"has_credits\":true,\"unlimited\":false,\"balance\":\"12\"}}\n\n\
-                    event: response.output_text.delta\n\
-                    data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
-                    event: response.completed\n\
-                    data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
-        let (chunks, err, client) = codex_stream_with_headers(headers, body).await;
-        assert!(err.is_none(), "{:#}", err.unwrap());
-        let text: String = chunks
-            .iter()
-            .flat_map(|c| &c.choices)
-            .filter_map(|c| c.delta.content.clone())
-            .collect();
-        assert_eq!(text, "hi", "the event yields nothing for the accumulator");
-
-        let report = client.quota_report().expect("the response reported quota");
-        assert_eq!(report.source, crate::UsageSource::StreamEvent);
-        assert_eq!(report.tier.as_deref(), Some("pro"));
-        let ids: Vec<&str> = report.pools.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["codex", "codex_other", "credits"]);
-        let codex = &report.pools[0];
-        assert_eq!(
-            codex.label.as_deref(),
-            Some("GPT-5.5"),
-            "the event keeps the name the headers gave"
-        );
-        let used: Vec<Option<f64>> = codex.meters.iter().map(|m| m.used_pct).collect();
-        assert_eq!(used, [Some(35.0), Some(5.0)], "the event's later reading");
-        assert_eq!(codex.meters[1].window_secs, Some(604_800));
-        assert_eq!(
-            report.pools[1].meters[0].used_pct,
-            Some(20.0),
-            "a limit the event does not name stays as the headers reported it"
-        );
-        assert_eq!(report.pools[2].meters[0].remaining, Some(12.0));
-    }
-
-    /// A response with no quota headers and no event leaves the slot empty —
-    /// the control for the test above, so its green cannot come from a slot
-    /// that something else filled.
-    #[tokio::test]
-    async fn a_response_without_quota_leaves_the_clients_quota_slot_empty() {
-        let body = "event: response.completed\n\
-                    data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
-        let (_, err, client) = codex_stream_with_headers("", body).await;
-        assert!(err.is_none(), "{:#}", err.unwrap());
-        assert_eq!(client.quota_report(), None);
+        (chunks, err)
     }
 
     /// The control for the truncation test below: a stream that DOES terminate

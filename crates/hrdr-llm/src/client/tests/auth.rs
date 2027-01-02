@@ -18,7 +18,7 @@ fn auth_header_names_match_case_insensitively() {
     // Headers that merely look adjacent are not auth and must pass through.
     for name in [
         "anthropic-version",
-        "ChatGPT-Account-Id",
+        "X-Account-Id",
         "x-api-key-id",
         "proxy-authorization",
     ] {
@@ -41,7 +41,7 @@ fn extra_headers_cannot_duplicate_or_forge_the_credential() {
         ),
         ("X-API-Key".to_string(), "forged".to_string()),
         ("api-key".to_string(), "forged".to_string()),
-        ("ChatGPT-Account-Id".to_string(), "acct-1".to_string()),
+        ("X-Account-Id".to_string(), "acct-1".to_string()),
     ]);
     let req = client
         .auth(client.http.post(client.url("chat/completions")))
@@ -57,11 +57,7 @@ fn extra_headers_cannot_duplicate_or_forge_the_credential() {
     assert!(req.headers().get("api-key").is_none());
     // A non-auth extra header still rides along untouched.
     assert_eq!(
-        req.headers()
-            .get("chatgpt-account-id")
-            .unwrap()
-            .to_str()
-            .unwrap(),
+        req.headers().get("x-account-id").unwrap().to_str().unwrap(),
         "acct-1"
     );
 }

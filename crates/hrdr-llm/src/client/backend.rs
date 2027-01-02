@@ -5,16 +5,15 @@
 use super::request::openrouter_pdf_plugins;
 
 /// Which wire protocol the endpoint speaks. Auto-detected from `base_url`
-/// (Anthropic's own host → native Messages API; the ChatGPT/Codex `/codex/`
-/// endpoint and xAI's host → the OpenAI Responses API), else the OpenAI
+/// (Anthropic's own host → native Messages API; xAI's host → the OpenAI
+/// Responses API), else the OpenAI
 /// chat-completions shape every other server uses.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     OpenAi,
     Anthropic,
-    /// OpenAI **Responses API** — the ChatGPT/Codex OAuth endpoint
-    /// (`https://chatgpt.com/backend-api/codex/responses`) and xAI's API
+    /// OpenAI **Responses API** — a ChatGPT plan login and xAI's API
     /// (`https://api.x.ai/v1/responses`). See [`crate::codex`].
     Responses,
 }
@@ -131,27 +130,18 @@ pub(super) fn detect_backend_for_model(base_url: &str, model: &str) -> Backend {
 
 /// Detect the wire protocol from `base_url`:
 /// - `api.anthropic.com` → native Anthropic Messages API (unlocks caching).
-/// - `chatgpt.com` with a `/codex/` path → the OpenAI Responses API (the
-///   ChatGPT/Codex OAuth endpoint); the client POSTs to `{base_url}/responses`,
-///   so point it at `https://chatgpt.com/backend-api/codex`.
-/// - `api.x.ai` → the OpenAI Responses API too: xAI's own API is implemented on
-///   it, at `{base_url}/responses` for `https://api.x.ai/v1`.
+/// - `api.x.ai` → the OpenAI Responses API: xAI's own API is implemented on it,
+///   at `{base_url}/responses` for `https://api.x.ai/v1`.
 /// - anything else → the OpenAI chat-completions shape.
 pub(super) fn detect_backend(base_url: &str) -> Backend {
     let host = url_host(base_url);
     if host == "api.anthropic.com" || host.ends_with(".anthropic.com") {
         Backend::Anthropic
-    } else if is_codex_endpoint(host, base_url) || is_xai_host(host) {
+    } else if is_xai_host(host) {
         Backend::Responses
     } else {
         Backend::OpenAi
     }
-}
-
-/// Whether the URL is the ChatGPT/Codex OAuth endpoint: `chatgpt.com` (or a
-/// subdomain of it) carrying a `/codex` path.
-pub(super) fn is_codex_endpoint(host: &str, base_url: &str) -> bool {
-    (host == "chatgpt.com" || host.ends_with(".chatgpt.com")) && base_url.contains("/codex")
 }
 
 /// Whether `host` is xAI's API host (`api.x.ai`) — the endpoint hrdr's built-in

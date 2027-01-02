@@ -790,7 +790,6 @@ mod tests {
             },
             crate::ChatGptModel {
                 slug: "hidden-astra".to_string(),
-                use_responses_lite: true,
                 picker_visible: false,
                 ..Default::default()
             },

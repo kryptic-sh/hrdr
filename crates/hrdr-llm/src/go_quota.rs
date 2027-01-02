@@ -63,7 +63,6 @@ pub(crate) fn go_quota_from_refusal(
     Some(QuotaReport {
         source: UsageSource::TooManyRequests,
         received_at: now,
-        tier: None,
         pools: vec![QuotaPool {
             id: id.clone(),
             label: Some(name.to_string()),
@@ -165,7 +164,6 @@ mod tests {
 
         assert_eq!(report.source, UsageSource::TooManyRequests);
         assert_eq!(report.received_at, 1_000);
-        assert_eq!(report.tier, None);
         assert_eq!(report.pools.len(), 1);
         let pool = &report.pools[0];
         assert_eq!(pool.id, "5_hour");

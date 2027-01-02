@@ -42,30 +42,12 @@ pub(crate) fn build_body(
         true,
     );
     if let Some(input) = body["input"].as_array_mut() {
-        input.retain(|item| {
-            item["type"] != "additional_tools"
-                || item["tools"]
-                    .as_array()
-                    .is_some_and(|tools| !tools.is_empty())
-        });
         for item in input {
             if item["type"] == "reasoning"
                 && let Some(reasoning) = item.as_object_mut()
             {
                 reasoning.remove("id");
                 reasoning.remove("status");
-            }
-        }
-    }
-    // Send only what the route is known to take. `reasoning.context` and
-    // `parallel_tool_calls: false` are the Codex framing's; parallel calls are
-    // the API's default, and hrdr runs them.
-    if let Some(fields) = body.as_object_mut() {
-        fields.remove("parallel_tool_calls");
-        if let Some(reasoning) = fields.get_mut("reasoning").and_then(Value::as_object_mut) {
-            reasoning.remove("context");
-            if reasoning.is_empty() {
-                fields.remove("reasoning");
             }
         }
     }

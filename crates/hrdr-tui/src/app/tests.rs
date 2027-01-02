@@ -1082,9 +1082,8 @@ fn an_identity_switch_clears_the_previous_endpoints_quota() {
             ..Default::default()
         });
         entry.usage.quota = Some(std::sync::Arc::new(hrdr_app::QuotaReport {
-            source: hrdr_app::UsageSource::ResponseHeaders,
+            source: hrdr_app::UsageSource::Acp,
             received_at: 0,
-            tier: Some("plus".to_string()),
             pools: vec![hrdr_app::QuotaPool {
                 id: "codex".to_string(),
                 label: None,
@@ -1152,7 +1151,6 @@ fn a_providers_card_takes_its_newest_refusal_whichever_pane_met_it() {
         Some(std::sync::Arc::new(hrdr_app::QuotaReport {
             source: hrdr_app::UsageSource::TooManyRequests,
             received_at,
-            tier: None,
             pools: vec![hrdr_app::QuotaPool {
                 id: limit.to_string(),
                 label: None,

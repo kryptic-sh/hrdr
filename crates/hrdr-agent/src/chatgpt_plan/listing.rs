@@ -36,9 +36,6 @@ pub struct ChatGptModel {
     pub label: String,
     /// Advertised context window, when the endpoint reports one.
     pub context_window: Option<u32>,
-    /// Whether this model requires Codex's Responses Lite request framing.
-    #[serde(default)]
-    pub use_responses_lite: bool,
     /// Catalog tool exposure mode (`direct`, `code_mode`, or `code_mode_only`).
     /// hrdr transports its existing direct functions through AdditionalTools;
     /// this metadata does not imply Codex's code-mode interpreter is present.
@@ -73,7 +70,6 @@ impl Default for ChatGptModel {
             slug: String::new(),
             label: String::new(),
             context_window: None,
-            use_responses_lite: false,
             tool_mode: None,
             multi_agent_reasoning_effort: None,
             supported_reasoning_efforts: Vec::new(),
@@ -211,10 +207,6 @@ pub fn parse_catalog(v: &Value) -> Result<Vec<ChatGptModel>> {
             slug: slug.to_string(),
             label,
             context_window,
-            use_responses_lite: m
-                .get("use_responses_lite")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
             tool_mode: m
                 .get("tool_mode")
                 .and_then(Value::as_str)
@@ -281,7 +273,6 @@ mod tests {
                 "visibility": "list",
                 "context_window": 272000,
                 "input_modalities": ["text", "image"],
-                "use_responses_lite": true,
                 "tool_mode": "code_mode_only",
                 "multi_agent_reasoning_effort": "xhigh",
                 "supported_reasoning_levels": [
@@ -317,7 +308,6 @@ mod tests {
         let astra = &out[0];
         assert_eq!(astra.context_window, Some(272_000));
         assert_eq!(astra.input_modalities, ["text", "image"]);
-        assert!(astra.use_responses_lite);
         assert_eq!(astra.tool_mode.as_deref(), Some("code_mode_only"));
         assert_eq!(astra.multi_agent_reasoning_effort.as_deref(), Some("xhigh"));
         assert_eq!(

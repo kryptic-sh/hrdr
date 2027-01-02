@@ -18,11 +18,6 @@ pub(crate) fn apply_chatgpt_model_capabilities_from(
 ) {
     // A list's metadata describes the plan's models, not another endpoint's.
     let metadata = metadata.filter(|_| resolved.is_chatgpt_plan());
-    client.set_responses_lite(
-        metadata
-            .as_ref()
-            .is_some_and(|model| model.use_responses_lite),
-    );
     client.set_input_modalities(
         metadata
             .as_ref()

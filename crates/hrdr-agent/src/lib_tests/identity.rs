@@ -240,7 +240,6 @@ fn a_plan_models_capabilities_apply_and_clear_on_switch() {
         super::resolve::plan_derived_with(super::resolve(&cfg.model, &cfg, None).unwrap(), true);
     let astra = ChatGptModel {
         slug: "gpt-6-astra".to_string(),
-        use_responses_lite: true,
         multi_agent_reasoning_effort: Some("xhigh".to_string()),
         input_modalities: vec!["text".to_string(), "image".to_string()],
         ..Default::default()
@@ -255,7 +254,6 @@ fn a_plan_models_capabilities_apply_and_clear_on_switch() {
         &astra_resolved,
         Some(astra.clone()),
     );
-    assert!(client.responses_lite());
     assert_eq!(client.input_modalities().unwrap(), ["text", "image"]);
     assert_eq!(client.ultra_effort_override(), Some("xhigh"));
 
@@ -268,10 +266,6 @@ fn a_plan_models_capabilities_apply_and_clear_on_switch() {
             ..Default::default()
         }),
     );
-    assert!(
-        !client.responses_lite(),
-        "present catalog metadata is authoritative"
-    );
     assert!(client.input_modalities().unwrap().is_empty());
     assert_eq!(client.ultra_effort_override(), None);
 
@@ -282,7 +276,6 @@ fn a_plan_models_capabilities_apply_and_clear_on_switch() {
     );
     let local = super::resolve(&r("local://other"), &cfg, None).unwrap();
     crate::agent_impl::apply_chatgpt_model_capabilities_from(&mut client, &local, None);
-    assert!(!client.responses_lite());
     assert_eq!(client.input_modalities(), None);
     assert_eq!(client.ultra_effort_override(), None);
 }

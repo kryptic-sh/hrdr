@@ -183,7 +183,7 @@ impl super::App {
     /// the hudr status bar and custom `statusline_command` JSON payload.
     ///
     /// Prefers the focused pane's own live `rate_limits`, then the pools of
-    /// its own live quota report (a ChatGPT/Codex response's), then its quota
+    /// its own live quota report (an OpenCode Go refusal's), then its quota
     /// pools from [`Self::focused_quota_billing`] (its agent's live ACP
     /// snapshot, else the cached pools for that same provider). Pools become
     /// buckets through [`hrdr_app::quota_from_pools`]: each meter keyed by its
@@ -218,10 +218,12 @@ impl super::App {
         let pane = self.panes.active_pane();
         // The pane's own live plan windows first: they are the newest reading,
         // and a cached snapshot is only as fresh as the last `/usage` refresh.
-        if let Some(badge) =
-            pane.state().usage.quota.as_ref().and_then(|report| {
-                pools_badge(report.tier.as_deref(), &report.pools, now_unix_secs())
-            })
+        if let Some(badge) = pane
+            .state()
+            .usage
+            .quota
+            .as_ref()
+            .and_then(|report| pools_badge(None, &report.pools, now_unix_secs()))
         {
             return Some(badge);
         }

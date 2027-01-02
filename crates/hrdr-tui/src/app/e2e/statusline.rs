@@ -1296,12 +1296,12 @@ async fn each_agents_usage_row_shows_its_own_spend() {
     );
 }
 
-/// A ChatGPT/Codex pane's plan windows reach the status line's `quota` map
+/// A pane's reported windows reach the status line's `quota` map
 /// and the native bar's badge from the moment its response reports them,
 /// without `/usage` having been opened — and a fresh report is not hidden behind
 /// an older cached snapshot.
 #[tokio::test]
-async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
+async fn a_panes_quota_report_fills_the_status_line_quota_map_and_the_badge() {
     let mut h = Harness::new(vec![]).await;
     h.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
         entry.provider = Some("chatgpt".to_string());
@@ -1327,11 +1327,9 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
         state: Some(hrdr_app::QuotaPoolState::Available),
         meters,
     };
-    // What the Codex parser makes of a `codex.rate_limits` event.
     let report = hrdr_app::QuotaReport {
-        source: hrdr_app::UsageSource::StreamEvent,
+        source: hrdr_app::UsageSource::Acp,
         received_at: now,
-        tier: Some("plus".to_string()),
         pools: vec![pool(vec![
             meter("primary", "5h", 30.0, Some(now + 3_600)),
             meter("secondary", "7d", 60.0, None),
@@ -1372,7 +1370,7 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
     assert!(reset > 0 && reset <= 3_600, "{payload}");
     assert_eq!(
         h.app.focused_provider_usage_badge().as_deref(),
-        Some("plus · 5h 30% 7d 60%"),
+        Some("5h 30% 7d 60%"),
         "the native bar shows the live windows before /usage is opened"
     );
 
@@ -1387,7 +1385,7 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
-            source: hrdr_app::UsageSource::ResponseHeaders,
+            source: hrdr_app::UsageSource::HttpFetch,
             fetched_at: Some(now - 600),
             error: None,
             today_cost_usd: None,
@@ -1398,7 +1396,7 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
     h.app.sync_panes();
     assert_eq!(
         h.app.focused_provider_usage_badge().as_deref(),
-        Some("plus · 5h 30% 7d 60%"),
+        Some("5h 30% 7d 60%"),
         "the live reading, not the cached 5%"
     );
 }
@@ -1732,7 +1730,6 @@ async fn a_go_usage_limit_shows_on_the_bar_and_the_open_go_card() {
     let refusal = hrdr_app::QuotaReport {
         source: hrdr_app::UsageSource::TooManyRequests,
         received_at: now,
-        tier: None,
         pools: vec![hrdr_app::QuotaPool {
             id: "5_hour".to_string(),
             label: Some("5 hour".to_string()),

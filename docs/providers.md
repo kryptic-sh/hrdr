@@ -89,12 +89,7 @@ vendor-doc facts.
   `tool_choice: "none"` without `tools` would itself 400 on OpenAI/Anthropic).
   `flatten_tool_protocol` converts `Role::Tool` to user `[tool result]` text,
   drops `tool_calls`, and strips Anthropic thinking / Responses reasoning items.
-  One exception on the wire: a ChatGPT plan's requests (**Responses Lite**
-  framing) always insert `input[0]`
-  `{"type": "additional_tools", …, "tools": []}` (an empty envelope, not a
-  top-level `tools` field). Pinned by
-  `the_wrap_up_request_omits_tools_and_the_tool_protocol` and
-  `codex_responses_lite_empty_tools_envelope_carries_no_functions`.
+  Pinned by `the_wrap_up_request_omits_tools_and_the_tool_protocol`.
 - **Hallucinated wrap-up tool calls are ignored.** A model (or gateway-side tool
   parser) can still emit `tool_calls` even with `tools` omitted. The wrap-up
   branch now drops them with a `Notice` naming them before calling
@@ -361,16 +356,15 @@ which endpoint produced it.
 
 ## ChatGPT prompt-cache routing
 
-- **`session-id` header:** a request on the ChatGPT plan login, or to the
-  ChatGPT Codex endpoint, carries `session-id: <prompt_cache_key>`, so that a
-  conversation's requests reach the same prompt cache. OpenAI does not document
-  the header; the open-source Codex client sends it.
+- **`session-id` header:** a request on the ChatGPT plan login carries
+  `session-id: <prompt_cache_key>`, so that a conversation's requests reach the
+  same prompt cache. OpenAI does not document the header; OpenAI's open-source
+  Codex CLI sends it.
 - **What was measured** (2027-01-02), on `https://api.openai.com/v1/responses`
   with a ChatGPT sign-in token: without the header 2 of 43 requests that
   repeated a prefix reported cached tokens; with one stable `session-id` per
   conversation every repeat hit. `prompt_cache_key`, `thread-id` or
-  `x-codex-turn-state` alone did nothing. The old `chatgpt.com` Codex endpoint
-  is expected to behave the same; that is not measured.
+  `x-codex-turn-state` alone did nothing.
 - **The value is the cache key,** not the client's session id
   (`Client::set_session_id`), which can be a name the user chose. `/clear` mints
   a new one. No key, no header; a configured `session-id` extra header replaces
@@ -498,26 +492,24 @@ preset and the generic ACP `authenticate` handshake it needs are built.
   with `XAI_API_KEY`, endpoint `https://api.x.ai/v1`, no hardcoded default model
   or provider-wide effort default, models.dev `xai` catalog and live
   `/v1/models`, and `prompt_cache_key` sent on xAI requests. Implement the xAI
-  API on the Responses API now by generalising hrdr's Codex-only Responses
-  backend, rather than shipping on Chat Completions first. Key symbols:
-  `BUILTIN_PROVIDERS`, `builtin_provider`, `PROVIDER_ALIASES`,
+  API on the Responses API now by generalising hrdr's Responses backend, then
+  used by one login only, rather than shipping on Chat Completions first. Key
+  symbols: `BUILTIN_PROVIDERS`, `builtin_provider`, `PROVIDER_ALIASES`,
   `ProviderName::is_builtin`/`catalog_key`/`auth_key`, `login_provider_choices`.
 - **The `xai` provider is built.** It is an API-key built-in in
   `BUILTIN_PROVIDERS`, `grok` folds onto `xai` in `PROVIDER_ALIASES`, and
   `builtin_endpoint` carries the endpoint and `XAI_API_KEY`. The generalisation
   of the Responses backend is `detect_backend` in
   `crates/hrdr-llm/src/client/backend.rs`: `api.x.ai` selects
-  `Backend::Responses` (renamed from `Backend::Codex`) exactly as the
-  `chatgpt.com/…/codex` endpoint does, so requests POST to
-  `{base_url}/responses` through the same `codex.rs` code path — streaming
-  events, tool calls, the encrypted-reasoning replay, `store: false` — and
-  `prompt_cache_key` rides on every request (one key per conversation).
-  `provider_auth_state` reports `Key` once a credential resolves, `/login`
-  offers an API-key row, and `/usage` keeps it ledger-only with no console link
-  (no usage source is investigated). **Not verified live:** every claim about
-  what xAI's endpoint returns for these fields rests on the owner's decision
-  plus the vendor documentation, not on a request made from this machine; the
-  first live run is where it is confirmed.
+  `Backend::Responses`, so requests POST to `{base_url}/responses` through the
+  same `codex.rs` code path — streaming events, tool calls, the
+  encrypted-reasoning replay, `store: false` — and `prompt_cache_key` rides on
+  every request (one key per conversation). `provider_auth_state` reports `Key`
+  once a credential resolves, `/login` offers an API-key row, and `/usage` keeps
+  it ledger-only with no console link (no usage source is investigated). **Not
+  verified live:** every claim about what xAI's endpoint returns for these
+  fields rests on the owner's decision plus the vendor documentation, not on a
+  request made from this machine; the first live run is where it is confirmed.
 - **The built-in ACP preset `grok-acp` and the ACP `authenticate` handshake are
   built (2027-01-02).** The preset runs `grok agent stdio` (ACP v1 JSON-RPC,
   listed in the ACP registry/Zed catalog) with `GROK_DISABLE_AUTOUPDATER=1`,

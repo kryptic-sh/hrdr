@@ -66,11 +66,10 @@ const MINIMAL_CODEX_STREAM: &str = "event: response.completed\n\
          data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
 
 #[tokio::test]
-async fn responses_lite_flag_sets_codex_header_and_wire_framing() {
+async fn a_plan_request_on_the_wire_maps_ultra_and_takes_no_private_header() {
     let (url, request) = serve_once_capturing(MINIMAL_CODEX_STREAM).await;
     let mut client = Client::new(url, Some("token".to_string()), "gpt-6-astra");
-    client.set_backend_for_test(Backend::Responses);
-    client.set_responses_lite(true);
+    client.set_chatgpt_plan(true);
     client.set_effort(Some("ultra".to_string()));
     client.set_ultra_effort_override(Some("xhigh".to_string()));
     client.set_params(crate::RequestParams {
@@ -95,23 +94,16 @@ async fn responses_lite_flag_sets_codex_header_and_wire_framing() {
     }
 
     let (body, headers) = request.await.expect("the server captured the request");
-    assert!(
-        headers
-            .to_ascii_lowercase()
-            .contains("x-openai-internal-codex-responses-lite: true\r\n")
-    );
-    assert_eq!(body["parallel_tool_calls"], false);
-    assert_eq!(
-        body["include"],
-        serde_json::json!(["reasoning.encrypted_content"])
-    );
+    let headers = headers.to_ascii_lowercase();
+    assert!(headers.contains("session-id: cache-key\r\n"), "{headers}");
+    for private in ["originator", "x-openai-internal"] {
+        assert!(!headers.contains(private), "{private}: {headers}");
+    }
     assert_eq!(body["reasoning"]["effort"], "xhigh");
     assert!(!body.to_string().contains("ultra"), "{body}");
     assert_eq!(client.effort(), Some("ultra"));
-    assert!(body.get("instructions").is_none());
-    assert!(body.get("tools").is_none());
     assert_eq!(body["input"][0]["type"], "additional_tools");
-    assert_eq!(body["max_output_tokens"], 4096);
+    assert!(body.get("max_output_tokens").is_none(), "{body}");
     assert_eq!(body["prompt_cache_key"], "cache-key");
 }
 
@@ -256,9 +248,7 @@ async fn a_graft_reaches_the_wire_through_body_json() {
 }
 
 /// Body builders given `tools: &[]` over a tool-free (flattened) history omit
-/// `tools` and `tool_choice` and emit no tool blocks. Codex Responses Lite is
-/// the one documented exception to a bare body: it always carries an
-/// `input[0]` `additional_tools` envelope whose `tools` array is empty here.
+/// `tools` and `tool_choice` and emit no tool blocks.
 #[test]
 fn body_builders_omit_tools_and_tool_choice_for_tool_free_requests() {
     let messages = vec![
@@ -306,33 +296,4 @@ fn body_builders_omit_tools_and_tool_choice_for_tool_free_requests() {
             );
         }
     }
-}
-
-#[tokio::test]
-async fn codex_responses_lite_empty_tools_envelope_carries_no_functions() {
-    let (base_url, request) = serve_once_capturing(MINIMAL_CODEX_STREAM).await;
-    let mut client = Client::new(base_url, Some("key".to_string()), "gpt-5.5");
-    client.set_backend_for_test(Backend::Responses);
-    client.set_responses_lite(true);
-    let mut stream = client
-        .chat_stream(&[ChatMessage::user("summarize")], &[])
-        .await
-        .expect("the mock answers 200");
-    while stream.next().await.is_some() {}
-
-    let (body, headers) = request.await.expect("the server captured the request");
-    assert!(
-        headers
-            .to_ascii_lowercase()
-            .contains("x-openai-internal-codex-responses-lite: true\r\n")
-    );
-    assert!(body.get("tools").is_none(), "{body}");
-    assert!(body.get("tool_choice").is_none(), "{body}");
-    assert_eq!(body["input"][0]["type"], "additional_tools");
-    assert_eq!(
-        body["input"][0]["tools"],
-        serde_json::json!([]),
-        "Responses Lite always wraps tools in additional_tools; with none it is empty: {body}"
-    );
-    assert_eq!(body["parallel_tool_calls"], false);
 }
