@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **Per-project memory and session folders use a plain slug:** `cwd_slug`
+  (`crates/hrdr-agent/src/paths.rs`) now turns only the path separators and the
+  characters Windows rejects into `-`, keeping `_`, `.` and case (case folded on
+  Windows), instead of lowercasing everything and always appending 16 hex of
+  SHA-256. The hash suffix is used only when the slug exceeds
+  `CWD_SLUG_MAX_BYTES` or when the folder's `.cwd` marker names another cwd.
+  Older `<flattened>-<16 hex>` folders are adopted on lookup and moved or merged
+  by a one-time start-up sweep under `.cwd-migration.lock` (the sweep runs in
+  config-loading launches, reports what it moved or skipped once, and leaves a
+  folder holding a symlink or other special file in place); `memory_view`'s
+  empty reply names the global scope and any legacy sibling folders
+  (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-tui`,
+  `docs/sessions.md`, `docs/memory.md`).
 - **Hub wire protocol is now v7:** `HUB_PROTOCOL_VERSION = 7` with the
   `hrdr-hub-v7` Noise prologue and a new `AskQueue` hub event carrying a node's
   open `ask` questions (the question capped at 2 KiB, its options at 8 × 256
