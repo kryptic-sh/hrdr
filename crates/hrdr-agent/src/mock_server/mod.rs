@@ -36,6 +36,9 @@ mod compaction_request;
 mod compaction_trigger;
 mod cost_cap;
 mod hooks;
+// TEMPORARY: never lands on main.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod memory_probe;
 mod model_switch;
 mod nudges;
 mod quota_headers;

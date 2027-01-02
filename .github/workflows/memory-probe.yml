@@ -1,0 +1,45 @@
+# TEMPORARY: measures where hrdr's memory goes. Never lands on main; delete it
+# together with crates/hrdr-agent/src/mock_server/memory_probe.rs.
+name: memory-probe
+
+on:
+  push:
+    branches: [hrdr-memory-use]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  probe:
+    name: memory probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: kryptic-sh/actions/rust-setup@f47631c2e0f019f28d65c517100402fb1df71e82 # v0.11.1
+        with:
+          build-warnings: warn
+      - name: Build
+        run: cargo test --locked --release -p hrdr-agent --lib --no-run
+      - name: Probe
+        shell: bash
+        run: |
+          failed=0
+          probe() {
+            HRDR_MEMORY_PROBE_VARIANT="$1" timeout 600 \
+              cargo test --locked --release -p hrdr-agent --lib -- \
+              --ignored --exact --nocapture \
+              mock_server::memory_probe::the_memory_probe_reports_where_memory_goes \
+              || { echo "::error::variant $1 failed"; failed=1; }
+          }
+          for variant in clients guardrails guardrails-used agents server-only \
+              empty history-kept history-compacted history-panes \
+              history-sandboxed; do
+            probe "$variant"
+          done
+          MALLOC_ARENA_MAX=2 probe history-compacted
+          MALLOC_ARENA_MAX=2 probe history-panes
+          exit "$failed"
