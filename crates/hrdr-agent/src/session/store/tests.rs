@@ -1003,7 +1003,8 @@ fn a_legacy_session_folder_is_adopted_and_listed() {
     assert!(plain.join("old.json").is_file());
     assert_eq!(
         std::fs::read_to_string(plain.join(crate::paths::CWD_MARKER_FILE)).unwrap(),
-        cwd
+        // Windows folds the case the marker records.
+        crate::paths::normalize_cwd(cwd, cfg!(windows))
     );
     let listed = crate::list_sessions_in(&store, true);
     assert_eq!(listed.len(), 1, "{listed:?}");

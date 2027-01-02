@@ -49,8 +49,10 @@ async fn view_of_an_empty_project_scope_names_older_folder_keys() {
         out.contains("memories under an earlier folder key:"),
         "{out}"
     );
-    assert!(out.contains(&older.display().to_string()), "{out}");
-    assert!(out.contains(&other.display().to_string()), "{out}");
+    for path in [&older, &other] {
+        let shown = crate::display_path(path, ctx.unix_style_paths);
+        assert!(out.contains(&shown), "{out}");
+    }
     assert!(
         !dir.path().join("project").exists(),
         "a read must not create the store"

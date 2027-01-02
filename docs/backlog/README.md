@@ -155,6 +155,7 @@ TUI front-end/UI polish mixed in.
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
 - [A sub-agent refused at the last moment can leave a file](refused-spawn-leftovers.md)
+- [A long runtime or temp dir stops a session owner from binding](session-socket-path-limit.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
 - [`/resume <name>` takes the text as an id first](resume-takes-an-id-before-a-name.md)
 - [Session transcripts grow forever across compactions](rolling-compaction-transcripts.md)
@@ -188,7 +189,6 @@ TUI front-end/UI polish mixed in.
 
 - [Live-subagent e2e fixtures still build `AgentEntry` inline with `bg_id: None`](tui-live-subagent-fixtures-inline.md)
 - [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
-- [An `hrdr acp` test can exceed the macOS socket path limit](macos-long-socket-path-test.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
 - [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
@@ -196,7 +196,6 @@ TUI front-end/UI polish mixed in.
 - [One shared env lock for tests](test-env-locks.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
 - [Vim halves of completion tests do not press Enter in the popup](vim-tests-of-enter-in-the-popup.md)
-- [Four tests expect Unix paths and fail on Windows](windows-unix-path-tests.md)
 
 ## Tools and capabilities
 
