@@ -39,7 +39,7 @@ const STREAM_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(1
 /// wants and the opposite of what the model needs — "invalid edit args" without
 /// "missing field `old_string`" gives it nothing to correct. `{e:#}` appends
 /// each source, `outer: inner: root`.
-pub(super) fn tool_error_text(e: &anyhow::Error) -> String {
+pub(crate) fn tool_error_text(e: &anyhow::Error) -> String {
     format!("Error: {e:#}")
 }
 

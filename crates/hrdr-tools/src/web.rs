@@ -480,9 +480,15 @@ async fn searxng_search(base: &str, query: &str, n: usize) -> Result<Vec<Hit>> {
         base.trim_end_matches('/'),
         percent_encode(query)
     );
-    let resp = searxng_http_client()?.get(&url).send().await?;
+    // The configured base can carry a password, so no error quotes it.
+    let resp = searxng_http_client()?
+        .get(&url)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("reaching SearXNG")?;
     if !resp.status().is_success() {
-        bail!("SearXNG HTTP {} from {base}", resp.status());
+        bail!("SearXNG HTTP {} from SEARXNG_URL", resp.status());
     }
     // Read under a byte cap before parsing: an unbounded `resp.json()` lets a
     // hostile/compromised instance stream gigabytes and OOM the process. A real
@@ -916,7 +922,7 @@ fn collapse_ws(s: &str) -> String {
 }
 
 /// Percent-encode a query string (RFC 3986 unreserved kept; space → `%20`).
-fn percent_encode(s: &str) -> String {
+pub fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
@@ -1244,6 +1250,44 @@ mod tests {
         assert_eq!(hits[0].0, "T");
         assert_eq!(hits[0].1, "https://x");
         assert_eq!(hits[0].2, "c");
+    }
+
+    /// The configured base can hold a password, and the error is the model's.
+    #[tokio::test]
+    async fn a_searxng_error_status_does_not_quote_the_configured_url() {
+        use tokio::io::{
+            AsyncReadExt,
+            AsyncWriteExt,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n")
+                .await;
+        });
+        let base = format!("http://me:pw-7f3a9c@{addr}");
+        let error = searxng_search(&base, "q", 5).await.err().unwrap();
+        let shown = format!("{error:#}");
+        assert!(shown.contains("SearXNG HTTP 500"), "{shown}");
+        assert!(!shown.contains("pw-7f3a9c"), "{shown}");
+    }
+
+    /// A request that cannot be sent names the URL in reqwest's own error.
+    #[tokio::test]
+    async fn an_unreachable_searxng_error_does_not_quote_the_configured_url() {
+        // Bound and dropped, so that nothing listens on the port.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap();
+        let base = format!("http://{addr}/fake-path-token-7f3a9c");
+        let error = searxng_search(&base, "q", 5).await.err().unwrap();
+        let shown = format!("{error:#}");
+        assert!(shown.contains("reaching SearXNG"), "{shown}");
+        assert!(!shown.contains("fake-path-token-7f3a9c"), "{shown}");
     }
 
     /// Same as above but with the `localhost` spelling — the form the

@@ -28,6 +28,8 @@ use request::{
     Drained,
     RequestHistory,
 };
+#[cfg(test)]
+pub(crate) use tools::tool_error_text;
 
 /// With this many tool rounds left in a turn, the model is told to wrap up
 /// (appended to the last tool result of that round).

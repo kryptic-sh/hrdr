@@ -47,6 +47,7 @@ mod output;
 mod paths;
 mod presentation;
 mod proc;
+mod redact;
 mod registry;
 pub mod sandbox;
 mod secrets;
@@ -209,6 +210,11 @@ pub use proc::{
     spawn_group,
     spawn_group_best_effort,
     spawn_program,
+};
+pub use redact::{
+    MIN_SECRET_LEN,
+    env_name_holds_credential,
+    redact_secrets,
 };
 pub(crate) use registry::json_type;
 pub use registry::{
