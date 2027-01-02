@@ -201,10 +201,13 @@ impl ChatGptSignIn {
             held.insert(key, now + self.early_refresh_retry_delay);
         }
         let client_id = stored.client_id.clone();
-        let refresh = self.refresh_apart(&client_id, None, self.early_refresh_timeout);
+        // The full lock timeout: a caller whose token expires while it queues
+        // goes on waiting. One whose token still works leaves below.
+        let refresh = self.refresh_apart(&client_id, None, self.lock_timeout);
         tokio::pin!(refresh);
         let outcome = match tokio::time::timeout(self.early_refresh_timeout, &mut refresh).await {
-            // Giving up here leaves a request already sent to finish.
+            // Giving up here leaves the queue for the lock, or lets a request
+            // already sent finish.
             Err(_) if !expired(expires_at_ms) => return Ok(stored),
             Err(_) => refresh.await,
             Ok(outcome) => outcome,
