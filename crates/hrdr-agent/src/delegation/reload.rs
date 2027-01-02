@@ -56,16 +56,22 @@ pub(crate) enum Reload {
     NewProcess,
 }
 
-/// A run's agent between its rebuild and [`Agent::ready_run`].
-pub(crate) struct RebuiltRun {
-    pub(crate) agent: Agent,
-    from: Reload,
+/// What a rebuild takes from a run's parent, held apart from the parent agent
+/// so a run can be rebuilt while that agent is busy or gone.
+#[derive(Clone)]
+pub(super) struct RunParent {
+    /// The config the run's own is derived from.
+    pub(super) cfg: AgentConfig,
+    /// The folder the parent's session is in, resolved and as given.
+    pub(super) resolved_cwd: PathBuf,
+    pub(super) cwd: PathBuf,
+    pub(super) cost_total: Arc<Mutex<f64>>,
+    pub(super) cost_partial: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) lsp: Option<Arc<hrdr_tools::LspRegistry>>,
 }
 
-impl Agent {
-    /// A run's agent, rebuilt from `record` and `saved` under this parent as
-    /// it is now. [`Self::ready_run`] then makes it the agent to send the next
-    /// request with.
+impl RunParent {
+    /// A run's agent, rebuilt from `record` and `saved` under this parent.
     ///
     /// Endpoint, credentials and sandbox come from the parent, never from the
     /// file, and every check of [`rebuild_restored_agent`] applies. What a
@@ -75,14 +81,73 @@ impl Agent {
     /// A reload in the same process refuses a run it cannot continue as it was:
     /// one that would come back in another sandbox mode than it was spawned in,
     /// or whose folders and jail disagree.
-    pub(crate) fn rebuild_run(
+    pub(super) fn rebuild(
         &self,
-        parent_cfg: &AgentConfig,
         record: &crate::PersistedSubagentRun,
         saved: &crate::Session,
         session_dir: &std::path::Path,
         from: Reload,
     ) -> std::result::Result<RebuiltRun, String> {
+        // The fallback containment rule judges an uncanonical record against
+        // the session's stored folder, which `/cwd` and resume move on the live
+        // agent, not the config hrdr was launched with.
+        let mut sub = rebuild_restored_agent(
+            &self.cfg,
+            &self.resolved_cwd,
+            &self.cwd,
+            session_dir,
+            record,
+            saved,
+        )?;
+        sub.cost_total = Arc::clone(&self.cost_total);
+        sub.cost_partial = Arc::clone(&self.cost_partial);
+        // A restored jailed sub-agent gets no language servers either.
+        if sub.sandbox_mode != hrdr_tools::SandboxMode::Jail {
+            sub.ctx.lsp = self.lsp.clone();
+        }
+        if let Reload::SameProcess { jail_dirs } = &from {
+            if sub.sandbox_mode != record.sandbox {
+                return Err(format!(
+                    "the run was spawned in sandbox {:?} and would reload in {:?}",
+                    record.sandbox, sub.sandbox_mode
+                ));
+            }
+            if (sub.sandbox_mode == hrdr_tools::SandboxMode::Jail) != jail_dirs.is_some() {
+                return Err(
+                    "a jailed run reloads with its private folders, and no other run has them"
+                        .to_string(),
+                );
+            }
+            if let Some(dirs) = jail_dirs {
+                sub.adopt_jail_dirs(dirs.paths());
+            }
+        }
+        Ok(RebuiltRun { agent: sub, from })
+    }
+}
+
+impl RebuiltRun {
+    /// Give the rebuilt run its peer tools under `key` of registry `live`, then
+    /// the saved state, last, since registering the tools rebuilds the system
+    /// prompt.
+    pub(super) fn ready(self, saved: &crate::Session, live: AgentRegistry, key: u64) -> Agent {
+        let Self { mut agent, from } = self;
+        register_subagent_peer_tools(&mut agent, live, key);
+        agent.restore_run(&saved.state, &from);
+        agent
+    }
+}
+
+/// A run's agent between its rebuild and [`RebuiltRun::ready`].
+pub(crate) struct RebuiltRun {
+    pub(crate) agent: Agent,
+    from: Reload,
+}
+
+impl Agent {
+    /// What rebuilding a run takes from this agent as it is now, over
+    /// `parent_cfg`.
+    pub(super) fn run_parent(&self, parent_cfg: &AgentConfig) -> RunParent {
         // Overlay the parent agent's live resolved endpoint/credentials and
         // stricter sandbox onto `parent_cfg` so a `/model` switch before adopt
         // is reflected accurately.
@@ -106,49 +171,32 @@ impl Agent {
             .zip(self.ctx.memory_global.clone());
         effective_parent.memory_legacy = self.ctx.memory_project_legacy.clone();
         effective_parent.memory_project_marker = self.ctx.memory_project_marker.clone();
-        // The fallback containment rule judges an uncanonical record against
-        // the session's stored folder, which `/cwd` and resume move on the live
-        // agent, not the config hrdr was launched with.
-        let mut sub = rebuild_restored_agent(
-            &effective_parent,
-            &self.ctx.resolved_cwd,
-            &self.ctx.cwd,
-            session_dir,
-            record,
-            saved,
-        )?;
-        sub.cost_total = Arc::clone(&self.cost_total);
-        sub.cost_partial = Arc::clone(&self.cost_partial);
-        // A restored jailed sub-agent gets no language servers either.
-        if sub.sandbox_mode != hrdr_tools::SandboxMode::Jail {
-            sub.ctx.lsp = self.ctx.lsp.clone();
+        RunParent {
+            cfg: effective_parent,
+            resolved_cwd: self.ctx.resolved_cwd.clone(),
+            cwd: self.ctx.cwd.clone(),
+            cost_total: Arc::clone(&self.cost_total),
+            cost_partial: Arc::clone(&self.cost_partial),
+            lsp: self.ctx.lsp.clone(),
         }
-        if let Reload::SameProcess { jail_dirs } = &from {
-            if sub.sandbox_mode != record.sandbox {
-                return Err(format!(
-                    "the run was spawned in sandbox {:?} and would reload in {:?}",
-                    record.sandbox, sub.sandbox_mode
-                ));
-            }
-            if (sub.sandbox_mode == hrdr_tools::SandboxMode::Jail) != jail_dirs.is_some() {
-                return Err(
-                    "a jailed run reloads with its private folders, and no other run has them"
-                        .to_string(),
-                );
-            }
-            if let Some(dirs) = jail_dirs {
-                sub.adopt_jail_dirs(dirs.paths());
-            }
-        }
-        Ok(RebuiltRun { agent: sub, from })
     }
 
-    /// Give a rebuilt run its peer tools under registry `key`, then the saved
-    /// state, last, since registering the tools rebuilds the system prompt.
+    /// [`RunParent::rebuild`] under this agent as parent. [`Self::ready_run`]
+    /// then makes the result the agent to send the next request with.
+    pub(crate) fn rebuild_run(
+        &self,
+        parent_cfg: &AgentConfig,
+        record: &crate::PersistedSubagentRun,
+        saved: &crate::Session,
+        session_dir: &std::path::Path,
+        from: Reload,
+    ) -> std::result::Result<RebuiltRun, String> {
+        self.run_parent(parent_cfg)
+            .rebuild(record, saved, session_dir, from)
+    }
+
+    /// [`RebuiltRun::ready`] in this agent's registry.
     pub(crate) fn ready_run(&self, run: RebuiltRun, saved: &crate::Session, key: u64) -> Agent {
-        let RebuiltRun { mut agent, from } = run;
-        register_subagent_peer_tools(&mut agent, self.registry.clone(), key);
-        agent.restore_run(&saved.state, &from);
-        agent
+        run.ready(saved, self.registry.clone(), key)
     }
 }
