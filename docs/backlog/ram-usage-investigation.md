@@ -14,6 +14,21 @@ before slicing a fix.
   nothing for the other shapes: several open sessions, a long-running session
   with big tool results, the hub server with many connected sessions and replay
   rings, `hrdr run`, `hrdr mcp`, `hrdr acp`, and sub-agent panes.
+- A large case was seen on 2027-01-02, not explained: an interactive TUI session
+  (Linux, `--yolo`), open for over a day, held 6.9 GB in swap and, within hours,
+  7.2 GB plus 0.5 GB resident. Its virtual size grew from 9.0 to 9.6 GiB between
+  07:50 and 12:01 on three minutes of CPU time, so memory is kept while the
+  process is mostly idle. Its version is unknown. Two `hrdr mcp` processes of
+  0.41.0 held about 102 MB after 28 minutes and 79 MB after 82 minutes.
+- That session's files: 22 MB for the main transcript (55,877 lines), and 262
+  saved sub-agent runs with 203 MB of state and 238 MB of transcripts. A
+  finished sub-agent keeps its live state until `agent_release`
+  ([agents.md](../agents.md)), so **finished sub-agents held in memory are the
+  first thing to check**. That is a lead and not a finding: the memory was never
+  attributed, and it is several times what the files hold.
+- If a large one appears again, save these before it ends:
+  `/proc/<pid>/cmdline`, `status` and `smaps_rollup`, and
+  `ps -o etime= -p <pid>`. No core dump: memory can hold secrets.
 - No attribution: which allocator users (messages, transcript, pane state,
   render caches, caches keyed by path, replay rings, PWA) hold the RSS and
   whether it grows with time, session count or compaction.
