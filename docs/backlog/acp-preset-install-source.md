@@ -28,3 +28,14 @@ package installs that binary, so a user has to find it themselves.
   CLI signed in with the user's own account — the shape Anthropic's legal page
   permits — so a future preset that wants third-party OAuth should not copy the
   preset shape.
+
+## Decision (owner, 2027-01-02)
+
+`claude-acp://` keeps the official adapter
+(`@agentclientprotocol/ claude-agent-acp`, which wraps
+`@anthropic-ai/claude-agent-sdk` and drives the Claude Code CLI). The SDK is
+Python/TypeScript only, so a direct hrdr↔SDK route would mean our own sidecar or
+an undocumented control protocol; that was considered and declined. `claude://`
+remains the native Anthropic HTTP provider (API key, hrdr's own agent loop), so
+the two lanes are: subscription through Claude Code's loop via ACP vs API key
+through hrdr's loop.
