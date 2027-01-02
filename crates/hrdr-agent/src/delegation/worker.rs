@@ -12,6 +12,7 @@ use hrdr_transcript::ERROR_NOTICE_MARKER;
 /// whose registry entry was released underneath it (`TurnEnd::Gone`) — so no exit
 /// can leave a transcript open or a snapshot unwritten.
 async fn close_run_stretch(
+    (live, live_key): (&AgentRegistry, u64),
     sub: &AgentHandle,
     snapshot: &RunSnapshot,
     usage: AgentUsage,
@@ -24,7 +25,12 @@ async fn close_run_stretch(
     // messages hold it — the method the session agent's autosave uses.
     if snapshot.path.is_some() {
         let messages = sub.lock().await.messages_owned();
-        snapshot.save(messages, usage);
+        if let Err(e) = snapshot.save(messages, usage) {
+            live.record(
+                live_key,
+                AgentEvent::Notice(format!("this run's state could not be saved: {e:#}")),
+            );
+        }
     }
     if let Some(ts) = transcript
         && let Ok(mut t) = ts.lock()
@@ -601,6 +607,7 @@ pub(super) fn spawn_retained_worker(
                             // snapshot still close like every other exit.
                             TurnEnd::Gone => {
                                 close_run_stretch(
+                                    (&usage_live, live_key),
                                     &sub,
                                     &snapshot,
                                     usage,
@@ -628,8 +635,16 @@ pub(super) fn spawn_retained_worker(
                         // handing more work to.
                         Err(_) => None,
                     };
-                    close_run_stretch(&sub, &snapshot, usage, ts_inner.as_ref(), &turn, out.len())
-                        .await;
+                    close_run_stretch(
+                        (&usage_live, live_key),
+                        &sub,
+                        &snapshot,
+                        usage,
+                        ts_inner.as_ref(),
+                        &turn,
+                        out.len(),
+                    )
+                    .await;
                     publish_background_report(
                         &reg,
                         id,

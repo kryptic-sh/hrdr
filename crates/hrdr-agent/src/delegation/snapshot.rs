@@ -40,10 +40,15 @@ impl RunSnapshot {
     /// hold) plus metadata; `transcript` is left EMPTY on purpose — it is the
     /// sibling jsonl, folded back by `read_transcript` on load — so a round never
     /// re-serializes the whole transcript it just appended one line to.
-    /// Best-effort: a failed save must never break the run.
-    pub(super) fn save(&self, messages: Vec<ChatMessage>, usage: AgentUsage) {
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written or would be too large to load. The run
+    /// goes on either way; the caller says so on it. With no path there is
+    /// nothing to save and nothing to report.
+    pub(super) fn save(&self, messages: Vec<ChatMessage>, usage: AgentUsage) -> Result<()> {
         let Some(path) = &self.path else {
-            return;
+            return Ok(());
         };
         let state = crate::SessionState {
             name: self.name.clone(),
@@ -58,6 +63,6 @@ impl RunSnapshot {
             todos: Vec::new(),
             ..Default::default()
         };
-        let _ = crate::Session::new(state.persisted()).save_to_path(path, self.unix_style_paths);
+        crate::Session::new(state.persisted()).save_to_path(path, self.unix_style_paths)
     }
 }

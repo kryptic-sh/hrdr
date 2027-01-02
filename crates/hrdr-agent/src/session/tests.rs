@@ -79,6 +79,23 @@ fn save_to_path_round_trips_through_load_path() {
     );
 }
 
+/// A state too large to be loaded again is a failed save, and the file already
+/// there is left as it was.
+#[test]
+fn a_session_file_over_the_load_limit_is_not_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("000-probe.json");
+    let mut s = state("Sub Agent", "/tmp/proj");
+    Session::new(s.clone()).save_to_path(&path, true).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    s.messages = vec![Message::user("x".repeat(MAX_SESSION_FILE_BYTES as usize))];
+    let err = Session::new(s).save_to_path(&path, true).unwrap_err();
+
+    assert!(err.to_string().contains("limit"), "{err:#}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 /// Backdate a file's mtime by `secs_old` seconds.
 pub(super) fn age_file(path: &Path, secs_old: u64) {
     let ts = hrdr_tools::unix_now().saturating_sub(secs_old);
