@@ -23,7 +23,7 @@ use std::path::{
 use crate::paths::{
     CWD_MARKER_FILE,
     adopt_legacy_folders,
-    is_legacy_prefix,
+    is_legacy_name,
     normalize_cwd,
     project_dir_path_with,
     split_legacy_name,
@@ -220,7 +220,7 @@ fn run_migration(
         };
         let normalized = normalize_cwd(&cwd, windows).into_owned();
         if !split_legacy_name(&name)
-            .is_some_and(|(prefix, _)| is_legacy_prefix(prefix, &normalized))
+            .is_some_and(|(prefix, suffix)| is_legacy_name(prefix, suffix, &normalized))
         {
             state.report_skip_once(
                 &path,
@@ -846,7 +846,9 @@ mod tests {
             "the old name was truncated: {} bytes",
             prefix.len()
         );
-        let old = sessions.join(format!("{prefix}-0123456789abcdef"));
+        let digest = hrdr_llm::sha256_hex(normalized.as_bytes());
+        let suffix = &digest[..crate::paths::CWD_SLUG_HASH_HEX_CHARS];
+        let old = sessions.join(format!("{prefix}-{suffix}"));
         write_session(&old.join("s.json"), &cwd, 1);
         let report = migrate_legacy_project_dirs(&sessions, None);
         assert!(!report.locked);
