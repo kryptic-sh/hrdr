@@ -239,8 +239,8 @@ The durable contract every writer of session files has to match
   of one directory is one cwd — and moves or merges it, plus the
   `memory/projects/<old-slug>/` folder sharing its name, into the new folder,
   reporting what moved and what was left. The old name matches when its prefix
-  is the old flatten form, cut to fit beside the suffix, so a long cwd's
-  truncated old name still matches. A folder the sweep can never finish — one it
+  is the old flatten form, whole (as releases wrote it, with no length cap) or
+  cut to fit beside the suffix. A folder the sweep can never finish — one it
   cannot attribute (a memory folder no session folder names a cwd for, a session
   folder whose files record no or contradictory cwds, a name that disagrees with
   its cwd), or a merged source left whole because it holds an entry the merge
