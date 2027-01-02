@@ -15,13 +15,6 @@ impl Agent {
         if let Some(n) = self.client.context_window().await {
             return Some(n);
         }
-        // ChatGPT's `/v1/models` 401s (the client returned `None` above), so resolve
-        // per-model from the account catalog cache — NOT models.dev, whose
-        // cross-provider fallback would return the same-id API model's (different)
-        // window. Mirrors `context_window_for`; keeps every probe path consistent.
-        if self.client.base_url() == CHATGPT_CODEX_BASE_URL {
-            return self.resolved.context_window();
-        }
         hrdr_llm::catalog::context_window(
             catalog_provider_key(Some(self.provider_name())).as_deref(),
             &self.client.model,

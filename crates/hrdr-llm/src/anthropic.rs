@@ -1020,7 +1020,7 @@ fn map_event_with_warning(
             // `message_delta`, nested a level deeper than the totals. It is part
             // of `output_tokens`, so it maps onto the OpenAI-shaped
             // `completion_tokens_details.reasoning_tokens` the UI already reads
-            // for the OpenAI/Codex backends.
+            // for the OpenAI and Responses backends.
             let reasoning = usage
                 .and_then(|u| u.get("output_tokens_details"))
                 .and_then(|d| d.get("thinking_tokens"))
@@ -1133,7 +1133,7 @@ fn map_stop_reason(stop: &str) -> Option<&'static str> {
         "end_turn" | "stop_sequence" => Some("stop"),
         // A refusal is a *finished* response the safety classifiers declined,
         // not a cut-off one, so mapping it to `length` would be its own silent
-        // lie. `content_filter` is the OpenAI-shaped word, and the Codex backend
+        // lie. `content_filter` is the OpenAI-shaped word, and the Responses backend
         // already maps its own filter stop onto that same string — see
         // [`crate::codex`]'s `map_finish_reason`.
         "refusal" => Some("content_filter"),

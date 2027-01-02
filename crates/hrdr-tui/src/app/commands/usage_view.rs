@@ -37,7 +37,6 @@ impl super::App {
 
     fn spawn_provider_usage_refresh(&self) {
         let cfg = self.cfg.clone();
-        let live_oauth_quota = self.live_oauth_quota();
         let acp_sources = self.collect_live_acp_quota();
         let tx = self.tx.clone();
         tokio::spawn(async move {
@@ -50,33 +49,11 @@ impl super::App {
                 .map(|(provider, source)| (provider.clone(), source.cached()))
                 .collect();
             let refreshes = hrdr_agent::acp::quota::refresh_acp_quota(acp_sources);
-            let collection = hrdr_app::collect_connected_provider_usage(
-                &cfg,
-                live_oauth_quota.as_deref(),
-                &cached,
-            );
+            let collection = hrdr_app::collect_connected_provider_usage(&cfg, &cached);
             let (refreshed, mut snapshots) = tokio::join!(refreshes, collection);
             hrdr_agent::acp::quota::apply_acp_refresh(&mut snapshots, refreshed);
             let _ = tx.send(TurnMsg::ProviderUsageRefreshed(snapshots)).await;
         });
-    }
-
-    fn is_oauth_provider(&self, provider: &str) -> bool {
-        let canonical = hrdr_agent::ProviderName::new(provider);
-        provider.eq_ignore_ascii_case("chatgpt")
-            || hrdr_agent::resolve_provider_in(&self.cfg.providers, canonical.as_str())
-                .is_some_and(|r| r.kind == hrdr_agent::ResolvedProviderKind::ChatGptOAuth)
-    }
-
-    /// The quota report a ChatGPT-OAuth pane's last response carried: the
-    /// active pane's, else the main pane's, else the first sub-agent's that has
-    /// one.
-    fn live_oauth_quota(&self) -> Option<std::sync::Arc<hrdr_app::QuotaReport>> {
-        std::iter::once(self.panes.active_pane())
-            .chain(std::iter::once(self.panes.main()))
-            .chain(self.panes.subs())
-            .filter(|pane| self.is_oauth_provider(pane.provider()))
-            .find_map(|pane| pane.state().usage.quota.clone())
     }
 
     /// Put the limits refused calls reported (an OpenCode Go 429's, read off
@@ -206,7 +183,7 @@ impl super::App {
     /// the hudr status bar and custom `statusline_command` JSON payload.
     ///
     /// Prefers the focused pane's own live `rate_limits`, then the pools of
-    /// its own live quota report (a ChatGPT/Codex response's), then its quota
+    /// its own live quota report (an OpenCode Go refusal's), then its quota
     /// pools from [`Self::focused_quota_billing`] (its agent's live ACP
     /// snapshot, else the cached pools for that same provider). Pools become
     /// buckets through [`hrdr_app::quota_from_pools`]: each meter keyed by its

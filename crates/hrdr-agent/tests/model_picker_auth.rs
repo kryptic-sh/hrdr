@@ -2,23 +2,20 @@
 //! subscription login counts, not only an API key.
 //!
 //! The picker gated built-in providers on an API *key* resolving. A ChatGPT
-//! subscription login stores OAuth credentials and no key at all, so a machine
-//! signed in to it was offered no `openai` models — unless ChatGPT happened to be
-//! the provider already in use, which is added regardless. That is what made the
-//! selector look like it only knew about the current provider.
+//! sign-in stores tokens and no key at all, so a machine signed in to it was
+//! offered no `openai` models — unless ChatGPT happened to be the provider
+//! already in use, which is added regardless. That is what made the selector
+//! look like it only knew about the current provider.
 //!
-//! Its own test binary on purpose: this writes a credential into the sandboxed
-//! `HOME`, and `openai` holding an OAuth credential changes which endpoint that
-//! provider resolves to. In the crate's shared unit-test binary that leaked into
-//! unrelated tests, which then resolved to the Codex endpoint and failed.
+//! Its own test binary on purpose: this writes a sign-in into the sandboxed
+//! `HOME`, which puts a keyless `openai` on the plan for every test that shares
+//! it.
 
 extern crate hrdr_test_support;
 
 use hrdr_agent::{
     AgentConfig,
-    OAuthCreds,
     model_choices,
-    save_oauth,
 };
 
 /// A catalog with an `openai` entry, so a listed provider has models to show.
@@ -33,6 +30,19 @@ fn pin_catalog() -> tempfile::TempDir {
     // SAFETY: single-threaded test binary, before the harness starts any thread.
     unsafe { std::env::set_var("HRDR_MODELS_PATH", &path) };
     dir
+}
+
+/// Save a signed-in ChatGPT account, as "Continue with ChatGPT" does.
+fn sign_in() {
+    let path = hrdr_agent::config_file_path().expect("a config path");
+    let dir = path.parent().expect("a config directory");
+    std::fs::create_dir_all(dir).expect("the config directory");
+    let file = serde_json::json!({"version": 1, "active": "client", "accounts": {"client": {
+        "sub": "subject", "email": null, "id_token": null, "tokens": {
+            "access": "a", "refresh": "r", "expires_at_ms": u64::MAX,
+            "earliest_refresh_at_ms": null,
+            "scopes": ["chatgpt.tokens.use.direct"]}}}});
+    std::fs::write(dir.join("chatgpt-auth.json"), file.to_string()).expect("the sign-in");
 }
 
 #[test]
@@ -53,25 +63,12 @@ fn a_subscription_login_puts_its_provider_in_the_picker() {
         "no credential, no rows: {before:?}"
     );
 
-    // Sign in the way `/login` does for a ChatGPT subscription — OAuth
-    // credentials in the canonical slot, and deliberately no API key anywhere.
-    save_oauth(
-        "openai",
-        &OAuthCreds {
-            access: "access-token".into(),
-            refresh: "refresh-token".into(),
-            expires_ms: u64::MAX,
-            account_id: Some("acct".into()),
-        },
-        false,
-    )
-    .expect("the credential is stored");
+    sign_in();
 
     let after = model_choices(&cfg, None);
     assert!(
         providers(&after).contains(&"openai".to_string()),
-        "an OAuth-authenticated provider must be offered without being the active \
-         one: {:?}",
+        "a signed-in provider must be offered without being the active one: {:?}",
         providers(&after)
     );
     assert!(

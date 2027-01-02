@@ -11,8 +11,8 @@ is tracked in [speech-stt-tts.md](backlog/speech-stt-tts.md).
   display settings in `crates/hrdr-app/src/config.rs`
   (`UiConfig`/`UiFileConfig`), shared data under `hjkl_xdg::data_dir("hrdr")`
   (for example `sessions_dir()`) and cache data under
-  `hjkl_xdg::cache_dir("hrdr")` (for example `chatgpt_models.json`). Proposed
-  speech model/cache paths should follow these roots.
+  `hjkl_xdg::cache_dir("hrdr")` (for example `chatgpt_plan_models.json`).
+  Proposed speech model/cache paths should follow these roots.
 - The TUI is `crates/hrdr-tui` (with `crates/hrdr-editor` for the editor), the
   headless frontend is `apps/hrdr/src/headless.rs`, the hub server is
   `crates/hrdr-agent/src/hub/server/` and the Svelte 5 PWA is

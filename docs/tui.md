@@ -895,7 +895,7 @@ alone.
   `cost`, `vim`, `subagents` and `quota` shapes are hudr-compatibility keys
   emitted only when their figure is known (`subagents` always, empty at zero).
   Provider quota/rate-limit fields (`quota`, Anthropic rate-limit headers,
-  Codex/ChatGPT windows, ACP quota) come from what the provider reports; see
+  OpenCode Go limits, ACP quota) come from what the provider reports; see
   [usage.md](usage.md) for the per-provider sources and decisions.
 - **Traps.** Never spawn the custom command on the UI thread or render while
   holding the registry locks; ANSI escapes must be parsed width-aware with

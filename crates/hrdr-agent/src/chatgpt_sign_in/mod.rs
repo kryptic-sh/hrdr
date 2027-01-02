@@ -3,8 +3,8 @@
 //!
 //! Frontends reach it through `/login`'s "Continue with ChatGPT". Inference on a
 //! signed-in account is [`crate::chatgpt_plan_signed_in`] and what follows from
-//! it; the old Codex login in [`crate::coordinated_oauth_access`] is separate.
-//! The plan is `docs/plan/chatgpt-sign-in.md`.
+//! it. A saved sign-in removes the retired Codex login's tokens from
+//! `auth.json`. The plan is `docs/plan/chatgpt-sign-in.md`.
 //!
 //! Everything starts from a [`ChatGptSignIn`]:
 //!
@@ -56,6 +56,7 @@ pub use flow::{
     PendingSignIn,
     SignInError,
     SignInTarget,
+    SignedIn,
 };
 pub use secret::Secret;
 pub use sign_out::SignOut;

@@ -10,6 +10,7 @@ use hrdr_agent::chatgpt_sign_in::{
     SignInError,
     SignInTarget,
     SignOut,
+    SignedIn,
 };
 use hrdr_agent::{
     ConfigValue,
@@ -106,11 +107,19 @@ pub async fn chatgpt_sign_in(
     sign_in: ChatGptSignIn,
     target: ChatGptTarget,
     browser: impl FnMut(&Secret, &str) + Send,
-) -> Result<AccountSummary, String> {
+) -> Result<SignedIn, String> {
     sign_in
         .sign_in_in_browser(target.as_sign_in(), browser)
         .await
         .map_err(|e| chatgpt_sign_in_failure(&e))
+}
+
+/// What to say when a sign-in could not remove the retired Codex login.
+pub fn chatgpt_old_login_line(why: &str) -> String {
+    format!(
+        "Signed in. The old Codex login may still be in auth.json: {why}. hrdr does not use it, \
+         and the next ChatGPT sign-in tries to remove it again."
+    )
 }
 
 /// Make a saved, signed-in account the active one, keeping `current` when the
@@ -241,15 +250,8 @@ pub async fn use_chatgpt_plan_over_saved_key(
 /// What to say when a sign-out moved a session that ran on the plan: `openai`
 /// is the provider as it resolves now.
 pub fn chatgpt_left_plan_line(openai: &ResolvedProvider) -> Option<&'static str> {
-    if hrdr_agent::resolve_api_key("openai", openai, None, None).is_some() {
-        Some("openai requests in this session now use an API key, not your ChatGPT plan.")
-    } else if hrdr_agent::has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, "openai") {
-        Some(
-            "openai requests in this session now use the older Codex login, not your ChatGPT plan.",
-        )
-    } else {
-        None
-    }
+    hrdr_agent::resolve_api_key("openai", openai, None, None)
+        .map(|_| "openai requests in this session now use an API key, not your ChatGPT plan.")
 }
 
 /// The accounts to list: a registration that never signed in is left out.

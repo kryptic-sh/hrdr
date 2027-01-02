@@ -234,39 +234,6 @@ impl Agent {
         }
     }
 
-    /// Before a request, inject fresh OAuth credentials for trusted ChatGPT, or
-    /// strip any stale OAuth state when this is not ChatGPT.
-    ///
-    /// The gate is [`ResolvedModel::is_codex_oauth`] — the trusted kind AND the
-    /// canonical endpoint, one definition — so a custom shadow, or a ChatGPT
-    /// identity anywhere else, never receives the bearer/account header. On the
-    /// non-ChatGPT path
-    /// the resolved provider's own headers are restored (dropping any
-    /// `ChatGPT-Account-Id` left over from a prior ChatGPT turn); the API key is
-    /// left untouched (it is the key provider's real credential).
-    pub(crate) async fn refresh_oauth_if_needed(&mut self) {
-        if !self.resolved.is_codex_oauth() {
-            // Defensive: ensure no stale bearer/account header survives a switch
-            // away from ChatGPT. Idempotent for a steady-state key provider.
-            if self.client.extra_headers_contains("ChatGPT-Account-Id") {
-                self.client.set_headers(self.resolved.headers().to_vec());
-            }
-            return;
-        }
-        // A failed refresh leaves the previous state untouched; the authenticated
-        // catalog/health path surfaces a genuine auth warning.
-        if let Ok(access) =
-            oauth::coordinated_oauth_access(self.resolved.kind(), self.resolved.base_url()).await
-        {
-            self.client.set_api_key(Some(access.access));
-            let mut headers = self.resolved.headers().to_vec();
-            if let Some(id) = access.account_id {
-                headers.push(("ChatGPT-Account-Id".to_string(), id));
-            }
-            self.client.set_headers(headers);
-        }
-    }
-
     /// Open a chat stream, retrying transient network/server errors with
     /// exponential backoff and auto-compacting once on a context-length
     /// overflow. Emits an `AgentEvent::Retry` for each retried attempt.
@@ -281,7 +248,6 @@ impl Agent {
         budget: &mut RetryBudget,
         on_event: &mut F,
     ) -> Result<ChatStream> {
-        self.refresh_oauth_if_needed().await;
         let plan = self.plan_sign_in()?;
         loop {
             // Deliver anything queued since the last turn started — in practice

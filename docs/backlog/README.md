@@ -230,4 +230,3 @@ TUI front-end/UI polish mixed in.
 - [`/buddy` companion](buddy-companion.md)
 - [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
 - [Which peer-comparison features to build](peer-comparison-features.md)
-- [OpenAI OAuth usage-dashboard parity with Codex](openai-usage-dashboard-parity.md)

@@ -565,18 +565,10 @@ pub async fn endpoint_health_warning(agent: hrdr_agent::AgentHandle) -> Option<S
     if !has_credential && !hrdr_agent::is_local_endpoint(&base_url) {
         return Some(missing_credential_guidance(Some(&provider), &base_url));
     }
-    // Trusted ChatGPT OAuth: the Codex backend does not expose the generic
-    // unauthenticated `/models` shape, so this probe only yields a false 401
-    // warning. Its authenticated catalog (Task 3) has its own health/fallback
-    // path and still surfaces a genuine 401/403 as an auth warning, so a real
-    // revoked credential is not masked. Discovered + fixed in v1
-    // (fix-chatgpt-oauth-model-discovery, endpoint_health_warning). Custom
-    // shadows keep probing.
-    if matches!(
-        kind,
-        hrdr_agent::ResolvedProviderKind::ChatGptOAuth
-            | hrdr_agent::ResolvedProviderKind::ChatGptPlan
-    ) {
+    // A ChatGPT plan's requests carry a token this client does not hold, so the
+    // probe would only yield a false 401. The account's model list has its own
+    // health check. Custom shadows keep probing.
+    if kind == hrdr_agent::ResolvedProviderKind::ChatGptPlan {
         return None;
     }
     match client.list_models().await {
@@ -696,30 +688,6 @@ mod tests {
         }
     }
 
-    /// Serializes the two tests in this binary that are sensitive to the
-    /// built-in `openai` stored OAuth credentials: the merged `openai` provider
-    /// becomes ChatGptOAuth when a credential is present (the auth-derived
-    /// switch reads the shared per-process store), so a test that seeds one and
-    /// a test that must see NONE cannot overlap.
-    static OPENAI_OAUTH_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Store an OpenAI OAuth credential in the `openai` slot (valid, or neutralized
-    /// with empty tokens so the switch stops firing). Empty tokens are how the store
-    /// is "cleared" without deleting sibling entries — there is no remove helper.
-    fn set_openai_oauth(valid: bool) {
-        let creds = hrdr_agent::OAuthCreds {
-            access: if valid { "acc".into() } else { String::new() },
-            refresh: if valid { "ref".into() } else { String::new() },
-            expires_ms: if valid {
-                u64::MAX / 2 // comfortably in the future
-            } else {
-                0
-            },
-            account_id: None,
-        };
-        hrdr_agent::save_oauth("openai", &creds, false).expect("seed openai oauth");
-    }
-
     /// A remote provider with no credential is not probed at all: the request
     /// would 401 by construction, and a 401 is a fact about the missing key, not
     /// about the endpoint.
@@ -734,13 +702,10 @@ mod tests {
     /// `list_models`.
     #[tokio::test]
     async fn a_remote_provider_with_no_key_is_told_to_log_in_not_that_it_is_down() {
-        // The agent's resolved identity is fixed at construction, so the gate only
-        // needs to cover the store-reading `Agent::new` — dropped before the await.
-        // This keyless `openai` must resolve WITHOUT the auth-derived OAuth switch,
-        // so no sibling may have a credential seeded while it is built.
+        // The agent's resolved identity is fixed at construction, so the test
+        // environment only needs to cover `Agent::new`: this keyless `openai`
+        // must resolve with no sign-in.
         let agent = hrdr_test_support::with_test_env(|_| {
-            let _gate = OPENAI_OAUTH_GATE.lock().unwrap_or_else(|e| e.into_inner());
-            set_openai_oauth(false); // ensure the store has no usable openai credential
             let config = hrdr_agent::AgentConfig {
                 model: "openai://gpt-5".parse().unwrap(),
                 base_url: "https://api.openai.com/v1".to_string(),
@@ -784,41 +749,40 @@ mod tests {
         );
     }
 
-    /// Trusted ChatGPT OAuth skips the generic `/models` probe — the Codex
-    /// backend returns a false 401 to it (v1 provenance). The skip happens before
-    /// `list_models`, so this returns `None` without any network call.
-    ///
-    /// The merged `openai` provider reaches ChatGptOAuth via the auth-derived switch
-    /// when a credential is present, so this seeds one (holding the gate so no
-    /// sibling sees it) and neutralizes it again on the way out.
+    /// A ChatGPT plan skips the generic `/models` probe, before `list_models`,
+    /// so this returns `None` without any network call.
     #[tokio::test]
-    async fn health_probe_skipped_for_trusted_chatgpt_oauth() {
-        // The agent's resolved kind is fixed at construction, so the gate only needs
-        // to cover the store-reading `Agent::new` (and the credential it seeds) —
-        // dropped before the await. `chatgpt://` folds onto `openai`; with a stored
-        // OAuth credential and no key, the auth-derived switch resolves it to
-        // ChatGptOAuth/Codex.
+    async fn health_probe_skipped_on_a_chatgpt_plan() {
+        // `$OPENAI_API_KEY` comes before a sign-in.
+        if std::env::var_os("OPENAI_API_KEY").is_some() {
+            return;
+        }
+        // The agent's resolved kind is fixed at construction, so the test
+        // environment only needs to cover `Agent::new`.
         let agent = hrdr_test_support::with_test_env(|_| {
-            let _gate = OPENAI_OAUTH_GATE.lock().unwrap_or_else(|e| e.into_inner());
-            set_openai_oauth(true);
+            let path = hrdr_agent::config_file_path().expect("a config path");
+            let dir = path.parent().expect("a config directory");
+            std::fs::create_dir_all(dir).unwrap();
+            let file = serde_json::json!({"version": 1, "active": "c", "accounts": {"c": {
+                "sub": "s", "email": null, "id_token": null, "tokens": {
+                    "access": "a", "refresh": "r", "expires_at_ms": u64::MAX,
+                    "earliest_refresh_at_ms": null,
+                    "scopes": ["chatgpt.tokens.use.direct"]}}}});
+            std::fs::write(dir.join("chatgpt-auth.json"), file.to_string()).unwrap();
             let config = hrdr_agent::AgentConfig {
                 model: "chatgpt://gpt-5.5".parse().unwrap(),
                 ..Default::default()
             };
             let agent = hrdr_agent::Agent::new(config).unwrap();
-            set_openai_oauth(false); // neutralize before releasing the gate
             assert_eq!(
                 agent.provider_kind(),
-                hrdr_agent::ResolvedProviderKind::ChatGptOAuth,
-                "the auth-derived switch made this trusted ChatGPT OAuth"
+                hrdr_agent::ResolvedProviderKind::ChatGptPlan,
+                "the auth-derived switch put this on the plan"
             );
             hrdr_agent::AgentHandle::new(agent)
         });
         let warning = endpoint_health_warning(agent).await;
-        assert!(
-            warning.is_none(),
-            "trusted ChatGPT OAuth must skip the false-401 probe"
-        );
+        assert!(warning.is_none(), "a plan must skip the false-401 probe");
     }
 
     /// [`repoint`] asks the config TWICE about one provider: once by the RAW name it
@@ -829,8 +793,8 @@ mod tests {
     /// Those two must name the same entry, or the switch validates one endpoint and
     /// talks to another. They didn't: the map was keyed raw, so `codex` hit the map on
     /// the first lookup and *missed* it on the second, resolving the built-in
-    /// `ChatGptOAuth` preset — the user's own endpoint, handed the account's OAuth
-    /// bearer. Both lookups now fold, and this pins that they agree.
+    /// preset — the user's own endpoint, handed the account's token. Both lookups
+    /// now fold, and this pins that they agree.
     #[test]
     fn the_auth_gate_and_the_identity_name_the_same_provider() {
         const URL: &str = "http://localhost:9099/v1";
@@ -863,8 +827,8 @@ mod tests {
                 "{raw}: a user-defined entry never earns OAuth trust"
             );
             assert!(
-                !hrdr_agent::is_codex_oauth(talked_to.kind, &talked_to.base_url),
-                "{raw}: no account bearer for an endpoint the user configured"
+                !hrdr_agent::is_chatgpt_plan(talked_to.kind, &talked_to.base_url),
+                "{raw}: no account token for an endpoint the user configured"
             );
         }
     }

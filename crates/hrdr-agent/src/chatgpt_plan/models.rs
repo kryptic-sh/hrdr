@@ -22,19 +22,19 @@ use serde_json::{
     json,
 };
 
-use super::{
-    TurnAccount,
-    plan_access,
-    plan_allowed,
-    signed_in_account,
-};
-use crate::chatgpt_models::{
+use super::listing::{
     CatalogSource,
     ChatGptCatalogResult,
     ChatGptModel,
     ReadError,
     parse_catalog,
     read_body_capped,
+};
+use super::{
+    TurnAccount,
+    plan_access,
+    plan_allowed,
+    signed_in_account,
 };
 use crate::chatgpt_sign_in::{
     ChatGptSignIn,

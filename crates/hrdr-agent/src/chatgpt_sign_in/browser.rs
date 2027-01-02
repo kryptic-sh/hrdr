@@ -7,9 +7,9 @@ use super::flow::{
     Finished,
     SignInError,
     SignInTarget,
+    SignedIn,
 };
 use super::secret::Secret;
-use super::store::AccountSummary;
 use super::{
     ChatGptSignIn,
     host_id,
@@ -29,7 +29,7 @@ impl ChatGptSignIn {
         &self,
         target: SignInTarget<'_>,
         mut open: impl FnMut(&Secret, &str) + Send,
-    ) -> Result<AccountSummary, SignInError> {
+    ) -> Result<SignedIn, SignInError> {
         id_token::check_cpu()?;
         // The one step that can block on another process.
         let path = self.host_id.clone();
@@ -40,7 +40,7 @@ impl ChatGptSignIn {
         loop {
             open(pending.authorize_url(), pending.printable_url());
             match pending.finish().await? {
-                Finished::SignedIn(account) => return Ok(account),
+                Finished::SignedIn(signed) => return Ok(signed),
                 Finished::Retry(next) => pending = *next,
             }
         }

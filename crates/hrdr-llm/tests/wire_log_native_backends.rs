@@ -1,7 +1,7 @@
 //! `HRDR_LOG_REQUESTS` covers the native backends too: a request that never gets
 //! a reply is still in the log.
 //!
-//! The Anthropic and Codex paths used to be logged by `Client::chat_stream`
+//! The Anthropic and Responses paths used to be logged by `Client::chat_stream`
 //! *after* their `chat_stream` returned `Ok` — but the send and the status check
 //! happen inside that call, so a 401 (or a refused connection) propagated and the
 //! turn left no trace at all: the exact failure the wire log exists to diagnose
@@ -71,12 +71,12 @@ fn log_lines() -> Vec<serde_json::Value> {
 /// `reqwest` rejects the URL when the request is built and `send()` returns the
 /// stored parse error — no DNS lookup, no socket, no reachable-host assumption in
 /// CI. Backend detection keys on the *host*, which is still `api.anthropic.com` /
-/// `chatgpt.com`, so the native paths are the ones exercised.
+/// `api.x.ai`, so the native paths are the ones exercised.
 ///
 /// Records are filtered by the `"marker-prompt"` body marker so the sibling
 /// tests writing to the same shared log cannot match.
 #[tokio::test]
-async fn a_failed_send_is_logged_for_anthropic_and_codex() {
+async fn a_failed_send_is_logged_for_anthropic_and_responses() {
     wire_log_path(); // the shared path exists before any send
     const KEY: &str = "sk-must-never-be-logged";
     const MARKER: &str = "marker-prompt";
@@ -84,7 +84,7 @@ async fn a_failed_send_is_logged_for_anthropic_and_codex() {
 
     for base_url in [
         "http://api.anthropic.com:99999/v1",
-        "http://chatgpt.com:99999/backend-api/codex",
+        "http://api.x.ai:99999/v1",
     ] {
         let client = Client::new(base_url, Some(KEY.to_string()), "claude-sonnet-4-5");
         assert!(
@@ -102,16 +102,13 @@ async fn a_failed_send_is_logged_for_anthropic_and_codex() {
     assert_eq!(
         requests.len(),
         2,
-        "one `request` record per failed send, Anthropic and Codex: {lines:#?}"
+        "one `request` record per failed send, Anthropic and Responses: {lines:#?}"
     );
     assert_eq!(
         requests[0]["url"],
         "http://api.anthropic.com:99999/v1/messages"
     );
-    assert_eq!(
-        requests[1]["url"],
-        "http://chatgpt.com:99999/backend-api/codex/responses"
-    );
+    assert_eq!(requests[1]["url"], "http://api.x.ai:99999/v1/responses");
     // The body is the whole reason to log: it must be the real one, not a stub.
     for req in &requests {
         assert!(

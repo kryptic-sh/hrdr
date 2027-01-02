@@ -168,10 +168,9 @@ impl ProviderName {
     /// no catalog presence — `local` (a server you run) — and for a custom
     /// provider (see [`catalog_provider_key`] for the custom-name fallback).
     ///
-    /// `openai` maps to models.dev's `openai`. On the OAuth/Codex endpoint the
-    /// per-model window is resolved from the account catalog instead (models.dev
-    /// lists the differently-windowed API models of the same ids); that path is
-    /// gated on the endpoint in `derived_context_window`, not on this key.
+    /// `openai` maps to models.dev's `openai`. A ChatGPT plan's per-model window
+    /// comes from the account's model list instead (models.dev lists the
+    /// differently-windowed API models of the same ids).
     pub fn catalog_key(&self) -> Option<&'static str> {
         Some(match self.0.as_str() {
             "zen" => "opencode",

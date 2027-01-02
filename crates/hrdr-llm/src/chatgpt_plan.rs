@@ -58,7 +58,7 @@ pub(crate) fn build_body(
         }
     }
     // Send only what the route is known to take. `reasoning.context` and
-    // `parallel_tool_calls: false` are the Codex framing's; parallel calls are
+    // `parallel_tool_calls: false` are the full Lite framing's; parallel calls are
     // the API's default, and hrdr runs them.
     if let Some(fields) = body.as_object_mut() {
         fields.remove("parallel_tool_calls");

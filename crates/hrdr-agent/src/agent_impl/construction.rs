@@ -50,10 +50,10 @@ impl Agent {
         // carries. Adopting keeps the agent talking to the endpoint it was handed;
         // it can no longer be a *different* provider's, because nothing but a
         // provider definition can name an endpoint.
-        // The auth-derived endpoint switch is applied HERE, at the layer that can
-        // read the stored OAuth credentials (`resolve`/`from_config` are pure and
-        // cannot): a built-in `openai` with no resolved key but a stored OpenAI
-        // OAuth credential becomes the ChatGPT/Codex endpoint (base_url + kind).
+        // The auth-derived switch is applied HERE, at the layer that can read the
+        // saved sign-in (`resolve`/`from_config` are pure and cannot): a
+        // built-in `openai` with no resolved key and a signed-in account is on
+        // the ChatGPT plan.
         // The client below is configured from this resolved value, not the raw
         // config fields, so it and `self.resolved` can never disagree.
         let resolved = oauth_derived(ResolvedModel::from_config(&config));
@@ -589,8 +589,8 @@ impl Agent {
         )?;
 
         // Configure the client from the (possibly auth-switched) resolved model,
-        // not the raw config fields — so an OAuth `openai` talks to the Codex
-        // endpoint, and the client's endpoint/headers match `self.resolved`.
+        // not the raw config fields — so the client's endpoint and headers match
+        // `self.resolved`.
         let cache_mode = resolve_cache_mode(config.prompt_cache.as_deref(), resolved.base_url());
         let provider_name = resolved.reference().provider().as_str().to_string();
         let mut client = Client::new(
@@ -607,10 +607,10 @@ impl Agent {
             Some(provider_name.clone()),
             provider_gate_policy(&config.providers, &provider_name, resolved.base_url()),
         );
-        // A ChatGPT OAuth access token is refreshed into a new key mid-session:
+        // A ChatGPT plan's access token is refreshed into a new key mid-session:
         // key its gate on the provider and endpoint, not the token, so a
         // refresh keeps the provider's cool-down and pacing.
-        client.set_oauth_key_rotates(resolved.is_codex_oauth() || resolved.is_chatgpt_plan());
+        client.set_oauth_key_rotates(resolved.is_chatgpt_plan());
         client.set_chatgpt_plan(resolved.is_chatgpt_plan());
         if let Some(t) = config.temperature {
             client = client.with_temperature(t);

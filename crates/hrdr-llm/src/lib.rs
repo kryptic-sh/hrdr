@@ -18,7 +18,6 @@ pub mod catalog;
 mod chatgpt_plan;
 mod client;
 mod codex;
-mod codex_quota;
 mod endpoint;
 pub mod fs;
 mod go_quota;

@@ -1,28 +1,18 @@
 use super::*;
 
-/// The canonical Codex OAuth endpoint for built-in ChatGPT subscription login.
-/// Single owner of the endpoint literal — the auth-derived `openai` endpoint
-/// switch, refresh trust gating, catalog requests, and tests all reference this
-/// constant.
-pub const CHATGPT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
-
-/// The default ChatGPT (Codex) model slug — the one the account-catalog fallback
-/// offers when the endpoint is unreachable or the account is not entitled.
+/// The default ChatGPT plan model: what a sign-in or a refused default falls
+/// back to when the account lists it.
 pub const CHATGPT_DEFAULT_MODEL: &str = "gpt-5.5";
 
-/// The account catalog's context window for the default ChatGPT model
-/// ([`CHATGPT_DEFAULT_MODEL`]). A last-resort floor only: per-model windows are
-/// resolved live from the account catalog cache
-/// (`chatgpt_models::cached_context_window`) — the endpoint 401s on `/v1/models`
-/// and models.dev lists the differently-windowed *API* models, so neither can be
-/// trusted here.
+/// The window assumed for a ChatGPT plan's model until the account's model list
+/// says. A floor only: models.dev lists the differently-windowed *API* models of
+/// the same ids, so it is not asked.
 pub const CHATGPT_DEFAULT_CONTEXT_WINDOW: u32 = 272_000;
 
 /// Canonical built-in provider names, in the order the `/login` wizard offers
 /// them. Each resolves through [`builtin_provider`]; `local` needs no API key.
-/// `openai` is one provider: an API key talks to `api.openai.com`, an OpenAI
-/// OAuth credential talks to the Codex endpoint (see the auth-derived switch in
-/// [`resolve::oauth_derived`](crate::oauth_derived)).
+/// `openai` is one provider, on an API key or on a signed-in ChatGPT plan (see
+/// the auth-derived switch in [`resolve::oauth_derived`](crate::oauth_derived)).
 pub const BUILTIN_PROVIDERS: &[&str] = &[
     "zen",
     "go",
@@ -35,12 +25,12 @@ pub const BUILTIN_PROVIDERS: &[&str] = &[
     "local",
 ];
 
-/// The spellings that fold onto the built-in `openai` provider's OAuth/Codex
-/// login. Sole owner of the alias set: the `/login` route and the `/model`
+/// The spellings that fold onto the built-in `openai` provider and mean its
+/// ChatGPT sign-in. Sole owner of the alias set: the `/login` route and the `/model`
 /// selector's catalog merge ask [`is_chatgpt_provider_name`] rather than
 /// re-encoding the list, so they cannot drift apart. Resolution folds these onto
 /// `openai` via [`ProviderName`](crate::ProviderName); this set only names the
-/// spellings the OAuth-specific surfaces still recognise.
+/// spellings the sign-in surfaces recognise.
 pub const CHATGPT_PROVIDER_ALIASES: &[&str] = &["chatgpt", "codex", "openai-oauth"];
 
 // ── Provider resolution ─────────────────────────────────────────────────────
@@ -125,9 +115,9 @@ impl AgentConfig {
 /// provider name *is*. The map is keyed canonically ([`canonical_providers`] rekeys
 /// it at config load) and the name being looked up is folded here, so a
 /// `[providers.anthropic]` entry is found by a `claude://…` identity — and, the
-/// other way, a `[providers.codex]` entry SHADOWS the built-in ChatGPT preset
+/// other way, a `[providers.codex]` entry SHADOWS the built-in `openai` preset
 /// instead of missing the map and handing the user's own endpoint the account's
-/// OAuth bearer. Folding on only one side is exactly that bug.
+/// token. Folding on only one side is exactly that bug.
 pub fn resolve_provider_in(
     providers: &HashMap<String, ProviderConfig>,
     name: &str,
@@ -279,25 +269,10 @@ pub fn provider_alias_collision_error(text: &str, path: &std::path::Path) -> Opt
     None
 }
 
-/// **The** Codex OAuth gate: the trusted [`ResolvedProviderKind::ChatGptOAuth`]
-/// kind AND the canonical [`CHATGPT_CODEX_BASE_URL`] endpoint.
-///
-/// Both halves are required, and this is the only place the conjunction is
-/// written. The kind alone is not enough — a `chatgpt` identity sitting at any
-/// other URL must not have the OAuth bearer or the `ChatGPT-Account-Id` header
-/// injected into it. The URL alone is not enough — a `[providers.*]` entry aimed
-/// at the Codex URL resolves `Custom` and never earns the account's credentials.
-///
-/// [`crate::ResolvedModel::is_codex_oauth`] is the same test, asked of a resolved model.
-pub fn is_codex_oauth(kind: ResolvedProviderKind, base_url: &str) -> bool {
-    kind == ResolvedProviderKind::ChatGptOAuth && base_url == CHATGPT_CODEX_BASE_URL
-}
-
 /// The ChatGPT plan gate: the trusted [`ResolvedProviderKind::ChatGptPlan`] kind
-/// AND the one API its token is for. The conjunction is written only here, as
-/// [`is_codex_oauth`]'s is.
-///
-/// The endpoint alone says nothing: an API key uses the same one.
+/// AND the one API its token is for. The conjunction is written only here: a
+/// token must not go with the kind alone, and the endpoint alone says nothing,
+/// since an API key uses the same one.
 pub fn is_chatgpt_plan(kind: ResolvedProviderKind, base_url: &str) -> bool {
     kind == ResolvedProviderKind::ChatGptPlan && base_url == crate::chatgpt_sign_in::RESOURCE
 }
@@ -391,24 +366,20 @@ pub fn api_key_env_source(p: &ResolvedProvider) -> Option<String> {
     std::env::var(var).ok().map(|_| var.clone())
 }
 
-/// Whether `(kind, name)` may authenticate with stored OpenAI OAuth (Codex)
-/// credentials — the ONLY providers allowed to report
-/// [`ProviderAuthState::OAuth`] or receive the auth-derived Codex endpoint
-/// switch:
+/// Whether `(kind, name)` may authenticate with a ChatGPT sign-in — the ONLY
+/// providers allowed to report [`ProviderAuthState::OAuth`]:
 ///
-/// * a resolved [`ResolvedProviderKind::ChatGptOAuth`] (already the trusted kind,
+/// * a resolved [`ResolvedProviderKind::ChatGptPlan`] (already the trusted kind,
 ///   e.g. after [`oauth_derived`](crate::oauth_derived) fired), or
 /// * the built-in `openai` provider — [`ResolvedProviderKind::BuiltIn`] whose
 ///   canonical name is `openai` — BEFORE the switch has run.
 ///
 /// A user-defined `[providers.*]` entry (kind `Custom`), however it is spelled
-/// (`openai`, `chatgpt`, `codex`), is excluded: it can never read the account's
-/// OAuth credential.
+/// (`openai`, `chatgpt`, `codex`), is excluded: it can never use the account's
+/// sign-in.
 pub fn is_openai_oauth_capable(kind: ResolvedProviderKind, name: &str) -> bool {
-    matches!(
-        kind,
-        ResolvedProviderKind::ChatGptOAuth | ResolvedProviderKind::ChatGptPlan
-    ) || (kind == ResolvedProviderKind::BuiltIn && ProviderName::new(name).as_str() == "openai")
+    kind == ResolvedProviderKind::ChatGptPlan
+        || (kind == ResolvedProviderKind::BuiltIn && ProviderName::new(name).as_str() == "openai")
 }
 
 /// Unified readiness for a resolved provider: how it authenticates, or that it
@@ -417,33 +388,26 @@ pub fn is_openai_oauth_capable(kind: ResolvedProviderKind, name: &str) -> bool {
 /// 1. an API key ([`resolve_api_key`]) → [`ProviderAuthState::Key`];
 ///    a ChatGPT sign-in with plan use declined →
 ///    [`ProviderAuthState::PlanUseOff`], which comes before 2;
-/// 2. an OpenAI OAuth credential on an OAuth-capable provider
-///    ([`is_openai_oauth_capable`] + [`has_oauth_credentials`]) →
-///    [`ProviderAuthState::OAuth`];
+/// 2. a ChatGPT sign-in on a provider that can use one
+///    ([`is_openai_oauth_capable`]) → [`ProviderAuthState::OAuth`];
 /// 3. a keyless local endpoint (`remote = false`) → [`ProviderAuthState::Keyless`];
 /// 4. otherwise → [`ProviderAuthState::Missing`].
 ///
-/// A `key` beats `oauth`: a resolvable API key wins even if an OAuth credential
-/// is also stored (the `/login` flow keeps them mutually exclusive). OAuth is
-/// gated on [`is_openai_oauth_capable`], so a custom provider spelled `openai`
-/// (kind `Custom`) can never report `OAuth`.
+/// A `key` beats `oauth`: a resolvable API key wins even if a sign-in is also
+/// saved. OAuth is gated on [`is_openai_oauth_capable`], so a custom provider
+/// spelled `openai` (kind `Custom`) can never report `OAuth`.
 pub fn provider_auth_state(
     name: &str,
     resolved: &ResolvedProvider,
     parent_key: Option<&str>,
     parent_base_url: Option<&str>,
 ) -> ProviderAuthState {
-    // The stored OAuth credentials are only consulted for an OAuth-capable
-    // provider; passing the real store result into the pure core keeps the core
-    // deterministically testable (no HOME dependency). The credential lives in
-    // the fixed `openai` slot, so `has_oauth_credentials` is asked with the
-    // trusted kind.
-    let oauth_ready = is_openai_oauth_capable(resolved.kind, name)
-        && (has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, name)
-            || crate::chatgpt_plan_signed_in());
+    // The sign-in is only consulted for a provider that can use one; passing the
+    // result into the pure core keeps that deterministically testable (no HOME
+    // dependency).
+    let oauth_ready =
+        is_openai_oauth_capable(resolved.kind, name) && crate::chatgpt_plan_signed_in();
     let state = provider_auth_state_with(name, resolved, parent_key, parent_base_url, oauth_ready);
-    // The plan sign-in is used before the Codex login, so its refusal is the
-    // state whatever else is stored.
     if state == ProviderAuthState::OAuth && crate::chatgpt_plan_use() == Some(false) {
         return ProviderAuthState::PlanUseOff;
     }
@@ -451,7 +415,7 @@ pub fn provider_auth_state(
 }
 
 /// Pure core of [`provider_auth_state`]: `oauth_ready` is the caller-supplied
-/// OpenAI-OAuth readiness bit (see [`has_oauth_credentials`]). Only honored when
+/// bit saying a ChatGPT account is signed in. Only honored when
 /// [`is_openai_oauth_capable`], so a custom shadow can never report `OAuth` even
 /// if a caller passed `true`.
 pub(crate) fn provider_auth_state_with(
@@ -494,11 +458,10 @@ pub fn is_chatgpt_provider_name(name: &str) -> bool {
 ///
 /// `openai` (and its OAuth spellings, which fold onto it) resolves to the
 /// STANDARD OpenAI endpoint: `api.openai.com` + `OPENAI_API_KEY` +
-/// [`ResolvedProviderKind::BuiltIn`]. The Codex/OAuth endpoint and
-/// [`ResolvedProviderKind::ChatGptOAuth`] kind are NOT a static preset any more —
-/// they are produced by the auth-derived switch
-/// [`oauth_derived`](crate::oauth_derived), which fires only when the built-in
-/// `openai` has no resolvable API key but a stored OpenAI OAuth credential.
+/// [`ResolvedProviderKind::BuiltIn`]. The
+/// [`ResolvedProviderKind::ChatGptPlan`] kind is not a static preset: the
+/// auth-derived switch [`oauth_derived`](crate::oauth_derived) produces it, when
+/// the built-in `openai` has no resolvable API key and an account is signed in.
 pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
     let lowered = name.trim().to_ascii_lowercase();
     let Some(endpoint) = builtin_endpoint(&lowered) else {

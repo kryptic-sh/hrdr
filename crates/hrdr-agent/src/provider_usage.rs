@@ -712,15 +712,13 @@ pub async fn fetch_openrouter_key_usage(
 /// metered APIs, ACP, and local endpoints).
 ///
 /// Loads rolling 7-day and 30-day totals once from the local usage ledger,
-/// maps `live_oauth_quota` (the ChatGPT/Codex response's own report) onto any
-/// OAuth provider, merges `acp_live` (each live ACP connection's tier and
-/// quota pools) onto ACP providers, and concurrently fetches DeepSeek /
+/// merges `acp_live` (each live ACP connection's tier and quota pools) onto ACP
+/// providers, and concurrently fetches DeepSeek /
 /// OpenRouter remote balances with bounded concurrency and a short timeout.
 /// Remote fetch errors are recorded per-provider in
 /// [`ProviderUsageSnapshot::error`] without failing the rest of the collection.
 pub async fn collect_connected_provider_usage(
     cfg: &AgentConfig,
-    live_oauth_quota: Option<&QuotaReport>,
     acp_live: &BTreeMap<String, AcpLiveQuota>,
 ) -> Vec<ProviderUsageSnapshot> {
     let now_unix_secs = SystemTime::now()
@@ -731,18 +729,15 @@ pub async fn collect_connected_provider_usage(
         .timeout(PROVIDER_USAGE_HTTP_TIMEOUT)
         .build()
         .unwrap_or_default();
-    // Either ChatGPT login is a subscription card: the plan covers the cost.
+    // The ChatGPT sign-in is a subscription card: the plan covers the cost.
     let plan = crate::chatgpt_plan_signed_in();
-    let oauth_ready =
-        plan || crate::has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, "openai");
     let mut snapshots = collect_connected_provider_usage_with(
         cfg,
-        live_oauth_quota,
         acp_live,
         &usage_ledger_path(),
         now_unix_secs,
         &client,
-        oauth_ready,
+        plan,
     )
     .await;
     if plan {
@@ -755,7 +750,7 @@ pub async fn collect_connected_provider_usage(
 }
 
 /// The subscription card of the ChatGPT plan login. The plan's responses carry
-/// no quota, so the card names no source, only the page that shows it.
+/// no quota, so the card names the page that shows it.
 fn as_plan_card(snapshot: &mut ProviderUsageSnapshot, plan_use: Option<bool>) {
     if snapshot.auth_kind != ProviderAuthKind::OAuth {
         return;
@@ -771,8 +766,6 @@ fn as_plan_card(snapshot: &mut ProviderUsageSnapshot, plan_use: Option<bool>) {
         tier: tier.map(str::to_string),
         pools: Vec::new(),
     };
-    snapshot.source = UsageSource::None;
-    snapshot.fetched_at = None;
     snapshot.console_url = Some(hrdr_llm::CHATGPT_USAGE_URL.to_string());
 }
 
@@ -791,7 +784,6 @@ struct ProviderCollectCandidate {
 
 async fn collect_connected_provider_usage_with(
     cfg: &AgentConfig,
-    live_oauth_quota: Option<&QuotaReport>,
     acp_live: &BTreeMap<String, AcpLiveQuota>,
     ledger_path: &Path,
     now_unix_secs: u64,
@@ -946,35 +938,23 @@ async fn collect_connected_provider_usage_with(
                     acp_snapshot.apply_acp_live(live);
                     acp_snapshot
                 }
-                ProviderAuthKind::OAuth => {
-                    // The report the last response carried, as it arrived: its
-                    // source and its time, not this refresh's. Nothing is
-                    // fetched here (no `wham/usage` poll; see `docs/usage.md`).
-                    // Before any response the source is still the headers, with
-                    // nothing arrived from them.
-                    let (tier, pools, source, fetched_at) = match live_oauth_quota {
-                        Some(report) => (
-                            report.tier.clone(),
-                            report.pools.clone(),
-                            report.source,
-                            Some(report.received_at),
-                        ),
-                        None => (None, Vec::new(), UsageSource::ResponseHeaders, None),
-                    };
-                    ProviderUsageSnapshot {
-                        provider,
-                        auth_kind,
-                        billing: ProviderBilling::Subscription { tier, pools },
-                        weekly,
-                        monthly,
-                        source,
-                        fetched_at,
-                        error: None,
-                        today_cost_usd: None,
-                        console_url: None,
-                        usage_route: None,
-                    }
-                }
+                // The plan's responses carry no quota: see [`as_plan_card`].
+                ProviderAuthKind::OAuth => ProviderUsageSnapshot {
+                    provider,
+                    auth_kind,
+                    billing: ProviderBilling::Subscription {
+                        tier: None,
+                        pools: Vec::new(),
+                    },
+                    weekly,
+                    monthly,
+                    source: UsageSource::None,
+                    fetched_at: None,
+                    error: None,
+                    today_cost_usd: None,
+                    console_url: None,
+                    usage_route: None,
+                },
                 ProviderAuthKind::ApiKey if provider == "deepseek" => {
                     if let (Some(base_url), Some(api_key)) = (base_url, api_key) {
                         match fetch_deepseek_balance(client, &base_url, &api_key).await {
@@ -1264,9 +1244,9 @@ mod tests {
         );
         assert_eq!(snapshots[0], metered("go"), "every limit has reset");
 
-        let mut headers = go_refusal(&[("5_hour", None)]);
-        headers.source = UsageSource::ResponseHeaders;
-        apply_refusal_quota(&mut snapshots, "go", &headers, 0);
+        let mut reported = go_refusal(&[("5_hour", None)]);
+        reported.source = UsageSource::Acp;
+        apply_refusal_quota(&mut snapshots, "go", &reported, 0);
         assert_eq!(snapshots[0], metered("go"), "not a refusal's reading");
 
         let mut prepaid = metered("go");
@@ -1511,7 +1491,7 @@ mod tests {
                 },
                 weekly: totals,
                 monthly: totals,
-                source: UsageSource::StreamEvent,
+                source: UsageSource::Acp,
                 fetched_at: Some(1_800_000_000),
                 error: None,
                 today_cost_usd: None,
@@ -1645,8 +1625,6 @@ mod tests {
             assert_eq!(decoded, status, "{wire}");
         }
         for (wire, source) in [
-            ("response_headers", UsageSource::ResponseHeaders),
-            ("stream_event", UsageSource::StreamEvent),
             ("acp", UsageSource::Acp),
             ("too_many_requests", UsageSource::TooManyRequests),
             ("http_fetch", UsageSource::HttpFetch),
@@ -2200,7 +2178,6 @@ mod tests {
         let now: u64 = 1_800_000_000;
         let snapshots = collect_connected_provider_usage_with(
             &cfg,
-            None,
             &BTreeMap::new(),
             &dir.path().join("usage-ledger.jsonl"),
             now,
@@ -2343,14 +2320,6 @@ mod tests {
             },
         );
 
-        // The OAuth windows come from a real Codex turn: the mock serves the
-        // `x-codex-*` headers and a `codex.rate_limits` event, and the report is
-        // what the agent's counters hold afterwards.
-        let live_quota =
-            crate::mock_server::codex_turn_counters(crate::mock_server::codex_quota_response())
-                .await
-                .quota
-                .expect("the Codex response reported quota");
         let mut acp_live = BTreeMap::new();
         acp_live.insert(
             "agy".to_string(),
@@ -2361,64 +2330,27 @@ mod tests {
         );
 
         let client = test_http_client();
-        let snapshots = collect_connected_provider_usage_with(
-            &cfg,
-            Some(&*live_quota),
-            &acp_live,
-            &ledger,
-            now,
-            &client,
-            true,
-        )
-        .await;
+        let snapshots =
+            collect_connected_provider_usage_with(&cfg, &acp_live, &ledger, now, &client, true)
+                .await;
 
         let by_name: BTreeMap<&str, &ProviderUsageSnapshot> =
             snapshots.iter().map(|s| (s.provider.as_str(), s)).collect();
 
-        // 1. The ChatGPT OAuth provider (`openai`) carries the Codex response's
-        //    limits as pools, its windows as meters, its credits as a balance
-        //    meter and its plan as the tier, stamped with the report's own
-        //    source and arrival time rather than this refresh's.
+        // 1. The ChatGPT sign-in (`openai`) is a subscription card with no
+        //    quota: the plan's responses carry none.
         let oauth = by_name.get("openai").expect("openai oauth snapshot");
         assert_eq!(oauth.auth_kind, ProviderAuthKind::OAuth);
-        assert_eq!(oauth.source, UsageSource::StreamEvent);
-        assert_eq!(oauth.fetched_at, Some(live_quota.received_at));
+        assert_eq!(oauth.source, UsageSource::None);
+        assert_eq!(oauth.fetched_at, None);
         assert_eq!(oauth.error, None);
-        match &oauth.billing {
-            ProviderBilling::Subscription { tier, pools } => {
-                assert_eq!(tier.as_deref(), Some("plus"));
-                let ids: Vec<&str> = pools.iter().map(|p| p.id.as_str()).collect();
-                assert_eq!(ids, ["codex", "codex_other", "credits"]);
-                let codex = &pools[0];
-                assert_eq!(codex.display_label(), "GPT-5.5");
-                assert_eq!(codex.state, Some(QuotaPoolState::Available));
-                assert_eq!(
-                    codex.meters,
-                    [
-                        QuotaMeter {
-                            id: "primary".into(),
-                            label: Some("5h".into()),
-                            used_pct: Some(30.0),
-                            window_secs: Some(18_000),
-                            resets_at: Some(4_102_444_800),
-                            ..QuotaMeter::default()
-                        },
-                        QuotaMeter {
-                            id: "secondary".into(),
-                            label: Some("7d".into()),
-                            used_pct: Some(60.0),
-                            window_secs: Some(604_800),
-                            ..QuotaMeter::default()
-                        },
-                    ]
-                );
-                assert_eq!(pools[1].meters[0].used_pct, Some(90.0));
-                assert_eq!(pools[2].state, Some(QuotaPoolState::Available));
-                assert_eq!(pools[2].meters[0].remaining, Some(12.5));
-                assert_eq!(pools[2].meters[0].unit.as_deref(), Some("credits"));
+        assert_eq!(
+            oauth.billing,
+            ProviderBilling::Subscription {
+                tier: None,
+                pools: Vec::new()
             }
-            other => panic!("expected Subscription billing, got {other:?}"),
-        }
+        );
 
         // 2. DeepSeek fetches live prepaid balance.
         let deepseek = by_name.get("deepseek").expect("deepseek snapshot");
@@ -2495,7 +2427,6 @@ mod tests {
         };
         let none = collect_connected_provider_usage_with(
             &cfg,
-            None,
             &BTreeMap::new(),
             &ledger,
             2_000,
@@ -2512,7 +2443,6 @@ mod tests {
         let live = BTreeMap::from([("claude-acp".to_string(), AcpLiveQuota::default())]);
         let with_live = collect_connected_provider_usage_with(
             &cfg,
-            None,
             &live,
             &ledger,
             2_000,
@@ -2579,7 +2509,6 @@ mod tests {
 
         let snapshots = collect_connected_provider_usage_with(
             &AgentConfig::default(),
-            None,
             &acp_live,
             &ledger,
             2_000,
@@ -2688,7 +2617,6 @@ mod tests {
         let client = test_http_client();
         let snapshots = collect_connected_provider_usage_with(
             &cfg,
-            None,
             &BTreeMap::new(),
             &ledger,
             now,
@@ -2775,7 +2703,6 @@ mod tests {
             }
             let snapshots = collect_connected_provider_usage_with(
                 &cfg,
-                None,
                 &BTreeMap::new(),
                 &ledger,
                 1_800_000_000,
@@ -2812,7 +2739,6 @@ mod tests {
         );
         let snapshots = collect_connected_provider_usage_with(
             &cfg,
-            None,
             &BTreeMap::new(),
             &ledger,
             1_800_000_000,
@@ -2827,29 +2753,5 @@ mod tests {
         assert_eq!(go.source, UsageSource::None, "{go:?}");
         assert_eq!(go.console_url, None, "{go:?}");
         assert_eq!(go.usage_route, None, "{go:?}");
-    }
-
-    /// Before the first model response a ChatGPT login's card still names the
-    /// response headers as its source, with nothing arrived from them.
-    #[tokio::test]
-    async fn a_chatgpt_login_before_any_response_names_the_response_headers() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ledger = tmp.path().join("usage-ledger.jsonl");
-        let snapshots = collect_connected_provider_usage_with(
-            &AgentConfig::default(),
-            None,
-            &BTreeMap::new(),
-            &ledger,
-            1_800_000_000,
-            &test_http_client(),
-            true,
-        )
-        .await;
-        let oauth = snapshots
-            .iter()
-            .find(|s| s.auth_kind == ProviderAuthKind::OAuth)
-            .expect("the ChatGPT login has a card");
-        assert_eq!(oauth.source, UsageSource::ResponseHeaders);
-        assert_eq!(oauth.fetched_at, None);
     }
 }

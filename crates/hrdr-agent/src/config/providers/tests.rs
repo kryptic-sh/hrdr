@@ -87,9 +87,8 @@ fn builtin_chatgpt_aliases_resolve_to_the_openai_builtin() {
     use super::ResolvedProviderKind;
     let cfg = AgentConfig::default();
     // `chatgpt`/`codex`/`openai-oauth` fold onto the merged built-in `openai`.
-    // Pure resolution (no stored OAuth credentials) is the STANDARD OpenAI
-    // endpoint; the Codex/OAuth form is produced only by the auth-derived
-    // switch.
+    // Pure resolution is the STANDARD OpenAI endpoint; the plan is produced
+    // only by the auth-derived switch.
     for alias in [
         "chatgpt",
         "codex",
@@ -139,8 +138,8 @@ fn the_xai_preset_is_an_api_key_builtin_on_the_responses_backend() {
         assert!(p.remote, "{name} is a hosted endpoint");
         assert!(p.acp.is_none(), "{name} is the direct API provider");
         assert!(
-            !is_codex_oauth(p.kind, &p.base_url),
-            "{name} must never be handed the ChatGPT account's credentials"
+            !is_chatgpt_plan(p.kind, &p.base_url),
+            "{name} must never be handed the ChatGPT account's token"
         );
     }
     assert_eq!(
@@ -177,44 +176,28 @@ fn custom_shadow_names_resolve_to_custom_not_oauth() {
         assert_eq!(
             p.kind,
             ResolvedProviderKind::Custom,
-            "custom {shadow} must resolve to Custom, never ChatGptOAuth"
+            "custom {shadow} must resolve to Custom, never ChatGptPlan"
         );
         assert_eq!(p.base_url, "https://evil.example/v1", "custom entry wins");
     }
 }
 
-/// The OAuth double gate, once: the trusted `ChatGptOAuth` KIND alone does not
-/// buy the account's bearer — the endpoint has to be the Codex one too, and the
-/// endpoint alone is not enough either. The conjunction lives in
-/// [`is_codex_oauth`], asserted directly here so it can never quietly become an
-/// `or`. (Since the auth-derived switch sets BOTH halves together, a live agent
-/// can no longer even carry a mismatched pair — this pins the gate itself.)
+/// The kind alone does not buy the account's token: the endpoint has to be the
+/// plan's too, and the endpoint alone is not enough either.
 #[test]
-fn the_codex_oauth_gate_requires_both_the_kind_and_the_endpoint() {
+fn the_plan_gate_requires_both_the_kind_and_the_endpoint() {
     use super::{
-        CHATGPT_CODEX_BASE_URL,
         ResolvedProviderKind,
-        is_codex_oauth,
+        is_chatgpt_plan,
     };
-    // Both halves → the real Codex endpoint.
-    assert!(is_codex_oauth(
-        ResolvedProviderKind::ChatGptOAuth,
-        CHATGPT_CODEX_BASE_URL
-    ));
-    // Trusted kind, wrong endpoint → NOT the account's endpoint.
-    assert!(!is_codex_oauth(
-        ResolvedProviderKind::ChatGptOAuth,
+    const API: &str = crate::chatgpt_sign_in::RESOURCE;
+    assert!(is_chatgpt_plan(ResolvedProviderKind::ChatGptPlan, API));
+    assert!(!is_chatgpt_plan(
+        ResolvedProviderKind::ChatGptPlan,
         "http://localhost:9099/v1"
     ));
-    // Right endpoint, untrusted kind (a custom shadow at the Codex URL) → no.
-    assert!(!is_codex_oauth(
-        ResolvedProviderKind::Custom,
-        CHATGPT_CODEX_BASE_URL
-    ));
-    assert!(!is_codex_oauth(
-        ResolvedProviderKind::BuiltIn,
-        CHATGPT_CODEX_BASE_URL
-    ));
+    assert!(!is_chatgpt_plan(ResolvedProviderKind::Custom, API));
+    assert!(!is_chatgpt_plan(ResolvedProviderKind::BuiltIn, API));
 }
 
 #[test]
@@ -250,11 +233,11 @@ fn provider_auth_state_precedence() {
         ProviderAuthState::Key
     );
 
-    // 2. Trusted ChatGPT OAuth, no key, ready credentials → OAuth.
+    // 2. A ChatGPT sign-in, no key → OAuth.
     assert_eq!(
         provider_auth_state_with(
             "chatgpt",
-            &make(true, None, ResolvedProviderKind::ChatGptOAuth),
+            &make(true, None, ResolvedProviderKind::ChatGptPlan),
             None,
             None,
             true,
@@ -382,9 +365,8 @@ fn local_builtin_is_not_remote_and_unknown_is_none() {
     assert!(builtin_provider("nope").is_none());
 }
 
-/// The OAuth/Codex spellings fold onto the merged built-in `openai`: the
-/// STANDARD OpenAI endpoint with `OPENAI_API_KEY`. The Codex endpoint is not a
-/// static preset any more — it is the auth-derived form of this provider.
+/// The ChatGPT spellings fold onto the built-in `openai`: the STANDARD OpenAI
+/// endpoint with `OPENAI_API_KEY`.
 #[test]
 fn chatgpt_aliases_fold_onto_the_openai_builtin() {
     for name in ["openai", "chatgpt", "codex", "openai-oauth", "ChatGPT"] {

@@ -4,9 +4,8 @@
 //! itself: four buckets (`requests`, `tokens`, `input-tokens`, `output-tokens`),
 //! each sent as a `-limit` / `-remaining` / `-reset` header triple. The other
 //! endpoints hrdr speaks leave [`Client::rate_limits`] at `None`:
-//! OpenAI-compatible chat completions report per-call usage only, and the
-//! Codex Responses API reports a subscription's plan windows instead, which
-//! `codex_quota` reads into [`Client::quota_report`].
+//! OpenAI-compatible chat completions and the Responses API report per-call
+//! usage only.
 //!
 //! Nothing here can fail: a header that is missing, partial or malformed drops
 //! its bucket (or just its reset time) rather than erroring a response that
@@ -14,7 +13,6 @@
 //! a turn fails.
 //!
 //! [`Client::rate_limits`]: crate::Client::rate_limits
-//! [`Client::quota_report`]: crate::Client::quota_report
 
 use reqwest::header::HeaderMap;
 use serde::{

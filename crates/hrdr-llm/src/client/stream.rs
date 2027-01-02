@@ -179,7 +179,6 @@ impl Client {
         if self.backend == Backend::Responses {
             return crate::codex::chat_stream(
                 &self.http,
-                &self.quota,
                 gate,
                 &self.base_url,
                 self.api_key.as_deref(),
@@ -192,10 +191,9 @@ impl Client {
                 // chat-completions, at the top level — see
                 // `Client::set_prompt_cache_key`.
                 self.prompt_cache_key.as_deref(),
-                self.responses_lite,
                 self.chatgpt_plan,
-                // `ChatGPT-Account-Id` rides here (set via `set_headers`);
-                // `originator: hrdr` + `Authorization: Bearer` are added inside.
+                // `Authorization: Bearer` is added inside, and `originator`
+                // where it goes.
                 &self.extra_headers,
                 messages,
                 tools,

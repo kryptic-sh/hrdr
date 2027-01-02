@@ -421,7 +421,12 @@ impl super::App {
                 match outcome {
                     // Also a sign-in cancelled too late: it is saved, so the
                     // session must follow.
-                    Ok(account) => self.adopt_chatgpt(account),
+                    Ok(signed) => {
+                        if let Some(why) = signed.old_login_error {
+                            self.system(hrdr_app::chatgpt_old_login_line(&why));
+                        }
+                        self.adopt_chatgpt(signed.account);
+                    }
                     Err(line) if waiting => self.popup = Some(NoticePopup::new(line)),
                     Err(_) => {}
                 }

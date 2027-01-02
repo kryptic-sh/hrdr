@@ -234,8 +234,6 @@ async fn every_card_says_where_its_remote_usage_comes_from() {
         },
     ];
     let sources = [
-        hrdr_app::UsageSource::ResponseHeaders,
-        hrdr_app::UsageSource::StreamEvent,
         hrdr_app::UsageSource::Acp,
         hrdr_app::UsageSource::TooManyRequests,
         hrdr_app::UsageSource::HttpFetch,
@@ -269,29 +267,9 @@ async fn every_card_says_where_its_remote_usage_comes_from() {
             .count();
         assert_eq!(sourced, 1, "{snap:?}:\n{}", rows.join("\n"));
     }
-
-    // A ChatGPT login before its first response names the headers it will read.
-    let codex = cards
-        .iter()
-        .find(|c| {
-            c.source == hrdr_app::UsageSource::ResponseHeaders
-                && c.fetched_at.is_none()
-                && matches!(c.billing, hrdr_app::ProviderBilling::Subscription { .. })
-        })
-        .expect("the case is built");
-    let rows = card_rows(&page, &codex.provider);
-    assert_eq!(
-        rows[1], "    remote usage: read off model responses; none has arrived yet",
-        "{page}"
-    );
-    assert!(
-        !rows.iter().any(|r| r.contains("no quota pools reported")),
-        "nothing has been reported yet: {page}"
-    );
 }
 
-/// A ChatGPT subscription card with one `5h` quota meter, read off the model
-/// responses five minutes ago.
+/// A subscription card with one `5h` quota meter, fetched ten minutes ago.
 fn subscription_card(
     used_pct: f64,
     resets_in_secs: u64,
@@ -315,7 +293,7 @@ fn subscription_card(
                 }],
             }],
         },
-        source: hrdr_app::UsageSource::ResponseHeaders,
+        source: hrdr_app::UsageSource::HttpFetch,
         fetched_at: Some(now - 600),
         ..card("openai", hrdr_app::ProviderAuthKind::OAuth)
     }

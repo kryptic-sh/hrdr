@@ -10,7 +10,7 @@ pub(crate) enum ChatGptEvent {
     /// The browser sign-in ended.
     SignedIn {
         login_id: u64,
-        outcome: Result<hrdr_agent::chatgpt_sign_in::AccountSummary, String>,
+        outcome: Result<hrdr_agent::chatgpt_sign_in::SignedIn, String>,
     },
     /// The account signed in or switched to was taken up.
     Adopted {

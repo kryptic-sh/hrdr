@@ -197,7 +197,7 @@ fn publish_client_warning(warning: ClientWarning) {
 /// Append one `{"ts":…,"kind":…,…}` line to the wire log (no-op when off).
 ///
 /// `pub(crate)` because the wire log is a promise about *every* backend, and the
-/// native Anthropic/Codex paths build and send their own requests — they have to
+/// native Anthropic and Responses paths build and send their own requests — they have to
 /// be able to log them (see [`crate::anthropic::chat_stream`],
 /// [`crate::codex::chat_stream`]). `fields` is a closure that is only called
 /// once the log is confirmed live, so when it is off the call site's `json!`

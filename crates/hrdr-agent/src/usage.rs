@@ -43,10 +43,10 @@ pub(crate) struct CallSpend {
     /// one ([`crate::RateLimits`]). Read off the client after the call: only the
     /// native Anthropic backend publishes these headers.
     pub rate_limits: Option<crate::RateLimits>,
-    /// The account's own quota report (plan windows, credits, plan tier) as the
-    /// client held it after the call ([`crate::QuotaReport`]). Only the
-    /// ChatGPT/Codex backend publishes one. Shared, not copied: every frame
-    /// that reads the counters clones them.
+    /// The account's quota report as the client held it after the call
+    /// ([`crate::QuotaReport`]): the limits an OpenCode Go endpoint refused
+    /// calls for. Shared, not copied: every frame that reads the counters clones
+    /// them.
     pub quota: Option<std::sync::Arc<crate::QuotaReport>>,
 }
 
@@ -118,7 +118,7 @@ pub struct AgentUsage {
     /// call, when that response carried one ([`crate::RateLimits`]).
     ///
     /// `None` means no provider reported a quota — every OpenAI-compatible and
-    /// Codex endpoint, whose per-call usage is the only figure there is. It is
+    /// Responses endpoint, whose per-call usage is the only figure there is. It is
     /// the **last** call's report, not an accumulation: a window's remaining
     /// allowance is a reading, not a total, and summing it would be nonsense.
     ///
@@ -129,10 +129,9 @@ pub struct AgentUsage {
     /// until the first response of the resumed run reports one.
     #[serde(skip)]
     pub rate_limits: Option<crate::RateLimits>,
-    /// The account's own quota report from the agent's last model call: a
-    /// subscription's plan windows, credits and tier
-    /// ([`crate::QuotaReport`]). Only the ChatGPT/Codex backend sends one, so
-    /// `None` everywhere else. Like [`rate_limits`](Self::rate_limits) it is
+    /// The account's quota report from the agent's last model call
+    /// ([`crate::QuotaReport`]): the limits an OpenCode Go endpoint refused
+    /// calls for, `None` everywhere else. Like [`rate_limits`](Self::rate_limits) it is
     /// the last call's reading, replaced and never merged, and not persisted
     /// for the same reason: a saved reading is a stale one.
     #[serde(skip)]

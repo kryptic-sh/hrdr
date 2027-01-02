@@ -6,6 +6,7 @@
 //! signed-in account: the model identity stays `openai://<model>`.
 
 mod account;
+mod listing;
 mod models;
 mod rederive;
 mod send;
@@ -38,6 +39,16 @@ use crate::chatgpt_sign_in::{
     ChatGptSignIn,
 };
 
+pub use listing::{
+    CatalogSource,
+    ChatGptCatalogResult,
+    ChatGptModel,
+    parse_catalog,
+};
+pub(crate) use listing::{
+    ReadError,
+    read_body_capped,
+};
 pub use models::chatgpt_plan_model_catalog;
 pub(crate) use models::{
     cached_listed,
@@ -140,7 +151,7 @@ pub(crate) fn active_account() -> Option<AccountSummary> {
 
 /// Whether a ChatGPT plan sign-in is in use, signed in with or without the plan
 /// permission. With it, the built-in `openai` without an API key runs on the
-/// plan rather than on the Codex login.
+/// plan.
 ///
 /// A credential file that cannot be read counts: the request then fails with
 /// the reason, instead of going to another login unasked.

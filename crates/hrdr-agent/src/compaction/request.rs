@@ -36,13 +36,6 @@ impl Agent {
         defs: &[ToolDef],
         on_event: &mut F,
     ) -> Result<(ChatMessage, crate::usage::CallSpend)> {
-        // Compaction can run before any normal turn (notably `/compact` after
-        // resuming a process), so it cannot rely on `connect_stream` having
-        // refreshed and injected ChatGPT OAuth. Do it at the actual request
-        // boundary, after every no-op compaction exit and before cloning the
-        // client. The non-OAuth branch also retains the shared helper's stale
-        // account-header cleanup semantics.
-        self.refresh_oauth_if_needed().await;
         loop {
             // NOTHING about the request parameters is overridden, and that is
             // the point: the compaction call has to be byte-identical to an
