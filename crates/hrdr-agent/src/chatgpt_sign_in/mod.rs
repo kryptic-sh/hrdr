@@ -13,7 +13,8 @@
 //!    It may answer [`Finished::Retry`]: open the new URL and call it again.
 //! 3. [`ChatGptSignIn::access_token`] gives a usable token, refreshing it when
 //!    due; [`ChatGptSignIn::refresh_refused`] handles a `401`.
-//! 4. [`ChatGptSignIn::sign_out`] revokes and clears.
+//! 4. [`ChatGptSignIn::sign_out`] clears the tokens, then revokes them. Wait
+//!    for it before quitting or offering sign-in again.
 //!
 //! Before quitting, await [`ChatGptSignIn::wait_for_refreshes`].
 

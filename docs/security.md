@@ -415,11 +415,11 @@ For `hrdr_agent::chatgpt_sign_in`, which is not wired to the UI yet
   revocation endpoint must be on the issuer's `https` origin. Sign-out clears
   the local tokens first and then revokes, for a bounded time.
 - One refresh at a time across processes: the lock is held over reload, request
-  and save, and the refresh runs as its own task so a cancelled caller does not
-  stop it between spending a token and saving the replacement. The runtime
-  shutting down does, so await `wait_for_refreshes` before quitting. A
-  replacement that cannot be saved is kept in memory and written on the next
-  call.
+  and save. A caller cancelled while queueing for the lock sends nothing; once
+  the lock is held the refresh runs as its own task, so cancelling does not stop
+  it between spending a token and saving the replacement. The runtime shutting
+  down does, so await `wait_for_refreshes` before quitting. A replacement that
+  cannot be saved is kept in memory and written on the next call.
 
 ## Declined findings
 
