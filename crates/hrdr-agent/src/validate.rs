@@ -31,19 +31,17 @@
 use std::collections::HashMap;
 use std::future::Future;
 
+use crate::chatgpt_plan::{
+    CatalogSource,
+    ChatGptModel,
+};
 use anyhow::{
     Result,
     bail,
 };
 use serde_json::Value;
 
-use crate::chatgpt_models::{
-    CatalogSource,
-    ChatGptModel,
-    chatgpt_model_catalog,
-};
 use crate::model_ref::ModelRef;
-use crate::oauth::coordinated_oauth_access;
 use crate::resolve::ResolvedModel;
 use crate::{
     AgentConfig,
@@ -99,8 +97,6 @@ pub enum Identity {
 pub struct Unconfirmed {
     provider: String,
     model: String,
-    kind: ResolvedProviderKind,
-    base_url: String,
 }
 
 impl Unconfirmed {
@@ -186,17 +182,13 @@ pub fn validate_identity_in(
     providers: &HashMap<String, ProviderConfig>,
     m: &ResolvedModel,
 ) -> Identity {
-    // The account catalog is keyed by ACCOUNT: only the stored OAuth
-    // credentials can say which rows are this account's entitlements.
-    let entitled = if m.is_chatgpt_plan() {
-        crate::chatgpt_plan::active_account()
-            .and_then(|a| crate::chatgpt_plan::cached_listed(&a.client_id, a.sub.as_deref()?))
-    } else {
-        m.is_codex_oauth()
-            .then(|| crate::load_oauth("openai")?.account_id)
-            .flatten()
-            .and_then(|id| crate::chatgpt_models::cached_entitlements(&id))
-    };
+    // The account's model list is keyed by ACCOUNT: only the signed-in one can
+    // say which rows are its entitlements.
+    let entitled = m
+        .is_chatgpt_plan()
+        .then(crate::chatgpt_plan::active_account)
+        .flatten()
+        .and_then(|a| crate::chatgpt_plan::cached_listed(&a.client_id, a.sub.as_deref()?));
     let catalog = hrdr_llm::catalog::load_cached();
     validate_identity_with(providers, m, entitled.as_deref(), catalog.as_deref())
 }
@@ -223,14 +215,14 @@ fn validate_identity_with(
         return Identity::Known(Vec::new());
     }
 
-    // 1. The ChatGPT/Codex endpoint is AUTHORITATIVE about itself — but a CACHE of
+    // 1. The ChatGPT plan's list is AUTHORITATIVE about itself — but a CACHE of
     //    its answer is not, and only in one direction. An entitlement list grows:
     //    presence in a stale copy still means entitled (near enough), while absence
     //    from one means only that the model did not exist for this account when the
     //    copy was taken. So presence settles it here, for free; absence — and a cold
     //    or foreign-account cache, which is the same ignorance by another route — is
     //    handed on unresolved, for the edge to confirm against a fresh list.
-    if m.is_codex_oauth() || m.is_chatgpt_plan() {
+    if m.is_chatgpt_plan() {
         let known = entitled.is_some_and(|rows| rows.iter().any(|r| r.slug == model));
         if known {
             return Identity::Known(Vec::new());
@@ -238,8 +230,6 @@ fn validate_identity_with(
         return Identity::Unconfirmed(Unconfirmed {
             provider: reference.provider().as_str().to_string(),
             model: model.to_string(),
-            kind: m.kind(),
-            base_url: m.base_url().to_string(),
         });
     }
 
@@ -283,7 +273,7 @@ pub async fn confirm_identity(v: Identity) -> Result<Vec<String>> {
 
 /// [`confirm_identity`] with the fetch injected, so the confirm/refuse/warn
 /// rules — and the fact that a cached hit fetches NOTHING — are testable
-/// without a network or stored OAuth credentials.
+/// without a network or a saved sign-in.
 pub async fn confirm_identity_with<F, Fut>(v: Identity, fetch: F) -> Result<Vec<String>>
 where
     F: FnOnce(Unconfirmed) -> Fut,
@@ -294,16 +284,14 @@ where
         Identity::Unconfirmed(u) => {
             let model = u.model.clone();
             let provider = u.provider.clone();
-            let plan = u.kind == ResolvedProviderKind::ChatGptPlan;
             confirm(&model, &provider, fetch(u).await).map_err(|error| {
                 match error.downcast::<NotEntitled>() {
-                    Ok(mut denied) if plan => {
+                    Ok(mut denied) => {
                         denied.fallback =
                             crate::chatgpt_plan::chatgpt_plan_default_model(&denied.entitled)
                                 .map(str::to_string);
                         denied.into()
                     }
-                    Ok(denied) => denied.into(),
                     Err(other) => other,
                 }
             })
@@ -345,16 +333,9 @@ fn confirm(model: &str, provider: &str, entitlements: Entitlements) -> Result<Ve
 /// answered for ([`CatalogSource::Fresh`], which includes a `304`-revalidated cache)
 /// is authoritative; a stale cache or the built-in fallback is exactly the
 /// not-good-enough evidence this whole path exists to avoid refusing on.
-async fn fetch_entitlements(u: Unconfirmed) -> Entitlements {
+async fn fetch_entitlements(_: Unconfirmed) -> Entitlements {
     // `force`: the whole point is to get past the cache that could not answer.
-    let result = if u.kind == ResolvedProviderKind::ChatGptPlan {
-        crate::chatgpt_plan_model_catalog(true).await
-    } else {
-        match coordinated_oauth_access(u.kind, &u.base_url).await {
-            Ok(access) => chatgpt_model_catalog(&access, true).await,
-            Err(e) => return Entitlements::Unavailable(format!("{e}")),
-        }
-    };
+    let result = crate::chatgpt_plan_model_catalog(true).await;
     match result.source {
         CatalogSource::Fresh => {
             Entitlements::Fresh(result.models.into_iter().map(|m| m.slug).collect())
@@ -413,19 +394,15 @@ mod tests {
         provider_config,
     };
     use crate::model_ref::r;
-    use crate::{
-        CHATGPT_CODEX_BASE_URL,
-        resolve,
-    };
+    use crate::resolve;
     use serde_json::json;
 
     fn resolved(spec: &str, cfg: &AgentConfig) -> ResolvedModel {
-        // Apply the auth-derived switch with the stored OAuth credentials
-        // treated as READY, so a keyless built-in `openai` (the fold target of
-        // `chatgpt://`/`codex://`) resolves to the ChatGPT/Codex endpoint the
-        // way a logged-in session does. A no-op for every other provider
-        // (non-`openai`, custom, or keyed).
-        crate::resolve::oauth_derived_with(resolve(&r(spec), cfg, None).expect("resolves"), true)
+        // Apply the auth-derived switch as for a signed-in account, so a keyless
+        // built-in `openai` (the fold target of `chatgpt://`/`codex://`) is on
+        // the plan. A no-op for every other provider (non-`openai`, custom, or
+        // keyed).
+        crate::resolve::plan_derived_with(resolve(&r(spec), cfg, None).expect("resolves"), true)
     }
 
     fn entitlements(slugs: &[&str]) -> Vec<ChatGptModel> {
@@ -483,8 +460,6 @@ mod tests {
             let unlisted = Identity::Unconfirmed(Unconfirmed {
                 provider: "openai".to_string(),
                 model: "gone".to_string(),
-                kind: ResolvedProviderKind::ChatGptPlan,
-                base_url: crate::chatgpt_sign_in::RESOURCE.to_string(),
             });
             let listed = listed.iter().map(|s| s.to_string()).collect();
             async move {
@@ -505,10 +480,7 @@ mod tests {
     async fn a_model_present_in_the_cached_entitlements_is_accepted_without_a_fetch() {
         let cfg = cfg();
         let m = resolved("chatgpt://gpt-5.5-codex", &cfg);
-        assert!(
-            m.is_codex_oauth(),
-            "the real Codex endpoint, or no authority"
-        );
+        assert!(m.is_chatgpt_plan(), "on the plan, or no authority");
         // A STALE list — the cache carries no freshness signal here, and does not need
         // to: an entitlement list only grows, so a model that was entitled an hour ago
         // is entitled now.
@@ -647,11 +619,10 @@ mod tests {
             );
             assert_eq!(calls, 1);
         }
-        // And models.dev never gets a say about ChatGPT: the Codex endpoint routes
-        // through rule 1 (the account entitlements), never the models.dev index —
-        // which lists the differently windowed *API* models of the same ids. The
-        // gate is the ENDPOINT (`is_codex_oauth`), not the catalog key.
-        assert!(m.is_codex_oauth());
+        // And models.dev never gets a say about the plan: it routes through rule 1
+        // (the account entitlements), never the models.dev index — which lists
+        // the *API* models of the same ids.
+        assert!(m.is_chatgpt_plan());
     }
 
     /// A `[providers.chatgpt]` shadow is `Custom`, never OAuth — so it is never
@@ -661,7 +632,7 @@ mod tests {
     async fn a_shadowed_chatgpt_provider_is_never_refused_by_the_account_catalog() {
         let cfg = cfg_with("chatgpt", provider_config("http://localhost:9099/v1"));
         let m = resolved("chatgpt://gpt-4o", &cfg);
-        assert!(!m.is_codex_oauth());
+        assert!(!m.is_chatgpt_plan());
         let rows = entitlements(&["gpt-5.5"]);
         let v = validate_identity_with(&cfg.providers, &m, Some(&rows), Some(&catalog()));
         assert_eq!(v, Identity::Known(Vec::new()));
@@ -789,20 +760,13 @@ mod tests {
             .to_string();
         assert!(err.contains("--model 'mygateway://qwen3-coder'"), "{err}");
     }
-
     /// The real entry point agrees with the pure core on the one case that
-    /// needs no disk: a Codex identity with no cached account catalog (the test
-    /// process has no stored OAuth credentials) refuses nothing.
+    /// needs no disk.
     #[test]
     fn the_public_entry_point_is_network_free_and_refuses_nothing_it_cannot_prove() {
         let cfg = cfg();
         let m = resolved("local://qwen3", &cfg);
         assert_eq!(validate_identity(&m, &cfg), Identity::Known(Vec::new()));
         assert_eq!(m.base_url(), "http://localhost:8080/v1");
-        // …and the Codex endpoint is the authoritative one, so the double gate that
-        // decides it is worth pinning here too.
-        let codex = resolved("chatgpt://gpt-5.5", &cfg);
-        assert_eq!(codex.base_url(), CHATGPT_CODEX_BASE_URL);
-        assert!(codex.is_codex_oauth());
     }
 }

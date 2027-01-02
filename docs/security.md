@@ -405,13 +405,7 @@ does **not** answer is what a trusted directory's files may then do:
 
 ## Endpoint checks
 
-- **Two "is this the ChatGPT/Codex endpoint" checks, on purpose.**
-  `hrdr_llm::detect_backend` uses a permissive host+substring test to pick a
-  wire protocol (a mirror or gateway still needs the Responses-API body shape);
-  `config::is_codex_oauth` uses strict equality against one constant to gate
-  OAuth credential injection. Unifying them would weaken a security boundary
-  documented at its call site.
-- **The ChatGPT plan token has its own gate,** `config::is_chatgpt_plan`: the
+- **The ChatGPT plan token has one gate,** `config::is_chatgpt_plan`: the
   trusted `ChatGptPlan` kind, which only the built-in `openai` without an API
   key can become, and exactly `https://api.openai.com/v1`. A `[providers.*]`
   entry aimed there is `Custom` and gets nothing. The token is put on a

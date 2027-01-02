@@ -21,7 +21,8 @@ async fn a_browser_sign_in_opens_a_second_page_when_the_first_code_is_refused() 
             tokio::spawn(async move { get(&callback).await });
         })
         .await
-        .unwrap();
+        .unwrap()
+        .account;
     assert!(account.active);
     assert_eq!(pages.len(), 2, "the retry needs a page of its own");
     assert_ne!(pages[0], pages[1]);

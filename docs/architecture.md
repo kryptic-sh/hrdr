@@ -233,9 +233,8 @@ override (deliberately more efficient than the default);
 explained `#[allow]`.
 
 **Dropped by the 2026-08-05 tidy pass:** the `sandbox.rs` `home_dir` copy (wrong
-dependency direction — already recorded), the `now_ms` one-line delegations in
-`oauth`/`chatgpt_models`/`login`, the `ui/modals.rs` picker-renderer shape (each
-differs in fields/dimensions; extraction speculative).
+dependency direction — already recorded), the `ui/modals.rs` picker-renderer
+shape (each differs in fields/dimensions; extraction speculative).
 
 **Dropped as not-tidy:** `confirm_identity_with`/`Entitlements` re-export
 (deliberate DI seam, same shape as `ask_to_trust`); `split_fence`

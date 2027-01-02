@@ -79,11 +79,21 @@ impl fmt::Display for SignInError {
 
 impl std::error::Error for SignInError {}
 
+/// A sign-in that was saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The account, now the active one.
+    pub account: AccountSummary,
+    /// Why the retired Codex login may still be in `auth.json`, when removing
+    /// it failed. The sign-in stands all the same, and the next one tries again.
+    pub old_login_error: Option<String>,
+}
+
 /// How [`PendingSignIn::finish`] ended.
 #[derive(Debug)]
 pub enum Finished {
     /// Signed in and saved, and now the active account.
-    SignedIn(AccountSummary),
+    SignedIn(SignedIn),
     /// OpenAI refused the code of a fresh registration. Open the new attempt's
     /// URL and finish it; it will not ask for another retry.
     Retry(Box<PendingSignIn>),
@@ -287,7 +297,7 @@ impl PendingSignIn {
                 now_secs: crate::unix_millis() / 1000,
             },
         )?;
-        let _lock = lock::acquire(&sign_in.credentials, sign_in.lock_timeout).await?;
+        let lock = lock::acquire(&sign_in.credentials, sign_in.lock_timeout).await?;
         let mut file = store::load(&sign_in.credentials)?;
         let account = file.accounts.entry(client_id.clone()).or_default();
         if account.sub.as_ref().is_some_and(|sub| *sub != identity.sub) {
@@ -304,11 +314,28 @@ impl PendingSignIn {
         let account = account.clone();
         file.active = Some(client_id.clone());
         store::save(&sign_in.credentials, &file)?;
-        Ok(Finished::SignedIn(file.summary(&client_id, &account)))
+        drop(lock);
+        // Only now that the new sign-in is saved, and with no await left: a
+        // caller that gives up cannot lose the outcome in between.
+        let old_login_error = sign_in.remove_old_login().err().map(|e| e.to_string());
+        Ok(Finished::SignedIn(SignedIn {
+            account: file.summary(&client_id, &account),
+            old_login_error,
+        }))
     }
 }
 
 impl ChatGptSignIn {
+    /// Drop the retired Codex login's tokens from `auth.json`, once a sign-in
+    /// has replaced it. An API key stays, as does every other provider's entry.
+    fn remove_old_login(&self) -> anyhow::Result<bool> {
+        crate::auth_store::remove_oauth_at(
+            &self.credentials.with_file_name("auth.json"),
+            "openai",
+            false,
+        )
+    }
+
     /// Save a newly issued client id, leaving any record of it as it is.
     async fn remember_registration(&self, client_id: &str) -> anyhow::Result<()> {
         let _lock = lock::acquire(&self.credentials, self.lock_timeout).await?;

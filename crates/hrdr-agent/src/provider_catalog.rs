@@ -189,9 +189,9 @@ pub async fn refresh_provider(config: &AgentConfig, provider: &str) {
     }
 }
 
-/// Whether the generic provider-list cache may suppress this refresh. Codex
-/// OAuth has its own account catalog with its own freshness window, so its
-/// generic cache must never prevent reaching that catalog's freshness decision.
+/// Whether the generic provider-list cache may suppress this refresh. A ChatGPT
+/// plan has its own account list with its own freshness window, so the generic
+/// cache must never prevent reaching that list's freshness decision.
 fn should_refresh_provider_cache(generic_cache_fresh: bool, uses_account_catalog: bool) -> bool {
     uses_account_catalog || !generic_cache_fresh
 }
@@ -205,7 +205,7 @@ fn uses_account_catalog(config: &AgentConfig, provider: &str) -> bool {
     crate::resolve(&placeholder, config, None)
         .ok()
         .map(crate::oauth_derived)
-        .is_some_and(|resolved| resolved.is_codex_oauth() || resolved.is_chatgpt_plan())
+        .is_some_and(|resolved| resolved.is_chatgpt_plan())
 }
 
 /// Whether one provider refresh still has retrying left in it, or failed with
@@ -244,12 +244,6 @@ fn list_failure(err: &anyhow::Error) -> ListFailure {
     } else {
         ListFailure::Other
     }
-}
-
-/// Map the Codex account catalog's credential-rejection flag to a provider-list
-/// failure.
-fn codex_catalog_failure(credential_rejected: bool) -> Option<ListFailure> {
-    credential_rejected.then_some(ListFailure::Auth)
 }
 
 /// One provider's waiter entry: `owner` identifies the single task that owns
@@ -544,25 +538,6 @@ async fn list_models(
         return Ok(visible_chatgpt_ids(catalog.models));
     }
 
-    // The Codex backend 401s on `/v1/models`; the account's entitlements live
-    // behind its OAuth token instead, and `chatgpt_model_catalog` keeps its own
-    // per-account cache. Fan it out here anyway so a ChatGPT login's models are
-    // current in the picker without having to be the provider in use.
-    if reference.is_codex_oauth() {
-        // A missing/expired/rejected OAuth credential is recoverable by a
-        // credential save (`/login`), so treat it as an auth failure.
-        let access = crate::coordinated_oauth_access(reference.kind(), reference.base_url())
-            .await
-            .map_err(|_| ListFailure::Auth)?;
-        let catalog = crate::chatgpt_model_catalog(&access, force).await;
-        if let Some(failure) = codex_catalog_failure(catalog.credential_rejected) {
-            return Err(failure);
-        }
-        let mut ids = visible_chatgpt_ids(catalog.models);
-        ids.sort();
-        return Ok(ids);
-    }
-
     let client = hrdr_llm::Client::new(
         reference.base_url().to_string(),
         reference.api_key().map(str::to_string),
@@ -632,10 +607,9 @@ mod tests {
         assert_eq!(crate::auth_key("opencode"), "opencode");
     }
 
-    /// The auth-failure classification covers both the typed HTTP 401/403 path
-    /// and the Codex account catalog's credential-rejection flag.
+    /// The auth-failure classification covers the typed HTTP 401/403 path.
     #[test]
-    fn auth_retry_classification_covers_http_and_codex_catalog_rejections() {
+    fn auth_retry_classification_covers_http_rejections() {
         let chat_error = |status: Option<u16>| {
             anyhow::Error::new(hrdr_llm::ChatError {
                 status,
@@ -657,8 +631,6 @@ mod tests {
         assert!(is_auth_failure_status(403));
         assert!(!is_auth_failure_status(402));
         assert!(!is_auth_failure_status(500));
-        assert_eq!(codex_catalog_failure(true), Some(ListFailure::Auth));
-        assert_eq!(codex_catalog_failure(false), None);
     }
 
     /// Re-arming a provider's waiter keeps its single owner and bumps only the

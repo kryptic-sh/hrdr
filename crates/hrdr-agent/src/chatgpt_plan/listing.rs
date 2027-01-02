@@ -115,7 +115,7 @@ fn is_unsupported_feature(feature: &str) -> bool {
         .any(|f| f.eq_ignore_ascii_case(feature))
 }
 
-/// Parse a Codex `/models` success payload into usable models, in upstream
+/// Parse a model list success payload into usable models, in upstream
 /// order. Tolerant: unknown fields are ignored and missing optional fields
 /// defaulted. Hidden rows remain available for explicit selection and capability
 /// lookup; picker/list callers filter `picker_visible`. Rows with an empty slug or

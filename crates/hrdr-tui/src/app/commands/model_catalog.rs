@@ -4,15 +4,10 @@
 use super::*;
 
 impl super::App {
-    /// Spawn an authenticated ChatGPT catalog load without blocking the UI. Only
-    /// runs when a built-in ChatGPT login is set up. Captures the current
-    /// generation; the result ([`TurnMsg::ModelCatalog`]) is applied only if the
-    /// generation still matches when it lands.
-    /// Whether the session is authenticated via ChatGPT/Codex OAuth: the
-    /// built-in `openai` provider resolves to the `OAuth` auth-state (no
-    /// resolvable key, an OpenAI OAuth credential in the store). This is what
-    /// gates loading the ChatGPT account-model catalog. A custom
-    /// `[providers.openai]` shadow is `Custom` and never reports `OAuth`.
+    /// Whether the built-in `openai` is on a ChatGPT sign-in (no resolvable
+    /// key, an account signed in): what gates loading the account's model list.
+    /// A custom `[providers.openai]` shadow is `Custom` and never reports
+    /// `OAuth`.
     pub(super) fn on_chatgpt_oauth(&self) -> bool {
         self.cfg.resolve_provider("openai").is_some_and(|p| {
             // With plan use off the load still runs, to say so in the picker.
@@ -23,71 +18,23 @@ impl super::App {
         })
     }
 
+    /// Load the ChatGPT account's model list without blocking the UI, when the
+    /// session is on a sign-in. The result ([`TurnMsg::ModelCatalog`]) carries
+    /// the current generation and is applied only if it still matches.
     pub(super) fn spawn_model_catalog_load(&mut self, force: bool) {
-        use hrdr_agent::{
-            CHATGPT_CODEX_BASE_URL,
-            CatalogSource,
-            ResolvedProviderKind,
-        };
-        // Only when the session is on ChatGPT/Codex OAuth. Post-merge that is the
-        // built-in `openai` provider resolving to the OAuth auth-state — no key,
-        // an OpenAI OAuth credential present. `resolve_provider` is the pure
-        // preset (never `ChatGptOAuth` now the two are one provider), so ask
-        // `provider_auth_state`, which reads the stored OAuth credentials; a
-        // custom `[providers.openai]` shadow is `Custom` and never reports
-        // `OAuth`.
         if !self.on_chatgpt_oauth() {
             return;
         }
         self.model_loading = true;
         let generation = self.model_gen;
         let tx = self.tx.clone();
-        // A signed-in plan account comes before the Codex login.
-        if hrdr_agent::chatgpt_plan_signed_in() {
-            tokio::spawn(async move {
-                let r = hrdr_agent::chatgpt_plan_model_catalog(force).await;
-                let msg = TurnMsg::ModelCatalog {
-                    generation,
-                    models: r.models,
-                    source: r.source,
-                    warning: r.warning,
-                };
-                let _ = tx.send(msg).await;
-            });
-            return;
-        }
         tokio::spawn(async move {
-            let access = hrdr_agent::coordinated_oauth_access(
-                ResolvedProviderKind::ChatGptOAuth,
-                CHATGPT_CODEX_BASE_URL,
-            )
-            .await;
-            let msg = match access {
-                Ok(access) => {
-                    let r = hrdr_agent::chatgpt_model_catalog(&access, force).await;
-                    TurnMsg::ModelCatalog {
-                        generation,
-                        models: r.models,
-                        source: r.source,
-                        warning: r.warning,
-                    }
-                }
-                // Couldn't obtain a token (revoked/expired refresh, no creds):
-                // leave the cached rows in place, but SAY so. The picker opened
-                // because credentials looked present, so a silent empty result
-                // reads as "you have no models" instead of "you are signed out".
-                // The error itself is not shown — it can name the credential
-                // store.
-                Err(_) => TurnMsg::ModelCatalog {
-                    generation,
-                    models: Vec::new(),
-                    source: CatalogSource::BuiltInFallback,
-                    warning: Some(
-                        "⚠ ChatGPT credentials could not be refreshed — run /login. \
-                         Showing built-in ChatGPT models."
-                            .to_string(),
-                    ),
-                },
+            let r = hrdr_agent::chatgpt_plan_model_catalog(force).await;
+            let msg = TurnMsg::ModelCatalog {
+                generation,
+                models: r.models,
+                source: r.source,
+                warning: r.warning,
             };
             let _ = tx.send(msg).await;
         });

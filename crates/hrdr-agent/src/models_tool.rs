@@ -227,7 +227,7 @@ impl hrdr_tools::Tool for ModelsTool {
 impl ModelsTool {
     /// Every model this session can reach, as the drill-down modes see it: the
     /// configured/catalog rows, with a live ChatGPT **account** catalog replacing the
-    /// static `openai` presets when the session is on the Codex endpoint (that list is
+    /// static `openai` presets when the session is on a ChatGPT plan (that list is
     /// the account's own answer to "what may I run"). Sorted by `(provider, model)`,
     /// with the placeholder model dropped and the session's own model guaranteed
     /// present — so exactly one row can carry `current: true`.
@@ -244,54 +244,34 @@ impl ModelsTool {
     ) -> Vec<AvailableModel> {
         let mut available = self.available.clone();
         let resolved = &runtime.endpoint.resolved;
-        let account_catalog = if resolved.is_chatgpt_plan() {
-            Some(Ok(chatgpt_plan_model_catalog(false).await))
-        } else if resolved.is_codex_oauth() {
-            Some(
-                match coordinated_oauth_access(resolved.kind(), resolved.base_url()).await {
-                    Ok(access) => Ok(chatgpt_model_catalog(&access, false).await),
-                    Err(err) => Err(err),
-                },
-            )
-        } else {
-            None
-        };
-        if let Some(account_catalog) = account_catalog {
-            match account_catalog {
-                Ok(catalog) => {
-                    // On the Codex endpoint the provider in force is the merged
-                    // `openai`. Replace its static preset rows with the live
-                    // account catalog, labelled with that same name so the rows
-                    // match the `provider` field in this payload (a row the model
-                    // reads back must name a provider that resolves).
-                    available.retain(|m| m.provider != active_provider);
-                    available.extend(
-                        catalog
-                            .models
-                            .into_iter()
-                            .filter(|model| model.picker_visible)
-                            .map(|m| AvailableModel {
-                                provider: active_provider.to_string(),
-                                model: m.slug,
-                                label: m.label,
-                                source: ModelSource::AccountCatalog,
-                            }),
-                    );
-                    match catalog.source {
-                        CatalogSource::Fresh => {}
-                        CatalogSource::Stale => warnings.push(serde_json::json!({
-                            "code": "chatgpt_catalog_stale",
-                            "message": catalog.warning.unwrap_or_else(|| "Using stale ChatGPT model catalog.".to_string())
-                        })),
-                        CatalogSource::BuiltInFallback => warnings.push(serde_json::json!({
-                            "code": "chatgpt_catalog_fallback",
-                            "message": catalog.warning.unwrap_or_else(|| "Using built-in ChatGPT model fallback.".to_string())
-                        })),
-                    }
-                }
-                Err(err) => warnings.push(serde_json::json!({
+        if resolved.is_chatgpt_plan() {
+            let catalog = chatgpt_plan_model_catalog(false).await;
+            // On a plan the provider in force is the merged `openai`. Replace its
+            // static preset rows with the live account catalog, labelled with that
+            // same name so the rows match the `provider` field in this payload (a
+            // row the model reads back must name a provider that resolves).
+            available.retain(|m| m.provider != active_provider);
+            available.extend(
+                catalog
+                    .models
+                    .into_iter()
+                    .filter(|model| model.picker_visible)
+                    .map(|m| AvailableModel {
+                        provider: active_provider.to_string(),
+                        model: m.slug,
+                        label: m.label,
+                        source: ModelSource::AccountCatalog,
+                    }),
+            );
+            match catalog.source {
+                CatalogSource::Fresh => {}
+                CatalogSource::Stale => warnings.push(serde_json::json!({
+                    "code": "chatgpt_catalog_stale",
+                    "message": catalog.warning.unwrap_or_else(|| "Using stale ChatGPT model catalog.".to_string())
+                })),
+                CatalogSource::BuiltInFallback => warnings.push(serde_json::json!({
                     "code": "chatgpt_catalog_fallback",
-                    "message": format!("ChatGPT model catalog unavailable: {err}")
+                    "message": catalog.warning.unwrap_or_else(|| "Using built-in ChatGPT model fallback.".to_string())
                 })),
             }
         }
@@ -1208,7 +1188,7 @@ mod tests {
         );
     }
 
-    /// A session spelled with an OpenAI OAuth alias (`codex://…`) reports the merged
+    /// A session spelled with a ChatGPT alias (`codex://…`) reports the merged
     /// canonical provider `openai` in its envelope, and its rows name that same
     /// provider — never a raw alias the model could not feed back to a switch.
     ///

@@ -31,9 +31,9 @@ impl Agent {
             return Ok(false);
         }
         let reference = old.reference().clone();
-        let login = (old.is_chatgpt_plan(), old.is_codex_oauth());
+        let on_plan = old.is_chatgpt_plan();
         let new = crate::oauth_derived(crate::resolve_in(&self.providers, &reference, None)?);
-        if !lost && login == (new.is_chatgpt_plan(), new.is_codex_oauth()) {
+        if !lost && on_plan == new.is_chatgpt_plan() {
             return Ok(false);
         }
         // `/model`'s precedence for the window: the provider's, else the model's.

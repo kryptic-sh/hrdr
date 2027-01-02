@@ -123,12 +123,7 @@ fn unnamed_model_rejects_native_backends_but_not_openai_compatible_ones() {
             "https://api.anthropic.com/v1",
             "Anthropic Messages",
         ),
-        (
-            "chatgpt",
-            "openai",
-            "https://chatgpt.com/backend-api/codex",
-            "OpenAI Responses",
-        ),
+        ("xai", "xai", "https://api.x.ai/v1", "OpenAI Responses"),
     ] {
         let error = Agent::new(AgentConfig {
             model: r(&format!("{provider}://default")),
@@ -233,7 +228,7 @@ fn set_model_ref_moves_the_whole_identity_at_once() {
 }
 
 #[test]
-fn chatgpt_model_capabilities_enable_astra_and_clear_on_switch() {
+fn a_plan_models_capabilities_apply_and_clear_on_switch() {
     use crate::ChatGptModel;
     use hrdr_llm::Client;
 
@@ -242,7 +237,7 @@ fn chatgpt_model_capabilities_enable_astra_and_clear_on_switch() {
         ..Default::default()
     };
     let astra_resolved =
-        super::resolve::oauth_derived_with(super::resolve(&cfg.model, &cfg, None).unwrap(), true);
+        super::resolve::plan_derived_with(super::resolve(&cfg.model, &cfg, None).unwrap(), true);
     let astra = ChatGptModel {
         slug: "gpt-6-astra".to_string(),
         use_responses_lite: true,
@@ -255,20 +250,14 @@ fn chatgpt_model_capabilities_enable_astra_and_clear_on_switch() {
         None,
         astra_resolved.reference().model(),
     );
-    crate::agent_impl::apply_chatgpt_model_capabilities_from(&mut client, &astra_resolved, None);
-    assert!(
-        client.responses_lite(),
-        "built-in fallback must protect a cold cache"
+    crate::agent_impl::apply_chatgpt_model_capabilities_from(
+        &mut client,
+        &astra_resolved,
+        Some(astra.clone()),
     );
+    assert!(client.responses_lite());
     assert_eq!(client.input_modalities().unwrap(), ["text", "image"]);
     assert_eq!(client.ultra_effort_override(), Some("xhigh"));
-    let notices = super::preflight_notices(&cfg.providers, &astra_resolved);
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice.contains("does not provide Codex's code-mode interpreter")),
-        "{notices:?}"
-    );
 
     crate::agent_impl::apply_chatgpt_model_capabilities_from(
         &mut client,
@@ -291,10 +280,6 @@ fn chatgpt_model_capabilities_enable_astra_and_clear_on_switch() {
         &astra_resolved,
         Some(astra),
     );
-    assert!(client.responses_lite());
-    assert_eq!(client.input_modalities().unwrap(), ["text", "image"]);
-    assert_eq!(client.ultra_effort_override(), Some("xhigh"));
-
     let local = super::resolve(&r("local://other"), &cfg, None).unwrap();
     crate::agent_impl::apply_chatgpt_model_capabilities_from(&mut client, &local, None);
     assert!(!client.responses_lite());
@@ -411,67 +396,6 @@ fn set_model_ref_and_effort_refresh_delegation_runtime() {
     );
     assert_eq!(runtime.public.effort, Some("high".to_string()));
     assert_eq!(runtime.endpoint.effort, Some("high".to_string()));
-}
-
-#[test]
-fn context_window_for_is_gated_on_the_codex_endpoint_not_the_name() {
-    use super::{
-        CHATGPT_CODEX_BASE_URL,
-        context_window_for,
-    };
-    // The real Codex endpoint resolves an uncached slug to the preset floor —
-    // models.dev is never consulted for it (an API model of the same id would
-    // carry the wrong window). Deterministic: the slug is absent from any cache.
-    assert_eq!(
-        context_window_for(
-            Some("chatgpt"),
-            CHATGPT_CODEX_BASE_URL,
-            "totally-fake-model-xyz"
-        ),
-        Some(272_000),
-        "the Codex endpoint falls back to its preset floor, never to models.dev"
-    );
-    // The same unknown slug on a non-Codex endpoint has no models.dev entry → None.
-    assert_eq!(
-        context_window_for(
-            Some("zen"),
-            "https://opencode.ai/zen/v1",
-            "totally-fake-model-xyz"
-        ),
-        None
-    );
-    // REGRESSION (name-vs-endpoint): a provider *named* "chatgpt" but pointed at
-    // some other URL is a Custom endpoint — it must NOT hit the account cache /
-    // preset floor. It resolves via models.dev (here: None), never 272k.
-    assert_eq!(
-        context_window_for(
-            Some("chatgpt"),
-            "http://localhost:9099/v1",
-            "totally-fake-model-xyz"
-        ),
-        None,
-        "a chatgpt-named provider off the Codex URL is not the Codex endpoint"
-    );
-}
-
-/// An agent knows the window it works against from the moment it is built —
-/// not after its first reply, and not because a caller computed one for it.
-/// That is what lets one code path fill every agent's gauge: `Agent::new`
-/// decides it, `publish_chrome` publishes it into whatever registry entry the
-/// agent is attached to, session's own or delegated alike.
-#[test]
-fn an_agent_knows_its_window_before_its_first_turn() {
-    let cfg = AgentConfig {
-        base_url: super::CHATGPT_CODEX_BASE_URL.into(),
-        model: r("chatgpt://totally-fake-model-xyz"),
-        // Nothing configured → the identity must answer. A ChatGPT agent's
-        // gauge reads the account-catalog window (the preset floor for an
-        // uncached slug), not the models.dev `None` this used to give.
-        context_window: None,
-        ..Default::default()
-    };
-    let agent = Agent::new(cfg).expect("an agent builds");
-    assert_eq!(agent.context_window, Some(272_000));
 }
 
 /// The agent publishes the exact token count its own policy compacts at, so
@@ -627,46 +551,3 @@ fn clear_resets_the_self_compact_failure_record() {
 }
 
 // ── Trusted provider identity (Task 1) ───────────────────────────────────
-
-/// The OAuth bearer must never outlive the provider it belongs to. The bearer
-/// and `ChatGPT-Account-Id` header live only on the client (a completed OAuth
-/// injection writes them straight there, never into the resolved identity), so
-/// an identity switch to a provider that doesn't have them must clear them —
-/// otherwise we would send a ChatGPT subscription token to an unrelated host.
-///
-/// Hermetic: the switched-from ChatGPT state is simulated on the client rather
-/// than built by logging in (the auth-derived switch reads the global OAuth
-/// store, which a parallel test must not seed).
-#[tokio::test]
-async fn switching_identity_leaves_no_stale_bearer_or_account_header() {
-    let mut agent = Agent::new(AgentConfig {
-        model: r("openrouter://some-model"),
-        api_key: Some("or-key".to_string()),
-        ..Default::default()
-    })
-    .unwrap();
-    // Stand in for a completed ChatGPT OAuth injection: bearer + account header,
-    // exactly as `refresh_oauth_if_needed` writes them — on the client only.
-    agent.client.set_api_key(Some("oauth-bearer".to_string()));
-    agent.client.set_headers(vec![(
-        "ChatGPT-Account-Id".to_string(),
-        "acct-123".to_string(),
-    )]);
-    assert!(agent.client().has_api_key());
-
-    // Switch to the keyless `local` provider — ONE call, because there is one
-    // identity: the endpoint, the key, the headers and the trust kind move with
-    // it or not at all.
-    agent.set_model_ref(r("local://small")).unwrap();
-    assert!(!agent.resolved().is_codex_oauth());
-    agent.refresh_oauth_if_needed().await;
-
-    assert!(
-        !agent.client().has_api_key(),
-        "the ChatGPT bearer must not survive a switch to a keyless provider"
-    );
-    assert!(
-        !agent.client().extra_headers_contains("ChatGPT-Account-Id"),
-        "the account header must not survive a switch away from ChatGPT"
-    );
-}

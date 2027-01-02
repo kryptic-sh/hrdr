@@ -112,32 +112,9 @@ fn switching_identity_does_not_erase_a_known_context_window() {
 }
 
 #[test]
-fn subagent_window_on_codex_endpoint_always_rederives_never_inheriting() {
-    use super::{
-        CHATGPT_CODEX_BASE_URL,
-        child_context_window,
-    };
-    // On the Codex endpoint the per-model catalog is authoritative and total, so
-    // an inherited window is ALWAYS dropped — the "per-model wins over inherited"
-    // branch, deterministic via the preset floor. This is the whole fix: a stale
-    // 400k inherited from the parent never reaches the sub-agent.
-    assert_eq!(
-        child_context_window(
-            Some(400_000),
-            Some("chatgpt"),
-            CHATGPT_CODEX_BASE_URL,
-            "totally-fake-model-xyz"
-        ),
-        Some(272_000),
-        "the Codex endpoint re-derives, never inherits"
-    );
-}
-
-#[test]
-fn subagent_window_off_codex_prefers_inherited() {
+fn a_subagent_window_prefers_the_inherited_one() {
     use super::child_context_window;
-    // Off the Codex endpoint, an inherited window is ALWAYS preferred — this is
-    // the pre-existing behaviour, kept intact so the fix regresses nothing.
+    // An inherited window is ALWAYS preferred.
     //
     // Anti-regression (local server): a served id that models.dev happens to know
     // (`gpt-4o`) must NOT override the parent's endpoint-probed window. The real
@@ -163,9 +140,8 @@ fn subagent_window_off_codex_prefers_inherited() {
         ),
         Some(50_000)
     );
-    // REGRESSION (name-vs-endpoint): a provider named "chatgpt" pointed at a
-    // local URL is NOT the Codex endpoint — its explicitly-configured window is
-    // preserved, not overwritten by the 272k preset floor.
+    // A provider that only shares the spelling "chatgpt" keeps its own,
+    // explicitly configured window.
     assert_eq!(
         child_context_window(
             Some(32_768),
@@ -174,7 +150,7 @@ fn subagent_window_off_codex_prefers_inherited() {
             "totally-fake-model-xyz"
         ),
         Some(32_768),
-        "a chatgpt-named non-Codex endpoint keeps its own window"
+        "a chatgpt-named custom endpoint keeps its own window"
     );
     // Off-catalog with NO inherited value → falls to the catalog (here None),
     // never inventing a number.
@@ -396,7 +372,7 @@ fn apply_task_overrides_provider_repoints_and_gates() {
         apply_task_overrides,
     };
     let mut base = AgentConfig {
-        base_url: "https://chatgpt.com/backend-api/codex".to_string(),
+        base_url: "https://api.openai.com/v1".to_string(),
         api_key: None,
         model: r("chatgpt://gpt-5.6-sol"),
         ..Default::default()

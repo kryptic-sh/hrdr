@@ -61,40 +61,13 @@ pub use auth::{
 mod oauth;
 pub use oauth::{
     CALLBACK_TIMEOUT,
-    CHATGPT_LOGIN_BACKSTOP,
-    OAuthAccess,
-    OAuthCreds,
-    OPENAI_CLIENT_ID,
-    OPENAI_ISSUER,
-    OPENAI_OAUTH_PORT,
-    OPENAI_REDIRECT_URI,
-    OpenAiTokens,
     await_oauth_code_on,
-    await_oauth_code_within,
     bind_callback_listener,
-    canonical_oauth_key,
-    coordinated_oauth_access,
     generate_pkce,
     generate_state,
-    has_oauth_credentials,
-    load_oauth,
-    load_oauth_for,
-    oauth_file_path,
-    openai_authorize_url,
-    openai_exchange,
-    openai_refresh,
     openrouter_authorize_url,
     openrouter_callback_url,
     openrouter_exchange,
-    parse_account_id,
-    save_oauth,
-    save_oauth_for,
-    valid_access_token,
-};
-mod chatgpt_models;
-pub use chatgpt_models::{
-    CODEX_CATALOG_COMPAT_VERSION,
-    chatgpt_model_catalog,
 };
 mod paths;
 pub(crate) use paths::{
@@ -411,7 +384,6 @@ pub use config::{
     AgentConfig,
     AutoCompactSize,
     BUILTIN_PROVIDERS,
-    CHATGPT_CODEX_BASE_URL,
     CHATGPT_DEFAULT_CONTEXT_WINDOW,
     CHATGPT_DEFAULT_MODEL,
     CHATGPT_PROVIDER_ALIASES,
@@ -478,7 +450,6 @@ pub use config::{
     env_model_spec,
     is_chatgpt_plan,
     is_chatgpt_provider_name,
-    is_codex_oauth,
     is_local_endpoint,
     is_openai_oauth_capable,
     named_model_specs,
@@ -642,9 +613,9 @@ struct PublicModelRuntime {
 /// (endpoint, key, headers, api-version, trust kind — all of it, together) plus
 /// its reasoning effort.
 ///
-/// `resolved.api_key()` is the *resolved provider credential*. The ChatGPT OAuth
-/// bearer is injected straight into the client and deliberately never lands here,
-/// so it is never handed to a sub-agent.
+/// `resolved.api_key()` is the *resolved provider credential*. A ChatGPT plan's
+/// token is added to the request and deliberately never lands here, so it is
+/// never handed to a sub-agent.
 #[derive(Clone)]
 struct DelegationEndpoint {
     resolved: ResolvedModel,
@@ -723,18 +694,11 @@ fn project_lsp_extensions(cwd: &std::path::Path) -> Vec<String> {
 /// Per-model context window, network-free, from the source that actually knows
 /// THIS endpoint's models.
 ///
-/// The ChatGPT branch is gated on the **endpoint** (`base_url ==
-/// [`CHATGPT_CODEX_BASE_URL`]`), NOT the provider name: a user's
-/// `[providers.chatgpt]` pointed at some other URL is a `Custom` provider that
-/// happens to share the spelling, and must resolve like any other endpoint. Only
-/// the real Codex endpoint uses the account catalog cache (the only place
-/// subscription windows live — `/v1/models` 401s and models.dev lists the
-/// differently-windowed API model of the same id), with the built-in preset as a
-/// cold-cache floor. models.dev is never consulted for it. Every other endpoint
-/// resolves from the models.dev catalog — through [`catalog_provider_key`], since
-/// the catalog is keyed by ITS names (`opencode`, `anthropic`), not hrdr's
+/// The figure is the models.dev catalog's, through [`catalog_provider_key`],
+/// since the catalog is keyed by ITS names (`opencode`, `anthropic`), not hrdr's
 /// (`zen`, `claude`); handing it the raw name matched nothing and silently fell
-/// back to the smallest window any provider reported for the id.
+/// back to the smallest window any provider reported for the id. A ChatGPT
+/// plan's window is not here: only a [`ResolvedModel`] knows it is on the plan.
 ///
 /// Thin entry point: the rule itself lives in `resolve::derived_context_window`,
 /// which [`resolve`] also uses — one implementation, so the seam and the call
@@ -1131,14 +1095,8 @@ fn preflight_notices(
         validate::Identity::Known(warnings) => warnings,
         validate::Identity::Unconfirmed(_) => Vec::new(),
     };
-    if resolved.is_codex_oauth() || resolved.is_chatgpt_plan() {
-        let model = resolved.reference().model();
-        let metadata = if resolved.is_chatgpt_plan() {
-            chatgpt_plan::cached_model(model)
-        } else {
-            chatgpt_models::cached_model(model)
-                .or_else(|| chatgpt_models::builtin_protocol_metadata(model))
-        };
+    if resolved.is_chatgpt_plan() {
+        let metadata = chatgpt_plan::cached_model(resolved.reference().model());
         if metadata
             .as_ref()
             .and_then(|model| model.tool_mode.as_deref())

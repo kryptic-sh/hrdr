@@ -514,7 +514,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.model_chatgpt.clear();
         self.app.model_filter_provider = None;
         let choices = self.app.build_model_choices();
-        // A ChatGPT (Codex) OAuth login or an ACP provider contributes rows
+        // A ChatGPT sign-in or an ACP provider contributes rows
         // asynchronously (their models aren't in the sync catalog), so the
         // picker may open even when the sync list is empty — the async load
         // fills it.

@@ -51,11 +51,6 @@ mod subagents;
 mod todos;
 mod xai;
 
-pub(crate) use quota_headers::{
-    codex_quota_response,
-    codex_turn_counters,
-};
-
 pub(crate) fn assistant_with_calls(ids: &[&str]) -> ChatMessage {
     ChatMessage {
         role: Role::Assistant,
@@ -246,16 +241,6 @@ impl MockServer {
         H: Fn(usize, &str) + Send + Sync + 'static,
     {
         Self::start_with_request_hook(responses, move |idx, _, body| on_request(idx, body)).await
-    }
-
-    async fn start_with_headers_hook<H>(responses: Vec<MockResp>, on_request: H) -> Self
-    where
-        H: Fn(usize, &str) + Send + Sync + 'static,
-    {
-        Self::start_with_request_hook(responses, move |idx, headers, _| {
-            on_request(idx, headers);
-        })
-        .await
     }
 
     pub(crate) async fn start_with_request_hook<H>(responses: Vec<MockResp>, on_request: H) -> Self

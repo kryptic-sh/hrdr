@@ -30,7 +30,7 @@ vendor-doc facts.
     keep a stream alive even with no model tokens — per-chunk idle semantics,
     not a token-progress deadline.
 - **All three streaming backends share both helpers.** OpenAI
-  (`client/stream.rs`), Anthropic (`anthropic::chat_stream`) and Codex
+  (`client/stream.rs`), Anthropic (`anthropic::chat_stream`) and Responses
   (`codex::chat_stream`) all call `send_with_ttfb` and pass
   `StreamTimeouts::idle` to `next_sse_events`. A change to one path's timeout
   wiring must be checked against the other two (same cross-cutting invariant as
@@ -89,7 +89,8 @@ vendor-doc facts.
   `tool_choice: "none"` without `tools` would itself 400 on OpenAI/Anthropic).
   `flatten_tool_protocol` converts `Role::Tool` to user `[tool result]` text,
   drops `tool_calls`, and strips Anthropic thinking / Responses reasoning items.
-  One exception on the wire: Codex **Responses Lite** always inserts `input[0]`
+  One exception on the wire: a ChatGPT plan's requests (**Responses Lite**
+  framing) always insert `input[0]`
   `{"type": "additional_tools", …, "tools": []}` (an empty envelope, not a
   top-level `tools` field). Pinned by
   `the_wrap_up_request_omits_tools_and_the_tool_protocol` and
@@ -134,7 +135,7 @@ each discovered the same limit and re-collided on the retry.
   endpoint or a self-hosted gateway has no rate limit and must not be throttled.
   The digest is a fingerprint of a secret, so `ProviderKey`'s debug output
   redacts it (`redacted` / `none`). A rotating OAuth access token is left out of
-  the key (`Client::set_oauth_key_rotates`, set for the ChatGPT login): a token
+  the key (`Client::set_oauth_key_rotates`, set for a ChatGPT plan): a token
   refresh installs a new `api_key` and must keep the provider's gate, not mint
   one per token.
 - **Shared cool-down.** When any request to a provider gets a 429 (over HTTP or
@@ -229,7 +230,7 @@ the default concurrency cap until you set `max_concurrent_requests = 0` or
   as a string (`"400"`), becomes `ChatError::status`; any other number is the
   vendor's own and is ignored. Unlike over HTTP, a 413 counts as `Other`, not
   `Overflow`, so only its message can name it an overflow. The Anthropic and
-  Codex streams name no status.
+  Responses streams name no status.
 - **An unrecognized Anthropic `stop_reason` still reports
   `truncated() == false`.** Deliberate: it now raises a notice naming the value
   (`1871631`), and guessing a direction is wrong either way — folding to `stop`
@@ -258,9 +259,9 @@ said twice and no tool of the failed turn runs again.
   to one does not try the turn either when a tool round came last: such a turn
   would send nothing. Known limit: with a report or a `!command`'s note after
   that round, only that is sent and the turn passes as answered. Another: an
-  error that the Anthropic or Codex stream reports inside a 200 has no status,
-  so a refused key there is only recorded, and so is an empty balance unless the
-  stream calls it a rate limit or a server error.
+  error that the Anthropic or Responses stream reports inside a 200 has no
+  status, so a refused key there is only recorded, and so is an empty balance
+  unless the stream calls it a rate limit or a server error.
 - **Pauses of 5, 10 and 20 minutes, then every 30, for 12 tries** in a row in
   which the turn never finishes. In an unbroken outage the pauses add up to
   about five hours. A turn that failed for another reason ends the outage, and
@@ -382,11 +383,6 @@ which endpoint produced it.
   the prefix, so `Xyz, 06 Nov 2999 …` parses fine. Laxer than RFC 7231 and
   harmless — the weekday is redundant with the date — but worth knowing before
   someone "fixes" a test that relies on it.
-
-- **Codex catalog compatibility pin:** `CODEX_CATALOG_COMPAT_VERSION` in
-  `crates/hrdr-agent/src/chatgpt_models.rs` is the Codex client-protocol version
-  hrdr declares on the catalog request, not a model allowlist; bump it only
-  after validating the protocol at the new version (GitHub issue #2).
 
 ## Attachments
 
@@ -556,20 +552,20 @@ What each provider exposes for usage is in [usage.md](usage.md).
 `hrdr_agent::chatgpt_sign_in` implements OpenAI's
 [route for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source):
 registration and sign-in, ID token validation, the credential file, refresh and
-sign-out. The interface is `/login` → **Continue with ChatGPT** (below). The
-older Codex login stays beside it, as `/login`'s "OAuth" row, until it is
-removed. The rest is in [the plan](plan/chatgpt-sign-in.md).
+sign-out. The interface is `/login` → **Continue with ChatGPT** (below). It
+replaced a login that used the Codex CLI's client id. The rest is in
+[the plan](plan/chatgpt-sign-in.md).
 
-With an account signed in, the built-in `openai` without an API key runs on it
-instead of on the Codex login, under the same `openai://<model>` names. An API
-key, or your own `[providers.openai]`, still comes first. The login decides how
-requests are made, never the URL, which an API key shares:
+With an account signed in, the built-in `openai` without an API key runs on it,
+under the same `openai://<model>` names. An API key, or your own
+`[providers.openai]`, still comes first. The login decides how requests are
+made, never the URL, which an API key shares:
 
 - **Requests** go to `https://api.openai.com/v1/responses` with `store: false`
   and `stream: true`. The prompt is a `developer` message and the tools are in
   `additional_tools`, never `instructions`. `temperature`, `top_p` and
-  `max_tokens` are not sent, whatever is configured, and no Codex header is.
-  Replayed reasoning goes without its `id` and `status`. Neither
+  `max_tokens` are not sent, whatever is configured, and no client-specific
+  header is. Replayed reasoning goes without its `id` and `status`. Neither
   `parallel_tool_calls` nor `reasoning.context` is sent, so parallel calls keep
   the API's default, on.
 - **Reasoning of another login:** it is encrypted for its account. On
@@ -593,6 +589,11 @@ requests are made, never the URL, which an API key shares:
   with a link to the usage page. There are no quota bars: no quota header has
   been seen.
 
+- Once a sign-in is saved, the `openai` entry of the OAuth type, which the
+  retired Codex login wrote, is removed from `auth.json` under that file's lock.
+  An API key and every other entry stay. A removal that fails does not fail the
+  sign-in: hrdr says so, and the next sign-in tries again. Such an entry still
+  reads, so a file that holds one keeps its keys.
 - Accounts are in `chatgpt-auth.json` beside `auth.json`, one record per issued
   client id. This machine's host id is in `chatgpt-host.json` in the data
   directory, so copying the credentials to another machine does not carry it.
@@ -631,7 +632,7 @@ pages.
   landed. **After a switch** it keeps the model when the account lists it. The
   `openai` model list is refreshed each time.
 - Only signing out the active account moves agents, and hrdr says so when one
-  left the plan for an API key or the Codex login.
+  left the plan for an API key.
 - **Agents already running on a login are derived again** after a sign-in, a
   sign-out or the removal of the saved key: every live `openai` agent that moves
   onto or off a ChatGPT login, or holds the removed key
