@@ -93,6 +93,27 @@ fn a_session_file_over_the_load_limit_is_not_written() {
     let err = Session::new(s).save_to_path(&path, true).unwrap_err();
 
     assert!(err.to_string().contains("limit"), "{err:#}");
+    assert!(!err.to_string().contains("/compact"), "{err:#}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// The store's writer refuses the same, so a session that outgrows the limit
+/// keeps the last file that can be resumed.
+#[test]
+fn a_session_over_the_load_limit_keeps_its_last_saved_file() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(root.path());
+    let mut s = state("Big", "/tmp/proj");
+    let path = Session::new(s.clone())
+        .save_in(&store, "sess-1", true)
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    s.messages = vec![Message::user("x".repeat(MAX_SESSION_FILE_BYTES as usize))];
+    let err = Session::new(s).save_in(&store, "sess-1", true).unwrap_err();
+
+    assert!(err.to_string().contains("limit"), "{err:#}");
+    assert!(err.to_string().contains("/compact"), "{err:#}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 

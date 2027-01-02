@@ -296,7 +296,10 @@ The durable contract every writer of session files has to match
   A file from before `last_id` was saved no longer reserves its old cron ids;
   nothing refers to them any more. `SessionState.transcript` is never serialized
   (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed
-  bytes included.
+  bytes included, and a save of a larger file is refused, so the loadable file
+  already there stays. A refused save also stops the round journal: the TUI
+  appends a round only on top of a save that succeeded, so what is on disk
+  stands at the last one until the session is small enough again (`/compact`).
 - **A queued question outlives the process that asked it** (2027-01-02). An
   `ask` question the user has not answered is saved as `pending_asks`
   (`PersistedAsk`: `id`, `question`, and `options` omitted when empty), on
