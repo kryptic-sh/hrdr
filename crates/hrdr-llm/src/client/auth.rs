@@ -2,8 +2,10 @@
 //! gateways' conversation-id headers.
 
 use super::backend::{
+    is_codex_endpoint,
     is_command_code,
     is_opencode,
+    url_host,
 };
 use super::{
     Backend,
@@ -85,6 +87,34 @@ pub(crate) fn apply_command_code_session_header(
         return req;
     }
     req.header(COMMAND_CODE_SESSION_HEADER, sid)
+}
+
+/// The header OpenAI routes a ChatGPT login's conversation to its prompt cache
+/// by. Undocumented by OpenAI; the Codex client sends it.
+const CHATGPT_SESSION_HEADER: &str = "session-id";
+
+/// Send the request's `prompt_cache_key` as [`CHATGPT_SESSION_HEADER`] too,
+/// when the request is ChatGPT plan use or targets the ChatGPT Codex endpoint,
+/// and the operator did not already configure that header (case-insensitive).
+/// The key, never the client's session id: that can be a name the user chose.
+pub(crate) fn apply_chatgpt_session_header(
+    req: reqwest::RequestBuilder,
+    base_url: &str,
+    chatgpt_plan: bool,
+    prompt_cache_key: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> reqwest::RequestBuilder {
+    let Some(key) = prompt_cache_key else {
+        return req;
+    };
+    if !(chatgpt_plan || is_codex_endpoint(url_host(base_url), base_url))
+        || extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(CHATGPT_SESSION_HEADER))
+    {
+        return req;
+    }
+    req.header(CHATGPT_SESSION_HEADER, key)
 }
 
 impl Client {

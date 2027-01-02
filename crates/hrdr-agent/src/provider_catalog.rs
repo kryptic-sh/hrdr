@@ -205,7 +205,7 @@ fn uses_account_catalog(config: &AgentConfig, provider: &str) -> bool {
     crate::resolve(&placeholder, config, None)
         .ok()
         .map(crate::oauth_derived)
-        .is_some_and(|resolved| resolved.is_codex_oauth())
+        .is_some_and(|resolved| resolved.is_codex_oauth() || resolved.is_chatgpt_plan())
 }
 
 /// Whether one provider refresh still has retrying left in it, or failed with
@@ -533,6 +533,16 @@ async fn list_models(
     let reference = crate::oauth_derived(
         crate::resolve(&placeholder, config, None).map_err(|_| ListFailure::Other)?,
     );
+
+    // The plan's list is the account's, in the server's order, and has its own
+    // cache. A failure waits for no `auth.json` save: the sign-in is not there.
+    if reference.is_chatgpt_plan() {
+        let catalog = crate::chatgpt_plan_model_catalog(force).await;
+        if catalog.models.is_empty() {
+            return Err(ListFailure::Other);
+        }
+        return Ok(visible_chatgpt_ids(catalog.models));
+    }
 
     // The Codex backend 401s on `/v1/models`; the account's entitlements live
     // behind its OAuth token instead, and `chatgpt_model_catalog` keeps its own

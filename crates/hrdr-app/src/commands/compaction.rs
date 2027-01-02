@@ -26,7 +26,7 @@ pub async fn run_compaction<F: FnMut(hrdr_agent::AgentEvent)>(
         on_event,
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| format!("{e:#}"))
 }
 
 /// The system line a finished compaction shows. The counts and the cache

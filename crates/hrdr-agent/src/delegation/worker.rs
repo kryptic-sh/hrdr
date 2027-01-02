@@ -695,7 +695,7 @@ pub(super) fn spawn_retained_worker(
                         id,
                         match &turn {
                             Ok(()) => settled_report_text(&out, &final_segment),
-                            Err(e) => format!("(background task failed: {e})"),
+                            Err(e) => format!("(background task failed: {e:#})"),
                         },
                         cfg_read_only,
                     );
@@ -790,7 +790,7 @@ pub(super) fn spawn_retained_worker(
                         ts: hrdr_tools::unix_now(),
                     });
                 }
-                Some(format!("(background task failed: {error})"))
+                Some(format!("(background task failed: {error:#})"))
             }
             // Already published and closed by `close_run_stretch`: reporting it
             // again would hand the parent the same failure twice.

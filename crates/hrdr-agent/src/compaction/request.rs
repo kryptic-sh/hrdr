@@ -7,6 +7,8 @@ use anyhow::{
 use hrdr_llm::ToolDef;
 
 use super::estimate::estimate_tokens_in_tools;
+use crate::chatgpt_plan::open_stream;
+use crate::chatgpt_sign_in::ChatGptSignIn;
 use crate::{
     Agent,
     AgentEvent,
@@ -30,7 +32,7 @@ impl Agent {
     /// propagate. No other 400 is retried here.
     pub(super) async fn plain_completion<F: FnMut(AgentEvent)>(
         &mut self,
-        req: Vec<ChatMessage>,
+        mut req: Vec<ChatMessage>,
         defs: &[ToolDef],
         on_event: &mut F,
     ) -> Result<(ChatMessage, crate::usage::CallSpend)> {
@@ -61,11 +63,13 @@ impl Agent {
             // refused rather than accepted truncated, below.
             let client = self.client.clone();
             let output_cap = client.params().max_tokens;
+            let plan = self.plan_sign_in()?;
             match self
-                .plain_completion_inner(&client, &req, defs, output_cap, on_event)
+                .plain_completion_inner(&client, plan.as_ref(), &req, defs, output_cap, on_event)
                 .await
             {
                 Err(error) if self.drop_unsupported_param(&error) => continue,
+                Err(error) if self.drop_unreadable_reasoning(&error, &mut req) => continue,
                 result => return result,
             }
         }
@@ -74,13 +78,14 @@ impl Agent {
     async fn plain_completion_inner<F: FnMut(AgentEvent)>(
         &mut self,
         client: &hrdr_llm::Client,
+        plan: Option<&ChatGptSignIn>,
         req: &[ChatMessage],
         defs: &[ToolDef],
         output_cap: Option<u32>,
         on_event: &mut F,
     ) -> Result<(ChatMessage, crate::usage::CallSpend)> {
         self.last_request_at = Some(std::time::Instant::now());
-        let mut stream = client.chat_stream(req, defs).await?;
+        let mut stream = open_stream(plan, &self.plan_account, client, req, defs).await?;
         // The stream's own sink is a no-op — the summary's text is not the
         // user's to read — but the round is TIMED like any other, because its
         // tokens are reported below and throughput measured over tokens with

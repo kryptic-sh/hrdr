@@ -788,6 +788,7 @@ async fn probe_context_window(config: &mut AgentConfig) {
             .resolve_acp_provider(config.model.provider().as_str())
             .is_some()
         || config.base_url == crate::CHATGPT_CODEX_BASE_URL
+        || crate::delegation::chatgpt_plan_window(config).is_some()
         || crate::context_window_for(
             Some(config.model.provider().as_str()),
             &config.base_url,

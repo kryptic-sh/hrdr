@@ -593,7 +593,7 @@ impl Agent {
                 // Overflow recovery is still there if the context really is too big.
                 self.self_compact_failed_at = attempted_at;
                 on_event(AgentEvent::Notice(format!(
-                    "could not compact a filling context ({e}) — continuing"
+                    "could not compact a filling context ({e:#}) — continuing"
                 )));
             }
         }

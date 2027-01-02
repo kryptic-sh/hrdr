@@ -223,6 +223,8 @@ impl Agent {
         let stamp = Arc::clone(&self.stamp);
         let mut emit = move |ev: AgentEvent| on_event(stamp.stamp(ev));
         self.last_turn_end = TurnEndReason::Completed;
+        // One ChatGPT account for the whole turn, released when it ends.
+        let _turn_account = self.plan_account.begin_turn();
         // Every turn restarts the shell-failure reminder count, so each turn's
         // first failing `shell` results get the note.
         self.shell_failure_note

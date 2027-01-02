@@ -369,6 +369,24 @@ fn every_agent_gets_its_own_stable_opaque_prompt_cache_key() {
     assert_ne!(other.client.prompt_cache_key(), Some(key.as_str()));
 }
 
+/// `/clear` starts a new conversation, and the key is the conversation's: it
+/// also goes out as the `session-id` header, which routes to a prompt cache.
+#[test]
+fn clear_mints_a_new_prompt_cache_key() {
+    let mut agent = Agent::new(AgentConfig {
+        model: r("openai://gpt-5-6"),
+        ..Default::default()
+    })
+    .unwrap();
+    let before = agent.client.prompt_cache_key().unwrap().to_string();
+    agent.clear();
+    let after = agent.client.prompt_cache_key().unwrap().to_string();
+    assert_ne!(after, before);
+    // And it is the one a later switch re-asserts.
+    agent.set_model_ref(r("openrouter://some-model")).unwrap();
+    assert_eq!(agent.client.prompt_cache_key(), Some(after.as_str()));
+}
+
 #[test]
 fn set_model_ref_and_effort_refresh_delegation_runtime() {
     let mut agent = Agent::new(AgentConfig {

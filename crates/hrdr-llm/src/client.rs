@@ -23,6 +23,7 @@ pub(crate) mod timeouts;
 mod wire_log;
 
 pub(crate) use auth::{
+    apply_chatgpt_session_header,
     apply_command_code_session_header,
     apply_extra_headers,
 };
@@ -43,6 +44,7 @@ pub use errors::{
 };
 pub(crate) use errors::{
     classify_status,
+    error_and_body_from_response,
     error_from_response,
     truncate_error_text,
 };
@@ -129,6 +131,9 @@ pub struct Client {
     /// Whether Codex requests use the Responses Lite framing advertised by the
     /// authenticated ChatGPT model catalog.
     responses_lite: bool,
+    /// Whether requests go out as the ChatGPT plan login sends them
+    /// ([`Client::set_chatgpt_plan`]).
+    chatgpt_plan: bool,
     /// Catalog-authoritative modalities for the current authenticated ChatGPT
     /// model. `None` falls back to models.dev/unknown-model behavior.
     input_modalities: Option<Vec<String>>,
@@ -277,6 +282,7 @@ impl Client {
             session_id: None,
             prompt_cache_key: None,
             responses_lite: false,
+            chatgpt_plan: false,
             input_modalities: None,
             ultra_effort_override: None,
             system_cache_split: None,
@@ -354,6 +360,10 @@ impl Client {
     /// the Responses body (in [`crate::codex::build_body`]). The native Anthropic
     /// backend never sees it: the Messages API has no such field, and Anthropic
     /// rejects unknown top-level parameters.
+    ///
+    /// On the ChatGPT Codex endpoint and for ChatGPT plan use
+    /// ([`Client::set_chatgpt_plan`]) the key also goes out as the `session-id`
+    /// header, which is what routes a conversation to its cache there.
     pub fn set_prompt_cache_key(&mut self, key: Option<String>) {
         self.prompt_cache_key = key;
     }
@@ -476,11 +486,31 @@ impl Client {
         self.extra_headers = headers;
     }
 
+    /// Send requests as ChatGPT plan use of the public Responses API (`true`):
+    /// the Responses backend whatever the URL says, the prompt in a
+    /// `developer` message, no field that route refuses, and its error codes.
+    ///
+    /// The login decides this, not the URL: an API key on the same endpoint
+    /// speaks chat completions. The caller sets it only for a client whose key
+    /// is a ChatGPT plan token.
+    pub fn set_chatgpt_plan(&mut self, on: bool) {
+        self.chatgpt_plan = on;
+        self.redetect_backend();
+    }
+
+    fn redetect_backend(&mut self) {
+        self.backend = if self.chatgpt_plan {
+            Backend::Responses
+        } else {
+            detect_backend_for_model(&self.base_url, &self.model)
+        };
+    }
+
     /// Replace the model id sent with each request and re-detect the wire
     /// backend for it — Command Code serves Claude models only on `/messages`.
     pub fn set_model(&mut self, model: impl Into<String>) {
         self.model = model.into();
-        self.backend = detect_backend_for_model(&self.base_url, &self.model);
+        self.redetect_backend();
     }
 
     /// Set the conversation id this client sends as `x-opencode-session` to
@@ -584,7 +614,7 @@ impl Client {
     /// Repoint the client at a different endpoint (for mid-session provider switch).
     pub fn set_base_url(&mut self, base_url: impl Into<String>) {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
-        self.backend = detect_backend_for_model(&self.base_url, &self.model);
+        self.redetect_backend();
         self.opencode_go = is_opencode_go(&self.base_url);
         // "Whatever this endpoint serves" is a different answer at a different
         // endpoint. A stale one would send the previous server's model id to

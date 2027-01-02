@@ -21,6 +21,7 @@ use std::time::{
 use anyhow::anyhow;
 use tokio::sync::watch;
 
+use super::http::TokenError;
 use super::secret::Secret;
 use super::store::{
     self,
@@ -69,6 +70,28 @@ pub enum AccessError {
     NotSaved(anyhow::Error),
     /// Anything else. The credentials are kept; try again later.
     Failed(anyhow::Error),
+}
+
+impl AccessError {
+    /// Whether another try soon may succeed: the token endpoint did not answer
+    /// or was busy, or another process held the lock. `Some` holds the
+    /// endpoint's status, when it gave one.
+    pub(crate) fn passing(&self) -> Option<Option<u16>> {
+        let Self::Failed(e) = self else {
+            return None;
+        };
+        if e.is::<lock::LockTimeout>() {
+            return Some(None);
+        }
+        match e.downcast_ref::<TokenError>()? {
+            TokenError::Failed(_) => Some(None),
+            TokenError::Refused {
+                status: status @ (408 | 429 | 500..=599),
+                ..
+            } => Some(Some(*status)),
+            TokenError::Refused { .. } => None,
+        }
+    }
 }
 
 impl fmt::Display for AccessError {

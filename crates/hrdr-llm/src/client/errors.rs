@@ -120,7 +120,7 @@ pub(crate) async fn error_from_response(resp: reqwest::Response, base_url: &str)
 
 /// [`error_from_response`]'s typed error, and the (capped) body it was read
 /// from, for a caller that reads more off the refusal than its class.
-pub(super) async fn error_and_body_from_response(
+pub(crate) async fn error_and_body_from_response(
     resp: reqwest::Response,
     base_url: &str,
 ) -> (ChatError, String) {

@@ -34,6 +34,7 @@ async fn refused_startup_harness() -> (Harness, crate::RefusedDefault) {
         provider: "local".to_string(),
         model: "refused-model".to_string(),
         entitled: vec!["test-model".to_string()],
+        fallback: None,
     };
     let Some(hrdr_app::Recovery::Ask { refused, notice }) =
         hrdr_app::recover_refused(&denied, true, false)
@@ -121,6 +122,7 @@ async fn a_refusal_of_another_model_than_the_session_runs_is_silent() {
         provider: "local".to_string(),
         model: "refused-model".to_string(),
         entitled: vec!["test-model".to_string()],
+        fallback: None,
     };
     let Some(hrdr_app::Recovery::Ask { refused, notice }) =
         hrdr_app::recover_refused(&denied, true, false)

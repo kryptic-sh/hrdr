@@ -98,6 +98,7 @@ pub(crate) use task_config::named_spec_ref;
 pub(crate) use task_config::{
     apply_model_ref,
     apply_task_overrides,
+    chatgpt_plan_window,
     child_context_window,
     strict_spec_ref,
     subagent_base_config,

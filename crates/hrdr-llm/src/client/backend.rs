@@ -150,7 +150,7 @@ pub(super) fn detect_backend(base_url: &str) -> Backend {
 
 /// Whether the URL is the ChatGPT/Codex OAuth endpoint: `chatgpt.com` (or a
 /// subdomain of it) carrying a `/codex` path.
-fn is_codex_endpoint(host: &str, base_url: &str) -> bool {
+pub(super) fn is_codex_endpoint(host: &str, base_url: &str) -> bool {
     (host == "chatgpt.com" || host.ends_with(".chatgpt.com")) && base_url.contains("/codex")
 }
 

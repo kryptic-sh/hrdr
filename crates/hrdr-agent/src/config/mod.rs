@@ -264,6 +264,7 @@ pub use providers::{
     api_key_env_source,
     builtin_provider,
     canonical_providers,
+    is_chatgpt_plan,
     is_chatgpt_provider_name,
     is_codex_oauth,
     is_local_endpoint,

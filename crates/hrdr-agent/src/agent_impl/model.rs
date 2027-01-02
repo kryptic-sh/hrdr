@@ -4,10 +4,15 @@
 use super::*;
 
 pub(super) fn apply_chatgpt_model_capabilities(client: &mut Client, resolved: &ResolvedModel) {
-    let metadata = resolved
-        .is_codex_oauth()
-        .then(|| chatgpt_models::cached_model(resolved.reference().model()))
-        .flatten();
+    let model = resolved.reference().model();
+    let metadata = if resolved.is_chatgpt_plan() {
+        crate::chatgpt_plan::cached_model(model)
+    } else {
+        resolved
+            .is_codex_oauth()
+            .then(|| chatgpt_models::cached_model(model))
+            .flatten()
+    };
     apply_chatgpt_model_capabilities_from(client, resolved, metadata);
 }
 
@@ -16,10 +21,18 @@ pub(crate) fn apply_chatgpt_model_capabilities_from(
     resolved: &ResolvedModel,
     metadata: Option<ChatGptModel>,
 ) {
-    let metadata = resolved.is_codex_oauth().then(|| {
-        metadata.or_else(|| chatgpt_models::builtin_protocol_metadata(resolved.reference().model()))
-    });
-    let metadata = metadata.flatten();
+    let metadata = if resolved.is_chatgpt_plan() {
+        metadata
+    } else {
+        resolved
+            .is_codex_oauth()
+            .then(|| {
+                metadata.or_else(|| {
+                    chatgpt_models::builtin_protocol_metadata(resolved.reference().model())
+                })
+            })
+            .flatten()
+    };
     client.set_responses_lite(
         metadata
             .as_ref()
@@ -38,7 +51,14 @@ pub(super) fn preflight_unnamed_model(resolved: &ResolvedModel) -> Result<()> {
         return Ok(());
     }
 
-    let backend = match Client::backend_for(resolved.base_url()) {
+    // The plan speaks Responses on an endpoint that is chat completions
+    // for an API key.
+    let detected = if resolved.is_chatgpt_plan() {
+        Backend::Responses
+    } else {
+        Client::backend_for(resolved.base_url())
+    };
+    let backend = match detected {
         Backend::Anthropic => "Anthropic Messages",
         Backend::Responses => "OpenAI Responses",
         Backend::OpenAi => return Ok(()),
@@ -125,6 +145,7 @@ impl Agent {
         candidate.set_api_key(resolved.api_key().map(str::to_string));
         candidate.set_headers(resolved.headers().to_vec());
         candidate.set_api_version(resolved.api_version().map(str::to_string));
+        candidate.set_chatgpt_plan(resolved.is_chatgpt_plan());
         candidate.set_model(resolved.reference().model());
         apply_chatgpt_model_capabilities(&mut candidate, &resolved);
         let target = candidate.token_target();
@@ -216,6 +237,20 @@ impl Agent {
         Ok(validate::validate_identity_in(&self.providers, &resolved))
     }
 
+    /// Put this agent on the ChatGPT plan with a test's own sign-in, its
+    /// requests going to `endpoint`.
+    #[cfg(test)]
+    pub(crate) fn use_chatgpt_plan_for_test(
+        &mut self,
+        sign_in: crate::chatgpt_sign_in::ChatGptSignIn,
+        endpoint: String,
+    ) {
+        let resolved = crate::resolve::plan_derived_with(self.resolved.clone(), true);
+        self.adopt_resolved(resolved, false);
+        self.client.set_base_url(endpoint);
+        self.plan_sign_in_for_test = Some(sign_in);
+    }
+
     /// Apply an already OAuth-derived identity to the client and runtime,
     /// atomically. The single writer of `self.resolved`.
     ///
@@ -252,7 +287,9 @@ impl Agent {
         );
         // Same for a rotating OAuth token: `/model` onto the ChatGPT login keys
         // the gate on provider and endpoint, not the token.
-        self.client.set_oauth_key_rotates(resolved.is_codex_oauth());
+        self.client
+            .set_oauth_key_rotates(resolved.is_codex_oauth() || resolved.is_chatgpt_plan());
+        self.client.set_chatgpt_plan(resolved.is_chatgpt_plan());
         self.client
             .set_api_key(resolved.api_key().map(str::to_string));
         self.client.set_cache(cache);
@@ -336,7 +373,11 @@ impl Agent {
     /// which says nothing about the endpoint and everything about the missing
     /// credential.
     pub fn has_credential(&self) -> bool {
-        if self.resolved.kind() == ResolvedProviderKind::ChatGptOAuth || self.resolved.is_acp() {
+        if matches!(
+            self.resolved.kind(),
+            ResolvedProviderKind::ChatGptOAuth | ResolvedProviderKind::ChatGptPlan
+        ) || self.resolved.is_acp()
+        {
             return true;
         }
         self.resolved.api_key().is_some()

@@ -358,6 +358,24 @@ which endpoint produced it.
   evidence hrdr is broken on any provider.** This is a known-good design for
   when a provider rejects a schema, not work.
 
+## ChatGPT prompt-cache routing
+
+- **`session-id` header:** a request on the ChatGPT plan login, or to the
+  ChatGPT Codex endpoint, carries `session-id: <prompt_cache_key>`, so that a
+  conversation's requests reach the same prompt cache. OpenAI does not document
+  the header; the open-source Codex client sends it.
+- **What was measured** (2027-01-02), on `https://api.openai.com/v1/responses`
+  with a ChatGPT sign-in token: without the header 2 of 43 requests that
+  repeated a prefix reported cached tokens; with one stable `session-id` per
+  conversation every repeat hit. `prompt_cache_key`, `thread-id` or
+  `x-codex-turn-state` alone did nothing. The old `chatgpt.com` Codex endpoint
+  is expected to behave the same; that is not measured.
+- **The value is the cache key,** not the client's session id
+  (`Client::set_session_id`), which can be a name the user chose. `/clear` mints
+  a new one. No key, no header; a configured `session-id` extra header replaces
+  ours; xAI and API-key endpoints do not get it (`apply_chatgpt_session_header`
+  in `crates/hrdr-llm/src/client/auth.rs`).
+
 ## Small behaviours worth knowing
 
 - **`parse_imf_fixdate` ignores the weekday.** It splits on `", "` and discards
@@ -538,9 +556,41 @@ What each provider exposes for usage is in [usage.md](usage.md).
 `hrdr_agent::chatgpt_sign_in` implements OpenAI's
 [route for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source):
 registration and sign-in, ID token validation, the credential file, refresh and
-sign-out. **It is not wired to the UI or to inference yet**: `/login` and the
-`openai` provider still use the Codex login. The rest is in
-[the plan](plan/chatgpt-sign-in.md).
+sign-out. **There is no sign-in command yet:** `/login` still uses the Codex
+login. The rest is in [the plan](plan/chatgpt-sign-in.md).
+
+With an account signed in, the built-in `openai` without an API key runs on it
+instead of on the Codex login, under the same `openai://<model>` names. An API
+key, or your own `[providers.openai]`, still comes first. The login decides how
+requests are made, never the URL, which an API key shares:
+
+- **Requests** go to `https://api.openai.com/v1/responses` with `store: false`
+  and `stream: true`. The prompt is a `developer` message and the tools are in
+  `additional_tools`, never `instructions`. `temperature`, `top_p` and
+  `max_tokens` are not sent, whatever is configured, and no Codex header is.
+  Replayed reasoning goes without its `id` and `status`. Neither
+  `parallel_tool_calls` nor `reasoning.context` is sent, so parallel calls keep
+  the API's default, on.
+- **Reasoning of another login:** it is encrypted for its account. On
+  `invalid_encrypted_content` the reasoning is dropped from the history and the
+  request sent again, once.
+- **Token:** got for each request, for the account that was active at the turn's
+  first. A `401` refreshes once, then asks for a new sign-in. A token endpoint
+  that does not answer, a `429` or `5xx` from it and a held lock are retried
+  with backoff. An account that declined plan use gets a message, and nothing is
+  sent.
+- **Credential file:** one that cannot be read keeps `openai` on the plan, and
+  requests fail with the reason.
+- **Models:** `GET /v1/models`, the rows with `visibility: "list"` in the
+  server's order, cached for five minutes per account. A launch model that is
+  not listed, where nobody can be asked, becomes `gpt-5.5` if listed, else the
+  first listed one.
+- **Errors:** a spent quota is not retried and links to
+  <https://chatgpt.com/settings/usage>; an unavailable account or usage check is
+  retried with backoff.
+- **Usage:** tokens are counted and `/usage` shows the account as a subscription
+  with a link to the usage page. There are no quota bars: no quota header has
+  been seen.
 
 - Accounts are in `chatgpt-auth.json` beside `auth.json`, one record per issued
   client id. This machine's host id is in `chatgpt-host.json` in the data
