@@ -188,6 +188,7 @@ TUI front-end/UI polish mixed in.
 
 - [Live-subagent e2e fixtures still build `AgentEntry` inline with `bg_id: None`](tui-live-subagent-fixtures-inline.md)
 - [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
+- [An `hrdr acp` test can exceed the macOS socket path limit](macos-long-socket-path-test.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
 - [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
