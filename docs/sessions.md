@@ -199,14 +199,15 @@ The durable contract every writer of session files has to match
   filesystem refuses hard links it is created exclusively in place, which leaves
   a brief partial-read window. A racing claim that loses re-resolves to its own
   name rather than overwriting the winner's marker; an empty marker an
-  interrupted write left counts as unclaimed and is repaired in place under a
-  short claim lock (only one racer can win the repair), so the plain folder is
-  kept instead of abandoned. The marker is a dotfile with no data extension, so
-  nothing that lists memory (`*.md`) or session (`*.json`) files, or retention,
-  reads it as data. On Windows the whole path is lowercased before folding
-  (owner's decision, 2026-12-21): NTFS and FAT compare names case-insensitively
-  by default, and a shell can start in any spelling of any component. The
-  accepted cost: in a case-sensitive directory on Windows (per-directory case
+  interrupted write left counts as unclaimed and is repaired in place. The first
+  claim of a missing marker and an empty-marker repair share a short claim lock,
+  so only one racer can win either and the plain folder is kept instead of
+  abandoned. The marker is a dotfile with no data extension, so nothing that
+  lists memory (`*.md`) or session (`*.json`) files, or retention, reads it as
+  data. On Windows the whole path is lowercased before folding (owner's
+  decision, 2026-12-21): NTFS and FAT compare names case-insensitively by
+  default, and a shell can start in any spelling of any component. The accepted
+  cost: in a case-sensitive directory on Windows (per-directory case
   sensitivity, off by default), siblings whose names differ only in case collide
   on one slug. Elsewhere the path is kept as is. Per-project memory
   (`<memory>/projects/<slug>`) resolves through the same `paths::project_dir`
