@@ -6,6 +6,7 @@ use anyhow::{
 };
 
 use crate::ToolContext;
+use crate::hard_link_unsupported;
 
 pub struct FileChange {
     pub content_after: String,
@@ -255,35 +256,6 @@ fn preserved_permissions(existing: Option<&std::fs::Metadata>) -> Option<std::fs
 #[cfg(not(unix))]
 fn preserved_permissions(_existing: Option<&std::fs::Metadata>) -> Option<std::fs::Permissions> {
     None
-}
-
-/// Whether a `hard_link` failure means the filesystem does not support hard
-/// links, so the publish step should fall back to creating the destination
-/// directly.
-///
-/// * `Unsupported`: Unix maps `EOPNOTSUPP`, `ENOTSUP` and `ENOSYS` here, which
-///   is what FUSE and some SMB mounts return for an unimplemented link.
-/// * `PermissionDenied`: Linux vfat/exfat implement no link operation, so the
-///   VFS returns `EPERM` (mapped here). Falling back permits nothing the
-///   earlier create did not: it creates the destination only in the directory
-///   where the temp file was just created by this process with `create_new`.
-/// * Windows raw codes `ERROR_INVALID_FUNCTION` (1) and `ERROR_NOT_SUPPORTED`
-///   (50): `CreateHardLinkW` returns one of these on FAT32/exFAT. The raw codes
-///   are matched directly so the check does not depend on how std classifies
-///   them.
-fn hard_link_unsupported(err: &std::io::Error) -> bool {
-    let std_kind = matches!(
-        err.kind(),
-        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-    );
-    #[cfg(windows)]
-    {
-        std_kind || matches!(err.raw_os_error(), Some(1 | 50))
-    }
-    #[cfg(not(windows))]
-    {
-        std_kind
-    }
 }
 
 /// Create `path` with `content`, atomically refusing anything already there

@@ -372,14 +372,45 @@ pub enum MarkerClaim {
     OtherCwd,
 }
 
+/// Whether a `hard_link` failure means the filesystem does not support hard
+/// links, so the publish step should fall back to creating the destination
+/// directly.
+///
+/// * `Unsupported`: Unix maps `EOPNOTSUPP`, `ENOTSUP` and `ENOSYS` here, which
+///   is what FUSE and some SMB mounts return for an unimplemented link.
+/// * `PermissionDenied`: Linux vfat/exfat implement no link operation, so the
+///   VFS returns `EPERM` (mapped here). Falling back permits nothing the
+///   earlier create did not: it creates the destination only in the directory
+///   where the temp file was just created by this process with `create_new`.
+/// * Windows raw codes `ERROR_INVALID_FUNCTION` (1) and `ERROR_NOT_SUPPORTED`
+///   (50): `CreateHardLinkW` returns one of these on FAT32/exFAT. The raw codes
+///   are matched directly so the check does not depend on how std classifies
+///   them.
+pub(crate) fn hard_link_unsupported(err: &std::io::Error) -> bool {
+    let std_kind = matches!(
+        err.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+    );
+    #[cfg(windows)]
+    {
+        std_kind || matches!(err.raw_os_error(), Some(1 | 50))
+    }
+    #[cfg(not(windows))]
+    {
+        std_kind
+    }
+}
+
 /// Lock file serializing repair of an empty `.cwd` marker: only the holder
 /// writes the repaired marker, so two racing claimers cannot both take the
-/// folder. Created with `create_new` and removed on drop; a lock older than
-/// [`CWD_CLAIM_LOCK_STALE_SECS`] is from a crashed repairer and is broken.
+/// folder. Created with `create_new` and removed on drop only while it still
+/// carries this holder's owner line; a lock whose recorded pid is dead is
+/// broken, while a live pid's lock is left alone however long it is held.
 const CWD_CLAIM_LOCK_FILE: &str = ".cwd-claim.lock";
 const CWD_CLAIM_LOCK_STALE_SECS: u64 = 60;
-const CWD_CLAIM_LOCK_ATTEMPTS: u32 = 100;
-const CWD_CLAIM_LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1);
+const CWD_CLAIM_LOCK_ATTEMPTS: u32 = 12;
+const CWD_CLAIM_LOCK_RETRY_MIN_DELAY: std::time::Duration = std::time::Duration::from_millis(1);
+const CWD_CLAIM_LOCK_RETRY_MAX_DELAY: std::time::Duration = std::time::Duration::from_millis(32);
 
 /// Claim `dir` for `normalized` by writing `dir`'s [`CWD_MARKER_FILE`] before
 /// any data lands in the folder, the one claim rule both the session store and
@@ -388,17 +419,18 @@ const CWD_CLAIM_LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::fro
 /// A missing marker is created atomically — written to a sibling temp file and
 /// hard-linked into place, which fails if a marker already exists — so a
 /// racing claimer cannot overwrite the winner's marker and a reader never sees
-/// a zero-byte or partial one. An empty or whitespace-only marker (an
-/// interrupted write) counts as unclaimed and is repaired in place with
-/// `normalized` under an exclusive claim lock, so the plain folder is kept
-/// rather than abandoned for the hash-suffixed sibling and only one racer can
-/// win it. A marker naming another cwd returns [`MarkerClaim::OtherCwd`] and
-/// is never overwritten.
+/// a zero-byte or partial one; where the filesystem refuses hard links, an
+/// exclusive in-place create is used instead (with a brief partial-read
+/// window). An empty or whitespace-only marker (an interrupted write) counts as unclaimed
+/// and is repaired in place under an exclusive claim lock, so the plain folder
+/// is kept rather than abandoned for the hash-suffixed sibling and only one
+/// racer can win it. A marker naming another cwd returns
+/// [`MarkerClaim::OtherCwd`] and is never overwritten.
 ///
 /// # Errors
 ///
 /// Returns an error when `dir` cannot be created, the marker cannot be read or
-/// written, the temp file cannot be made, or the repair lock cannot be taken.
+/// written, or the temp file cannot be made.
 pub fn claim_cwd_marker(dir: &Path, normalized: &str) -> std::io::Result<MarkerClaim> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(CWD_MARKER_FILE);
@@ -429,42 +461,94 @@ pub fn claim_cwd_marker(dir: &Path, normalized: &str) -> std::io::Result<MarkerC
     }
 }
 
+/// The owner line this process writes into a claim lock: pid and wall-clock
+/// seconds, so a breaker can tell a live holder from a dead one.
+fn claim_lock_owner() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    format!("{} {secs}\n", std::process::id())
+}
+
+fn lock_owner_pid(content: &str) -> Option<u32> {
+    content.split_whitespace().next()?.parse().ok()
+}
+
+fn lock_older_than_stale(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age.as_secs() >= CWD_CLAIM_LOCK_STALE_SECS)
+}
+
 /// Guard for the short-lived empty-marker repair lock, released on drop.
 struct ClaimLock {
     path: PathBuf,
+    owner: String,
 }
 
 impl Drop for ClaimLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // Remove only the lock this claim took: if the file now carries
+        // another owner's line (ours was broken), leave it alone.
+        if std::fs::read_to_string(&self.path).ok().as_deref() == Some(self.owner.as_str()) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
-/// Take the repair lock under `dir`, waiting briefly for a live repairer and
-/// breaking a lock old enough to be a crashed one.
+/// Take the repair lock under `dir`, waiting with backoff for a live repairer
+/// and breaking a lock whose recorded owner pid is dead (or whose content is
+/// unreadable and old). Returns `TimedOut` when a live repairer holds it
+/// longer than the wait; the caller then reports the marker's current owner
+/// rather than failing.
 fn acquire_claim_lock(lock_path: &Path) -> std::io::Result<ClaimLock> {
+    let owner = claim_lock_owner();
+    let mut delay = CWD_CLAIM_LOCK_RETRY_MIN_DELAY;
     for _ in 0..CWD_CLAIM_LOCK_ATTEMPTS {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(lock_path)
         {
-            Ok(_) => {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(owner.as_bytes())?;
+                file.sync_all()?;
+                drop(file);
                 return Ok(ClaimLock {
                     path: lock_path.to_path_buf(),
+                    owner,
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(lock_path)
-                    .and_then(|meta| meta.modified())
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age.as_secs() >= CWD_CLAIM_LOCK_STALE_SECS);
+                let observed = std::fs::read_to_string(lock_path).ok();
+                let stale = match &observed {
+                    Some(content) => match lock_owner_pid(content) {
+                        Some(pid) => !crate::process_alive(pid),
+                        None => lock_older_than_stale(lock_path),
+                    },
+                    None => lock_older_than_stale(lock_path),
+                };
                 if stale {
-                    let _ = std::fs::remove_file(lock_path);
-                } else {
-                    std::thread::sleep(CWD_CLAIM_LOCK_RETRY_DELAY);
+                    // Break only the lock judged stale: if another racer
+                    // already replaced it, leave the replacement alone.
+                    let same = match &observed {
+                        Some(content) => {
+                            std::fs::read_to_string(lock_path).ok().as_deref()
+                                == Some(content.as_str())
+                        }
+                        None => lock_older_than_stale(lock_path),
+                    };
+                    if same {
+                        let _ = std::fs::remove_file(lock_path);
+                    }
+                    continue;
                 }
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(CWD_CLAIM_LOCK_RETRY_MAX_DELAY);
             }
             Err(error) => return Err(error),
         }
@@ -475,38 +559,79 @@ fn acquire_claim_lock(lock_path: &Path) -> std::io::Result<ClaimLock> {
     ))
 }
 
-/// Repair an empty marker exclusively: under the repair lock, re-read the
-/// marker and write ours only if it is still unclaimed, so of two colliding
-/// cwds racing to repair the same interrupted marker exactly one wins the
-/// folder and the loser gets [`MarkerClaim::OtherCwd`].
+/// Repair an empty marker exclusively: under the repair lock, replace only an
+/// empty marker (never writing over non-empty content even if the lock was
+/// lost). A lock that cannot be taken — a live repairer is slow, or the lock
+/// cannot be created — is not an error: report the marker's current owner so
+/// the caller re-resolves, `Claimed` if it now names us and `OtherCwd`
+/// otherwise.
 fn repair_empty_cwd_marker(
     dir: &Path,
     path: &Path,
     normalized: &str,
 ) -> std::io::Result<MarkerClaim> {
-    let _lock = acquire_claim_lock(&dir.join(CWD_CLAIM_LOCK_FILE))?;
+    let _lock = match acquire_claim_lock(&dir.join(CWD_CLAIM_LOCK_FILE)) {
+        Ok(lock) => lock,
+        Err(_) => return current_claim(path, normalized),
+    };
     match std::fs::read_to_string(path) {
         Ok(content) if content == normalized => Ok(MarkerClaim::Claimed),
-        Ok(content) if content.trim().is_empty() => {
-            hrdr_llm::write_atomic(path, normalized.as_bytes())?;
-            Ok(MarkerClaim::Claimed)
-        }
+        Ok(content) if content.trim().is_empty() => replace_empty_marker(path, normalized),
         Ok(_) => Ok(MarkerClaim::OtherCwd),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if create_cwd_marker(path, normalized)? {
                 Ok(MarkerClaim::Claimed)
             } else {
-                match std::fs::read_to_string(path) {
-                    Ok(content) if content == normalized => Ok(MarkerClaim::Claimed),
-                    Ok(_) => Ok(MarkerClaim::OtherCwd),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        Ok(MarkerClaim::OtherCwd)
-                    }
-                    Err(error) => Err(error),
-                }
+                current_claim(path, normalized)
             }
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Who the marker at `path` currently belongs to: `Claimed` when it names
+/// `normalized`, `OtherCwd` for anything else (another cwd, still-empty, or
+/// gone, which the caller re-resolves).
+fn current_claim(path: &Path, normalized: &str) -> std::io::Result<MarkerClaim> {
+    match std::fs::read_to_string(path) {
+        Ok(content) if content == normalized => Ok(MarkerClaim::Claimed),
+        Ok(_) => Ok(MarkerClaim::OtherCwd),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(MarkerClaim::OtherCwd),
+        Err(error) => Err(error),
+    }
+}
+
+/// Replace `path`, which reads as an empty marker, with a marker for
+/// `normalized` without ever overwriting a non-empty marker: move the empty
+/// file aside, verify it was empty, remove it, then create the new marker
+/// exclusively. If it turns out not to be empty (the lock was lost and
+/// another writer got there first), put it back and report its owner. A
+/// suspension after the read cannot clobber a marker written meanwhile.
+fn replace_empty_marker(path: &Path, normalized: &str) -> std::io::Result<MarkerClaim> {
+    let aside = hrdr_llm::unique_sibling_path(path);
+    match std::fs::rename(path, &aside) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return current_claim(path, normalized);
+        }
+        Err(error) => return Err(error),
+    }
+    let was_empty = std::fs::read_to_string(&aside)
+        .map(|content| content.trim().is_empty())
+        .unwrap_or(false);
+    if !was_empty {
+        if path.exists() || std::fs::hard_link(&aside, path).is_ok() {
+            let _ = std::fs::remove_file(&aside);
+        } else {
+            let _ = std::fs::rename(&aside, path);
+        }
+        return current_claim(path, normalized);
+    }
+    let _ = std::fs::remove_file(&aside);
+    if create_cwd_marker(path, normalized)? {
+        Ok(MarkerClaim::Claimed)
+    } else {
+        current_claim(path, normalized)
     }
 }
 
@@ -514,7 +639,8 @@ fn repair_empty_cwd_marker(
 /// sibling temp file whole, then `hard_link` it into place. Returns `false`
 /// when the marker already exists (another claimer won); the temp file is
 /// removed either way. On a filesystem without hard links (FAT/exFAT) it falls
-/// back to an exclusive create, which still never overwrites a marker.
+/// back to an exclusive create, which still never overwrites a marker but
+/// writes in place (a reader may briefly see a partial marker there).
 fn create_cwd_marker(path: &Path, normalized: &str) -> std::io::Result<bool> {
     use std::io::Write;
     let tmp = hrdr_llm::unique_sibling_path(path);
@@ -537,7 +663,7 @@ fn create_cwd_marker(path: &Path, normalized: &str) -> std::io::Result<bool> {
     match linked {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+        Err(error) if crate::hard_link_unsupported(&error) => {
             create_cwd_marker_exclusive(path, normalized)
         }
         Err(error) => Err(error),
@@ -2253,5 +2379,163 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "/work/a");
         assert!(!create_cwd_marker_exclusive(&path, "/work/b").unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "/work/a");
+    }
+
+    /// The hard-link fallback predicate covers every way a filesystem without
+    /// links reports the refusal: `Unsupported`, Linux vfat/exfat's
+    /// `PermissionDenied`, and the Windows raw codes for FAT32/exFAT.
+    #[test]
+    fn hard_link_unsupported_matches_filesystems_without_links() {
+        for kind in [
+            std::io::ErrorKind::Unsupported,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            assert!(
+                hard_link_unsupported(&std::io::Error::from(kind)),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            std::io::ErrorKind::AlreadyExists,
+            std::io::ErrorKind::NotFound,
+        ] {
+            assert!(
+                !hard_link_unsupported(&std::io::Error::from(kind)),
+                "{kind:?}"
+            );
+        }
+        #[cfg(windows)]
+        for code in [1, 50] {
+            assert!(
+                hard_link_unsupported(&std::io::Error::from_raw_os_error(code)),
+                "windows raw code {code}"
+            );
+        }
+    }
+
+    /// A repair lock held by a live repairer longer than the wait makes the
+    /// claimer report the marker's current owner (`OtherCwd` while it is still
+    /// empty) instead of failing, and leaves the live holder's lock alone.
+    #[test]
+    fn a_held_repair_lock_makes_a_claimer_report_the_marker_not_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let marker = folder.join(CWD_MARKER_FILE);
+        std::fs::write(&marker, "").unwrap();
+        let lock = folder.join(CWD_CLAIM_LOCK_FILE);
+        let owner = claim_lock_owner();
+        std::fs::write(&lock, &owner).unwrap();
+
+        let claim = claim_cwd_marker(&folder, "/work/a").unwrap();
+        assert_eq!(
+            claim,
+            MarkerClaim::OtherCwd,
+            "a held lock reports the marker, never errors"
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), owner);
+
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(
+            claim_cwd_marker(&folder, "/work/a").unwrap(),
+            MarkerClaim::Claimed
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "/work/a");
+        assert_eq!(
+            current_claim(&marker, "/work/a").unwrap(),
+            MarkerClaim::Claimed
+        );
+        assert_eq!(
+            current_claim(&marker, "/work/b").unwrap(),
+            MarkerClaim::OtherCwd
+        );
+    }
+
+    /// Dropping a claim lock removes it only while it still carries this
+    /// holder's owner line — never another owner's replacement.
+    #[test]
+    fn a_claim_lock_drop_leaves_another_owners_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join(CWD_CLAIM_LOCK_FILE);
+        {
+            let _lock = acquire_claim_lock(&lock_path).unwrap();
+            std::fs::write(&lock_path, "999999 1\n").unwrap();
+        }
+        assert!(lock_path.is_file(), "drop must leave another owner's lock");
+        assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), "999999 1\n");
+    }
+
+    /// An old lock whose recorded pid is alive (a suspended repairer) is never
+    /// broken: the claimer reports the marker and leaves the lock in place.
+    #[test]
+    fn a_lock_held_by_a_live_pid_is_not_broken_even_when_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let marker = folder.join(CWD_MARKER_FILE);
+        std::fs::write(&marker, "").unwrap();
+        let lock = folder.join(CWD_CLAIM_LOCK_FILE);
+        let owner = claim_lock_owner();
+        std::fs::write(&lock, &owner).unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        assert_eq!(
+            claim_cwd_marker(&folder, "/work/a").unwrap(),
+            MarkerClaim::OtherCwd
+        );
+        assert!(lock.is_file(), "a live holder's old lock is not broken");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), owner);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
+    }
+
+    /// A lock whose recorded pid is dead (a crashed repairer) is broken, so
+    /// the next claim repairs the marker.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_recorded_by_a_dead_pid_is_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let marker = folder.join(CWD_MARKER_FILE);
+        std::fs::write(&marker, "").unwrap();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        assert!(!crate::process_alive(dead), "child pid {dead} is dead");
+        std::fs::write(folder.join(CWD_CLAIM_LOCK_FILE), format!("{dead} 1\n")).unwrap();
+
+        assert_eq!(
+            claim_cwd_marker(&folder, "/work/a").unwrap(),
+            MarkerClaim::Claimed
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "/work/a");
+        assert!(!folder.join(CWD_CLAIM_LOCK_FILE).exists());
+    }
+
+    /// The empty-marker replacement never writes over a non-empty marker even
+    /// when handed one: it puts the existing marker back and reports its
+    /// owner, leaving no temp file behind.
+    #[test]
+    fn replacing_an_empty_marker_never_overwrites_a_non_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(CWD_MARKER_FILE);
+        std::fs::write(&marker, "/work/other").unwrap();
+        assert_eq!(
+            replace_empty_marker(&marker, "/work/a").unwrap(),
+            MarkerClaim::OtherCwd
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "/work/other");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().flatten().count(),
+            1,
+            "no temp or aside file left"
+        );
     }
 }

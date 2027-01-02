@@ -194,9 +194,11 @@ The durable contract every writer of session files has to match
   slug: `/a/b-c` and `/a/b/c`) is not taken, and the cwd uses the hash-suffixed
   name instead, whose own marker is written the same way but not checked (a
   different cwd there would be a SHA-256 prefix collision, not handled). The
-  marker is written atomically (a sibling temp file hard-linked into place, so a
-  reader never sees a partial one), and a racing claim that loses re-resolves to
-  its own name rather than overwriting the winner's marker; an empty marker an
+  marker is written atomically on filesystems with hard links (a sibling temp
+  file hard-linked into place, so a reader never sees a partial one); where the
+  filesystem refuses hard links it is created exclusively in place, which leaves
+  a brief partial-read window. A racing claim that loses re-resolves to its own
+  name rather than overwriting the winner's marker; an empty marker an
   interrupted write left counts as unclaimed and is repaired in place under a
   short claim lock (only one racer can win the repair), so the plain folder is
   kept instead of abandoned. The marker is a dotfile with no data extension, so
