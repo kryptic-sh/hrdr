@@ -11,6 +11,7 @@ mod model;
 pub use model::SwitchOutcome;
 mod notices;
 mod refresh;
+mod run_state;
 
 use super::*;
 #[cfg(test)]

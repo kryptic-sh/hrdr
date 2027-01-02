@@ -473,6 +473,23 @@ The durable contract every writer of session files has to match
   `NNN-<slug>` file name. A run recorded against a folder the session later left
   with `/cwd` no longer resolves and its restore fails closed. No migration
   before 1.0.
+- **A run's state file** (`<NNN-label>.json`, `RunSnapshot`) is written at each
+  settle and holds what the next request is made of: the history verbatim,
+  system prompt included, TODOs, goal, ACP binding, profile name, and under
+  `run` (`RunState`) the effort, sampling settings, max steps, persona prompt,
+  `prompt_cache_key` and its cache split, gateway session id and refused request
+  parameters. Model and endpoint are read from the agent, so a `/model` since
+  the spawn is in it. No credential or header is saved: a rebuild resolves those
+  from the config and runs the same sandbox checks, whatever the file says. A
+  file without `run` still rebuilds, on the record's model and a rebuilt system
+  prompt. A save that fails, including a state over `MAX_SESSION_FILE_BYTES`,
+  leaves any older file in place and puts a notice on the run.
+  `Agent::rebuild_run` and `ready_run` rebuild the agent for its next request;
+  `restore_subagent_run` adds the resume's refusals (retention window,
+  compressed transcript) on top. Tool definitions, commands and skills are
+  discovered again at the rebuild. Bookkeeping that only steers later turns is
+  not saved and starts over: the verification ledger, TODO ageing, the
+  compaction memory nudge, a failed compaction and the cache-expiry clock.
 - **Beside them**, in the same per-cwd directory: `.{id}.open.lock` open-locks
   (`acquire_open_lock`), `.{id}.lock` id reservations, and the content-addressed
   attachment store `blobs/` (`blob_dir_in`).

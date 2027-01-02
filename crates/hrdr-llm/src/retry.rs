@@ -429,7 +429,7 @@ impl UnsupportedParam {
 
     /// Every variant. The order only decides which one wins if a single body
     /// somehow names two, so it is fixed here rather than left to chance.
-    const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5] = [
         Self::MaxTokens,
         Self::Temperature,
         Self::TopP,
