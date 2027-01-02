@@ -369,3 +369,70 @@ async fn a_network_failure_says_what_caused_it() {
     let error = sign_in.access_token(ISSUED).await.unwrap_err().to_string();
     assert!(error.contains("refused"), "{error}");
 }
+
+#[tokio::test]
+async fn a_caller_dropped_while_queueing_for_the_lock_sends_nothing() {
+    let (mock, _dir, sign_in) = signed_in(0).await;
+    let lock = || super::super::lock::acquire(&sign_in.credentials, Duration::from_secs(1));
+    let held = lock().await.unwrap();
+    let waited =
+        tokio::time::timeout(Duration::from_millis(100), sign_in.access_token(ISSUED)).await;
+    assert!(waited.is_err(), "the caller gave up while queueing");
+    drop(held);
+    // Long enough for a task left behind to take the lock and send.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(refreshes(&mock), 0);
+    lock().await.unwrap();
+}
+
+#[tokio::test]
+async fn dropped_callers_leave_one_request_to_wait_for() {
+    let (mock, _dir, sign_in) = signed_in(0).await;
+    mock.state().hold_refresh = Duration::from_millis(500);
+    for _ in 0..6 {
+        let down = (503, json!({"error": "temporarily_unavailable"}));
+        mock.state().token_replies.push_back(down);
+    }
+    let call = || tokio::time::timeout(Duration::from_millis(100), sign_in.access_token(ISSUED));
+    let all = tokio::join!(call(), call(), call(), call(), call(), call());
+    for waited in [all.0, all.1, all.2, all.3, all.4, all.5] {
+        assert!(waited.is_err(), "every caller gave up");
+    }
+    sign_in.wait_for_refreshes().await;
+    assert_eq!(refreshes(&mock), 1);
+}
+
+#[tokio::test]
+async fn a_token_that_expires_while_its_early_refresh_runs_is_not_returned() {
+    let (mock, _dir, mut sign_in) = signed_in(1).await;
+    mock.state().hold_refresh = Duration::from_millis(2500);
+    sign_in.early_refresh_timeout = Duration::from_millis(1500);
+    let access = sign_in.access_token(ISSUED).await.unwrap();
+    assert_eq!(access.token.expose(), "access-secret-2");
+}
+
+#[tokio::test]
+async fn a_failure_after_the_token_expired_is_returned() {
+    let (mock, _dir, mut sign_in) = signed_in(1).await;
+    mock.state().hold_refresh = Duration::from_millis(1500);
+    sign_in.early_refresh_timeout = Duration::from_secs(10);
+    let down = (503, json!({"error": "temporarily_unavailable"}));
+    mock.state().token_replies.push_back(down);
+    let outcome = sign_in.access_token(ISSUED).await;
+    assert!(
+        matches!(outcome, Err(AccessError::Failed(_))),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_early_refresh_that_fails_at_once_leaves_the_working_token() {
+    let (mock, _dir, sign_in) = signed_in(100).await;
+    // The lock file cannot be opened.
+    let lock = hrdr_llm::sibling_with_suffix(&sign_in.credentials, ".flock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let access = sign_in.access_token(ISSUED).await.unwrap();
+    assert_eq!(access.token.expose(), "access-secret-1");
+    assert_eq!(refreshes(&mock), 0);
+}
