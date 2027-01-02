@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use super::*;
 
 #[test]
@@ -21,7 +19,7 @@ fn every_required_feature_has_a_detector() {
 
 #[test]
 fn a_supported_processor_gets_graviolas_key_exchanges() {
-    let provider = crypto_provider(&[]);
+    let provider = crypto_provider(&[], true);
     assert_eq!(
         provider.kx_groups.len(),
         rustls_graviola::default_provider().kx_groups.len()
@@ -31,12 +29,23 @@ fn a_supported_processor_gets_graviolas_key_exchanges() {
 
 #[test]
 fn an_unsupported_processor_is_refused_by_name_at_the_handshake() {
-    let error = handshake(crypto_provider(&["avx2", "adx"])).unwrap_err();
-    assert_eq!(
-        error,
-        rustls::Error::General(
-            "hrdr's HTTPS needs processor features this machine lacks: avx2, adx".into()
-        )
+    let error = handshake(crypto_provider(&["avx2", "adx"], false)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .ends_with("processor features this machine lacks: avx2, adx"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_processor_only_graviola_refuses_is_refused_too() {
+    let error = handshake(crypto_provider(&[], false)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("graviola, reports it as unsupported"),
+        "{error}"
     );
 }
 

@@ -63,14 +63,16 @@ Windows target (`x86_64-pc-windows-msvc`) and one macOS target
 HTTPS needs a processor with the cryptography instructions
 [graviola](https://github.com/ctz/graviola) uses:
 
-- **`x86_64`:** AES, SSSE3, AVX, AVX2, ADX, BMI1, BMI2 and PCLMULQDQ (most
-  processors since about 2014; some low-end ones lack AVX2).
+- **`x86_64`:** AES, SSSE3, AVX, AVX2, ADX, BMI1, BMI2 and PCLMULQDQ. ADX is the
+  usual gap: Intel Core has it from Broadwell (2014-15) and AMD from Zen (2017),
+  and some low-end processors lack AVX2.
 - **`aarch64`:** NEON, AES, SHA-2 and PMULL (the ARMv8 cryptography extensions,
   which Raspberry Pi 4 and older lack).
 
-Without them every `https` request fails with an error naming what is missing;
-plain `http`, such as to a local model server, still works. Building from source
-for any other architecture is not supported.
+Without them no `https` request succeeds; model requests and usage checks fail
+with an error naming what is missing. Plain `http`, such as to a local model
+server, still works. Building from source for any other architecture is not
+supported.
 
 The shell and search tools adapt to the host:
 

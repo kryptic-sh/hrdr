@@ -15,6 +15,7 @@ use crate::capped_read::{
     MAX_DIAGNOSTIC_BYTES,
     MAX_STRUCTURED_JSON_BYTES,
 };
+use crate::tls::send_error;
 
 impl Client {
     /// List available models from `GET {base_url}/models`.
@@ -24,8 +25,7 @@ impl Client {
         let resp = req
             .send()
             .await
-            .map_err(reqwest::Error::without_url)
-            .context("models request failed")?;
+            .map_err(|e| send_error(e, "models request failed"))?;
         let status = resp.status();
         if !status.is_success() {
             let text = crate::capped_read::read_capped_text(resp, MAX_DIAGNOSTIC_BYTES).await;
