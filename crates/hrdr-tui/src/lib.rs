@@ -1308,7 +1308,7 @@ mod retention_tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: hrdr_agent::TurnStats::default(),
-            agent: Some(hrdr_agent::AgentHandle::new(sub)),
+            agent: hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(sub)),
             mailbox: hrdr_agent::Mailbox::new(),
             running: false,
             compacting: false,
@@ -1321,6 +1321,7 @@ mod retention_tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
         assert!(app.is_retention_busy());
         app.registry.update(sub_key, |e| e.done = true);
@@ -1394,7 +1395,7 @@ mod retention_tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: hrdr_agent::TurnStats::default(),
-            agent: None,
+            agent: hrdr_agent::AgentState::Unloaded,
             mailbox: hrdr_agent::Mailbox::new(),
             running: true,
             compacting: false,
@@ -1407,6 +1408,7 @@ mod retention_tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
 
         let policy = hrdr_agent::RetentionPolicy::default();

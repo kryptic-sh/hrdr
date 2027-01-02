@@ -67,7 +67,13 @@ pub fn rebuild_restored_agent(
         ));
     };
     let resolved_cwd_canonical = record_canonical;
-    if record.base_url.trim().is_empty() {
+    // A run saves what it is on, which a `/model` after the spawn moved off its
+    // record. A state saved without its settings kept the spawn's values.
+    let (model, endpoint) = match &saved.state.run {
+        Some(_) => (&saved.state.model, &saved.state.base_url),
+        None => (&record.model, &record.base_url),
+    };
+    if endpoint.trim().is_empty() {
         return Err("recorded endpoint base_url is empty".to_string());
     }
     let parent_effective =
@@ -135,17 +141,17 @@ pub fn rebuild_restored_agent(
     cfg.child_transcript_dir = None;
     cfg.agent_prompt = None;
 
-    let pname = record.model.provider().as_str();
+    let pname = model.provider().as_str();
     // The record holds the display form of its endpoint, so the one requests
     // go to comes from the config.
-    let recorded = hrdr_llm::display_endpoint(&record.base_url);
+    let recorded = hrdr_llm::display_endpoint(endpoint);
     let parent_shown = hrdr_llm::display_endpoint(&parent_cfg.base_url);
     let base_url;
     // Two providers can differ in what the display form leaves out, or only in
     // their keys, so the parent's endpoint and key stand for the record's only
     // under the parent's own provider. Any other resolves its own, and takes
     // the parent's key only at the parent's exact URL when it has none.
-    if recorded == parent_shown && parent_cfg.model.provider() == record.model.provider() {
+    if recorded == parent_shown && parent_cfg.model.provider() == model.provider() {
         base_url = parent_cfg.base_url.clone();
         cfg.api_key = parent_cfg.api_key.clone();
         cfg.api_version = parent_cfg.api_version.clone();
@@ -154,7 +160,7 @@ pub fn rebuild_restored_agent(
             parent_cfg.context_window,
             Some(pname),
             &base_url,
-            record.model.model(),
+            model.model(),
         );
     } else {
         let Some(provider) = parent_cfg.resolve_provider(pname) else {
@@ -178,7 +184,7 @@ pub fn rebuild_restored_agent(
             base_url: parent_cfg.base_url.as_str(),
         };
         let resolved = oauth_derived(
-            resolve(&record.model, parent_cfg, Some(&parent_ctx))
+            resolve(model, parent_cfg, Some(&parent_ctx))
                 .map_err(|e| format!("failed to resolve provider '{pname}': {e:#}"))?,
         );
         let resolved_shown = hrdr_llm::display_endpoint(resolved.base_url());
@@ -194,10 +200,10 @@ pub fn rebuild_restored_agent(
         cfg.headers = resolved.headers().to_vec();
         cfg.context_window = provider
             .context_window
-            .or_else(|| child_context_window(None, Some(pname), &base_url, record.model.model()));
+            .or_else(|| child_context_window(None, Some(pname), &base_url, model.model()));
     }
 
-    cfg.model = record.model.clone();
+    cfg.model = model.clone();
     cfg.base_url = base_url;
     cfg.cwd = resolved_cwd;
     cfg.resolved_cwd = Some(resolved_cwd_canonical);
@@ -233,7 +239,19 @@ pub fn rebuild_restored_agent(
 
     agent.set_messages(saved.state.messages.clone());
     agent.last_prompt_tokens = saved.state.usage.last_prompt_tokens;
-    if agent.context_window.is_none() {
+    if let Some(run) = &saved.state.run {
+        if *model != record.model {
+            // The rebuild inherited the parent's window, which is another
+            // model's. What the config and catalog say of this one is newer
+            // than what was saved.
+            agent.context_window = parent_cfg
+                .resolve_provider(pname)
+                .and_then(|provider| provider.context_window)
+                .or_else(|| agent.resolved.context_window());
+        }
+        agent.context_window = agent.context_window.or(run.context_window);
+        agent.context_window_probed = agent.context_window.is_some();
+    } else if agent.context_window.is_none() {
         agent.context_window = saved.state.usage.context_window;
     }
     Ok(agent)
@@ -293,7 +311,7 @@ impl Agent {
         }
         let already_live = self.registry.with(|v| {
             v.iter().any(|e| {
-                e.agent.is_some()
+                !e.is_view_only()
                     && e.transcript_dir.as_ref().map(ChildTranscriptDir::relative)
                         == Some(&record.transcript_dir)
                     && e.transcript_stem
@@ -323,31 +341,9 @@ impl Agent {
             return Err("no async runtime available to host retained sub-agent".to_string());
         };
 
-        // Overlay the parent agent's live resolved endpoint/credentials and
-        // stricter sandbox onto `parent_cfg` so a `/model` switch before adopt
-        // is reflected accurately.
-        let mut effective_parent = parent_cfg.clone();
-        effective_parent.model = self.resolved.reference().clone();
-        effective_parent.base_url = self.resolved.base_url().to_string();
-        effective_parent.api_key = self.resolved.api_key().map(str::to_string);
-        effective_parent.api_version = self.resolved.api_version().map(str::to_string);
-        effective_parent.headers = self.resolved.headers().to_vec();
-        effective_parent.providers = self.providers.clone();
-        effective_parent.read_only = effective_parent.read_only || self.read_only;
-        if self.sandbox_mode.confinement_rank() > effective_parent.sandbox.confinement_rank() {
-            effective_parent.sandbox = self.sandbox_mode;
-        }
-        // The fallback containment rule judges an uncanonical record against
-        // the session's stored folder, which `/cwd` and resume move on the live
-        // agent, not the config hrdr was launched with.
-        let mut sub = rebuild_restored_agent(
-            &effective_parent,
-            &self.ctx.resolved_cwd,
-            &self.ctx.cwd,
-            session_dir,
-            record,
-            saved,
-        )?;
+        let rebuilt =
+            self.rebuild_run(parent_cfg, record, saved, session_dir, Reload::NewProcess)?;
+        let sub = &rebuilt.agent;
         let restored_cwd = sub.ctx.cwd.clone();
         // The rebuilt agent's own capability, re-derived by `Agent::new` from
         // the active parent config, recorded sandbox and scope — never the bare
@@ -357,13 +353,6 @@ impl Agent {
         // resolved cwd is always set — `rebuild_restored_agent` roots it before
         // `Agent::new` — so there is no fallback spelling to reach for.
         let tree = slot_tree(&sub.ctx.resolved_cwd);
-        sub.cost_total = Arc::clone(&self.cost_total);
-        sub.cost_partial = Arc::clone(&self.cost_partial);
-        // A restored jailed sub-agent gets no language servers either.
-        if sub.sandbox_mode != hrdr_tools::SandboxMode::Jail {
-            sub.ctx.lsp = self.ctx.lsp.clone();
-        }
-
         let record_dir = record.transcript_dir_in(session_dir);
         let write_dir = target_transcript_dir
             .map(PathBuf::from)
@@ -387,13 +376,17 @@ impl Agent {
         // file that `adopt_state_inner` seeded the counter from, so the id is
         // above `record.spawn_bg_id`, and the counter never repeats, so no newly
         // spawned task shares it. It is the run's registry key too.
-        let actual_sandbox = sub.sandbox_policy().mode;
         let id = self.registry.next_id();
         let live_key = id;
-        register_subagent_peer_tools(&mut sub, self.registry.clone(), live_key);
+        let sub = self.ready_run(rebuilt, saved, live_key);
+        let actual_sandbox = sub.sandbox_policy().mode;
+        // What the run is on, which a `/model` may have moved off its record.
+        let model = sub.model_ref().clone();
+        let base_url = sub.endpoint_base_url();
         let mailbox = Mailbox::new();
         let sub = AgentHandle::new(sub);
         let notify = Arc::new(tokio::sync::Notify::new());
+        let reload_parent = self.run_parent(parent_cfg);
         let settled_at = record
             .finished_at
             .unwrap_or_else(std::time::SystemTime::now);
@@ -404,9 +397,9 @@ impl Agent {
             tool_id: None,
             label: record.label.clone(),
             profile: record.profile.clone(),
-            model: record.model.model().to_string(),
-            provider: Some(record.model.provider().to_string()),
-            base_url: record.base_url.clone(),
+            model: model.model().to_string(),
+            provider: Some(model.provider().to_string()),
+            base_url,
             effort: None,
             auto_compact: true,
             compaction_reserved: 0,
@@ -421,7 +414,7 @@ impl Agent {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: TurnStats::default(),
-            agent: Some(sub.clone()),
+            agent: AgentState::Loaded(sub.clone()),
             mailbox: Arc::clone(&mailbox),
             running: false,
             compacting: false,
@@ -443,15 +436,15 @@ impl Agent {
                 finished_at: Some(settled_at),
                 cancelled: false,
                 linger: Some(Arc::clone(&notify)),
-                armed_window: None,
             },
             peer_access: false,
+            residency: None,
         });
         if let Some(mut g) = sub.try_lock() {
             g.attach_live(self.registry.clone(), live_key);
         }
 
-        let header = format!("↳ task#{id} ({}): {}", record.model.model(), record.label);
+        let header = format!("↳ task#{id} ({}): {}", model.model(), record.label);
         let Some(publication) = register_background_task(
             &self.ctx.background_tasks,
             &self.bg_handles,
@@ -476,12 +469,24 @@ impl Agent {
         let snapshot = RunSnapshot {
             path: Some(write_dir.join(format!("{}.json", record.transcript_stem))),
             name: record.label.clone(),
-            read_only,
-            model: record.model.clone(),
-            base_url: record.base_url.clone(),
+            profile: record.profile.clone(),
             cwd: restored_cwd.display().to_string(),
             unix_style_paths: record.unix_style_paths,
+            writes: Default::default(),
         };
+        let residency = Residency::new(
+            reload_parent,
+            record.clone(),
+            Some(&ChildTranscriptDir::resolve(
+                session_dir,
+                record.transcript_dir.clone(),
+            )),
+            snapshot.clone(),
+            actual_sandbox,
+            read_only,
+        );
+        self.registry.update(live_key, |e| e.residency = residency);
+        drop(sub);
         let write_capable = !read_only;
         let cap = if write_capable {
             parent_cfg.max_write_subagents
@@ -493,7 +498,6 @@ impl Agent {
             &rt_handle,
             id,
             live_key,
-            sub,
             mailbox,
             snapshot,
             Some(Arc::clone(&transcript)),
@@ -510,6 +514,7 @@ impl Agent {
             WorkerStart::Restored { notify },
         );
         publication.publish(id, handle);
+        self.registry.unload_when_idle(live_key);
         Ok(Some((live_key, id)))
     }
 }

@@ -394,8 +394,17 @@ impl Agent {
             ))),
             reported_no_cost: false,
             supports_image_prompt: init.supports_image_prompt(),
+            reopenable: init.supports_resume_session() || init.supports_load_session(),
             _mcp_bridge: mcp_bridge,
         }));
+        // The mode an unloaded agent's session was in.
+        if let Some(mode) = self.pending_acp_mode.take()
+            && let Err(e) = self.set_acp_mode(&mode).await
+        {
+            on_event(AgentEvent::Notice(format!(
+                "could not restore ACP mode `{mode}`: {e:#}"
+            )));
+        }
         Ok((client, session_id, is_new))
     }
 

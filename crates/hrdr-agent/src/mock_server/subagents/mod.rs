@@ -14,7 +14,9 @@ mod continuations;
 mod rate_limit;
 mod release;
 mod results;
+mod snapshots;
 mod transcripts;
+mod unload;
 
 /// A child transcript directory for a test: `dir` paired with its form
 /// relative to its parent, the test's stand-in session directory.
@@ -33,25 +35,24 @@ fn transcript_tool(
     cwd: &std::path::Path,
     ts_dir: &std::path::Path,
 ) -> SubagentTool {
-    transcript_tool_on(base_url, cwd, ts_dir, super::AgentRegistry::new())
+    let mut cfg = test_cfg(base_url, cwd);
+    // Read-only: the mock sub-agent only streams text, and a read-only
+    // sub-agent shares the cwd (no git worktree is set up), keeping the
+    // test's tempdir free of git plumbing.
+    cfg.read_only = true;
+    transcript_tool_on(cfg, ts_dir, super::AgentRegistry::new())
 }
 
-/// [`transcript_tool`] registering its runs in `live`, for a test that watches
-/// them.
+/// [`transcript_tool`] with its sub-agents' config and the registry they land in
+/// given, for a test that watches them or needs them configured otherwise.
 fn transcript_tool_on(
-    base_url: String,
-    cwd: &std::path::Path,
+    cfg: AgentConfig,
     ts_dir: &std::path::Path,
     live: super::AgentRegistry,
 ) -> SubagentTool {
     let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
         test_child_dir(ts_dir),
     ))));
-    let mut cfg = test_cfg(base_url, cwd);
-    // Read-only: the mock sub-agent only streams text, and a read-only
-    // sub-agent shares the cwd (no git worktree is set up), keeping the
-    // test's tempdir free of git plumbing.
-    cfg.read_only = true;
     let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
     SubagentTool::new(
         cfg,

@@ -113,7 +113,7 @@ fn focus_pane_with_sandbox(h: &mut Harness, sandbox: hrdr_tools::SandboxMode) {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(hrdr_agent::AgentHandle::new(sub)),
+        agent: hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
@@ -126,6 +126,7 @@ fn focus_pane_with_sandbox(h: &mut Harness, sandbox: hrdr_tools::SandboxMode) {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));

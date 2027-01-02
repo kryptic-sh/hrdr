@@ -113,7 +113,7 @@ pub(crate) fn entry(key: u64) -> AgentEntry {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
-        agent: Some(AgentHandle::new(agent)),
+        agent: crate::AgentState::Loaded(AgentHandle::new(agent)),
         mailbox: Mailbox::new(),
         running: true,
         compacting: false,
@@ -126,6 +126,7 @@ pub(crate) fn entry(key: u64) -> AgentEntry {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     }
 }
 
@@ -289,7 +290,7 @@ fn a_restored_run_is_a_view_only_row() {
             "the confinement it ran under, not a default"
         );
         assert!(
-            e.agent.is_none(),
+            e.agent.loaded().is_none(),
             "no Agent is built for a restored run — a default one would carry \
                  the full write-capable tool set"
         );
@@ -667,18 +668,14 @@ async fn a_prompt_to_a_retained_agent_wakes_its_wait() {
     // Wait in the background, exactly as the delegated run does.
     let waiter = {
         let live = live.clone();
-        let window = live.retention_window();
-        tokio::spawn(async move { live.await_steer(1, &notify, window).await })
+        tokio::spawn(async move { live.await_steer(1, &notify).await })
     };
     let delivery = live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("more work")));
     assert!(
         matches!(delivery, Some(PromptDelivery::Delivered)),
         "a retained run accepts the prompt"
     );
-    assert!(
-        waiter.await.unwrap(),
-        "the wait sees the queued prompt rather than sleeping out the window"
-    );
+    assert!(waiter.await.unwrap(), "the wait sees the queued prompt");
     assert_eq!(mailbox.len(), 1, "it is the next turn's opener, untouched");
     assert!(live.reopen_retained(1), "the retained agent opens again");
     assert!(live.is_running(1), "as a running turn");
@@ -688,261 +685,8 @@ async fn a_prompt_to_a_retained_agent_wakes_its_wait() {
     );
 }
 
-/// The window is a window: once it closes the same prompt is refused, and the
-/// marker is dropped so nothing can be queued into a task that is leaving.
-#[tokio::test]
-async fn a_prompt_after_the_retention_window_is_refused() {
-    let live = AgentRegistry::new();
-    live.set_retention_window(std::time::Duration::from_millis(20));
-    live.register(entry(1));
-    live.update(1, |e| e.bg_id = Some(7));
-    live.begin_turn(1);
-    let TurnEnd::Retained(notify) = live.continue_or_finish(1) else {
-        panic!("an empty queue settles the run and retains it");
-    };
-    let window = live.retention_window();
-    assert!(
-        !live.await_steer(1, &notify, window).await,
-        "the wait ends when the window closes"
-    );
-    assert!(
-        live.with(|v| v[0].retention.linger.is_none()),
-        "the marker is gone, so nothing is addressable"
-    );
-    assert!(matches!(
-        live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("too late"))),
-        Some(PromptDelivery::Declined)
-    ));
-    assert!(
-        live.with(|v| v[0].mailbox.is_empty()),
-        "and the message was not left on its queue"
-    );
-}
-
-/// The config's `0` (never purge) is a window that never closes: a settled
-/// run is kept by the prune however old its stamp is, and `retention_remaining`
-/// reports the whole window so `await_steer` arms no deadline for it.
-///
-/// The entry has no `linger`, which is the shape a failed or cancelled turn
-/// leaves — so a finite window would collect it, and the control below does.
-/// That is what makes this a test of the sentinel rather than of a waiting
-/// task that would hold the entry under any window.
-#[test]
-fn a_never_window_keeps_a_settled_run() {
-    let settled = std::time::SystemTime::now()
-        .checked_sub(std::time::Duration::from_secs(30 * 24 * 60 * 60))
-        .expect("the clock is after 1970");
-    let settle = |live: &AgentRegistry| {
-        live.register(entry(1));
-        live.update(1, |e| {
-            e.bg_id = Some(7);
-            e.running = false;
-            e.done = true;
-            e.delivered = true;
-            e.retention.finished_at = Some(settled);
-        });
-    };
-
-    let live = AgentRegistry::new();
-    live.set_retention_window(
-        AgentConfig {
-            retention_subagent_purge_after: Some(0),
-            ..Default::default()
-        }
-        .subagent_retention_window(),
-    );
-    assert_eq!(live.retention_window(), std::time::Duration::MAX);
-    settle(&live);
-
-    live.prune();
-    assert_eq!(
-        live.len(),
-        1,
-        "a window that never closes is not a boundary the prune can pass"
-    );
-    assert_eq!(
-        live.retention_remaining(1, live.retention_window()),
-        Some(std::time::Duration::MAX),
-        "and the wait reads it as no deadline"
-    );
-
-    // The control: the same settled entry under an ordinary window.
-    let finite = AgentRegistry::new();
-    finite.set_retention_window(std::time::Duration::from_secs(7 * 24 * 60 * 60));
-    settle(&finite);
-    finite.prune();
-    assert_eq!(
-        finite.len(),
-        0,
-        "an ordinary window prunes the same entry, so the sentinel is what kept it"
-    );
-}
-
-/// A refused prompt is not always a window: a run that settled with no wait
-/// left behind it and a stamp still inside the window was never released by
-/// time, and the sentinel closes no window at all. A run that never settled
-/// is no window's doing either, however `retention_expired` reads a missing
-/// stamp.
-#[test]
-fn a_refused_prompt_reports_which_end_the_run_had() {
-    let live = AgentRegistry::new();
-    live.set_retention_window(std::time::Duration::from_secs(90));
-    live.register(entry(1));
-    live.update(1, |e| {
-        e.bg_id = Some(7);
-        e.running = false;
-        e.done = true;
-        e.delivered = true;
-        e.retention.finished_at = Some(std::time::SystemTime::now());
-    });
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::NothingWaiting),
-        "no wait left inside the window: its turn left nothing behind it"
-    );
-
-    // A failed turn never armed a wait, so no window released it — not even
-    // once the live window has moved past its settle.
-    live.update(1, |e| {
-        e.retention.finished_at = Some(
-            std::time::SystemTime::now()
-                .checked_sub(std::time::Duration::from_secs(120))
-                .expect("the clock is after 1970"),
-        );
-    });
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::NothingWaiting),
-        "an entry that armed no wait has no window to have run out of"
-    );
-    live.set_retention_window(std::time::Duration::MAX);
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::NoWindow),
-        "and under the sentinel it names no window at all"
-    );
-
-    // Armed, the same settle past the same window is one that closed, and it
-    // quotes the window its wait armed however the config has moved since.
-    live.set_retention_window(std::time::Duration::from_secs(90));
-    live.update(1, |e| {
-        e.retention.armed_window = Some(std::time::Duration::from_secs(90));
-    });
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::WindowClosed("1m 30s".to_string())),
-        "past the window: the window is what released it"
-    );
-    live.set_retention_window(std::time::Duration::MAX);
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::WindowClosed("1m 30s".to_string())),
-        "a reload after the settle cannot un-close a window that ran out"
-    );
-    live.set_retention_window(std::time::Duration::from_secs(300));
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::WindowClosed("1m 30s".to_string())),
-        "nor lengthen it into a run that never closed"
-    );
-
-    // An entry that never settled: no stamp and no wait, so no window could
-    // have released it. The sentinel still answers for itself first.
-    live.register(entry(2));
-    live.set_retention_window(std::time::Duration::MAX);
-    assert_eq!(
-        live.decline_reason(2),
-        Some(DeclineReason::NoWindow),
-        "the sentinel is still in force for it"
-    );
-    live.set_retention_window(std::time::Duration::from_secs(60));
-    assert_eq!(
-        live.decline_reason(2),
-        Some(DeclineReason::NothingWaiting),
-        "a missing stamp is not a window that closed"
-    );
-    assert_eq!(
-        live.decline_reason(404),
-        None,
-        "a key naming no entry has no end to report"
-    );
-}
-
-/// The window a run was held for is the one its wait armed, not whatever the
-/// config says when a refusal reads the entry: a reload that lengthens the
-/// window after a wait ran out must not turn that release into a failed turn,
-/// and one that shortens it must not release a run whose wait still has time.
-#[test]
-fn a_refusal_reads_the_window_the_entry_armed() {
-    let armed = std::time::Duration::from_secs(60);
-    let settled_at = |secs: u64| {
-        Some(
-            std::time::SystemTime::now()
-                .checked_sub(std::time::Duration::from_secs(secs))
-                .expect("the clock is after 1970"),
-        )
-    };
-    let live = AgentRegistry::new();
-    live.set_retention_window(armed);
-    live.register(entry(1));
-    live.update(1, |e| {
-        e.bg_id = Some(7);
-        e.running = false;
-        e.done = true;
-        e.delivered = true;
-        e.retention.armed_window = Some(armed);
-        e.retention.finished_at = settled_at(120);
-    });
-
-    live.set_retention_window(armed * 10);
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::WindowClosed("1m 0s".to_string())),
-        "the wait ran out at the window it armed, however long the config is now"
-    );
-
-    live.set_retention_window(std::time::Duration::from_secs(1));
-    live.update(1, |e| e.retention.finished_at = settled_at(30));
-    assert_eq!(
-        live.decline_reason(1),
-        Some(DeclineReason::NothingWaiting),
-        "inside the armed window: nothing about the config released it"
-    );
-}
-
-/// A finite window no clock can reach is not a panic: `checked_add` reports
-/// it, and the wait arms no deadline — the same state the never-release
-/// sentinel leaves it in.
-#[tokio::test]
-async fn a_window_past_any_deadline_is_treated_as_no_deadline() {
-    let live = AgentRegistry::new();
-    let window = std::time::Duration::MAX - std::time::Duration::from_secs(1);
-    live.set_retention_window(window);
-    live.register(entry(1));
-    let notify = Arc::new(tokio::sync::Notify::new());
-    live.update(1, |e| {
-        e.bg_id = Some(7);
-        e.running = false;
-        e.done = true;
-        e.delivered = true;
-        e.retention.linger = Some(Arc::clone(&notify));
-        e.retention.finished_at = Some(std::time::SystemTime::now());
-    });
-
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            live.await_steer(1, &notify, window),
-        )
-        .await
-        .is_err(),
-        "no deadline was armed, so the wait is still running"
-    );
-}
-
-/// The sweep asks which transcripts this process still holds. A run being
-/// written now, one still waiting for a prompt, and one inside its window are
-/// all held; past the window — or with no transcript recorded — nothing is.
+/// The sweep asks which transcripts this process still holds: every delegated
+/// run in the session, however long ago it ended.
 #[test]
 fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
     let live = AgentRegistry::new();
@@ -974,9 +718,8 @@ fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
         e.retention.finished_at = Some(std::time::SystemTime::now());
     });
 
-    // Settled inside the window with no wait left (a failed turn): still
-    // steerable, and the transcript is still the run's.
-    with_transcript(3, "002-inside");
+    // Settled with no wait left (a failed turn).
+    with_transcript(3, "002-failed");
     live.update(3, |e| {
         e.running = false;
         e.done = true;
@@ -984,8 +727,8 @@ fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
         e.retention.finished_at = Some(std::time::SystemTime::now());
     });
 
-    // Settled past the window: history the sweep owns.
-    with_transcript(4, "003-expired");
+    // Settled longer ago than the window.
+    with_transcript(4, "003-old");
     live.update(4, |e| {
         e.running = false;
         e.done = true;
@@ -1002,112 +745,44 @@ fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
 
     assert_eq!(
         live.retained_transcript_stems(),
-        ["000-running", "001-waiting", "002-inside"]
+        ["000-running", "001-waiting", "002-failed", "003-old"]
             .into_iter()
             .map(|stem| dir.join(stem))
             .collect()
     );
 }
 
-/// Retention is a window over the settle time, and pinning still wins: a
-/// finished delegated run is kept for it, then pruned like any delivered one.
-#[test]
-fn a_finished_run_is_kept_for_its_retention_window() {
-    let live = AgentRegistry::new();
-    live.register(entry(1));
-    live.update(1, |e| {
-        e.bg_id = Some(7);
-        e.running = false;
-        e.done = true;
-        e.delivered = true;
-        e.retention.finished_at = Some(std::time::SystemTime::now());
-    });
-    live.prune();
-    assert_eq!(live.len(), 1, "inside the window: still addressable");
-
-    live.set_retention_window(std::time::Duration::ZERO);
-    live.prune();
-    assert_eq!(live.len(), 0, "the window is what held it");
-
-    // Pinned is still kept past it — the user is reading the row.
-    live.register(entry(2));
-    live.update(2, |e| {
-        e.bg_id = Some(8);
-        e.running = false;
-        e.done = true;
-        e.delivered = true;
-        e.pinned = true;
-        e.retention.finished_at = Some(std::time::SystemTime::now());
-    });
-    live.prune();
-    assert_eq!(live.len(), 1, "pinning still overrides the window");
-}
-
-/// A run **whose own task is still waiting** is never pruned, however old its
-/// settle stamp looks: the waiting task is what would run a further prompt, so
-/// dropping the entry would accept a `send_prompt` into nothing. The wait and
-/// the prune also read the same boundary — the window is counted from the
-/// stamped settle, not from when the wait started — so a run can only leave
-/// through the wait ending, and a prompt then gets a truthful `Declined`.
+/// No window closes on a run in the session: however long ago it ended, and
+/// whether or not something still waits on it, its entry stays and a waiting run
+/// takes the next prompt.
 #[tokio::test]
-async fn a_lingering_run_outlives_an_expired_stamp_and_refuses_the_boundary_prompt() {
+async fn an_ended_delegated_run_stays_however_long_ago_it_settled() {
     let live = AgentRegistry::new();
-    // Long, so only the settle-derived deadline can end the wait: a wait that
-    // counted from "now" would sleep this whole window out.
-    live.set_retention_window(std::time::Duration::from_secs(60));
-    live.register(entry(1));
-    live.update(1, |e| {
-        e.bg_id = Some(7);
-        e.running = false;
-        e.done = true;
-        e.delivered = true;
-    });
+    live.set_retention_window(std::time::Duration::ZERO);
+    let long_ago = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(30 * 24 * 60 * 60))
+        .expect("the clock is after 1970");
     let notify = Arc::new(tokio::sync::Notify::new());
-    live.update(1, |e| {
-        e.retention.linger = Some(Arc::clone(&notify));
-        // Older than the whole window: `disposable` alone would collect it.
-        e.retention.finished_at = Some(
-            std::time::SystemTime::now()
-                .checked_sub(std::time::Duration::from_secs(120))
-                .expect("the clock is after 1970"),
-        );
-    });
+    for (key, linger) in [(1, Some(Arc::clone(&notify))), (2, None)] {
+        live.register(entry(key));
+        live.update(key, |e| {
+            e.bg_id = Some(key);
+            e.running = false;
+            e.done = true;
+            e.delivered = true;
+            e.retention.linger = linger;
+            e.retention.finished_at = Some(long_ago);
+        });
+    }
 
     live.prune();
-    assert_eq!(
-        live.len(),
-        1,
-        "a run still waiting for a prompt is not pruned, past its stamp or not"
-    );
 
-    // The run's own wait ends at that same boundary, and immediately: the
-    // stamp is what the deadline is derived from.
-    let waited = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        live.await_steer(1, &notify, live.retention_window()),
-    )
-    .await
-    .expect("the wait ends at the settle's boundary, not a fresh window from now");
-    assert!(!waited, "no prompt arrived, so the run leaves");
-    assert!(
-        live.with(|v| v[0].retention.linger.is_none()),
-        "and its marker is dropped"
-    );
-    // The run refused it by leaving, so the sender must hear the same thing:
-    // accepted into nothing is exactly what must not happen.
+    assert_eq!(live.len(), 2, "neither is pruned");
     assert!(matches!(
-        live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("too late"))),
-        Some(PromptDelivery::Declined)
+        live.send_prompt(1, crate::Envelope::user(crate::Steer::plain("more work"))),
+        Some(PromptDelivery::Delivered)
     ));
-    assert!(
-        live.with(|v| v[0].mailbox.is_empty()),
-        "nothing was queued behind a run that has left"
-    );
-    live.prune();
-    assert!(
-        live.is_empty(),
-        "once nothing waits, the stamp is the boundary again"
-    );
+    assert!(live.await_steer(1, &notify).await, "and the wait takes it");
 }
 
 /// The other half of the boundary: a prompt accepted while the run still waits
@@ -1129,7 +804,7 @@ async fn a_prompt_inside_the_boundary_is_accepted_by_both_sides() {
         Some(PromptDelivery::Delivered)
     ));
     assert!(
-        live.await_steer(1, &notify, live.retention_window()).await,
+        live.await_steer(1, &notify).await,
         "the wait agrees the prompt is the run's next turn"
     );
 }
@@ -2753,8 +2428,7 @@ async fn releasing_a_settled_run_drops_its_entry_and_wakes_its_linger() {
 
     let waiter = {
         let live = live.clone();
-        let window = live.retention_window();
-        tokio::spawn(async move { live.await_steer(1, &notify, window).await })
+        tokio::spawn(async move { live.await_steer(1, &notify).await })
     };
     tokio::task::yield_now().await;
 
@@ -2990,21 +2664,6 @@ fn settling_cancelling_or_releasing_a_subagent_drops_peer_access() {
     assert!(
         !live.has_peer_access(2),
         "RunGuard drop must clear peer_access"
-    );
-
-    // Retention expiry (`stop_retaining`) clears peer_access on an idle retained entry.
-    live.register(entry(3));
-    live.update(3, |e| {
-        e.bg_id = Some(3);
-        e.label = "gamma".into();
-    });
-    assert!(matches!(live.continue_or_finish(3), TurnEnd::Retained(_)));
-    assert!(live.set_peer_access(3, true));
-    assert!(live.has_peer_access(3));
-    assert!(!live.stop_retaining(3));
-    assert!(
-        !live.has_peer_access(3),
-        "stop_retaining must clear peer_access when retention ends"
     );
 }
 

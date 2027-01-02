@@ -70,7 +70,7 @@ impl App {
                     entries
                         .iter()
                         .find(|e| {
-                            e.is_view_only_restored()
+                            e.is_view_only()
                                 && e.transcript_dir.as_ref() == Some(dir)
                                 && e.transcript_stem.as_ref() == Some(stem)
                         })
@@ -143,7 +143,7 @@ impl App {
                     .iter()
                     .find(|e| e.key == active.key())
                     .and_then(|e| {
-                        if e.is_view_only_restored() {
+                        if e.is_view_only() {
                             return None;
                         }
                         Some((e.key, e.transcript_dir.clone()?, e.transcript_stem.clone()?))
@@ -245,7 +245,8 @@ impl App {
     /// lookup with no pane-kind branch in it. A restored row has no `Agent` at all
     /// ([`hrdr_agent::AgentEntry::agent`] is `None`) and a released one is gone
     /// from the registry: both answer `None`, and the caller says so instead of
-    /// substituting another conversation's agent.
+    /// substituting another conversation's agent. An unloaded sub-agent is
+    /// loaded, which blocks for as long as its state takes to read.
     pub(crate) fn agent_for(&self, id: hrdr_app::PaneId) -> Option<hrdr_agent::AgentHandle> {
         self.registry.handle(id.key()).map(|(a, _)| a)
     }
@@ -263,6 +264,8 @@ impl App {
                 Some(reason) => format!("this is a restored transcript — view-only: {reason}"),
                 None => hrdr_app::VIEW_ONLY_PANE_MSG.to_string(),
             }
+        } else if let Some(reason) = self.registry.load_error(id.key()) {
+            format!("this sub-agent could not be loaded again: {reason}")
         } else {
             RELEASED_AGENT_NOTICE.to_string()
         }

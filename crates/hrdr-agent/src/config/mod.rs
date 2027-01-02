@@ -543,12 +543,9 @@ pub struct AgentConfig {
     /// Sub-agent transcript retention: purge a sub-agent transcript older than
     /// this many seconds. `None` or `0` disables purging. Default one week.
     ///
-    /// The same setting is the live steer window
-    /// ([`subagent_retention_window`](Self::subagent_retention_window)): a finished
-    /// delegated run stays addressable, and one more prompt steers it, for this
-    /// long after it settles. A small value therefore shortens steering as well as
-    /// retention, and `None` or `0` also means **never release the run** — it stays
-    /// steerable until the process ends.
+    /// It is about the files and the resume that reads them: a run already in
+    /// the session stays steerable whatever this says. `None` or `0` never
+    /// purges.
     pub retention_subagent_purge_after: Option<u64>,
     /// Background command retention: how long a finished background `shell`
     /// command keeps its registry row so `/background` can still show its
@@ -1022,20 +1019,12 @@ impl AgentConfig {
         }
     }
 
-    /// How long a finished delegated run stays addressable after it settles.
-    ///
-    /// The live window is the ordinary sub-agent retention setting,
-    /// [`retention_subagent_purge_after`](Self::retention_subagent_purge_after):
-    /// counted from the settle, so one more prompt (`session_message`, or a message
-    /// typed into its pane) runs another turn on the same agent instead of
-    /// starting a fresh one. `None` or `0` disables the purge, which for a live
-    /// run means **never release**: it stays steerable until the process ends.
-    /// The shipped default is
-    /// [`DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER`](crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER).
-    ///
-    /// `Duration::MAX` is the never-release sentinel: `retention_expired` never
-    /// calls such a window expired, and `retention_remaining` reports it whole so
-    /// `await_steer` arms no deadline.
+    /// How long a finished delegated run can be resumed from disk, counted from
+    /// its settle: [`retention_subagent_purge_after`](Self::retention_subagent_purge_after),
+    /// [`DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER`](crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER)
+    /// as shipped. `None` or `0` disables the purge, which is the
+    /// `Duration::MAX` sentinel here: `retention_expired` never calls such a
+    /// window expired.
     pub fn subagent_retention_window(&self) -> std::time::Duration {
         match self.retention_policy().subagent_purge_after {
             Some(secs) if secs > 0 => std::time::Duration::from_secs(secs),

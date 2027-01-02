@@ -36,6 +36,7 @@ mod lock;
 mod naming;
 mod relative;
 mod retention;
+mod run_state;
 mod state;
 mod store;
 
@@ -82,6 +83,7 @@ pub use retention::{
     sweep_sessions_with_policy_keeping,
     sweep_sessions_with_policy_keeping_in,
 };
+pub use run_state::RunState;
 pub use state::{
     FailedTurn,
     LAST_LOG_MAX_CHARS,
@@ -456,6 +458,19 @@ fn replay_journal(path: &Path, messages: &mut Vec<Message>) {
     }
 }
 
+/// Refuse to write a session file [`read_session_file_text`] would refuse to
+/// load, so the loadable file it would replace stays. `way_out` ends the error
+/// with what the user can do, where there is something.
+fn ensure_loadable(json: &str, path: &Path, unix_style_paths: bool, way_out: &str) -> Result<()> {
+    anyhow::ensure!(
+        json.len() as u64 <= MAX_SESSION_FILE_BYTES,
+        "session file {} would be over the {:.1} MiB limit{way_out}",
+        hrdr_tools::display_path(path, unix_style_paths),
+        MAX_SESSION_FILE_BYTES as f64 / (1024.0 * 1024.0),
+    );
+    Ok(())
+}
+
 /// Read a `.json` or `.json.zst` session file into a string, enforcing
 /// [`MAX_SESSION_FILE_BYTES`] on both metadata length and decoded bytes.
 pub(crate) fn read_session_file_text(path: &Path, unix_style_paths: bool) -> Result<String> {
@@ -673,6 +688,14 @@ impl Session {
         )?;
         let json = serde_json::to_string(&self.body(created, attachments))
             .context("serializing session")?;
+        // Only a session a user drives has `/compact`; a sub-agent's state goes
+        // through `save_to_path`.
+        ensure_loadable(
+            &json,
+            &path,
+            unix_style_paths,
+            "; run `/compact` to shrink it",
+        )?;
         crate::write_atomic(&path, json.as_bytes()).with_context(|| {
             format!(
                 "writing {}",
@@ -712,6 +735,12 @@ impl Session {
     /// no cwd-slug id scheme and no open-lock, unlike [`Self::save`]). Creates
     /// parent dirs. Preserves `created` across rewrites via the same
     /// created-cache [`Self::save`] uses.
+    ///
+    /// # Errors
+    ///
+    /// When the file or its attachment blobs cannot be written, or when the
+    /// state is larger than [`MAX_SESSION_FILE_BYTES`]: such a file could never
+    /// be loaded, so writing it is a failed save.
     pub fn save_to_path(&self, path: &Path, unix_style_paths: bool) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
@@ -765,6 +794,7 @@ impl Session {
         // Compact, not pretty — see the note in `save`.
         let json = serde_json::to_string(&self.body(created, attachments))
             .context("serializing session")?;
+        ensure_loadable(&json, path, unix_style_paths, "")?;
         crate::write_atomic(path, json.as_bytes()).with_context(|| {
             format!(
                 "writing {}",

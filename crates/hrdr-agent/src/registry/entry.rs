@@ -9,14 +9,12 @@ use std::sync::{
 #[cfg(doc)]
 use super::AgentRegistry;
 use super::{
+    AgentState,
     EventLog,
     MAIN_KEY,
     Retention,
 };
-use crate::{
-    AgentHandle,
-    Mailbox,
-};
+use crate::Mailbox;
 
 /// A sub-agent run that came back from a saved session: the durable record it was
 /// spawned with, and the transcript it was showing when the process ended.
@@ -135,14 +133,13 @@ pub struct AgentEntry {
     /// The agent itself, retained so a frontend can drive a further turn on it
     /// once its delegated task has landed.
     ///
-    /// `None` for a run **restored** from a saved session ([`AgentEntry::restored`]):
-    /// nothing builds an `Agent` for it until slice 2 rebuilds one from the scope
-    /// that run was spawned with. A restored entry that held a default-built agent
+    /// [`AgentState::ViewOnly`] for a run **restored** from a saved session
+    /// ([`AgentEntry::restored`]) that no `Agent` could be rebuilt for. A restored entry that held a default-built agent
     /// would carry the full write-capable tool set a read-only run never had — the
     /// tool set is decided at construction, so "we only hold it, never run it" is
     /// not a guarantee, and the run is view-only until the scope can be rebuilt
     /// exactly.
-    pub agent: Option<AgentHandle>,
+    pub agent: AgentState,
     /// The mailbox its `run` is draining. Push here to inject a message into the
     /// turn already in flight.
     pub mailbox: Arc<Mailbox>,
@@ -203,6 +200,10 @@ pub struct AgentEntry {
     /// DM access to its live siblings. Always `false` by default and dropped
     /// automatically when the task ends, is cancelled, or is released.
     pub peer_access: bool,
+    /// What its agent is loaded again from after it is dropped. `None` for an
+    /// agent that stays in memory: the session's own, and a run with no state
+    /// file.
+    pub residency: Option<Arc<crate::Residency>>,
 }
 
 impl AgentEntry {
@@ -227,48 +228,36 @@ impl AgentEntry {
     }
 
     /// Whether this entry is a **view-only** restored run — history from a
-    /// previous session with no live [`crate::Agent`] behind it. A restored run
-    /// that rebuilt into a live steerable agent still keeps its [`Self::restored`]
-    /// history for initial pane seeding, so `agent.is_none()` is what
-    /// distinguishes view-only history from a live rebuilt run.
-    pub fn is_view_only_restored(&self) -> bool {
-        self.restored.is_some() && self.agent.is_none()
+    /// previous session with no [`crate::Agent`] to drive. A restored run that
+    /// rebuilt into a live one still keeps its [`Self::restored`] history for
+    /// initial pane seeding.
+    pub fn is_view_only(&self) -> bool {
+        matches!(self.agent, AgentState::ViewOnly)
     }
 
     /// Whether this entry may be dropped: its work is done, its caller has its
-    /// result, nobody is looking at it, and — for a delegated run — its retention
-    /// window has passed.
-    pub(super) fn disposable(&self, window: std::time::Duration) -> bool {
+    /// result, nobody is looking at it, and it is not a delegated run that has
+    /// ended.
+    pub(super) fn disposable(&self) -> bool {
         // A view-only restored row is not work — it is the session's own durable
         // history of a run that finished before this process started, and pruning
         // it would delete the only view of a transcript that still exists on disk
         // (nothing re-registers it until the next adopt).
         !self.owns_session()
-            && !self.is_view_only_restored()
+            && !self.is_view_only()
             && !self.running
             && self.done
             && self.delivered
             && !self.pinned
-            && self.retention_passed(window)
+            && !self.is_ended_run()
     }
 
-    /// Whether a finished delegated run's retention window is over. Everything
-    /// that is not a delegated run (`bg_id` is the model-facing `task#N`) passes
-    /// at once: only a `task` sub-agent is retained past its delivery, so one more
-    /// prompt can reach the agent that has the context.
-    ///
-    /// A run whose own task is still waiting ([`Retention::linger`]) is never over:
-    /// the task is what would run a further prompt, and the wait ends only by
-    /// accepting one or by the same window closing — see
-    /// [`AgentRegistry::await_steer`]. Pruning it here would drop the agent out
-    /// from under a `send_prompt` that already reported `Delivered`.
-    fn retention_passed(&self, window: std::time::Duration) -> bool {
-        self.bg_id.is_none()
-            || (self.retention.linger.is_none()
-                && crate::turn_state::retention_expired(
-                    self.retention.finished_at,
-                    std::time::SystemTime::now(),
-                    window,
-                ))
+    /// Whether this is a delegated run (`bg_id` is the model-facing `task#N`)
+    /// that has ended, or waits for one more prompt. Such a run stays in the
+    /// session until it is released: one more prompt can reach the context it
+    /// built, and its pane and report stay readable.
+    fn is_ended_run(&self) -> bool {
+        self.bg_id.is_some()
+            && (self.retention.linger.is_some() || self.retention.finished_at.is_some())
     }
 }

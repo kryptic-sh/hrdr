@@ -322,7 +322,7 @@ fn register_probe(live: &AgentRegistry, bg_id: u64, running: bool) -> u64 {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(AgentHandle::new(
+        agent: crate::AgentState::Loaded(AgentHandle::new(
             Agent::new(AgentConfig::default()).unwrap(),
         )),
         mailbox: Mailbox::new(),
@@ -339,6 +339,7 @@ fn register_probe(live: &AgentRegistry, bg_id: u64, running: bool) -> u64 {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     key
 }
@@ -483,42 +484,6 @@ async fn steering_a_released_sub_agent_starts_nothing_and_queues_nothing() {
     assert_eq!(queued, 0, "and the message was not left on its queue");
 }
 
-/// Under the never-release sentinel the refusal is not "outside its window":
-/// the run was never released by time, it just has no turn left behind it, and
-/// the model is told that instead of "steerable until the process ends after
-/// it settles".
-#[tokio::test]
-async fn a_never_window_refusal_explains_why_the_run_cannot_be_messaged() {
-    let dir = tempfile::tempdir().unwrap();
-    let live = AgentRegistry::new();
-    live.set_retention_window(std::time::Duration::MAX);
-    register_probe(&live, 43, false);
-    let tool = crate::session_tools::SessionMessageTool {
-        live: live.clone(),
-        caller: crate::session_tools::CallerRole::Main,
-        max_attachment_bytes: None,
-    };
-    let ctx = hrdr_tools::ToolContext::new(dir.path());
-
-    let err = tool
-        .execute(
-            serde_json::json!({"target": "task#43", "message": "one more thing"}),
-            &ctx,
-        )
-        .await
-        .expect_err("a run with no turn behind it cannot be steered")
-        .to_string();
-    assert!(err.contains("no longer accepting messages"), "{err}");
-    assert!(
-        err.contains("a turn that failed or was cancelled leaves nothing to message"),
-        "the refusal says why there is nothing to message: {err}"
-    );
-    assert!(
-        !err.contains("until the process ends") && !err.contains("retention window"),
-        "there is no window to name under the sentinel: {err}"
-    );
-}
-
 /// A run whose turn **failed** settles with no wait left behind it and its
 /// finish stamped: a prompt is refused, but not for a window it never sat
 /// in. The refusal says the turn failed rather than quoting the live window.
@@ -638,12 +603,10 @@ async fn a_cancel_that_takes_a_settled_runs_wait_is_named_by_the_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let live = AgentRegistry::new();
     let key = register_probe(&live, 66, false);
-    let window = live.retention_window();
     live.update(key, |e| {
         e.delivered = false;
         e.retention.finished_at = Some(std::time::SystemTime::now());
         e.retention.linger = Some(Arc::new(tokio::sync::Notify::new()));
-        e.retention.armed_window = Some(window);
     });
     let ctx = hrdr_tools::ToolContext::new(dir.path());
     // Settled with its report owed: the cancel takes the wait and discards

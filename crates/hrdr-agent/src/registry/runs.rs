@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::{
     AgentEntry,
     AgentRegistry,
+    AgentState,
     RestoredRun,
     event_log,
 };
@@ -69,7 +70,7 @@ impl AgentRegistry {
     ) -> Option<u64> {
         let already_live = self.with(|v| {
             v.iter().any(|e| {
-                e.agent.is_some()
+                !e.is_view_only()
                     && e.transcript_dir
                         .as_ref()
                         .map(crate::ChildTranscriptDir::relative)
@@ -112,7 +113,7 @@ impl AgentRegistry {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: None,
+            agent: AgentState::ViewOnly,
             mailbox: Mailbox::new(),
             running: false,
             compacting: false,
@@ -135,6 +136,7 @@ impl AgentRegistry {
             // the row is never pruned until the next adopt.
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
         Some(key)
     }
@@ -150,7 +152,7 @@ impl AgentRegistry {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .is_some_and(AgentEntry::is_view_only_restored)
+                .is_some_and(AgentEntry::is_view_only)
         })
     }
 
@@ -159,7 +161,7 @@ impl AgentRegistry {
     pub fn restored_rebuild_error(&self, key: u64) -> Option<String> {
         self.with(|v| {
             v.iter()
-                .find(|e| e.key == key && e.is_view_only_restored())
+                .find(|e| e.key == key && e.is_view_only())
                 .and_then(|e| e.restored.as_ref()?.rebuild_error.clone())
         })
     }
@@ -170,7 +172,7 @@ impl AgentRegistry {
     /// the adopted one's — and a row that outlived its session would show one
     /// conversation's runs beside another's.
     pub fn clear_restored(&self) {
-        self.with(|v| v.retain(|e| !e.is_view_only_restored()));
+        self.with(|v| v.retain(|e| !e.is_view_only()));
     }
 
     /// Drop every **live rebuilt** restored entry (`restored.is_some() &&
@@ -187,7 +189,7 @@ impl AgentRegistry {
             let mut i = 0;
             while i < v.len() {
                 let stale = v[i].restored.is_some()
-                    && v[i].agent.is_some()
+                    && !v[i].is_view_only()
                     && !keep.iter().any(|r| {
                         v[i].transcript_dir
                             .as_ref()
@@ -216,7 +218,7 @@ impl AgentRegistry {
             }
             turns.remove(&entry.key);
             // Its commands are in its own list, which goes unlisted with it.
-            if let Some(agent) = &entry.agent {
+            if let Some(agent) = entry.agent.loaded() {
                 agent.retire_background_work();
             }
             drop(entry);

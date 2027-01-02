@@ -100,8 +100,8 @@ impl Agent {
     /// so the parent decides whether to keep it retained for a `session_message`
     /// follow-up or release its live state with `agent_release`.
     const SUBAGENT_RETENTION_REMINDER: &'static str = "\n\n[Keep this sub-agent only while you \
-         still need it: it answers `session_message` with `target`: `task#<id>` until its \
-         retention window ends. Release it with `agent_release` as soon as its slice and any \
+         still need it: it answers `session_message` with `target`: `task#<id>` until you \
+         release it. Release it with `agent_release` as soon as its slice and any \
          review are done and no follow-up is needed — don't let finished sub-agents pile up; \
          a retained agent keeps its context alive.]";
 

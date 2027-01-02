@@ -718,7 +718,7 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(hrdr_agent::AgentHandle::new(sub)),
+        agent: hrdr_agent::AgentState::Loaded(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running,
         compacting: false,
@@ -733,6 +733,7 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     }
 }
 

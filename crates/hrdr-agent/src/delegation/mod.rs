@@ -21,11 +21,14 @@ mod child_transcript;
 mod peer_access;
 mod profiles;
 mod release;
+mod reload;
 mod restore;
 mod slots;
+mod snapshot;
 mod steer;
 mod task_config;
 mod task_tool;
+mod unload;
 mod worker;
 mod workspace_map;
 
@@ -82,6 +85,10 @@ pub use profiles::{
     resolve_main_agent_profile,
 };
 pub(crate) use release::TaskReleaseTool;
+pub(crate) use reload::{
+    JailDirs,
+    Reload,
+};
 pub use restore::rebuild_restored_agent;
 use slots::acquire_waiting;
 pub(crate) use slots::{
@@ -91,6 +98,7 @@ pub(crate) use slots::{
     SubagentSlots,
     slot_tree,
 };
+use snapshot::RunSnapshot;
 pub(crate) use steer::send_subagent_instruction;
 pub use task_config::config_for_agent_profile;
 #[cfg(test)]
@@ -105,10 +113,14 @@ pub(crate) use task_config::{
 pub(crate) use task_tool::SubagentTool;
 #[cfg(test)]
 use task_tool::resolve_subagent_cwd;
+pub use unload::Residency;
+#[cfg(test)]
+pub(crate) use unload::Unload;
+#[cfg(test)]
+pub(crate) use worker::PANIC_FOR_TEST;
 #[cfg(test)]
 use worker::SPAWN_REFUSED;
 use worker::{
-    RunSnapshot,
     WorkerStart,
     spawn_background,
     spawn_retained_worker,
@@ -132,6 +144,7 @@ mod tests {
     /// policies that answer it. They must never be merged.
     mod provider_only_policy_tests;
     mod recorded_default_tests;
+    mod reload_tests;
     /// The cap must bound a steered continuation, not just a fresh spawn: the
     /// retained run hands its slot back at the settle, so the one it runs its next
     /// turn under has to be waited for — otherwise a resumed writer runs beside a
@@ -144,6 +157,7 @@ mod tests {
     /// to ask for, and the ones it is not.
     mod scoped_cwd_tests;
     mod slots_tests;
+    mod snapshot_tests;
     mod sub_agent_commands_tests;
     mod task_config_tests;
     mod workspace_map_tests;

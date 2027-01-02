@@ -346,7 +346,10 @@ async fn a_delegated_run_of_many_rounds_records_no_history_event() {
     let server = MockServer::start(responses).await;
     let ts_dir = tempfile::tempdir().unwrap();
     let live = super::AgentRegistry::new();
-    let tool = transcript_tool_on(server.base_url(), dir.path(), ts_dir.path(), live.clone());
+    // A real spawn's config: it is what says the run is delegated.
+    let mut cfg = crate::subagent_base_config(&test_cfg(server.base_url(), dir.path()));
+    cfg.read_only = true;
+    let tool = transcript_tool_on(cfg, ts_dir.path(), live.clone());
     let tapped = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&tapped);
     live.set_event_tap(Some(std::sync::Arc::new(

@@ -1,68 +1,12 @@
-//! The detached sub-agent run: spawning it, the retained worker task that
-//! drives and settles it, and the snapshot it saves.
+//! The detached sub-agent run: spawning it, and the retained worker task that
+//! drives and settles it.
 
 use super::*;
 use hrdr_transcript::ERROR_NOTICE_MARKER;
 
-/// Where a delegated run's state is snapshotted, and everything about the run
-/// that never changes once it is spawned.
-///
-/// A run saves itself every time it settles — including a settle that is then
-/// steered into another turn; the identity is captured up front so the save
-/// describes the run as it was spawned, rather than six separately captured
-/// locals. Nothing here is delegation-specific except the destination: the state
-/// written is the same [`crate::SessionState`] the session's own agent persists.
-pub(super) struct RunSnapshot {
-    /// `<stem>.json`, beside the run's transcript. `None` when there is no
-    /// transcript dir to write into (best-effort, the rule the jsonl follows).
-    ///
-    /// **Nothing loads this today.** It was written for `task_revive`, which is
-    /// gone — a run that went wrong is exactly a run whose context holds the wrong
-    /// reasoning, so re-briefing beats resuming. It is kept because it is the only
-    /// durable copy of a sub-agent's *model-facing* messages (the jsonl holds the
-    /// display fold, and cannot reconstruct signed thinking blocks), which is worth
-    /// having if anything ever needs to reconstruct a run. It is written at a
-    /// settle, not per committed round (which cost a deep copy of the history and
-    /// two fsyncs every tool round for a file nothing reads), so the on-disk copy
-    /// is what a steered turn would continue from. A crash mid-run loses it; the
-    /// jsonl transcript survives. Do not assume a reader exists.
-    pub(super) path: Option<PathBuf>,
-    pub(super) name: String,
-    pub(super) read_only: bool,
-    pub(super) model: crate::ModelRef,
-    pub(super) base_url: String,
-    pub(super) cwd: String,
-    pub(super) unix_style_paths: bool,
-}
-
-impl RunSnapshot {
-    /// Write the agent's state beside its transcript.
-    ///
-    /// The snapshot carries the model-facing `messages` (which the jsonl does not
-    /// hold) plus metadata; `transcript` is left EMPTY on purpose — it is the
-    /// sibling jsonl, folded back by `read_transcript` on load — so a round never
-    /// re-serializes the whole transcript it just appended one line to.
-    /// Best-effort: a failed save must never break the run.
-    fn save(&self, messages: Vec<ChatMessage>, usage: AgentUsage) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        let state = crate::SessionState {
-            name: self.name.clone(),
-            named_by_user: false,
-            read_only: self.read_only,
-            model: self.model.clone(),
-            base_url: self.base_url.clone(),
-            cwd: self.cwd.clone(),
-            messages,
-            transcript: Vec::new(),
-            usage,
-            todos: Vec::new(),
-            ..Default::default()
-        };
-        let _ = crate::Session::new(state.persisted()).save_to_path(path, self.unix_style_paths);
-    }
-}
+/// A reply text that makes a run panic, for the tests of what a panic leaves.
+#[cfg(test)]
+pub(crate) const PANIC_FOR_TEST: &str = "panic-for-test";
 
 /// Close out one stretch of a delegated run: write the agent's model-facing
 /// snapshot, then the transcript's terminal frames (`Error` when the turn failed,
@@ -72,6 +16,7 @@ impl RunSnapshot {
 /// whose registry entry was released underneath it (`TurnEnd::Gone`) — so no exit
 /// can leave a transcript open or a snapshot unwritten.
 async fn close_run_stretch(
+    (live, live_key): (&AgentRegistry, u64),
     sub: &AgentHandle,
     snapshot: &RunSnapshot,
     usage: AgentUsage,
@@ -83,8 +28,26 @@ async fn close_run_stretch(
     // lands AFTER the last `History` event, so only the settled agent's final
     // messages hold it — the method the session agent's autosave uses.
     if snapshot.path.is_some() {
-        let messages = sub.lock().await.messages_owned();
-        snapshot.save(messages, usage);
+        // The generation is taken with the agent still held, so generations
+        // run in the order the states were read.
+        let (state, ticket) = {
+            let sub = sub.lock().await;
+            (sub.run_state(), snapshot.writes.ticket())
+        };
+        // Off the runtime's threads: a large state takes a while to serialize
+        // and sync to disk.
+        let writer = snapshot.clone();
+        let saved = tokio::task::spawn_blocking(move || writer.save(ticket, state, usage))
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|saved| saved);
+        if let Err(e) = saved {
+            let notice = format!("this run's state could not be saved: {e:#}");
+            // Logged as well: a run released under its turn has no entry left
+            // to carry the notice.
+            tracing::warn!("{}: {notice}", snapshot.name);
+            live.record(live_key, AgentEvent::Notice(notice));
+        }
     }
     if let Some(ts) = transcript
         && let Ok(mut t) = ts.lock()
@@ -110,12 +73,60 @@ async fn close_run_stretch(
     }
 }
 
+/// Wait for a prompt to settled run `key` and get its agent, loading it again
+/// if it was unloaded. `None` when the run was released while waiting.
+///
+/// A load that fails keeps the prompt queued, tells the parent why, and is tried
+/// again at the next prompt.
+async fn next_prompt(
+    live: &AgentRegistry,
+    key: u64,
+    notify: &tokio::sync::Notify,
+    reg: &Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    id: u64,
+    read_only: bool,
+) -> Option<AgentHandle> {
+    loop {
+        if !live.await_steer(key, notify).await {
+            return None;
+        }
+        // Take the wake of the prompts already queued, so that after a failed
+        // load only a newer one wakes the wait below.
+        let _ = notify.notified().now_or_never();
+        let loader = live.clone();
+        let loaded = tokio::task::spawn_blocking(move || loader.load(key))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|loaded| loaded);
+        match loaded {
+            Ok(agent) => return Some(agent),
+            Err(reason) => {
+                live.record_live_notice(
+                    key,
+                    &format!("{ERROR_NOTICE_MARKER}this run could not be loaded: {reason}"),
+                );
+                publish_background_report(
+                    reg,
+                    id,
+                    format!(
+                        "(background task could not be loaded again: {reason}. Your message is \
+                         still queued: send another to try again.)"
+                    ),
+                    read_only,
+                );
+                notify.notified().await;
+            }
+        }
+    }
+}
+
 /// What an `agent` call gets when its conversation is gone.
 pub(super) const SPAWN_REFUSED: &str =
     "not started: the conversation this call belongs to was cleared, or its agent replaced";
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn spawn_background(
+    parent_cwd: PathBuf,
     cfg: AgentConfig,
     relative_cwd: SessionRelativePath,
     prompt: String,
@@ -185,21 +196,13 @@ pub(super) async fn spawn_background(
     // unconfined default: a record that fails open describes a scope the run
     // never had.
     let cfg_sandbox = crate::config::effective_sandbox(cfg.sandbox, cfg.read_only);
-    // This run's snapshot identity, captured before `cfg` is moved into
-    // `Agent::new` below, for the one save when the run settles. Its `path` is
-    // filled in below, once the transcript is open.
-    let snapshot = RunSnapshot {
-        path: None,
-        // The label names the snapshot's session (auto-derived, never user-named).
-        name: label.clone(),
-        // Capability belongs in the snapshot: anything rebuilding a run from it
-        // cannot otherwise tell a read-only one from a writer.
-        read_only: cfg.read_only,
-        model: cfg.model.clone(),
-        base_url: cfg.base_url.clone(),
-        cwd: cfg_cwd.display().to_string(),
-        unix_style_paths: cfg.unix_style_paths,
-    };
+    // What the run's record and snapshot take from `cfg`, captured before it
+    // is moved into `Agent::new` below.
+    let cfg_model = cfg.model.clone();
+    let cfg_base_url = cfg.base_url.clone();
+    let unix_style_paths = cfg.unix_style_paths;
+    // What loading the run again derives its config from.
+    let reload_cfg = cfg.clone();
     // Build and register synchronously so `session_message` can address the id as soon as
     // `task` returns; registration inside the spawned future races the caller.
     // Construction is synchronous fs/config work (profile resolution, commands
@@ -211,6 +214,9 @@ pub(super) async fn spawn_background(
     if gate.is_closed() {
         anyhow::bail!(SPAWN_REFUSED);
     }
+    let parent_cost_total = Arc::clone(&cost_total);
+    let parent_cost_partial = Arc::clone(&cost_partial);
+    let parent_lsp = lsp.clone();
     sub.cost_total = cost_total;
     sub.cost_partial = cost_partial;
     // A jailed sub-agent (prisoner) must not inherit the parent's language
@@ -276,7 +282,7 @@ pub(super) async fn spawn_background(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(sub.clone()),
+        agent: AgentState::Loaded(sub.clone()),
         mailbox: Arc::clone(&mailbox),
         running: true,
         compacting: false,
@@ -296,7 +302,16 @@ pub(super) async fn spawn_background(
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
+    let reload_parent = super::reload::RunParent {
+        cfg: reload_cfg,
+        resolved_cwd: parent_cwd.clone(),
+        cwd: parent_cwd,
+        cost_total: Arc::clone(&parent_cost_total),
+        cost_partial: Arc::clone(&parent_cost_partial),
+        lsp: parent_lsp,
+    };
     // Now that its entry exists, let the agent publish into it: the model,
     // provider, endpoint, effort and context window it is *actually* on, from the
     // agent itself. Attaching before registering published into nothing (a
@@ -314,7 +329,12 @@ pub(super) async fn spawn_background(
     // jsonl stays as the fine-grained record.
     let snapshot = RunSnapshot {
         path: transcript_path.as_ref().map(|p| p.with_extension("json")),
-        ..snapshot
+        // The label names the snapshot's session (auto-derived, never user-named).
+        name: label.clone(),
+        profile: profile.clone(),
+        cwd: cfg_cwd.display().to_string(),
+        unix_style_paths,
+        writes: Default::default(),
     };
     // Record the durable pointer for this run, so a save carries it and a resume
     // can find the transcript again. The dir + stem is the run's identity across
@@ -323,24 +343,34 @@ pub(super) async fn spawn_background(
     if let Some(dir) = child_dir.as_ref()
         && transcript_path.is_some()
     {
-        live.record_subagent_run(crate::PersistedSubagentRun {
+        let record = crate::PersistedSubagentRun {
             spawn_bg_id: id,
             label: label.clone(),
             profile: profile.clone(),
             transcript_dir: dir.relative().clone(),
             transcript_stem: transcript_stem.to_string(),
-            model: snapshot.model.clone(),
-            base_url: snapshot.base_url.clone(),
+            model: cfg_model,
+            base_url: cfg_base_url,
             cwd: relative_cwd,
             read_only: cfg_read_only,
             allowed_tools: cfg_allowed_tools,
             sandbox: cfg_sandbox,
             builtin_prisoner: Some(builtin_prisoner),
-            unix_style_paths: snapshot.unix_style_paths,
+            unix_style_paths,
             finished_at: None,
             released: false,
             legacy_paths: crate::LegacyRunPaths::default(),
-        });
+        };
+        live.record_subagent_run(record.clone());
+        let residency = Residency::new(
+            reload_parent,
+            record,
+            Some(dir),
+            snapshot.clone(),
+            cfg_sandbox,
+            cfg_read_only,
+        );
+        live.update(live_key, |e| e.residency = residency);
     }
     // The run's opening message, whole: the brief plus whatever images or PDFs
     // the delegating agent attached to it, labelled so the sub-agent can tell
@@ -402,7 +432,6 @@ pub(super) async fn spawn_background(
         &tokio::runtime::Handle::current(),
         id,
         live_key,
-        sub,
         mailbox,
         snapshot,
         transcript,
@@ -484,7 +513,6 @@ pub(super) fn spawn_retained_worker(
     rt_handle: &tokio::runtime::Handle,
     id: u64,
     live_key: u64,
-    sub: AgentHandle,
     mailbox: Arc<Mailbox>,
     snapshot: RunSnapshot,
     ts_inner: Option<Arc<Mutex<transcript_log::TranscriptLog>>>,
@@ -534,7 +562,7 @@ pub(super) fn spawn_retained_worker(
             // is the case) is.
             let mut published = false;
             let result: anyhow::Result<()> = async {
-                let mut run_guard = match start {
+                let (mut run_guard, mut sub) = match start {
                     WorkerStart::Fresh {
                         slot: initial_slot,
                         opening,
@@ -562,13 +590,15 @@ pub(super) fn spawn_retained_worker(
                         if !stagger.is_zero() {
                             tokio::time::sleep(stagger).await;
                         }
-                        RunGuard::new(live.clone(), live_key, generation)
+                        let sub = live.load(live_key).map_err(anyhow::Error::msg)?;
+                        (RunGuard::new(live.clone(), live_key, generation), sub)
                     }
                     WorkerStart::Restored { notify } => {
-                        let window = live.retention_window();
-                        if !live.await_steer(live_key, &notify, window).await {
+                        let Some(sub) =
+                            next_prompt(&live, live_key, &notify, &reg, id, cfg_read_only).await
+                        else {
                             return Ok(());
-                        }
+                        };
                         let Some(fresh) = acquire_waiting(&slots, write_capable, cap, &tree).await
                         else {
                             return Ok(());
@@ -585,7 +615,7 @@ pub(super) fn spawn_retained_worker(
                             t.finished_at = None;
                         }
                         let generation = live.begin_turn(live_key);
-                        RunGuard::new(live.clone(), live_key, generation)
+                        (RunGuard::new(live.clone(), live_key, generation), sub)
                     }
                 };
                 let usage_live = live.clone();
@@ -608,6 +638,8 @@ pub(super) fn spawn_retained_worker(
                             let ev = usage_live.record(live_key, ev);
                             let chunk = match ev.event() {
                                 AgentEvent::Text(t) => {
+                                    #[cfg(test)]
+                                    assert!(t != PANIC_FOR_TEST, "a test asked for a panic");
                                     out.push_str(t);
                                     final_segment.push_str(t);
                                     Some(t.clone())
@@ -661,6 +693,7 @@ pub(super) fn spawn_retained_worker(
                             // snapshot still close like every other exit.
                             TurnEnd::Gone => {
                                 close_run_stretch(
+                                    (&usage_live, live_key),
                                     &sub,
                                     &snapshot,
                                     usage,
@@ -688,8 +721,16 @@ pub(super) fn spawn_retained_worker(
                         // handing more work to.
                         Err(_) => None,
                     };
-                    close_run_stretch(&sub, &snapshot, usage, ts_inner.as_ref(), &turn, out.len())
-                        .await;
+                    close_run_stretch(
+                        (&usage_live, live_key),
+                        &sub,
+                        &snapshot,
+                        usage,
+                        ts_inner.as_ref(),
+                        &turn,
+                        out.len(),
+                    )
+                    .await;
                     publish_background_report(
                         &reg,
                         id,
@@ -711,14 +752,17 @@ pub(super) fn spawn_retained_worker(
                     let Some(notify) = retained else {
                         break;
                     };
-                    // The report is the parent's already. The agent itself is still
-                    // addressable: a prompt inside the window runs another turn on
-                    // the same `Agent`, its context intact, and the wait ends when
-                    // the window closes.
-                    let window = live.retention_window();
-                    if !live.await_steer(live_key, &notify, window).await {
+                    // The report is the parent's already. The run is still
+                    // addressable, and its agent goes from memory until a prompt
+                    // needs it.
+                    drop(sub);
+                    live.unload_when_idle(live_key);
+                    let Some(loaded) =
+                        next_prompt(&live, live_key, &notify, &reg, id, cfg_read_only).await
+                    else {
                         break;
-                    }
+                    };
+                    sub = loaded;
                     // The prompt is queued, so the run goes live again — but the
                     // slot it released at the settle is somebody else's now: its
                     // tree may be held, or its kind at the cap. Wait for one
@@ -835,7 +879,7 @@ pub(super) fn spawn_retained_worker(
         // that for every run that reached its loop, and the update below settles the
         // one that never did (a refused opening). Its report for the last stretch is owed
         // to the main agent until `drain_background` folds it in, and after that
-        // the entry stays addressable until its retention window closes — so the
+        // the entry stays in the session — so the
         // finish time is stamped here even when the run ended on an error, which
         // has no retained settle of its own.
         let ended = std::time::SystemTime::now();
@@ -855,5 +899,9 @@ pub(super) fn spawn_retained_worker(
         if is_fresh {
             live_done.finish_subagent_run(id, ended);
         }
+        // A run that failed or panicked takes no more prompts, and its agent
+        // goes like any other's. The save that does it is guarded, so a history
+        // that panics it again stays in memory.
+        live_done.unload_when_idle(live_key);
     })
 }

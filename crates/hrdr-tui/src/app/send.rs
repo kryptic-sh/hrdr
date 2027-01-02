@@ -70,10 +70,9 @@ impl App {
     /// said, and say where the events should be surfaced.
     ///
     /// The rule it gets is the one `session_message` gets: **a sub-agent that has
-    /// finished is steerable until its retention window closes**, because the run
-    /// that holds its context is still waiting for one more prompt. After that the
-    /// run is released and the message is refused — the pane is then reading a run
-    /// whose agent is gone.
+    /// finished is steerable until it is released**, because the run that holds
+    /// its context is still waiting for one more prompt. One that was cancelled
+    /// or whose turn failed takes none, and the message is refused.
     ///
     /// Nothing delivered means nothing lost: the composer gets its text and its
     /// attachments back, so a refused message can be redirected or edited rather
@@ -149,62 +148,37 @@ impl App {
                         .to_string(),
                 );
             }
-            // Finished, and no longer retained (its window closed, or a cancel
-            // took it): the run that held the context is gone, so there is nothing
-            // to steer. Which of the two it was decides what to say about the
-            // report — a run cancelled mid-turn had none delivered. Read off the
-            // entry, which outlives the prune the row does not.
+            // Finished with no wait left behind it (a cancel, or a failed turn):
+            // nothing runs a further turn. Which of the two it was decides what
+            // to say about the report — a run cancelled mid-turn had none
+            // delivered.
             Some(hrdr_agent::PromptDelivery::Declined) => {
                 self.restore_composer(&input, pending);
                 let cancelled = self.registry.with(|entries| {
                     entries
                         .iter()
                         .find(|e| e.key == key)
-                        .is_some_and(|e| e.retention.cancelled)
+                        .map(|e| e.retention.cancelled)
                 });
-                if cancelled {
-                    self.system(
-                        "that sub-agent's run was cancelled and is no longer retained — its \
-                         report was discarded, so there is nothing to steer. Send it to the \
-                         main agent instead"
-                            .to_string(),
-                    );
-                } else {
-                    // Not every refusal is a window closing: a run whose turn failed
-                    // settled with no wait left behind it, and a window it was never
-                    // steerable in explains nothing. The end — and the window it
-                    // quotes, when one closed the run — comes from one read, so this
-                    // toast and `session_message`'s refusal cannot name different ends for
-                    // the same state.
-                    match self.registry.decline_reason(key) {
-                        Some(hrdr_agent::DeclineReason::NothingWaiting) => self.system(
+                self.system(
+                    match cancelled {
+                        Some(true) => {
+                            "that sub-agent's run was cancelled — its report was discarded, so \
+                             there is nothing to steer. Send it to the main agent instead"
+                        }
+                        Some(false) => {
                             "that sub-agent has finished with nothing left to steer: its turn \
                              failed, or a cancel took the wait it had, so no further prompt can \
                              reach it. Send it to the main agent instead"
-                                .to_string(),
-                        ),
-                        Some(hrdr_agent::DeclineReason::WindowClosed(window)) => {
-                            self.system(format!(
-                                "that sub-agent has finished and been released — a finished \
-                                 sub-agent is steerable only for its retention window ({window}) \
-                                 after its report. Send it to the main agent instead"
-                            ))
                         }
-                        Some(hrdr_agent::DeclineReason::NoWindow) => self.system(
-                            "that sub-agent has finished and been released — a finished sub-agent \
-                             is steerable only while its own turn is still waiting for a prompt. \
-                             Send it to the main agent instead"
-                                .to_string(),
-                        ),
-                        // Released between the refusal and this read: a prune won the
-                        // race, so there is no state left to describe.
-                        None => self.system(
+                        // Released between the refusal and this read.
+                        None => {
                             "that sub-agent has finished and been released. Send it to the main \
                              agent instead"
-                                .to_string(),
-                        ),
+                        }
                     }
-                }
+                    .to_string(),
+                );
             }
             // Released while we were looking at it (finished, delivered, and the
             // prune or `task_release` won the race). If `sync_panes` above fell

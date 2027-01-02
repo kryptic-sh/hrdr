@@ -36,8 +36,9 @@ jobs:
               || { echo "::error::variant $1 failed"; failed=1; }
           }
           for variant in empty history-compacted history-panes \
-              history-tapped; do
+              history-tapped history-held history-reloaded; do
             probe "$variant"
           done
           MALLOC_ARENA_MAX=2 probe history-tapped
+          MALLOC_ARENA_MAX=2 probe history-held
           exit "$failed"

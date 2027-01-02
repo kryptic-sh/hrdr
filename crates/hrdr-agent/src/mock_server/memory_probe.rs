@@ -23,6 +23,17 @@ const CHECKPOINTS: [usize; 5] = [0, 25, 50, 100, 200];
 const ROUNDS: usize = 35;
 const FILE_LINES: usize = 200;
 
+/// What becomes of a finished run's agent.
+#[derive(Clone, Copy, PartialEq)]
+enum Agents {
+    /// Left to be unloaded.
+    Unloaded,
+    /// A handle to each is held, so every one stays loaded: the baseline.
+    Held,
+    /// Left to be unloaded, then all loaded again once and let go.
+    Reloaded,
+}
+
 #[derive(Clone, Copy)]
 enum Logs {
     /// Drained as a frontend would, but no pane.
@@ -41,11 +52,13 @@ async fn the_memory_probe_reports_where_memory_goes() {
         std::env::var_os("MALLOC_ARENA_MAX")
     );
     match variant.as_str() {
-        "empty" => spawned(0, Logs::Compacted, false).await,
-        "history-compacted" => spawned(ROUNDS, Logs::Compacted, false).await,
-        "history-panes" => spawned(ROUNDS, Logs::Panes, false).await,
+        "empty" => spawned(0, Logs::Compacted, false, Agents::Unloaded).await,
+        "history-compacted" => spawned(ROUNDS, Logs::Compacted, false, Agents::Unloaded).await,
+        "history-panes" => spawned(ROUNDS, Logs::Panes, false, Agents::Unloaded).await,
         // What the TUI does: its panes, and a session host's event tap.
-        "history-tapped" => spawned(ROUNDS, Logs::Panes, true).await,
+        "history-tapped" => spawned(ROUNDS, Logs::Panes, true, Agents::Unloaded).await,
+        "history-held" => spawned(ROUNDS, Logs::Panes, true, Agents::Held).await,
+        "history-reloaded" => spawned(ROUNDS, Logs::Panes, true, Agents::Reloaded).await,
         other => panic!("unknown variant {other}"),
     }
 }
@@ -147,8 +160,11 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
 /// What is still reachable, to set beside what the allocator says.
 fn census(parent: &Agent, panes: &PaneSet, tap: Option<&crate::session_host::probe::Tapped>) {
     let registry = parent.registry.clone();
-    let agents: Vec<(u64, Option<crate::AgentHandle>)> =
-        registry.with(|v| v.iter().map(|e| (e.key, e.agent.clone())).collect());
+    let agents: Vec<(u64, Option<crate::AgentHandle>)> = registry.with(|v| {
+        v.iter()
+            .map(|e| (e.key, e.agent.loaded().cloned()))
+            .collect()
+    });
     let (mut held, mut messages, mut events, mut histories) = (0, 0, 0, 0);
     for (key, agent) in &agents {
         if let Some(guard) = agent.as_ref().and_then(|a| a.try_lock()) {
@@ -210,7 +226,7 @@ fn service(logs: Logs, registry: &crate::AgentRegistry, panes: &mut PaneSet) {
 
 /// `ITEMS` sub-agents through the real `agent` tool, each finished and
 /// delivered before the next starts, then all released.
-async fn spawned(rounds: usize, logs: Logs, tapped: bool) {
+async fn spawned(rounds: usize, logs: Logs, tapped: bool, keep: Agents) {
     let session = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     for round in 0..rounds {
@@ -231,8 +247,11 @@ async fn spawned(rounds: usize, logs: Logs, tapped: bool) {
     let mut panes = PaneSet::new();
     let tap = tapped.then(|| crate::session_host::probe::tap(&parent.registry));
 
+    let mut held = Vec::new();
     for n in 0..=ITEMS {
         if CHECKPOINTS.contains(&n) {
+            // Lets the last unloads and the trim after them happen.
+            tokio::time::sleep(Duration::from_secs(2)).await;
             measure(&format!("{n} runs"));
             census(&parent, &panes, tap.as_ref());
         }
@@ -268,11 +287,44 @@ async fn spawned(rounds: usize, logs: Logs, tapped: bool) {
             tokio::time::sleep(Duration::from_millis(16)).await;
         };
         assert!(result.contains("REPORT"), "run {n} went wrong: {result}");
+        if keep == Agents::Held {
+            let key = parent
+                .registry
+                .key_for_bg(id)
+                .expect("the run is registered");
+            held.push(parent.registry.loaded_handle(key).expect("still loaded"));
+        }
         parent.drain_background(&mut |_| {}).await;
         // The worker frees its writer slot just after it publishes.
         tokio::time::sleep(Duration::from_millis(20)).await;
         service(logs, &parent.registry, &mut panes);
     }
+
+    if keep == Agents::Reloaded {
+        let keys: Vec<u64> = parent.registry.with(|v| {
+            v.iter()
+                .filter(|e| e.bg_id.is_some())
+                .map(|e| e.key)
+                .collect()
+        });
+        let started = Instant::now();
+        let loaded: Vec<crate::AgentHandle> = keys
+            .iter()
+            .map(|key| parent.registry.load(*key).expect("the run loads"))
+            .collect();
+        println!(
+            "    loaded {} runs in {:?}",
+            loaded.len(),
+            started.elapsed()
+        );
+        measure("all loaded again");
+        drop(loaded);
+        // The unloader backs off to 30 s between attempts.
+        tokio::time::sleep(Duration::from_secs(35)).await;
+        measure("unloaded again");
+        census(&parent, &panes, tap.as_ref());
+    }
+    drop(held);
 
     parent
         .tools

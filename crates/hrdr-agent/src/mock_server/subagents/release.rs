@@ -1222,12 +1222,10 @@ async fn a_continuation_waiting_for_the_cap_keeps_its_row_past_the_window() {
 /// its answer has reached the main agent it survives the prune only while a
 /// frontend is looking at it.
 ///
-/// The retention window is zeroed here so the run's task does not sit waiting for
-/// a prompt after its settle: this test is about the prune, not the window, and
-/// `a_retained_sub_agent_takes_more_work_and_keeps_its_context` covers the window
-/// itself.
+/// A delegated run stays in the session once it has ended: delivered and
+/// unpinned, the prune still keeps it for one more prompt.
 #[tokio::test]
-async fn a_delegated_subagent_is_retained_then_pruned_unless_pinned() {
+async fn a_delegated_subagent_is_retained_after_its_report_is_delivered() {
     use super::AgentRegistry;
     use hrdr_tools::Tool;
     let server = MockServer::start(vec![MockResp::Sse(vec![
@@ -1238,7 +1236,6 @@ async fn a_delegated_subagent_is_retained_then_pruned_unless_pinned() {
     .await;
     let cwd = tempfile::tempdir().unwrap();
     let live = AgentRegistry::new();
-    live.set_retention_window(std::time::Duration::ZERO);
     let mut cfg = test_cfg(server.base_url(), cwd.path());
     // Read-only: shares the cwd, so no git worktree is needed.
     cfg.read_only = true;
@@ -1262,9 +1259,13 @@ async fn a_delegated_subagent_is_retained_then_pruned_unless_pinned() {
         .await
         .unwrap();
     assert!(ack.starts_with("Started background task"), "{ack}");
-    // Drive the detached task to completion.
-    let handle = bg_handles.lock().unwrap().pop().unwrap().1;
-    handle.await.unwrap();
+    await_background(&tool, &ctx).await;
+    for _ in 0..300 {
+        if live.with(|v| v[0].retention.linger.is_some()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 
     // Retained and idle. A background sub-agent's answer is owed until the
     // run loop delivers it, so it is NOT delivered yet.
@@ -1280,117 +1281,8 @@ async fn a_delegated_subagent_is_retained_then_pruned_unless_pinned() {
     live.prune();
     assert_eq!(live.len(), 1, "an undelivered sub-agent is retained");
 
-    // Deliver it (what `drain_background` does), then it's freed unless pinned.
+    // Delivered and unwatched, it stays.
     live.update(key, |e| e.delivered = true);
-    live.update(key, |e| e.pinned = true);
     live.prune();
-    assert_eq!(live.len(), 1, "a pinned sub-agent survives the prune");
-    assert!(live.handle(key).is_some(), "and is still addressable");
-
-    // Stop viewing it: finished, delivered, unwatched → released.
-    live.update(key, |e| e.pinned = false);
-    live.prune();
-    assert!(
-        live.is_empty(),
-        "an unwatched, delivered sub-agent is freed"
-    );
-}
-
-/// The window is a window: once it closes the run is released, and the same
-/// `session_message` is refused with the retention named — nothing is queued into a
-/// task that has left.
-#[tokio::test]
-async fn a_retained_sub_agent_is_released_when_its_window_closes() {
-    use super::AgentRegistry;
-    use hrdr_tools::Tool;
-    let server = MockServer::start(vec![MockResp::Sse(vec![
-        text_chunk("c1", "done already"),
-        stop_chunk("c1"),
-        "[DONE]".to_string(),
-    ])])
-    .await;
-    let cwd = tempfile::tempdir().unwrap();
-    let live = AgentRegistry::new();
-    // Short enough to reach the expiry in a test, long enough that the settle
-    // below is observed inside it.
-    let window = std::time::Duration::from_millis(300);
-    live.set_retention_window(window);
-    let mut cfg = test_cfg(server.base_url(), cwd.path());
-    cfg.read_only = true;
-    let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
-    let tool = SubagentTool::new(
-        cfg,
-        runtime,
-        Vec::new(),
-        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        std::sync::Arc::new(std::sync::Mutex::new(0.0f64)),
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        None,
-        None,
-        live.clone(),
-    );
-    let ctx = hrdr_tools::ToolContext::new(cwd.path());
-    tool.execute(
-        json!({"prompt": "do the sub task", "description": "probe"}),
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(await_background(&tool, &ctx).await, "done already");
-    let id = live.with(|v| v[0].bg_id.expect("a delegated run is named"));
-
-    // The settle marks the run addressable; the window then runs out and the
-    // run's own task drops the marker.
-    let mut marked = false;
-    for _ in 0..300 {
-        if live.with(|v| v[0].retention.linger.is_some()) {
-            marked = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(marked, "the settle retains the run");
-    tokio::time::sleep(window + std::time::Duration::from_millis(200)).await;
-    assert!(
-        live.with(|v| v[0].retention.linger.is_none()),
-        "the run stops waiting when its window closes"
-    );
-
-    let steer = crate::session_tools::SessionMessageTool {
-        live: live.clone(),
-        caller: crate::session_tools::CallerRole::Main,
-        max_attachment_bytes: None,
-    };
-    let err = steer
-        .execute(
-            json!({"target": format!("task#{id}"), "message": "too late"}),
-            &ctx,
-        )
-        .await
-        .expect_err("a released run cannot be steered")
-        .to_string();
-    assert!(
-        err.contains("has finished and is no longer retained"),
-        "{err}"
-    );
-    assert!(
-        !err.contains("window has passed"),
-        "the refusal must not date it as expiry — a cancel ends retention too: {err}"
-    );
-    assert!(
-        err.contains("from the moment it settles"),
-        "the window counts from the settle, not from when the report was read: {err}"
-    );
-    assert!(
-        err.contains("delivered"),
-        "a finished run's report was delivered, and it says so: {err}"
-    );
-    assert!(
-        live.with(|v| v[0].mailbox.is_empty()),
-        "nothing was queued into a task that has left"
-    );
-    // And it is no longer held: the prune collects it once delivered.
-    live.update(live.with(|v| v[0].key), |e| e.delivered = true);
-    live.prune();
-    assert!(live.is_empty(), "the window was what kept it");
+    assert_eq!(live.len(), 1, "the run is kept for the session");
 }

@@ -108,7 +108,7 @@ pub(super) fn register_bg_subagent(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
-        agent: Some(AgentHandle::new(agent)),
+        agent: crate::AgentState::Loaded(AgentHandle::new(agent)),
         mailbox: crate::Mailbox::new(),
         running,
         compacting: false,
@@ -123,9 +123,9 @@ pub(super) fn register_bg_subagent(
             finished_at: (!running).then(std::time::SystemTime::now),
             cancelled: false,
             linger,
-            armed_window: (!running).then(|| live.retention_window()),
         },
         peer_access: false,
+        residency: None,
     });
     ctx.background_tasks
         .lock()
@@ -936,12 +936,8 @@ async fn a_restored_subagent_keeps_its_canonical_folder_when_resumed_elsewhere()
         .expect("restored run registers");
     let restored = parent
         .registry
-        .with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("the restored run is registered");
     let restored = restored.lock().await;
     assert_eq!(restored.ctx.cwd, canonical_sub);
@@ -1040,12 +1036,8 @@ async fn an_uncanonical_record_inside_the_live_folder_restores_to_the_resolved_p
         .expect("restored run registers");
     let restored = parent
         .registry
-        .with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("the restored run is registered");
     let restored = restored.lock().await;
     assert_eq!(
@@ -1231,12 +1223,8 @@ async fn a_session_opened_through_a_symlink_starts_and_restores_subagents() {
         .expect("restored run registers");
     let restored = parent
         .registry
-        .with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("the restored run is registered");
     let restored = restored.lock().await;
     assert_eq!(restored.ctx.cwd, canonical_sub);
@@ -1303,12 +1291,8 @@ async fn after_a_cwd_change_the_new_folder_is_the_one_subagents_are_held_to() {
         .expect("restored run registers");
     let restored = parent
         .registry
-        .with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("the restored run is registered");
     assert_eq!(restored.lock().await.ctx.cwd, canonical_new_sub);
 
@@ -1530,12 +1514,8 @@ async fn a_restored_jailed_subagent_gets_no_language_server_from_its_parent() {
         .expect("first restore registers");
     let agent = parent
         .registry
-        .with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("the restored run is registered");
     let agent = agent.lock().await;
     assert!(
@@ -1837,7 +1817,7 @@ fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u6
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(AgentHandle::new(
+        agent: crate::AgentState::Loaded(AgentHandle::new(
             Agent::new(AgentConfig::default()).unwrap(),
         )),
         mailbox: Mailbox::new(),
@@ -1852,6 +1832,7 @@ fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u6
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     key
 }
@@ -2230,13 +2211,12 @@ async fn a_restored_subagent_roots_its_policy_at_the_validated_cwd() {
     parent
         .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir), work.path())
         .expect("the restored run registers");
-    let restored = parent
+    let restored_key = parent
         .registry
-        .with(|v| {
-            v.iter()
-                .find(|e| e.restored.is_some())
-                .and_then(|e| e.agent.clone())
-        })
+        .with(|v| v.iter().find(|e| e.restored.is_some()).map(|e| e.key));
+    let restored = restored_key
+        .and_then(|key| parent.registry.handle(key))
+        .map(|(agent, _)| agent)
         .expect("the restored run is live");
     let restored = restored.lock().await;
     let expected = hrdr_tools::canonicalize_nearest(&sub);
@@ -2399,11 +2379,8 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
         .expect("the restored run registers");
     let restored = parent_agent
         .registry
-        .with(|v| {
-            v.iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("the restored run is live");
     assert!(
         restored.lock().await.read_only(),
@@ -2525,11 +2502,8 @@ async fn a_restored_writer_waits_for_its_tree_while_the_cap_has_room() {
         .expect("the restored run registers");
     let restored = parent_agent
         .registry
-        .with(|v| {
-            v.iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("the restored run is live");
     assert!(
         !restored.lock().await.read_only(),
@@ -3392,11 +3366,8 @@ async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
     );
     let restored_handle = live_jailed_parent
         .registry
-        .with(|v| {
-            v.iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("agent handle");
     assert_eq!(
         restored_handle.lock().await.sandbox_policy().mode,
@@ -3798,12 +3769,8 @@ async fn a_restore_after_a_model_switch_keeps_the_runs_own_provider() {
         .expect("restored run registers");
     let restored = parent
         .registry
-        .with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.key == live_key)
-                .and_then(|e| e.agent.clone())
-        })
+        .handle(live_key)
+        .map(|(agent, _)| agent)
         .expect("a live agent");
     let restored = restored.lock().await;
     assert_eq!(restored.resolved().base_url(), a);

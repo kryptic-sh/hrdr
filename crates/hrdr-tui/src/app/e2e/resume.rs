@@ -1135,7 +1135,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
         .with(|entries| {
             entries
                 .iter()
-                .find(|e| e.restored.is_some() && e.agent.is_some())
+                .find(|e| e.restored.is_some() && !e.is_view_only())
                 .and_then(|e| Some((e.key, e.bg_id?)))
         })
         .expect("session A restored run should be live");
@@ -1160,7 +1160,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
     let still_same = b.app.registry.with(|entries| {
         entries
             .iter()
-            .filter(|e| e.restored.is_some() && e.agent.is_some())
+            .filter(|e| e.restored.is_some() && !e.is_view_only())
             .map(|e| (e.key, e.bg_id))
             .collect::<Vec<_>>()
     });
