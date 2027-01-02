@@ -11,6 +11,10 @@ the build order below gives dependencies.
 
 ## Open plans
 
+- [Sign in with ChatGPT through OpenAI's route for open-source apps](chatgpt-sign-in.md)
+  — **in progress** — replaces the login that borrows the Codex CLI's client id
+  and ChatGPT's private endpoint, and moves TLS to `rustls-graviola`; built on
+  one branch and landed whole
 - [Shared transcript core (Rust native + WebAssembly)](transcript-core.md) —
   **in progress** — design, measurements and decisions are in
   [transcript-core.md](../transcript-core.md); Slice 1 and 2a-1 shipped
