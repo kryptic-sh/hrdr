@@ -29,6 +29,15 @@ impl Agent {
         if self.sandbox_mode.confinement_rank() > effective_parent.sandbox.confinement_rank() {
             effective_parent.sandbox = self.sandbox_mode;
         }
+        // A spawned sub-agent shares its parent's project memory, not one
+        // derived from its own folder.
+        effective_parent.memory_roots = self
+            .ctx
+            .memory_project
+            .clone()
+            .zip(self.ctx.memory_global.clone());
+        effective_parent.memory_legacy = self.ctx.memory_project_legacy.clone();
+        effective_parent.memory_project_marker = self.ctx.memory_project_marker.clone();
         // The fallback containment rule judges an uncanonical record against
         // the session's stored folder, which `/cwd` and resume move on the live
         // agent, not the config hrdr was launched with.

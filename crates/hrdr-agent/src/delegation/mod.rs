@@ -134,6 +134,7 @@ mod tests {
     /// policies that answer it. They must never be merged.
     mod provider_only_policy_tests;
     mod recorded_default_tests;
+    mod reload_tests;
     /// The cap must bound a steered continuation, not just a fresh spawn: the
     /// retained run hands its slot back at the settle, so the one it runs its next
     /// turn under has to be waited for — otherwise a resumed writer runs beside a
