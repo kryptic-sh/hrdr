@@ -109,6 +109,7 @@ impl AgentRegistry {
             usage,
             events: event_log(),
             stamp: Arc::new(crate::StampSource::new()),
+            chatgpt_plan: false,
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),

@@ -101,15 +101,22 @@ pub fn login_provider_choices() -> Vec<LoginProviderChoice> {
     let mut out = Vec::new();
     for name in hrdr_agent::BUILTIN_PROVIDERS {
         match *name {
-            // OpenAI: paste an API key (standard endpoint) OR a ChatGPT
-            // subscription browser login (Codex OAuth). Same provider slot; one
-            // credential replaces the other at resolve time (key beats OAuth).
+            // OpenAI: paste an API key (standard endpoint), sign in with
+            // ChatGPT to use its plan, OR the older ChatGPT subscription
+            // browser login (Codex OAuth). Same provider slot; one credential
+            // replaces the other at resolve time (key beats a login).
             "openai" => {
                 out.push(LoginProviderChoice {
                     name: "openai".to_string(),
                     label: "OpenAI/ChatGPT".to_string(),
                     detail: "API Key".to_string(),
                     route: LoginRoute::Key,
+                });
+                out.push(LoginProviderChoice {
+                    name: "openai".to_string(),
+                    label: crate::CHATGPT_SIGN_IN_LABEL.to_string(),
+                    detail: "your ChatGPT plan".to_string(),
+                    route: LoginRoute::ChatGpt,
                 });
                 out.push(LoginProviderChoice {
                     name: "openai".to_string(),
@@ -193,6 +200,9 @@ pub enum LoginPick {
 pub enum LoginRoute {
     /// Trusted ChatGPT OAuth, or the built-in OpenRouter: a browser login.
     Browser,
+    /// "Continue with ChatGPT": its accounts and browser sign-in. Only the
+    /// picker row takes it; no typed name derives it.
+    ChatGpt,
     /// A keyless self-hosted endpoint: apply directly, no key.
     Keyless,
     /// A remote key-based provider (including any custom shadow): needs a key.
@@ -258,6 +268,10 @@ fn login_dispatch(name: &str, route: LoginRoute, host: &mut dyn CommandHost) -> 
         // its own typed pending state instead).
         LoginRoute::Browser => {
             start_oauth_login(name, host);
+            LoginPick::Done
+        }
+        LoginRoute::ChatGpt => {
+            host.begin_chatgpt_login();
             LoginPick::Done
         }
         // A keyless (self-hosted) endpoint needs no API key — apply and finish.
@@ -1034,10 +1048,20 @@ mod tests {
     #[test]
     fn login_choices_offer_key_and_browser_for_openai_and_openrouter() {
         let choices = login_provider_choices();
+        // `openai` has a third, checked first.
+        let chatgpt: Vec<&LoginProviderChoice> = choices
+            .iter()
+            .filter(|c| c.route == LoginRoute::ChatGpt)
+            .collect();
+        assert_eq!(chatgpt.len(), 1);
+        assert_eq!(chatgpt[0].name, "openai");
+        assert_eq!(chatgpt[0].label, "Continue with ChatGPT");
         for provider in ["openai", "openrouter"] {
-            let rows: Vec<&LoginProviderChoice> =
-                choices.iter().filter(|c| c.name == provider).collect();
-            assert_eq!(rows.len(), 2, "{provider} offers two login rows");
+            let rows: Vec<&LoginProviderChoice> = choices
+                .iter()
+                .filter(|c| c.name == provider && c.route != LoginRoute::ChatGpt)
+                .collect();
+            assert_eq!(rows.len(), 2, "{provider} offers a key and an OAuth row");
             let key = rows.iter().find(|c| c.route == LoginRoute::Key);
             let browser = rows.iter().find(|c| c.route == LoginRoute::Browser);
             let (key, browser) = (

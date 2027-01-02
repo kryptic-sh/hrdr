@@ -466,9 +466,10 @@ async fn run_main(cli: Cli, rebirth_target: Option<String>, launch_argv: &[OsStr
     let auth_state = hrdr_agent::provider_auth_state(&name, &p, None, None);
     if let Some(key) = hrdr_agent::resolve_api_key_or_public(&name, &p, None, None) {
         config.api_key = Some(key);
-    } else if config.api_key.is_none() && auth_state == hrdr_agent::ProviderAuthState::Missing {
-        let env = p.key_env.as_deref().unwrap_or("HRDR_API_KEY");
-        eprintln!("hrdr: provider '{name}' needs an API key — set ${env}, or run /login");
+    } else if let Some(hint) =
+        hrdr_app::startup_credential_hint(&name, &p, auth_state, config.api_key.is_some())
+    {
+        eprintln!("hrdr: {hint}");
     }
     // Surface when the key hrdr will use comes from the environment — a stray
     // `OPENAI_API_KEY` silently overriding a `/login` credential should be

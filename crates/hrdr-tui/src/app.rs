@@ -86,19 +86,22 @@ pub(crate) use alerts::ERROR_TOAST_COOLDOWN;
 use file_watch::track_watched_tool_event;
 #[cfg(test)]
 use input::MAX_PASTE_CHARS;
-use turn_msg::{
-    EventSender,
-    TUI_EVENT_CAP,
-};
 pub(crate) use turn_msg::{
+    ChatGptEvent,
     RoundCursor,
     SessionLaunchAck,
     SessionSubmitAck,
     TurnMsg,
 };
+use turn_msg::{
+    EventSender,
+    TUI_EVENT_CAP,
+};
 pub(crate) use types::{
     Action,
+    BrowserPage,
     CancelOutcome,
+    ChatGptPage,
     HitRect,
     HubDisconnectState,
     LoginModal,
@@ -499,6 +502,17 @@ pub(crate) struct App {
     /// `abort()` it — which drops its callback listener (freeing the localhost
     /// port for a retry) and prevents an abandoned flow from still saving tokens.
     pub(crate) browser_login_task: Option<tokio::task::JoinHandle<()>>,
+    /// This machine's ChatGPT sign-ins; `None` with no directory to keep them.
+    pub(crate) chatgpt: Option<hrdr_agent::chatgpt_sign_in::ChatGptSignIn>,
+    /// Whether the active ChatGPT account may use its plan. Kept so that drawing
+    /// a frame reads no file.
+    pub(crate) chatgpt_plan_use: Option<bool>,
+    /// A model switch onto the plan under way: its token, the account's name
+    /// and the model.
+    pub(crate) chatgpt_switch: Option<(u64, String, hrdr_agent::ModelRef)>,
+    /// The launch `openai` key is from the config or `$HRDR_API_KEY`: nothing
+    /// saved or in `openai`'s own settings would give it again.
+    pub(crate) openai_config_key: bool,
     /// The running user `!command`, if any — Esc cancels it.
     pub(crate) user_shell: Option<UserShell>,
     /// A delivered `!command`'s note was still queued for the agent, so the

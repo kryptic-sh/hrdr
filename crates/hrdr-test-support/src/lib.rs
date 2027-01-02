@@ -298,6 +298,33 @@ pub fn ipc_tempdir() -> tempfile::TempDir {
         .expect("an IPC temp dir is creatable")
 }
 
+/// A loopback server answering every request with `status` and the JSON `body`,
+/// for as long as the test binary runs. Returns its `http://…/v1` base.
+pub fn json_server(status: &'static str, body: &'static str) -> String {
+    use std::io::{
+        Read,
+        Write,
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let base = format!(
+        "http://{}/v1",
+        listener.local_addr().expect("the bound address")
+    );
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            // A `GET` arrives whole; only the answer matters.
+            let _ = stream.read(&mut [0; 8192]);
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    base
+}
+
 /// Keep a test's private temp dir alive until the test binary exits.
 ///
 /// The one place a `TempDir` legitimately outlives the test that created it: a

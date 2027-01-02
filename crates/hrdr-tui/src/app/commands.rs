@@ -1,5 +1,6 @@
 //! Slash-command dispatch and the individual command handlers.
 
+mod chatgpt;
 mod host;
 mod login;
 mod model_catalog;
@@ -595,7 +596,7 @@ impl super::App {
         self.state_mut().named_by_user = false;
         self.find = hrdr_app::FindState::default();
         self.pending_goto = None;
-        self.login_modal = None;
+        self.close_login_modal();
         self.command_selector = None;
         self.verbose = false;
         self.attach_main_session();

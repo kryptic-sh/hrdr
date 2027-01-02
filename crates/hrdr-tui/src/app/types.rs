@@ -248,6 +248,48 @@ pub(crate) enum LoginModal {
     Switching {
         label: String,
     },
+    /// A page of "Continue with ChatGPT".
+    ChatGpt(ChatGptPage),
+}
+
+/// The pages of "Continue with ChatGPT".
+pub(crate) enum ChatGptPage {
+    /// The saved accounts, and a row after them to add another.
+    Accounts {
+        accounts: Vec<hrdr_agent::chatgpt_sign_in::AccountSummary>,
+        selected: usize,
+        /// An API key comes before any of their plans.
+        api_key_in_use: bool,
+    },
+    /// Waiting for the browser. Esc cancels.
+    Browser {
+        login_id: u64,
+        /// What to show; `None` until the sign-in has one.
+        page: Option<BrowserPage>,
+    },
+    /// A sign-in being taken up, a switch or a sign-out. Closing the page does
+    /// not stop it.
+    Working { login_id: u64, what: String },
+    /// Signed in, but the saved API key still comes first: keep it (row 0, the
+    /// default) or remove it for the plan (row 1).
+    SavedKey {
+        account: hrdr_agent::chatgpt_sign_in::AccountSummary,
+        /// The model to keep if the plan lists it.
+        current: Option<String>,
+        selected: usize,
+        /// What will take over from the plan at the next launch.
+        warning: Option<&'static str>,
+    },
+    /// The one-time notice of the first sign-in with plan use.
+    Welcome,
+}
+
+/// The sign-in page a browser was asked to open.
+pub(crate) struct BrowserPage {
+    /// The URL without the account hints, safe to show.
+    pub(crate) url: String,
+    /// Why no browser could be started.
+    pub(crate) error: Option<String>,
 }
 
 /// What a key press asks the driver to do (for actions needing the terminal).

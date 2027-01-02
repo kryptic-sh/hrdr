@@ -44,6 +44,7 @@ mod agent_panes;
 mod ask;
 mod attachments;
 mod background;
+mod chatgpt;
 mod chrome;
 mod commands;
 mod compaction;

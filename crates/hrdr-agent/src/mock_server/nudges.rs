@@ -1230,6 +1230,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         usage: crate::AgentUsage::default(),
         events: crate::event_log(),
         stamp: std::sync::Arc::new(crate::StampSource::new()),
+        chatgpt_plan: false,
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),

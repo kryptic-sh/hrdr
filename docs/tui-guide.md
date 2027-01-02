@@ -126,12 +126,13 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   keyless `local` endpoint), `/mode` (list or switch ACP session mode),
   `/acp <command>` (forward a slash command to the active ACP provider),
   `/login` (modal: pick a provider from a fuzzy list, then enter the API key in
-  a masked field — OAuth and keyless providers finish straight from the list),
-  `/temp` (alias `/temperature`), `/effort` (picker: the reasoning levels the
-  current model actually accepts — per the models.dev catalog — highest first,
-  "Default" on top to clear the override; sent as `reasoning_effort` to
-  OpenAI-style reasoning models, or a `thinking` budget on the native Anthropic
-  backend)
+  a masked field — OAuth and keyless providers finish straight from the list;
+  "Continue with ChatGPT" signs in to a ChatGPT plan), `/logout` (sign the
+  active ChatGPT account out), `/temp` (alias `/temperature`), `/effort`
+  (picker: the reasoning levels the current model actually accepts — per the
+  models.dev catalog — highest first, "Default" on top to clear the override;
+  sent as `reasoning_effort` to OpenAI-style reasoning models, or a `thinking`
+  budget on the native Anthropic backend)
 - **Files & context** — `/init` (write `AGENTS.md`), `/grill-me [topic]`
   (interview on a plan or design), `/goal` (bare shows the goal; `/goal <text>`
   sets it to the text and tells the agent; `pause`, `resume` or `clear`),

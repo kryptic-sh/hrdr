@@ -2,6 +2,8 @@ use super::*;
 
 use super::tool_render::diff_line_spans;
 
+mod chatgpt;
+
 use ratatui::widgets::{
     Block,
     Clear,
@@ -623,6 +625,11 @@ pub(super) fn draw_login_modal(
                 )),
             ];
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            Some(close)
+        }
+        crate::app::LoginModal::ChatGpt(page) => {
+            let (inner, close) = modal_frame(f, theme, area, "login", closable)?;
+            chatgpt::draw_chatgpt_page(f, theme, inner, page);
             Some(close)
         }
         crate::app::LoginModal::Authorizing { label, .. }

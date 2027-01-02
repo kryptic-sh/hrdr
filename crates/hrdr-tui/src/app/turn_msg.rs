@@ -3,6 +3,29 @@
 
 use super::*;
 
+/// What a "Continue with ChatGPT" task reports.
+pub(crate) enum ChatGptEvent {
+    /// A browser was asked to open a sign-in page.
+    Page { login_id: u64, page: BrowserPage },
+    /// The browser sign-in ended.
+    SignedIn {
+        login_id: u64,
+        outcome: Result<hrdr_agent::chatgpt_sign_in::AccountSummary, String>,
+    },
+    /// The account signed in or switched to was taken up.
+    Adopted {
+        login_id: u64,
+        outcome: Result<Box<hrdr_app::ChatGptAccount>, String>,
+    },
+    SignedOut {
+        login_id: u64,
+        /// The account was the active one when the sign-out started.
+        was_active: bool,
+        label: String,
+        outcome: Result<hrdr_agent::chatgpt_sign_in::SignOut, String>,
+    },
+}
+
 /// Messages from the background agent task back to the UI loop.
 pub(crate) enum TurnMsg {
     Event(hrdr_agent::StampedEvent),
@@ -123,6 +146,8 @@ pub(crate) enum TurnMsg {
     /// outcome (with its originating `login_id`) so the loop can reject a stale
     /// login and, on a match, run the live provider switch.
     BrowserLogin(hrdr_app::BrowserLoginOutcome),
+    /// A "Continue with ChatGPT" sign-in, switch or sign-out made progress.
+    ChatGpt(ChatGptEvent),
     /// An async ChatGPT catalog load finished. Carries the generation it was
     /// spawned at (a stale generation is dropped), the entitled rows, the source,
     /// and an optional warning.

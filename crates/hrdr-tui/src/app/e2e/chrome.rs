@@ -407,6 +407,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
+        chatgpt_plan: false,
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),

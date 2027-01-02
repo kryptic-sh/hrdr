@@ -181,6 +181,8 @@ pub struct Pane {
     pub pending: Vec<PendingMessage>,
     /// Reasoning effort this agent is running at.
     pub effort: Option<String>,
+    /// This agent's requests are sent on a ChatGPT plan sign-in.
+    pub chatgpt_plan: bool,
     /// The retry this agent is waiting out, or `None` — what a frontend with a
     /// ticking row counts down. Derived from the agent's own event record like
     /// everything else here: a `Retry` event sets it, and the next event from
@@ -489,6 +491,7 @@ impl Default for PaneSet {
                 compacting: false,
                 pending: Vec::new(),
                 effort: None,
+                chatgpt_plan: false,
                 retry: None,
                 auto_compact: true,
                 compaction_reserved: 0,
@@ -699,6 +702,7 @@ impl PaneSet {
                         compacting: false,
                         pending: Vec::new(),
                         effort: None,
+                        chatgpt_plan: false,
                         retry: None,
                         auto_compact: true,
                         compaction_reserved: 0,
@@ -749,6 +753,7 @@ impl PaneSet {
             pane.compacting = s.compacting;
             pane.pending = s.pending;
             pane.effort = s.effort;
+            pane.chatgpt_plan = s.chatgpt_plan;
             pane.auto_compact = s.auto_compact;
             pane.compaction_reserved = s.compaction_reserved;
             pane.auto_compact_at = s.auto_compact_at;
@@ -829,6 +834,7 @@ struct LiveSnapshot {
     model: String,
     provider: Option<String>,
     base_url: String,
+    chatgpt_plan: bool,
     effort: Option<String>,
     auto_compact: bool,
     compaction_reserved: u32,
@@ -881,6 +887,7 @@ impl From<&AgentEntry> for LiveSnapshot {
             model: e.model.clone(),
             provider: e.provider.clone(),
             base_url: e.base_url.clone(),
+            chatgpt_plan: e.chatgpt_plan,
             effort: e.effort.clone(),
             auto_compact: e.auto_compact,
             compaction_reserved: e.compaction_reserved,
@@ -951,6 +958,7 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
         && pane.state.model.provider().as_str() == entry.provider.as_deref().unwrap_or("local")
         && pane.state.model.model() == entry.model
         && pane.state.base_url == entry.base_url
+        && pane.chatgpt_plan == entry.chatgpt_plan
         // The main pane's name is the *session's* — `sync` never sets it from the
         // agent's label (which is just "main") — and its profile is the launch's,
         // so those checks apply to sub-agents only, whose pane name and profile
@@ -1599,6 +1607,7 @@ mod tests {
             usage: crate::AgentUsage::default(),
             events: crate::event_log(),
             stamp: std::sync::Arc::new(crate::StampSource::new()),
+            chatgpt_plan: false,
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
@@ -1662,6 +1671,7 @@ mod tests {
                 usage: crate::AgentUsage::default(),
                 events: crate::event_log(),
                 stamp: std::sync::Arc::new(crate::StampSource::new()),
+                chatgpt_plan: false,
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),

@@ -424,6 +424,7 @@ impl Agent {
             usage: saved.state.usage.clone(),
             events: registry::event_log(),
             stamp: sub.stamp_source(),
+            chatgpt_plan: false,
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: TurnStats::default(),

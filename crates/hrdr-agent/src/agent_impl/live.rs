@@ -75,6 +75,7 @@ impl Agent {
         let provider = Some(self.provider_name().to_string());
         let base_url = self.client.base_url().to_string();
         let effort = self.client.effort().map(str::to_string);
+        let chatgpt_plan = self.resolved.is_chatgpt_plan();
         let window = self.context_window;
         let (auto_compact, reserved) = (self.auto_compact, self.compaction_reserved);
         // The same policy the agent decides with (`maybe_self_compact`), so the
@@ -91,6 +92,7 @@ impl Agent {
             e.model = model;
             e.provider = provider;
             e.base_url = base_url;
+            e.chatgpt_plan = chatgpt_plan;
             e.effort = effort;
             e.auto_compact = auto_compact;
             e.compaction_reserved = reserved;

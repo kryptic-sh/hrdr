@@ -1163,6 +1163,7 @@ fn register_sub(h: &Harness, label: &str, provider: &str) -> u64 {
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
+        chatgpt_plan: false,
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),

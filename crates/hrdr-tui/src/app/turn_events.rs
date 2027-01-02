@@ -27,6 +27,11 @@ impl App {
                         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                             Some(n.saturating_sub(1))
                         });
+                if let Some((_, label, reference)) =
+                    self.chatgpt_switch.take_if(|switch| switch.0 == token)
+                {
+                    self.on_chatgpt_switched(completion.succeeded, &label, &reference);
+                }
                 if self.adoption_switch == Some(token) {
                     self.adoption_switch = None;
                     // The adoption wrote the saved session's identity into the
@@ -186,6 +191,8 @@ impl App {
                 self.cancel_armed = false;
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
+                // A refused token ends a sign-in inside a turn.
+                self.refresh_chatgpt_plan();
                 self.turn_unseen = true;
                 // `refresh_subagent_dir` may have skipped this while the completed
                 // turn held the mutex. Retry now, before saving or launching queued
@@ -433,6 +440,7 @@ impl App {
                 });
             }
             TurnMsg::BrowserLogin(outcome) => self.on_browser_login(outcome),
+            TurnMsg::ChatGpt(event) => self.on_chatgpt_event(event),
             TurnMsg::ModelCatalog {
                 generation,
                 models,

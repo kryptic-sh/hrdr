@@ -421,7 +421,7 @@ does **not** answer is what a trusted directory's files may then do:
 
 ## ChatGPT sign-in credentials
 
-For `hrdr_agent::chatgpt_sign_in`, which has no sign-in command yet
+For `hrdr_agent::chatgpt_sign_in`, which `/login` → Continue with ChatGPT drives
 ([providers.md](providers.md#sign-in-with-chatgpt)). Where its token may go is
 under [Endpoint checks](#endpoint-checks).
 
@@ -450,6 +450,8 @@ under [Endpoint checks](#endpoint-checks).
   it between spending a token and saving the replacement. The runtime shutting
   down does, so await `wait_for_refreshes` before quitting. A replacement that
   cannot be saved is kept in memory and written on the next call.
+- A sign-out is a task of its own too, and `wait_for_refreshes` covers it. The
+  wait on quit is bounded.
 
 ## Declined findings
 

@@ -63,6 +63,8 @@ pub struct AgentEntry {
     /// Endpoint it is talking to — it need not be the parent's (a sub-agent can
     /// be delegated to a different provider entirely).
     pub base_url: String,
+    /// Its requests are sent on a ChatGPT plan sign-in.
+    pub chatgpt_plan: bool,
     /// Reasoning effort in force for *this* agent.
     pub effort: Option<String>,
     /// Whether this agent compacts itself when its context fills, and the buffer it

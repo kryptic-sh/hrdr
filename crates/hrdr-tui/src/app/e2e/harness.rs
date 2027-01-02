@@ -715,6 +715,7 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
         stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
+        chatgpt_plan: false,
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),

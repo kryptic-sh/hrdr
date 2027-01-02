@@ -746,19 +746,29 @@ pub async fn collect_connected_provider_usage(
     )
     .await;
     if plan {
-        snapshots.iter_mut().for_each(as_plan_card);
+        let plan_use = crate::chatgpt_plan_use();
+        snapshots
+            .iter_mut()
+            .for_each(|snapshot| as_plan_card(snapshot, plan_use));
     }
     snapshots
 }
 
 /// The subscription card of the ChatGPT plan login. The plan's responses carry
 /// no quota, so the card names no source, only the page that shows it.
-fn as_plan_card(snapshot: &mut ProviderUsageSnapshot) {
+fn as_plan_card(snapshot: &mut ProviderUsageSnapshot, plan_use: Option<bool>) {
     if snapshot.auth_kind != ProviderAuthKind::OAuth {
         return;
     }
+    let tier = plan_use.map(|on| {
+        if on {
+            "Using ChatGPT plan"
+        } else {
+            "ChatGPT plan use is off"
+        }
+    });
     snapshot.billing = ProviderBilling::Subscription {
-        tier: None,
+        tier: tier.map(str::to_string),
         pools: Vec::new(),
     };
     snapshot.source = UsageSource::None;

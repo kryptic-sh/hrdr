@@ -97,7 +97,9 @@ impl AccessError {
 impl fmt::Display for AccessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SignInAgain => f.write_str("sign in with ChatGPT again"),
+            Self::SignInAgain => f.write_str(
+                "sign in with ChatGPT again (start hrdr, then /login → Continue with ChatGPT)",
+            ),
             Self::NotSaved(e) => write!(
                 f,
                 "the new ChatGPT refresh token could NOT be saved; fix this before closing hrdr, \

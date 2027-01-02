@@ -319,6 +319,7 @@ fn register_probe(live: &AgentRegistry, bg_id: u64, running: bool) -> u64 {
         usage: crate::AgentUsage::default(),
         events: registry::event_log(),
         stamp: std::sync::Arc::new(crate::StampSource::new()),
+        chatgpt_plan: false,
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
