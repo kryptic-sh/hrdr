@@ -39,6 +39,20 @@ impl super::App {
         self.model_loading = true;
         let generation = self.model_gen;
         let tx = self.tx.clone();
+        // A signed-in plan account comes before the Codex login.
+        if hrdr_agent::chatgpt_plan_signed_in() {
+            tokio::spawn(async move {
+                let r = hrdr_agent::chatgpt_plan_model_catalog(force).await;
+                let msg = TurnMsg::ModelCatalog {
+                    generation,
+                    models: r.models,
+                    source: r.source,
+                    warning: r.warning,
+                };
+                let _ = tx.send(msg).await;
+            });
+            return;
+        }
         tokio::spawn(async move {
             let access = hrdr_agent::coordinated_oauth_access(
                 ResolvedProviderKind::ChatGptOAuth,

@@ -109,6 +109,7 @@ pub(super) async fn startup_checks(
     }
     if !listing
         && !resolved.is_acp()
+        && !resolved.is_chatgpt_plan()
         && resolved.reference().model() == hrdr_agent::PLACEHOLDER_MODEL
     {
         let probe = hrdr_llm::Client::new(
@@ -215,6 +216,7 @@ mod refused_model_tests {
             provider: "openai".to_string(),
             model: "gpt-4o".to_string(),
             entitled: vec!["gpt-5.5".to_string(), "gpt-5.5-codex".to_string()],
+            fallback: None,
         }
     }
 

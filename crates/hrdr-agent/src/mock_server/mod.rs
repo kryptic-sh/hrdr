@@ -31,6 +31,7 @@ use hrdr_llm::{
 use super::*;
 
 mod basics;
+mod chatgpt_plan;
 mod compaction_recovery;
 mod compaction_request;
 mod compaction_trigger;

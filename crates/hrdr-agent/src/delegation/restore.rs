@@ -199,6 +199,9 @@ pub fn rebuild_restored_agent(
 
     cfg.model = record.model.clone();
     cfg.base_url = base_url;
+    if let Some(window) = chatgpt_plan_window(&cfg) {
+        cfg.context_window = window;
+    }
     cfg.cwd = resolved_cwd;
     cfg.resolved_cwd = Some(resolved_cwd_canonical);
     cfg.unix_style_paths = record.unix_style_paths;

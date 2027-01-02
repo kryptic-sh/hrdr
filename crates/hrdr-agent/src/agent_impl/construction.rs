@@ -610,7 +610,8 @@ impl Agent {
         // A ChatGPT OAuth access token is refreshed into a new key mid-session:
         // key its gate on the provider and endpoint, not the token, so a
         // refresh keeps the provider's cool-down and pacing.
-        client.set_oauth_key_rotates(resolved.is_codex_oauth());
+        client.set_oauth_key_rotates(resolved.is_codex_oauth() || resolved.is_chatgpt_plan());
+        client.set_chatgpt_plan(resolved.is_chatgpt_plan());
         if let Some(t) = config.temperature {
             client = client.with_temperature(t);
         }
@@ -748,6 +749,9 @@ impl Agent {
         Ok(Self {
             client,
             prompt_cache_key,
+            plan_account: Default::default(),
+            #[cfg(test)]
+            plan_sign_in_for_test: None,
             session_id,
             resolved,
             providers: config.providers,

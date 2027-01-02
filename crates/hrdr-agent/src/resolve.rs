@@ -20,6 +20,7 @@ use anyhow::{
     anyhow,
 };
 
+use crate::chatgpt_sign_in;
 use crate::model_ref::{
     ModelRef,
     catalog_provider_key,
@@ -32,6 +33,7 @@ use crate::{
     ResolvedProviderKind,
     chatgpt_models,
     has_oauth_credentials,
+    is_chatgpt_plan,
     is_codex_oauth,
     is_openai_oauth_capable,
     resolve_api_key_or_public,
@@ -143,6 +145,13 @@ impl ResolvedModel {
     /// move it here. A later slice wiring `resolve()` into those call sites must
     /// keep the configured value winning over this one.
     pub fn context_window(&self) -> Option<u32> {
+        // The plan's endpoint is also the API key's, so only the login says
+        // that the window is the account's own.
+        if self.is_chatgpt_plan() {
+            return crate::chatgpt_plan::cached_model(self.reference.model())
+                .and_then(|model| model.context_window)
+                .or(Some(crate::CHATGPT_DEFAULT_CONTEXT_WINDOW));
+        }
         derived_context_window(
             Some(self.reference.provider().as_str()),
             &self.base_url,
@@ -163,6 +172,12 @@ impl ResolvedModel {
     /// The conjunction itself lives in [`is_codex_oauth`](crate::is_codex_oauth).
     pub fn is_codex_oauth(&self) -> bool {
         is_codex_oauth(self.kind, &self.base_url)
+    }
+
+    /// Whether this is the ChatGPT plan login: the gate of
+    /// [`is_chatgpt_plan`](crate::is_chatgpt_plan), which its token needs.
+    pub fn is_chatgpt_plan(&self) -> bool {
+        is_chatgpt_plan(self.kind, &self.base_url)
     }
 
     /// Adopt the config's **cached derived** endpoint (`AgentConfig`'s `base_url` /
@@ -280,14 +295,41 @@ pub fn resolve_in(
 /// [`ResolvedProviderKind::ChatGptOAuth`], and the window is re-derived against
 /// the Codex endpoint (the account catalog). Every other resolved model — a key
 /// on `openai`, any non-`openai` provider — passes through unchanged.
+///
+/// A signed-in ChatGPT plan account ([`crate::chatgpt_sign_in`]) comes first:
+/// it makes the same keyless `openai` a
+/// [`ResolvedProviderKind::ChatGptPlan`] on the public API.
 pub fn oauth_derived(resolved: ResolvedModel) -> ResolvedModel {
-    // The ONLY impure step: read the fixed `openai` OAuth slot. Everything else
-    // (which providers may switch, key-beats-oauth) is the pure core below.
+    if takes_chatgpt_login(&resolved) && crate::chatgpt_plan_signed_in() {
+        return plan_derived_with(resolved, true);
+    }
+    // Impure, as the plan's check above is: read the fixed `openai` OAuth slot.
+    // Which providers may switch, and key-beats-oauth, are the pure cores'.
     let oauth_ready = has_oauth_credentials(
         ResolvedProviderKind::ChatGptOAuth,
         resolved.reference.provider().as_str(),
     );
     oauth_derived_with(resolved, oauth_ready)
+}
+
+/// Whether `resolved` is what a ChatGPT login applies to: the built-in `openai`
+/// with no API key.
+fn takes_chatgpt_login(resolved: &ResolvedModel) -> bool {
+    resolved.kind == ResolvedProviderKind::BuiltIn
+        && resolved.reference.provider().as_str() == "openai"
+        && resolved.api_key.is_none()
+}
+
+/// Pure core of [`oauth_derived`]'s plan half.
+pub(crate) fn plan_derived_with(resolved: ResolvedModel, signed_in: bool) -> ResolvedModel {
+    if !(signed_in && takes_chatgpt_login(&resolved)) {
+        return resolved;
+    }
+    ResolvedModel {
+        base_url: chatgpt_sign_in::RESOURCE.to_string(),
+        kind: ResolvedProviderKind::ChatGptPlan,
+        ..resolved
+    }
 }
 
 /// Pure core of [`oauth_derived`]: `oauth_ready` is the caller-supplied bit

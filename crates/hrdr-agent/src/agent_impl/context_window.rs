@@ -7,6 +7,11 @@ impl Agent {
         if self.resolved.is_acp() {
             return None;
         }
+        // The plan's window is its model list's: no endpoint or models.dev
+        // figure describes it.
+        if self.resolved.is_chatgpt_plan() {
+            return self.resolved.context_window();
+        }
         if let Some(n) = self.client.context_window().await {
             return Some(n);
         }

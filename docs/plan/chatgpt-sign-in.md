@@ -110,6 +110,8 @@ condition of slice 2 is not met: tools and replayed reasoning work.
   `use_responses_lite`.
 - **Tools:** a namespace, `additional_tools` and flat function tools were all
   accepted, without the private `x-openai-internal-codex-responses-lite` header.
+  `parallel_tool_calls: true` was sent with top-level `tools` only, never in the
+  two shapes hrdr sends, so hrdr leaves it out (true is the API's default).
 - **Reasoning:** on `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-5.6-luna`, encrypted
   reasoning came back and was accepted on replay without its `id`. A corrupted
   copy got `invalid_encrypted_content`, so the server does read it.

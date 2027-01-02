@@ -130,6 +130,10 @@ pub struct NotEntitled {
     pub model: String,
     /// The slugs that list DID carry, in its own order.
     pub entitled: Vec<String>,
+    /// The model a launch that cannot ask continues on, where the login has a
+    /// rule for it: on a ChatGPT plan, [`crate::CHATGPT_DEFAULT_MODEL`] if
+    /// listed, else the first listed. `None` leaves the choice to the caller.
+    pub fallback: Option<String>,
 }
 
 impl std::fmt::Display for NotEntitled {
@@ -184,11 +188,15 @@ pub fn validate_identity_in(
 ) -> Identity {
     // The account catalog is keyed by ACCOUNT: only the stored OAuth
     // credentials can say which rows are this account's entitlements.
-    let entitled = m
-        .is_codex_oauth()
-        .then(|| crate::load_oauth("openai")?.account_id)
-        .flatten()
-        .and_then(|id| crate::chatgpt_models::cached_entitlements(&id));
+    let entitled = if m.is_chatgpt_plan() {
+        crate::chatgpt_plan::active_account()
+            .and_then(|a| crate::chatgpt_plan::cached_listed(&a.client_id, a.sub.as_deref()?))
+    } else {
+        m.is_codex_oauth()
+            .then(|| crate::load_oauth("openai")?.account_id)
+            .flatten()
+            .and_then(|id| crate::chatgpt_models::cached_entitlements(&id))
+    };
     let catalog = hrdr_llm::catalog::load_cached();
     validate_identity_with(providers, m, entitled.as_deref(), catalog.as_deref())
 }
@@ -222,7 +230,7 @@ fn validate_identity_with(
     //    copy was taken. So presence settles it here, for free; absence — and a cold
     //    or foreign-account cache, which is the same ignorance by another route — is
     //    handed on unresolved, for the edge to confirm against a fresh list.
-    if m.is_codex_oauth() {
+    if m.is_codex_oauth() || m.is_chatgpt_plan() {
         let known = entitled.is_some_and(|rows| rows.iter().any(|r| r.slug == model));
         if known {
             return Identity::Known(Vec::new());
@@ -286,7 +294,19 @@ where
         Identity::Unconfirmed(u) => {
             let model = u.model.clone();
             let provider = u.provider.clone();
-            confirm(&model, &provider, fetch(u).await)
+            let plan = u.kind == ResolvedProviderKind::ChatGptPlan;
+            confirm(&model, &provider, fetch(u).await).map_err(|error| {
+                match error.downcast::<NotEntitled>() {
+                    Ok(mut denied) if plan => {
+                        denied.fallback =
+                            crate::chatgpt_plan::chatgpt_plan_default_model(&denied.entitled)
+                                .map(str::to_string);
+                        denied.into()
+                    }
+                    Ok(denied) => denied.into(),
+                    Err(other) => other,
+                }
+            })
         }
     }
 }
@@ -307,6 +327,7 @@ fn confirm(model: &str, provider: &str, entitlements: Entitlements) -> Result<Ve
                 provider: provider.to_string(),
                 model: model.to_string(),
                 entitled: slugs,
+                fallback: None,
             }
             .into());
         }
@@ -325,12 +346,15 @@ fn confirm(model: &str, provider: &str, entitlements: Entitlements) -> Result<Ve
 /// is authoritative; a stale cache or the built-in fallback is exactly the
 /// not-good-enough evidence this whole path exists to avoid refusing on.
 async fn fetch_entitlements(u: Unconfirmed) -> Entitlements {
-    let access = match coordinated_oauth_access(u.kind, &u.base_url).await {
-        Ok(a) => a,
-        Err(e) => return Entitlements::Unavailable(format!("{e}")),
-    };
     // `force`: the whole point is to get past the cache that could not answer.
-    let result = chatgpt_model_catalog(&access, true).await;
+    let result = if u.kind == ResolvedProviderKind::ChatGptPlan {
+        crate::chatgpt_plan_model_catalog(true).await
+    } else {
+        match coordinated_oauth_access(u.kind, &u.base_url).await {
+            Ok(access) => chatgpt_model_catalog(&access, true).await,
+            Err(e) => return Entitlements::Unavailable(format!("{e}")),
+        }
+    };
     match result.source {
         CatalogSource::Fresh => {
             Entitlements::Fresh(result.models.into_iter().map(|m| m.slug).collect())
@@ -451,6 +475,28 @@ mod tests {
         let (fetch, calls) = counting(answer);
         let out = confirm_identity_with(v, fetch).await;
         (out, calls.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn a_refused_plan_launch_falls_back_by_the_default_rule() {
+        let refused = |listed: &[&str]| {
+            let unlisted = Identity::Unconfirmed(Unconfirmed {
+                provider: "openai".to_string(),
+                model: "gone".to_string(),
+                kind: ResolvedProviderKind::ChatGptPlan,
+                base_url: crate::chatgpt_sign_in::RESOURCE.to_string(),
+            });
+            let listed = listed.iter().map(|s| s.to_string()).collect();
+            async move {
+                let (out, _) = settle(unlisted, Entitlements::Fresh(listed)).await;
+                let error = out.expect_err("not listed");
+                error.downcast::<NotEntitled>().expect("a refusal").fallback
+            }
+        };
+        let preferred = refused(&["b-first", crate::CHATGPT_DEFAULT_MODEL]).await;
+        assert_eq!(preferred.as_deref(), Some(crate::CHATGPT_DEFAULT_MODEL));
+        let first = refused(&["b-first", "a-second"]).await;
+        assert_eq!(first.as_deref(), Some("b-first"));
     }
 
     /// PRESENCE in a cached entitlement list settles it — and settles it for FREE.

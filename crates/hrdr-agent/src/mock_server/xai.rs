@@ -6,7 +6,7 @@ use super::*;
 /// One Responses function-call round asking for `todo_update`, the tool with no
 /// filesystem side effect, so the turn can prove the stream's function call was
 /// parsed and executed.
-fn todo_update_round() -> MockResp {
+pub(super) fn todo_update_round() -> MockResp {
     let args = serde_json::to_string(&json!({
         "updates": [{
             "id": 1,
@@ -44,7 +44,7 @@ fn todo_update_round() -> MockResp {
 }
 
 /// One Responses round that answers with `text`.
-fn text_round(text: &str) -> MockResp {
+pub(super) fn text_round(text: &str) -> MockResp {
     MockResp::RawSse(format!(
         "event: response.output_text.delta\n\
          data: {}\n\n\

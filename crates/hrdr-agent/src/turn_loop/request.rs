@@ -1,6 +1,10 @@
 //! One model request: connecting, draining the stream, and recovering from what fails.
 
 use super::*;
+use crate::chatgpt_plan::{
+    TokenRefreshFailed,
+    open_stream,
+};
 
 /// Drain a chat stream into an [`Accumulator`], emitting `Reasoning` and `Text`
 /// deltas as they arrive. Shared by the turn loop, the budget-exhausted wrap-up
@@ -212,7 +216,9 @@ impl Agent {
                     {
                         continue;
                     }
-                    if self.drop_unsupported_param(&e) {
+                    if self.drop_unsupported_param(&e)
+                        || self.drop_unreadable_reasoning(&e, &mut [])
+                    {
                         continue;
                     }
                     let retried = budget
@@ -276,6 +282,7 @@ impl Agent {
         on_event: &mut F,
     ) -> Result<ChatStream> {
         self.refresh_oauth_if_needed().await;
+        let plan = self.plan_sign_in()?;
         loop {
             // Deliver anything queued since the last turn started — in practice
             // a parameter this endpoint refused, dropped either by the retry
@@ -290,7 +297,15 @@ impl Agent {
             };
             let messages = flattened.as_deref().unwrap_or(&self.messages);
             self.last_request_at = Some(std::time::Instant::now());
-            match self.client.chat_stream(messages, defs).await {
+            let sent = open_stream(
+                plan.as_ref(),
+                &self.plan_account,
+                &self.client,
+                messages,
+                defs,
+            )
+            .await;
+            match sent {
                 Ok(stream) => return Ok(stream),
                 Err(e) => {
                     if self
@@ -299,7 +314,9 @@ impl Agent {
                     {
                         continue;
                     }
-                    if self.drop_unsupported_param(&e) {
+                    if self.drop_unsupported_param(&e)
+                        || self.drop_unreadable_reasoning(&e, &mut [])
+                    {
                         continue;
                     }
                     // Transient network/server error → backoff and retry (the
@@ -346,10 +363,16 @@ fn retry_cause_label(err: &anyhow::Error, endpoint: &str) -> std::borrow::Cow<'s
     {
         return std::borrow::Cow::Borrowed("stream timeout");
     }
-    match err
+    let status = err
         .downcast_ref::<hrdr_llm::ChatError>()
-        .and_then(|ce| ce.status)
-    {
+        .and_then(|ce| ce.status);
+    if err.downcast_ref::<TokenRefreshFailed>().is_some() {
+        return match status {
+            Some(code) => format!("ChatGPT token refresh failed (HTTP {code})").into(),
+            None => "ChatGPT token refresh failed".into(),
+        };
+    }
+    match status {
         Some(429) => std::borrow::Cow::Borrowed("rate limited (HTTP 429)"),
         Some(408) => std::borrow::Cow::Borrowed("request timeout (HTTP 408)"),
         Some(code @ 500..=599) => std::borrow::Cow::Owned(format!("server error (HTTP {code})")),

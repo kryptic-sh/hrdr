@@ -572,7 +572,11 @@ pub async fn endpoint_health_warning(agent: hrdr_agent::AgentHandle) -> Option<S
     // revoked credential is not masked. Discovered + fixed in v1
     // (fix-chatgpt-oauth-model-discovery, endpoint_health_warning). Custom
     // shadows keep probing.
-    if kind == hrdr_agent::ResolvedProviderKind::ChatGptOAuth {
+    if matches!(
+        kind,
+        hrdr_agent::ResolvedProviderKind::ChatGptOAuth
+            | hrdr_agent::ResolvedProviderKind::ChatGptPlan
+    ) {
         return None;
     }
     match client.list_models().await {

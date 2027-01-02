@@ -1,8 +1,9 @@
 //! Sign in with ChatGPT through OpenAI's route for open-source apps: sign-in,
 //! credentials, refresh and sign-out.
 //!
-//! Not wired to the UI or to inference yet; the old Codex login in
-//! [`crate::coordinated_oauth_access`] is separate and untouched. The plan is
+//! Not wired to the UI yet: there is no sign-in command. Inference on a signed-in
+//! account is [`crate::chatgpt_plan_signed_in`] and what follows from it; the
+//! old Codex login in [`crate::coordinated_oauth_access`] is separate. The plan is
 //! `docs/plan/chatgpt-sign-in.md`.
 //!
 //! Everything starts from a [`ChatGptSignIn`]:
@@ -29,7 +30,7 @@ mod secret;
 mod sign_out;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -101,6 +102,7 @@ struct Endpoints {
     token: String,
     discovery: String,
     jwks: String,
+    resource: String,
 }
 
 impl Default for Endpoints {
@@ -111,6 +113,7 @@ impl Default for Endpoints {
             token: TOKEN_URL.into(),
             discovery: DISCOVERY_URL.into(),
             jwks: JWKS_URL.into(),
+            resource: RESOURCE.into(),
         }
     }
 }
@@ -160,6 +163,26 @@ impl ChatGptSignIn {
     /// When the credential file cannot be read or understood.
     pub fn accounts(&self) -> Result<Vec<AccountSummary>> {
         Ok(store::load(&self.credentials)?.summaries())
+    }
+
+    /// The account in use, if one is chosen.
+    ///
+    /// # Errors
+    ///
+    /// When the credential file cannot be read or understood.
+    pub fn active_account(&self) -> Result<Option<AccountSummary>> {
+        Ok(self.accounts()?.into_iter().find(|account| account.active))
+    }
+
+    /// The API the account's tokens are for: [`RESOURCE`], except in tests.
+    pub(crate) fn api_base(&self) -> &str {
+        &self.endpoints.resource
+    }
+
+    /// Point the API requests of a test at a server of its own.
+    #[cfg(test)]
+    pub(crate) fn set_api_base(&mut self, base: String) {
+        self.endpoints.resource = base;
     }
 
     /// Make the saved account `client_id` the active one.
