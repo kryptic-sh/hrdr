@@ -1,6 +1,16 @@
-//! The host's append-only event log: monotonic cursors, bounded pages and a
-//! wait that wakes when a new event lands.
+//! The host's event log: monotonic cursors, bounded pages and a wait that
+//! wakes when a new event lands.
+//!
+//! The log is bounded, so its oldest events are dropped. What it streams
+//! ([`SessionEventBody::Record`] and [`SessionEventBody::Live`]) and what a
+//! waiter must not miss (everything else) are bounded apart, so no amount of
+//! output pushes a turn's end out. A reader sees what it missed as
+//! `missed_events`: every cursor is one event, so a hole is countable.
 
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
 use std::sync::{
     Mutex,
     PoisonError,
@@ -17,11 +27,118 @@ use super::types::{
 
 /// Most events one `HostEvents::wait` page returns.
 pub(super) const EVENT_PAGE_SIZE: usize = 256;
+/// Most streamed events one log keeps.
+const STREAMED_EVENT_CAPACITY: usize = 32_768;
+/// Most bytes of streamed events one log keeps. The newest event stays even
+/// when it alone is larger.
+const STREAMED_EVENT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Most turn, ask and close events one log keeps.
+const CONTROL_EVENT_CAPACITY: usize = 1_024;
+
+struct Streamed {
+    event: SessionEvent,
+    bytes: usize,
+}
 
 #[derive(Default)]
 struct EventLogState {
-    events: Vec<SessionEvent>,
+    streamed: VecDeque<Streamed>,
+    streamed_bytes: usize,
+    control: VecDeque<SessionEvent>,
     head: u64,
+    /// How many records of each agent were dropped, for [`HostEvents::recorded`].
+    dropped_records: HashMap<AgentRef, usize>,
+}
+
+impl EventLogState {
+    fn append(&mut self, event: SessionEvent) {
+        if !matches!(
+            event.body,
+            SessionEventBody::Record { .. } | SessionEventBody::Live { .. }
+        ) {
+            self.control.push_back(event);
+            if self.control.len() > CONTROL_EVENT_CAPACITY {
+                self.control.pop_front();
+            }
+            return;
+        }
+        let bytes = event_bytes(&event);
+        self.streamed_bytes += bytes;
+        self.streamed.push_back(Streamed { event, bytes });
+        while self.streamed.len() > 1
+            && (self.streamed.len() > STREAMED_EVENT_CAPACITY
+                || self.streamed_bytes > STREAMED_EVENT_MAX_BYTES)
+        {
+            let Some(oldest) = self.streamed.pop_front() else {
+                break;
+            };
+            self.streamed_bytes -= oldest.bytes;
+            if let SessionEventBody::Record { agent, .. } = oldest.event.body {
+                *self.dropped_records.entry(agent).or_default() += 1;
+            }
+        }
+    }
+
+    /// The events still held after `from`, in cursor order.
+    fn after(&self, from: EventCursor) -> impl Iterator<Item = &SessionEvent> {
+        let streamed = self
+            .streamed
+            .partition_point(|held| held.event.cursor <= from);
+        let control = self.control.partition_point(|event| event.cursor <= from);
+        let mut streamed = self
+            .streamed
+            .range(streamed..)
+            .map(|held| &held.event)
+            .peekable();
+        let mut control = self.control.range(control..).peekable();
+        std::iter::from_fn(move || {
+            let streamed_is_next = match (streamed.peek(), control.peek()) {
+                (Some(a), Some(b)) => a.cursor < b.cursor,
+                (a, _) => a.is_some(),
+            };
+            if streamed_is_next {
+                streamed.next()
+            } else {
+                control.next()
+            }
+        })
+    }
+}
+
+/// How many of the events in `(from, next]` are not among the `held` ones.
+fn missed(from: EventCursor, next: EventCursor, held: usize) -> u64 {
+    next.get()
+        .saturating_sub(from.get())
+        .saturating_sub(held as u64)
+}
+
+/// About what `event` keeps in memory: itself and the text it owns.
+fn event_bytes(event: &SessionEvent) -> usize {
+    use hrdr_transcript::EventBody;
+    let text = match &event.body {
+        SessionEventBody::Record { record, .. } => match &record.body {
+            EventBody::Reasoning(text)
+            | EventBody::Text(text)
+            | EventBody::Notice(text)
+            | EventBody::Steered(text)
+            | EventBody::PeerDelivered { text, .. } => text.len(),
+            EventBody::ToolStart { id, name, args } => id.len() + name.len() + args.len(),
+            EventBody::ToolOutput { id, chunk } => id.len() + chunk.len(),
+            EventBody::ToolEnd {
+                id, name, result, ..
+            } => id.len() + name.len() + result.len(),
+            EventBody::PeerRelayed { from, to, text } => from.len() + to.len() + text.len(),
+        },
+        SessionEventBody::Live {
+            event: crate::AgentEvent::TodoUpdated(todos),
+            ..
+        } => todos
+            .iter()
+            .map(|todo| size_of_val(todo) + todo.content.len() + todo.status.len())
+            .sum(),
+        _ => 0,
+    };
+    size_of::<SessionEvent>() + text
 }
 
 /// One bounded page read out of the host event log.
@@ -31,9 +148,10 @@ pub(super) struct EventPage {
     pub(super) turn_ended: Option<TurnOutcome>,
     pub(super) timed_out: bool,
     pub(super) has_more: bool,
+    pub(super) missed_events: u64,
 }
 
-/// Every event a host's agents produced, in order.
+/// The newest events a host's agents produced, in order.
 pub(super) struct HostEvents {
     state: Mutex<EventLogState>,
     notify: tokio::sync::Notify,
@@ -56,7 +174,7 @@ impl HostEvents {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.head = state.head.saturating_add(1);
         let cursor = EventCursor::new(state.head);
-        state.events.push(SessionEvent { cursor, body });
+        state.append(SessionEvent { cursor, body });
         drop(state);
         self.notify.notify_waiters();
         cursor
@@ -99,30 +217,35 @@ impl HostEvents {
     /// [`Record`]s in occurrence order. Used by an ephemeral session's history,
     /// which has no transcript file. Unlike a durable JSONL log it carries no
     /// framing records and no coalesced lines; the canonical stamps stay on the
-    /// streamed [`hrdr_transcript::Event`].
+    /// streamed [`hrdr_transcript::Event`]. When the log has dropped the oldest
+    /// of them, the history opens with a notice saying how many.
     pub(super) fn recorded(&self, agent: &super::AgentRef) -> Vec<hrdr_transcript::Record> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state
-            .events
-            .iter()
+        let dropped = state.dropped_records.get(agent).map(|count| {
+            crate::transcript_log::record_from_body(&hrdr_transcript::EventBody::Notice(format!(
+                "{count} earlier transcript events were dropped: an ephemeral session keeps \
+                 only the newest in memory"
+            )))
+        });
+        let held = state
+            .after(EventCursor::new(0))
             .filter_map(|event| match &event.body {
                 SessionEventBody::Record {
                     agent: recorded_agent,
                     record,
                 } if recorded_agent == agent => Some(record_from_event(record)),
                 _ => None,
-            })
-            .collect()
+            });
+        dropped.into_iter().chain(held).collect()
     }
 
-    /// Every event after `from` in the log, in order.
-    pub(super) fn since(&self, from: EventCursor) -> Vec<SessionEvent> {
+    /// Every event still held after `from`, in order, and how many after it
+    /// were dropped.
+    pub(super) fn since(&self, from: EventCursor) -> (Vec<SessionEvent>, u64) {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let start = usize::try_from(from.get()).unwrap_or(usize::MAX);
-        state
-            .events
-            .get(start..)
-            .map_or_else(Vec::new, |rest| rest.to_vec())
+        let events: Vec<SessionEvent> = state.after(from).cloned().collect();
+        let missed = missed(from, EventCursor::new(state.head), events.len());
+        (events, missed)
     }
 
     fn page(&self, from: EventCursor, timed_out: bool) -> EventPage {
@@ -135,13 +258,11 @@ impl HostEvents {
                 turn_ended: None,
                 timed_out,
                 has_more: false,
+                missed_events: 0,
             };
         }
-        let start = usize::try_from(from.get()).unwrap_or(usize::MAX);
         let mut events: Vec<SessionEvent> =
-            state.events.get(start..).map_or_else(Vec::new, |rest| {
-                rest.iter().take(EVENT_PAGE_SIZE).cloned().collect()
-            });
+            state.after(from).take(EVENT_PAGE_SIZE).cloned().collect();
         let mut turn_ended = None;
         if let Some(index) = events.iter().position(|event| {
             matches!(
@@ -164,12 +285,14 @@ impl HostEvents {
         }
         let next = events.last().map_or(from, |event| event.cursor);
         let has_more = head > next.get();
+        let events_len = events.len();
         EventPage {
             events,
             next,
             turn_ended,
             timed_out: false,
             has_more,
+            missed_events: missed(from, next, events_len),
         }
     }
 }
@@ -201,3 +324,6 @@ fn redact_record_body(body: &mut SessionEventBody, secrets: &[String]) {
 fn record_from_event(event: &hrdr_transcript::Event) -> hrdr_transcript::Record {
     crate::transcript_log::record_from_body(&event.body)
 }
+
+#[cfg(test)]
+mod tests;

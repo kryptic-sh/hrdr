@@ -188,6 +188,7 @@ pub(crate) async fn run_headless(
         Ok(page) => {
             leave_the_end_to_the_signal().await;
             cursor = page.next;
+            note_missed_events(page.missed_events, json, quiet, &mut first_input);
             for event in page.events {
                 match event.body {
                     SessionEventBody::Record {
@@ -307,6 +308,7 @@ pub(crate) async fn run_headless(
         };
         leave_the_end_to_the_signal().await;
         cursor = page.next;
+        note_missed_events(page.missed_events, json, quiet, &mut first_input);
         for event in page.events {
             match event.body {
                 SessionEventBody::Record {
@@ -440,6 +442,22 @@ pub(crate) async fn run_headless(
     } else {
         RunExitClass::Completed
     })
+}
+
+/// Say that output is missing, when the host log dropped events this run had
+/// not read yet.
+fn note_missed_events(missed: u64, json: bool, quiet: bool, first_input: &mut bool) {
+    if missed == 0 {
+        return;
+    }
+    let gap = hrdr_agent::Event {
+        seq: 0,
+        at_ms: 0,
+        body: EventBody::Notice(format!(
+            "{missed} events were dropped before they were read"
+        )),
+    };
+    render_record(&gap, json, quiet, first_input);
 }
 
 /// Render one main-agent canonical record: `--json` event or default chrome.

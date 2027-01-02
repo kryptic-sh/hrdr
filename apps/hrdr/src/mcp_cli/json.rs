@@ -94,5 +94,8 @@ pub(crate) fn report_json(report: &SessionReport) -> Value {
     if let Some(error) = &report.error {
         value["error"] = Value::String(error.clone());
     }
+    if report.missed_events > 0 {
+        value["missed_events"] = report.missed_events.into();
+    }
     value
 }

@@ -842,7 +842,7 @@ impl SessionHost {
     /// The session's report from `from` (zero for the whole log): final text,
     /// last turn outcome, usage and any failed tool or turn error.
     pub(super) fn report(&self, from: EventCursor) -> SessionReport {
-        let events = self.events.since(from);
+        let (events, missed_events) = self.events.since(from);
         let mut final_text = String::new();
         let mut turn_end = None;
         let mut tool_error: Option<String> = None;
@@ -924,6 +924,7 @@ impl SessionHost {
             cost_usd,
             cost_partial,
             error,
+            missed_events,
         }
     }
 
@@ -950,6 +951,7 @@ impl SessionHost {
             turn_ended: page.turn_ended,
             timed_out: page.timed_out,
             has_more: page.has_more,
+            missed_events: page.missed_events,
         })
     }
 

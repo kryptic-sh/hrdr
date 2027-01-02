@@ -121,6 +121,11 @@ refactors already weighed and declined.
   `took_ms` `None` (settled to `Some(0)` on restore, so restored thoughts do not
   spin) ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
 
+- **A session host's event log is a bounded window, not a store.** Cursors count
+  every event ever pushed; the oldest are dropped, streamed output apart from
+  turn and ask events, and a reader that fell behind gets `missed_events`. The
+  durable record is the transcript file.
+
 - **`AgentEvent::Notice` never reaches the model.** The channel that reaches the
   model is a note appended to the round's last tool result — the shape the
   round-budget warning, the repeat nudge and the truncation warning all share.

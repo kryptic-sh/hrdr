@@ -88,6 +88,11 @@ reader has armed it. The other frontends (`hrdr run`, `hrdr mcp`, ACP) save at
 the end of a turn only. A delegated agent sends no `History`: no log may keep a
 copy of a history per round ([performance.md](performance.md#sub-agent-memory)).
 
+**A session host's event log is bounded** (`session_host/events.rs`), and an
+ephemeral session's history is read out of it, having no file: past the limit
+the oldest records are gone, and the history opens with a notice saying how
+many.
+
 ## Persistence format
 
 - Session and transcript persistence carry no removed fields and neither uses

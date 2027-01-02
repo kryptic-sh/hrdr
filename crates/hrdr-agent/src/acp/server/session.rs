@@ -614,6 +614,23 @@ pub(super) async fn run_prompt(
             Err(error) => return Err(session_error_to_rpc(error)),
         };
         cursor = page.next;
+        if page.missed_events > 0 {
+            tracing::warn!(
+                missed = page.missed_events,
+                "the host log dropped events before this prompt read them"
+            );
+            let gap = hrdr_transcript::Event {
+                seq: 0,
+                at_ms: 0,
+                body: hrdr_transcript::EventBody::Notice(format!(
+                    "{} events were dropped before they could be sent",
+                    page.missed_events
+                )),
+            };
+            for update in &translator.push_record(&gap) {
+                send_update(state, &session.id, update).await?;
+            }
+        }
         for event in page.events {
             match event.body {
                 SessionEventBody::Record { agent, record } => match &agent {

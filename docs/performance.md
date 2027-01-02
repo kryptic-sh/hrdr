@@ -1466,3 +1466,7 @@ Before the fixes, in MiB:
 count, a delegated agent sends none, and a frontend that saves mid-turn takes
 the history from a one-place slot
 ([sessions.md](sessions.md#what-a-session-persists)). Not measured yet.
+
+**Fixed: a session host's event log grew without a bound.** It kept every event
+of every agent for the life of the session. It now keeps the newest
+([mcp-server.md](mcp-server.md#limits)). Not measured yet.

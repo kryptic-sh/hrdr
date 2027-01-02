@@ -355,6 +355,12 @@ session closes while the wait is pending, the wait returns a clean final page
 with an empty `events` list, `timed_out: false`, `has_more: false` and the
 closing `snapshot`.
 
+The host keeps a bounded event log ([Limits](#limits)). A call whose cursor is
+older than what the log still holds returns `missed_events`, the number of
+events it skipped, beside the events that are left; cursors stay what they were,
+so `next_cursor` goes on as usual. The field is absent when nothing was dropped.
+Turn ends are kept apart from streamed output, so no amount of output drops one.
+
 ```json
 {
   "events": [
@@ -459,6 +465,9 @@ Result:
   "error": "tool `shell` failed: …"
 }
 ```
+
+`missed_events` is present when the host log had already dropped events after
+`from_cursor`; `final_text` and `error` then reflect only what is left.
 
 `error` is omitted when nothing failed. A failed tool (including a guardrail or
 `ask` refusal) or a failed turn becomes `error` so the calling model can act on
@@ -674,6 +683,7 @@ with `session_resume`.
 | JSON-RPC line size       | `MAX_MCP_MESSAGE_BYTES` (10 MiB)                                                                                                             |
 | `session_wait` timeout   | 20,000 ms default, capped at 30,000 ms                                                                                                       |
 | `session_wait` page text | about 16 KiB of JSON                                                                                                                         |
+| Host event log           | per session: 32,768 streamed events or 16 MiB (`STREAMED_EVENT_CAPACITY`, `STREAMED_EVENT_MAX_BYTES`), and 1,024 turn and ask events         |
 | Progress heartbeats      | on wait start, then about every 10 s                                                                                                         |
 | `session_list` scope     | live detached owners and in-process sessions, plus saved sessions                                                                            |
 | Owner linger window      | 60 s default (`mcp_linger_secs` / `HRDR_MCP_LINGER_SECS` / `--mcp-linger-secs`); owner fallback `--linger-secs` / `HRDR_SESSION_LINGER_SECS` |

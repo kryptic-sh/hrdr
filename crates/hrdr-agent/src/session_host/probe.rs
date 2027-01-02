@@ -32,7 +32,7 @@ impl Tapped {
             events: 0,
             histories: 0,
         };
-        for event in self.0.since(EventCursor::new(0)) {
+        for event in self.0.since(EventCursor::new(0)).0 {
             retained.events += 1;
             if let SessionEventBody::Live {
                 event: AgentEvent::History { .. },
