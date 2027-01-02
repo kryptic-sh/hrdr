@@ -309,7 +309,7 @@ async fn command_code_claude_chat_stream_sends_session_id_to_messages() {
         "claude-sonnet-4-5",
     );
     assert_eq!(client.backend, Backend::Anthropic);
-    client.http = reqwest::Client::builder()
+    client.http = crate::client_builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(10))
         .resolve("api.commandcode.ai", addr)
@@ -417,7 +417,7 @@ fn azure_auth_sends_api_key_and_never_a_bearer() {
 fn apply_extra_headers_filters_auth_names_for_the_streaming_backends() {
     // The Anthropic/Codex streaming paths build their own requests and reach
     // the filter through this helper, so assert on it directly too.
-    let http = reqwest::Client::new();
+    let http = crate::client_builder().build().unwrap();
     let req = apply_extra_headers(
         http.post("http://localhost/v1/messages")
             .header("x-api-key", "real-key"),

@@ -713,10 +713,10 @@ pub async fn collect_connected_provider_usage(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let client = reqwest::Client::builder()
+    let client = hrdr_llm::client_builder()
         .timeout(PROVIDER_USAGE_HTTP_TIMEOUT)
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .unwrap_or_default();
     let oauth_ready = crate::has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, "openai");
     collect_connected_provider_usage_with(
         cfg,
@@ -1942,7 +1942,7 @@ mod tests {
     }
 
     fn test_http_client() -> reqwest::Client {
-        reqwest::Client::builder()
+        hrdr_llm::client_builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()

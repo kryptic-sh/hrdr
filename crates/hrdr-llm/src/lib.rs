@@ -27,6 +27,7 @@ mod quota;
 mod ratelimit;
 mod retry;
 pub mod sse;
+mod tls;
 mod types;
 
 #[doc(hidden)]
@@ -98,6 +99,10 @@ pub use sse::{
     SseDecoder,
     SseEvent,
     SseOverflow,
+};
+pub use tls::{
+    client_builder,
+    crypto_provider,
 };
 pub use types::{
     Accumulator,

@@ -398,7 +398,7 @@ data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}
             let _ = stream.write_all(response.as_bytes()).await;
         });
 
-        let http = reqwest::Client::builder().build().expect("client");
+        let http = hrdr_llm::client_builder().build().expect("client");
         let t = HttpTransport {
             http,
             url: format!("http://{addr}/mcp"),

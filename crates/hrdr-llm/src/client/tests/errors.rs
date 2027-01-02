@@ -168,7 +168,13 @@ async fn error_from_response_round_trips_status_kind_and_retry_after() {
         ),
     ] {
         let url = serve_error_once(status_line, extra_headers, body).await;
-        let resp = reqwest::Client::new().get(&url).send().await.unwrap();
+        let resp = crate::client_builder()
+            .build()
+            .unwrap()
+            .get(&url)
+            .send()
+            .await
+            .unwrap();
         let err = error_from_response(resp).await;
         let chat_err = err.downcast_ref::<ChatError>().expect("typed ChatError");
 
