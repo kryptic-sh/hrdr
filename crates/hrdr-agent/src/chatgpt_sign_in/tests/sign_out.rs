@@ -94,3 +94,71 @@ async fn sign_out_revokes_a_rotated_token_that_was_not_yet_saved() {
     assert_eq!(mock.requests_to("/revoke")[0]["token"], "refresh-secret-2");
     assert_cleared(&sign_in);
 }
+
+#[tokio::test]
+async fn nothing_waits_on_a_revocation_in_flight() {
+    let (mock, _dir, mut sign_in) = signed_in().await;
+    mock.state().hold_revoke = Duration::from_secs(2);
+    sign_in.lock_timeout = Duration::from_millis(500);
+    let other = async {
+        while mock.requests_to("/revoke").is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sign_in.set_active(ISSUED).await
+    };
+    let (outcome, other) = tokio::join!(sign_in.sign_out(ISSUED), other);
+    assert_eq!(outcome.unwrap(), SignOut::Revoked);
+    other.unwrap();
+}
+
+#[tokio::test]
+async fn a_revocation_is_given_up_after_its_limit() {
+    let (mock, _dir, mut sign_in) = signed_in().await;
+    mock.state().hold_revoke = Duration::from_secs(20);
+    sign_in.revoke_timeout = Duration::from_millis(300);
+    let started = std::time::Instant::now();
+    let outcome = sign_in.sign_out(ISSUED).await.unwrap();
+    assert!(
+        matches!(&outcome, SignOut::NotConfirmed(why) if why.contains("too long")),
+        "{outcome:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_cleared(&sign_in);
+}
+
+#[tokio::test]
+async fn a_revocation_follows_no_redirect() {
+    let (mock, _dir, sign_in) = signed_in().await;
+    let elsewhere = Mock::start().await;
+    mock.state().redirect_to = Some(elsewhere.base.clone());
+    let outcome = sign_in.sign_out(ISSUED).await.unwrap();
+    assert!(matches!(outcome, SignOut::NotConfirmed(_)), "{outcome:?}");
+    assert!(elsewhere.requests_to("/revoke").is_empty());
+}
+
+#[tokio::test]
+async fn a_discovery_document_for_another_issuer_is_not_used() {
+    let (mock, _dir, sign_in) = signed_in().await;
+    mock.state().discovery_issuer = Some("https://other.example".into());
+    let outcome = sign_in.sign_out(ISSUED).await.unwrap();
+    assert!(
+        matches!(&outcome, SignOut::NotConfirmed(why) if why.contains("another issuer")),
+        "{outcome:?}"
+    );
+    assert!(mock.requests_to("/revoke").is_empty());
+}
+
+#[tokio::test]
+async fn an_unreachable_revocation_says_what_caused_it() {
+    let (mock, _dir, sign_in) = signed_in().await;
+    // Same origin rule: the issuer moves with the endpoint.
+    let mut offline = sign_in.clone();
+    offline.endpoints.issuer = "http://127.0.0.1:1".into();
+    mock.state().discovery_issuer = Some(offline.endpoints.issuer.clone());
+    mock.state().revocation_endpoint = Some("http://127.0.0.1:1/revoke".into());
+    let outcome = offline.sign_out(ISSUED).await.unwrap();
+    assert!(
+        matches!(&outcome, SignOut::NotConfirmed(why) if why.contains("refused")),
+        "{outcome:?}"
+    );
+}

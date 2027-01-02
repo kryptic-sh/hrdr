@@ -14,6 +14,8 @@
 //! 3. [`ChatGptSignIn::access_token`] gives a usable token, refreshing it when
 //!    due; [`ChatGptSignIn::refresh_refused`] handles a `401`.
 //! 4. [`ChatGptSignIn::sign_out`] revokes and clears.
+//!
+//! Before quitting, await [`ChatGptSignIn::wait_for_refreshes`].
 
 mod access;
 mod callback;
@@ -78,9 +80,17 @@ pub const AGENT_NAME_HINT: &str = "hrdr";
 /// How long [`PendingSignIn::finish`] waits for the browser: signing in can
 /// involve MFA and account pickers.
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-/// How long a change to the credential file waits for another one to finish,
-/// a refresh and its request included.
+/// How long a change to the credential file waits for the lock. The longest
+/// any holder keeps it is one token request, which the HTTP client cuts off
+/// well before this; a queue of several such holders can still outlast it.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a caller whose token still works waits on an early refresh before
+/// it takes that token instead.
+const EARLY_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+/// After an early refresh that did not succeed, how long until the next one.
+const EARLY_REFRESH_RETRY_DELAY: Duration = Duration::from_secs(60);
+/// The longest a revocation takes, its discovery and retries included.
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The addresses the flow talks to. Only tests use others than the constants.
 #[derive(Debug, Clone)]
@@ -116,6 +126,9 @@ pub struct ChatGptSignIn {
     host_id: PathBuf,
     callback_timeout: Duration,
     lock_timeout: Duration,
+    early_refresh_timeout: Duration,
+    early_refresh_retry_delay: Duration,
+    revoke_timeout: Duration,
 }
 
 impl ChatGptSignIn {
@@ -133,6 +146,9 @@ impl ChatGptSignIn {
             host_id: data.join("chatgpt-host.json"),
             callback_timeout: CALLBACK_TIMEOUT,
             lock_timeout: LOCK_TIMEOUT,
+            early_refresh_timeout: EARLY_REFRESH_TIMEOUT,
+            early_refresh_retry_delay: EARLY_REFRESH_RETRY_DELAY,
+            revoke_timeout: REVOKE_TIMEOUT,
         })
     }
 

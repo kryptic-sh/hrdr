@@ -550,7 +550,11 @@ sign-out. **It is not wired to the UI or to inference yet**: `/login` and the
 - A refused code exchange right after registering is retried once with the
   issued id (`Finished::Retry`); a returning sign-in is not retried.
 - A declined ChatGPT plan permission is a sign-in with plan use off, not an
-  error.
+  error. `SignInTarget::EnablePlan` asks again with `prompt=consent`, which an
+  ordinary sign-in never sends.
+- A token is refreshed in the five minutes before it expires. While it still
+  works, a caller waits only briefly for that and then uses it, and a refresh
+  that did not succeed is not repeated for a minute.
 - OpenAI does not document the form of `earliest_refresh_at`: epoch seconds,
   epoch milliseconds and RFC 3339 are read, anything else is ignored. It holds
   back only a refresh of a token that still works.

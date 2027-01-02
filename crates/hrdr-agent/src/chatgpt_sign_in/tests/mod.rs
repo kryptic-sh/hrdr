@@ -135,6 +135,12 @@ pub(super) struct MockState {
     pub(super) revoke_status: u16,
     /// Replaces the revocation endpoint in the discovery document.
     pub(super) revocation_endpoint: Option<String>,
+    /// Replaces the issuer in the discovery document.
+    pub(super) discovery_issuer: Option<String>,
+    /// Answer token and revocation requests with a redirect to this server.
+    pub(super) redirect_to: Option<String>,
+    /// Keep a revocation waiting this long.
+    pub(super) hold_revoke: Duration,
     refresh_tokens_used: Vec<String>,
     issued: u32,
 }
@@ -207,6 +213,9 @@ impl Mock {
             expires_in: 3600,
             revoke_status: 200,
             revocation_endpoint: None,
+            discovery_issuer: None,
+            redirect_to: None,
+            hold_revoke: Duration::ZERO,
             refresh_tokens_used: Vec::new(),
             issued: 0,
         }));
@@ -251,6 +260,9 @@ pub(super) fn sign_in_at(base: &str, dir: &Path) -> ChatGptSignIn {
         host_id: dir.join("data/chatgpt-host.json"),
         callback_timeout: Duration::from_secs(20),
         lock_timeout: Duration::from_secs(20),
+        early_refresh_timeout: Duration::from_secs(2),
+        early_refresh_retry_delay: Duration::from_secs(60),
+        revoke_timeout: Duration::from_secs(10),
     }
 }
 
@@ -301,6 +313,20 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<MockState>>) 
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    if path == "/revoke" {
+        let hold = state.lock().unwrap().hold_revoke;
+        tokio::time::sleep(hold).await;
+    }
+    let redirect = state.lock().unwrap().redirect_to.clone();
+    if let Some(target) = redirect.filter(|_| path == "/token" || path == "/revoke") {
+        let response = format!(
+            "HTTP/1.1 307 X\r\nLocation: {target}{path}\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return;
+    }
     let (status, reply) = {
         let mut state = state.lock().unwrap();
         match path.as_str() {
@@ -318,7 +344,10 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<MockState>>) 
                     .unwrap_or_else(|| format!("{}/revoke", state.issuer));
                 (
                     200,
-                    json!({"issuer": state.issuer, "revocation_endpoint": endpoint}),
+                    json!({
+                        "issuer": state.discovery_issuer.as_ref().unwrap_or(&state.issuer),
+                        "revocation_endpoint": endpoint,
+                    }),
                 )
             }
             "/revoke" => (state.revoke_status, Value::Null),
