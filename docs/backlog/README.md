@@ -57,6 +57,7 @@ TUI front-end/UI polish mixed in.
 - [Dependency updates that wait for their own change: hjkl 0.50 and the hub page](dependency-updates-waiting.md)
 - [Fold the shared `kryptic-sh/actions` templates into `fuzz.yml` and add miri](fold-shared-actions-into-fuzz-and-miri.md)
 - [The packaged README links to docs the packages leave out](packaged-readme-dead-links.md)
+- [Remove the macOS linker warning's allow](macos-linker-messages-allow.md)
 - [Dependency majors waiting for their own change: `windows-sys` 0.61 → 0.101](windows-sys-major-upgrade.md)
 
 ## CLI and completions

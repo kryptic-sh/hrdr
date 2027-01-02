@@ -4,6 +4,15 @@
 //! complete: stream a turn, execute any requested tools, feed the results back,
 //! repeat. Emits [`AgentEvent`]s for a UI (or stdout) to render live.
 
+// docs/known-issues.md, "ld warns that __eh_frame is too large".
+#![cfg_attr(
+    all(test, target_os = "macos"),
+    allow(
+        linker_messages,
+        reason = "ld warns that this test binary's __eh_frame is over its compact unwind limit"
+    )
+)]
+
 // Every test in this crate — including one written tomorrow by someone who read none
 // of this — runs with `$HOME` and the XDG roots pointed at a throwaway directory. The
 // `extern crate` is what links `hrdr-test-support`'s life-before-main ctor into this
