@@ -89,61 +89,33 @@ pub(crate) fn send_subagent_instruction(
              prompt was not delivered. Try again once its turn has drained what is queued. {}",
             running_tasks_hint(live)
         ),
-        // Finished or cancelled, and past its retention window: its agent is
-        // gone, so there is nothing left to run a turn. Which of the two it
-        // was decides what happened to the report: a cancelled run's was
-        // discarded, a finished one's was either delivered when it settled or
-        // is still owed. Read off the entry, because the background row that
-        // also knew is pruned before the entry is.
+        // Cancelled, or ended with no wait left behind it (a failed turn):
+        // nothing runs a further turn. Which of the two it was decides what
+        // happened to the report: a cancelled run's was discarded, a finished
+        // one's was either delivered when it settled or is still owed.
         Some(PromptDelivery::Declined) => {
-            let (cancelled, delivered) = live.with(|entries| {
+            let Some((cancelled, delivered)) = live.with(|entries| {
                 entries
                     .iter()
                     .find(|e| e.bg_id == Some(id))
-                    .map_or((false, true), |e| (e.retention.cancelled, e.delivered))
-            });
-            if cancelled {
+                    .map(|e| (e.retention.cancelled, e.delivered))
+            }) else {
                 anyhow::bail!(
-                    "background task #{id} was cancelled and is no longer retained — a \
-                     cancelled run cannot be messaged. Its report was discarded when it was \
-                     cancelled, so none is coming; to continue the work with its context, \
-                     spawn a fresh task. {}",
-                    running_tasks_hint(live)
-                )
-            }
-            // Why it accepts no more messages is not always a window: a run whose
-            // turn failed — or which a cancel took with its report still owed —
-            // settled with no wait left behind it, and says so rather than naming
-            // a window it was never messageable in. Under the never-release
-            // sentinel there is likewise no window to name. All
-            // three come from one read of the entry, so the toast in the pane
-            // and this refusal cannot name different ends for the same state.
-            let situation = match live.decline_reason(key) {
-                Some(crate::DeclineReason::NothingWaiting) => {
-                    "has finished with nothing left to steer — its turn failed, or a cancel \
-                     took the wait it had, so no further prompt can reach it."
-                        .to_string()
-                }
-                Some(crate::DeclineReason::WindowClosed(window)) => format!(
-                    "has finished and is no longer retained — a run accepts follow-up \
-                     messages only within its retention window ({window}) from the moment it \
-                     settles."
-                ),
-                Some(crate::DeclineReason::NoWindow) => {
-                    "has finished and is no longer accepting messages — this session never \
-                     releases a finished run, so one accepts follow-up messages only while its \
-                     own turn is still waiting for a prompt; a turn that failed or was cancelled \
-                     leaves nothing to message."
-                        .to_string()
-                }
-                // Released between the refusal and this read: a prune won the race,
-                // so there is no state left to describe.
-                None => anyhow::bail!(
                     "background task #{id} has finished and been released — there is \
                      nothing left to steer. {}",
                     running_tasks_hint(live)
-                ),
+                )
             };
+            if cancelled {
+                anyhow::bail!(
+                    "background task #{id} was cancelled — a cancelled run cannot be \
+                     messaged. Its report was discarded when it was cancelled, so none is \
+                     coming; to continue the work with its context, spawn a fresh task. {}",
+                    running_tasks_hint(live)
+                )
+            }
+            let situation = "has finished with nothing left to steer — its turn failed, or a \
+                             cancel took the wait it had, so no further prompt can reach it.";
             if delivered {
                 anyhow::bail!(
                     "background task #{id} {situation} Its result was delivered to you \
@@ -152,8 +124,8 @@ pub(crate) fn send_subagent_instruction(
                     running_tasks_hint(live)
                 );
             }
-            // Released with its report still owed: saying it was delivered
-            // would send the parent looking for an answer it does not have.
+            // Ended with its report still owed: saying it was delivered would
+            // send the parent looking for an answer it does not have.
             anyhow::bail!(
                 "background task #{id} {situation} Its result is still owed to you and \
                  will be delivered, so there is nothing to redo; to continue the work with \

@@ -435,7 +435,6 @@ impl Agent {
                 finished_at: Some(settled_at),
                 cancelled: false,
                 linger: Some(Arc::clone(&notify)),
-                armed_window: None,
             },
             peer_access: false,
         });

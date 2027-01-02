@@ -70,7 +70,6 @@ pub(crate) use record::{
     record_event_on_entry,
 };
 pub use retention::{
-    DeclineReason,
     ReleaseOutcome,
     Retention,
     TurnEnd,
@@ -146,13 +145,12 @@ pub struct AgentRegistry {
     /// Replaced wholesale when a session is adopted ([`Self::set_subagent_runs`]):
     /// the runs of the session just left are not the adopted one's.
     runs: Arc<Mutex<Vec<crate::PersistedSubagentRun>>>,
-    /// How long a finished delegated run stays addressable: the configured
-    /// sub-agent retention window (`retention_subagent_purge_after`, resolved by
-    /// [`AgentConfig::subagent_retention_window`]) unless a test or a frontend
-    /// overrides it. [`std::time::Duration::MAX`] is the config's never-release
-    /// sentinel: such a run stays until the process ends. The same window decides
-    /// when its `BackgroundTask` row may be pruned and when the run's own task
-    /// stops waiting for one more prompt.
+    /// How long a finished delegated run can be resumed from disk: the
+    /// configured sub-agent retention window (`retention_subagent_purge_after`,
+    /// resolved by [`AgentConfig::subagent_retention_window`]) unless a test or
+    /// a frontend overrides it. [`std::time::Duration::MAX`] is the config's
+    /// never-purge sentinel. The same window decides when the row of a run that
+    /// takes no more prompts may be pruned.
     retention_window: Arc<Mutex<std::time::Duration>>,
     /// How long a finished background `shell` command keeps its registry row so
     /// `/background` can still show its output

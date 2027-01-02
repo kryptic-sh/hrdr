@@ -183,7 +183,6 @@ pub use registry::{
     AgentRegistry,
     AgentState,
     CrossSessionPeerContext,
-    DeclineReason,
     EventLog,
     EventTap,
     MAIN_KEY,

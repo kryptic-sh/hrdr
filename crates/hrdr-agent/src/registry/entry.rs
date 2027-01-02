@@ -232,9 +232,9 @@ impl AgentEntry {
     }
 
     /// Whether this entry may be dropped: its work is done, its caller has its
-    /// result, nobody is looking at it, and — for a delegated run — its retention
-    /// window has passed.
-    pub(super) fn disposable(&self, window: std::time::Duration) -> bool {
+    /// result, nobody is looking at it, and it is not a delegated run that has
+    /// ended.
+    pub(super) fn disposable(&self) -> bool {
         // A view-only restored row is not work — it is the session's own durable
         // history of a run that finished before this process started, and pruning
         // it would delete the only view of a transcript that still exists on disk
@@ -245,26 +245,15 @@ impl AgentEntry {
             && self.done
             && self.delivered
             && !self.pinned
-            && self.retention_passed(window)
+            && !self.is_ended_run()
     }
 
-    /// Whether a finished delegated run's retention window is over. Everything
-    /// that is not a delegated run (`bg_id` is the model-facing `task#N`) passes
-    /// at once: only a `task` sub-agent is retained past its delivery, so one more
-    /// prompt can reach the agent that has the context.
-    ///
-    /// A run whose own task is still waiting ([`Retention::linger`]) is never over:
-    /// the task is what would run a further prompt, and the wait ends only by
-    /// accepting one or by the same window closing — see
-    /// [`AgentRegistry::await_steer`]. Pruning it here would drop the agent out
-    /// from under a `send_prompt` that already reported `Delivered`.
-    fn retention_passed(&self, window: std::time::Duration) -> bool {
-        self.bg_id.is_none()
-            || (self.retention.linger.is_none()
-                && crate::turn_state::retention_expired(
-                    self.retention.finished_at,
-                    std::time::SystemTime::now(),
-                    window,
-                ))
+    /// Whether this is a delegated run (`bg_id` is the model-facing `task#N`)
+    /// that has ended, or waits for one more prompt. Such a run stays in the
+    /// session until it is released: one more prompt can reach the context it
+    /// built, and its pane and report stay readable.
+    fn is_ended_run(&self) -> bool {
+        self.bg_id.is_some()
+            && (self.retention.linger.is_some() || self.retention.finished_at.is_some())
     }
 }

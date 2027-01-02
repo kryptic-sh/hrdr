@@ -123,7 +123,6 @@ pub(super) fn register_bg_subagent(
             finished_at: (!running).then(std::time::SystemTime::now),
             cancelled: false,
             linger,
-            armed_window: (!running).then(|| live.retention_window()),
         },
         peer_access: false,
     });

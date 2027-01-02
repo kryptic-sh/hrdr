@@ -253,13 +253,11 @@ impl AgentRegistry {
     ///   queue that agent's `run` is draining, so the model reads it before its next
     ///   request. Identical to steering the main agent.
     /// * the agent is **finished but retained** — its report delivered or still
-    ///   owed, its own task still waiting inside the configured sub-agent
-    ///   retention window (`retention_subagent_purge_after`) counted from the
-    ///   settle → the prompt is `Delivered` too: it lands on that agent's queue and
+    ///   owed, its own task still waiting → the prompt is `Delivered` too: it lands on that agent's queue and
     ///   the waiting task runs it as another turn **on the same agent**, with its
     ///   context intact, waking over the marker [`Self::continue_or_finish`]
     ///   installed.
-    /// * the agent is **released** — expired, cancelled, never started — the prompt
+    /// * the agent is **released** — by hand, cancelled, never started — the prompt
     ///   is **refused** ([`PromptDelivery::Declined`]) and nothing is queued.
     /// * the message alone is **larger than the whole queue** — refused
     ///   ([`PromptDelivery::TooLarge`]), because no amount of draining will fit it.

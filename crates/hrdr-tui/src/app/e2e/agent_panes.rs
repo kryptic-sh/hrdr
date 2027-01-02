@@ -596,90 +596,6 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
     }
 }
 
-/// A sub-agent whose retention window has passed is not steered from its pane.
-///
-/// The same refusal `session_message` gets: the run that held the finished agent's
-/// context has been released, so there is nothing behind the pane to run a turn.
-/// The user is told, in the pane they typed into — and told it has been
-/// *released*, which is the state that refuses, not merely "finished", which is
-/// steerable for a window. What was typed survives the refusal whole: the text and
-/// the image pasted onto the composer are both back in the box, to redirect or
-/// edit.
-#[tokio::test]
-async fn a_released_sub_agent_is_not_steered_and_the_draft_comes_back() {
-    let mut h = Harness::new(vec![]).await;
-    let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
-    m.preset_available(
-        hjkl_clipboard::Selection::Clipboard,
-        Ok(vec![hjkl_clipboard::MimeType::Png]),
-    );
-    m.preset_get(
-        hjkl_clipboard::Selection::Clipboard,
-        hjkl_clipboard::MimeType::Png,
-        Ok(png_bytes(64)),
-    );
-    h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
-
-    // Finished, its answer already the main agent's, and its window over: the
-    // wait it armed was 90 s and it settled three minutes ago, so no wait is left
-    // behind it — the window is what released it, and the refusal quotes it.
-    h.app
-        .registry
-        .set_retention_window(std::time::Duration::from_secs(90));
-    let sub_key = 9_u64;
-    h.app.registry.register(finished_subagent_entry(
-        sub_key,
-        hrdr_agent::Retention {
-            finished_at: Some(
-                std::time::SystemTime::now()
-                    .checked_sub(std::time::Duration::from_secs(180))
-                    .expect("the clock is after 1970"),
-            ),
-            armed_window: Some(std::time::Duration::from_secs(90)),
-            ..Default::default()
-        },
-    ));
-    h.app.sync_panes();
-    h.app.focus_pane(hrdr_app::PaneId(sub_key));
-
-    h.type_str("one more thing");
-    h.ctrl(']');
-    assert_eq!(h.app.pending_attachments.len(), 1, "the composer holds it");
-    h.press(KeyCode::Enter);
-
-    assert!(
-        h.app.registry.take_pending(sub_key).is_none(),
-        "nothing was handed to a released sub-agent"
-    );
-    assert!(
-        !h.app
-            .registry
-            .with(|v| v.iter().any(|e| e.key == sub_key && e.running)),
-        "and no fresh turn was started on it"
-    );
-    assert_eq!(
-        h.app.toasts.last_body(),
-        Some(
-            "that sub-agent has finished and been released — a finished sub-agent is steerable \
-             only for its retention window (1m 30s) after its report. Send it to the main agent \
-             instead"
-        ),
-        "the user is told it is released, and quoted the window that released it"
-    );
-    assert_eq!(
-        h.app.panes.active(),
-        hrdr_app::PaneId(sub_key),
-        "still on its pane: a released run is kept until the prune that drops it"
-    );
-    assert_eq!(
-        h.app.editor.content().trim(),
-        "one more thing",
-        "the text is back in the box"
-    );
-    assert_eq!(h.app.pending_attachments.len(), 1, "and so is the image");
-    assert_eq!(h.app.pending_attachments[0].filename(), "pasted-1.png");
-}
-
 /// A run cancelled **mid-turn** is released too, but its report was discarded
 /// rather than delivered — the pane must not send the user looking for an answer
 /// that finished and handed one over. The refusal reads the cancel off the
@@ -710,8 +626,8 @@ async fn a_cancelled_subagent_followup_refusal_says_its_report_was_discarded() {
     assert_eq!(
         h.app.toasts.last_body(),
         Some(
-            "that sub-agent's run was cancelled and is no longer retained — its report was \
-             discarded, so there is nothing to steer. Send it to the main agent instead"
+            "that sub-agent's run was cancelled — its report was discarded, so there is \
+             nothing to steer. Send it to the main agent instead"
         ),
         "the user is told the report was discarded, not that one arrived"
     );
@@ -750,11 +666,6 @@ async fn a_failed_turn_steer_refusal_names_the_turn_not_a_window() {
         h.app.registry.take_pending(sub_key).is_none(),
         "nothing was handed to a run with no turn behind it"
     );
-    assert_ne!(
-        h.app.registry.retention_window(),
-        std::time::Duration::MAX,
-        "a finite window is in force here — the refusal still must not cite it"
-    );
     assert_eq!(
         h.app.toasts.last_body(),
         Some(
@@ -763,46 +674,6 @@ async fn a_failed_turn_steer_refusal_names_the_turn_not_a_window() {
              agent instead"
         ),
         "the toast tells the user what ended the run, not a window it never sat in"
-    );
-    assert_eq!(
-        h.app.editor.content().trim(),
-        "one more thing",
-        "the text is back in the box"
-    );
-}
-
-/// Under the never-release sentinel a refused prompt has no window to blame and
-/// none to quote: the toast says a finished sub-agent is steerable only while
-/// its own turn is still waiting, which is the state this one is missing.
-#[tokio::test]
-async fn a_never_release_refusal_quotes_no_window() {
-    let mut h = Harness::new(vec![]).await;
-    h.app
-        .registry
-        .set_retention_window(std::time::Duration::MAX);
-
-    let sub_key = 9_u64;
-    h.app
-        .registry
-        .register(finished_subagent_entry(sub_key, Default::default()));
-    h.app.sync_panes();
-    h.app.focus_pane(hrdr_app::PaneId(sub_key));
-
-    h.type_str("one more thing");
-    h.press(KeyCode::Enter);
-
-    assert!(
-        h.app.registry.take_pending(sub_key).is_none(),
-        "nothing was handed to a run with no turn behind it"
-    );
-    assert_eq!(
-        h.app.toasts.last_body(),
-        Some(
-            "that sub-agent has finished and been released — a finished sub-agent is steerable \
-             only while its own turn is still waiting for a prompt. Send it to the main agent \
-             instead"
-        ),
-        "the sentinel has no window to quote, and the toast does not invent one"
     );
     assert_eq!(
         h.app.editor.content().trim(),

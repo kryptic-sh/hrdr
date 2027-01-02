@@ -519,8 +519,7 @@ pub(super) fn spawn_retained_worker(
                         RunGuard::new(live.clone(), live_key, generation)
                     }
                     WorkerStart::Restored { notify } => {
-                        let window = live.retention_window();
-                        if !live.await_steer(live_key, &notify, window).await {
+                        if !live.await_steer(live_key, &notify).await {
                             return Ok(());
                         }
                         let Some(fresh) = acquire_waiting(&slots, write_capable, cap, &tree).await
@@ -675,11 +674,9 @@ pub(super) fn spawn_retained_worker(
                         break;
                     };
                     // The report is the parent's already. The agent itself is still
-                    // addressable: a prompt inside the window runs another turn on
-                    // the same `Agent`, its context intact, and the wait ends when
-                    // the window closes.
-                    let window = live.retention_window();
-                    if !live.await_steer(live_key, &notify, window).await {
+                    // addressable: a prompt runs another turn on
+                    // the same `Agent`, its context intact, until it is released.
+                    if !live.await_steer(live_key, &notify).await {
                         break;
                     }
                     // The prompt is queued, so the run goes live again — but the
@@ -798,7 +795,7 @@ pub(super) fn spawn_retained_worker(
         // that for every run that reached its loop, and the update below settles the
         // one that never did (a refused opening). Its report for the last stretch is owed
         // to the main agent until `drain_background` folds it in, and after that
-        // the entry stays addressable until its retention window closes — so the
+        // the entry stays in the session — so the
         // finish time is stamped here even when the run ended on an error, which
         // has no retained settle of its own.
         let ended = std::time::SystemTime::now();
