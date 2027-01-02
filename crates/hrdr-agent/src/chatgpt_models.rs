@@ -682,7 +682,12 @@ async fn fetch_catalog(access: &OAuthAccess, etag: Option<String>) -> FetchOutco
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) if e.is_timeout() => return FetchOutcome::Recoverable("request timed out".into()),
-        Err(_) => return FetchOutcome::Recoverable("endpoint unreachable".into()),
+        Err(e) => {
+            // The cause says why: no route, a refused certificate, a processor
+            // HTTPS cannot run on.
+            let cause = anyhow::Error::new(e.without_url());
+            return FetchOutcome::Recoverable(format!("endpoint unreachable: {cause:#}"));
+        }
     };
 
     let status = resp.status();
