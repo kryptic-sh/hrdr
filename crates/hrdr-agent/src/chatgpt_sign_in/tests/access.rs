@@ -402,27 +402,77 @@ async fn dropped_callers_leave_one_request_to_wait_for() {
     assert_eq!(refreshes(&mock), 1);
 }
 
+/// Make the stored token expire about a second from now, giving that time.
+/// Written just before the call under test, so that signing in does not eat
+/// into it.
+fn expire_soon(sign_in: &ChatGptSignIn) -> u64 {
+    let mut file = store::load(&sign_in.credentials).unwrap();
+    let tokens = file.accounts.get_mut(ISSUED).unwrap().tokens.as_mut();
+    let expires_at_ms = crate::unix_millis() + 1000;
+    tokens.unwrap().expires_at_ms = expires_at_ms;
+    store::save(&sign_in.credentials, &file).unwrap();
+    expires_at_ms
+}
+
 #[tokio::test]
 async fn a_token_that_expires_while_its_early_refresh_runs_is_not_returned() {
-    let (mock, _dir, mut sign_in) = signed_in(1).await;
+    let (mock, _dir, mut sign_in) = signed_in(100).await;
     mock.state().hold_refresh = Duration::from_millis(2500);
     sign_in.early_refresh_timeout = Duration::from_millis(1500);
+    let expires_at_ms = expire_soon(&sign_in);
+    assert!(
+        crate::unix_millis() < expires_at_ms,
+        "too slow to test this"
+    );
     let access = sign_in.access_token(ISSUED).await.unwrap();
     assert_eq!(access.token.expose(), "access-secret-2");
 }
 
 #[tokio::test]
 async fn a_failure_after_the_token_expired_is_returned() {
-    let (mock, _dir, mut sign_in) = signed_in(1).await;
+    let (mock, _dir, mut sign_in) = signed_in(100).await;
     mock.state().hold_refresh = Duration::from_millis(1500);
     sign_in.early_refresh_timeout = Duration::from_secs(10);
     let down = (503, json!({"error": "temporarily_unavailable"}));
     mock.state().token_replies.push_back(down);
+    let expires_at_ms = expire_soon(&sign_in);
+    assert!(
+        crate::unix_millis() < expires_at_ms,
+        "too slow to test this"
+    );
     let outcome = sign_in.access_token(ISSUED).await;
     assert!(
         matches!(outcome, Err(AccessError::Failed(_))),
         "{outcome:?}"
     );
+}
+
+#[tokio::test]
+async fn a_token_that_expires_while_queueing_waits_for_the_lock() {
+    let (mock, _dir, mut sign_in) = signed_in(100).await;
+    sign_in.early_refresh_timeout = Duration::from_millis(1500);
+    let held = super::super::lock::acquire(&sign_in.credentials, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let expires_at_ms = expire_soon(&sign_in);
+    // Another process refreshes, and lets go well after the early timeout.
+    let other = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let mut file = store::load(&sign_in.credentials).unwrap();
+        let tokens = file.accounts.get_mut(ISSUED).unwrap().tokens.as_mut();
+        let tokens = tokens.unwrap();
+        tokens.access = "access-of-another".to_string().into();
+        tokens.expires_at_ms = crate::unix_millis() + 3_600_000;
+        store::save(&sign_in.credentials, &file).unwrap();
+        drop(held);
+    };
+    assert!(
+        crate::unix_millis() < expires_at_ms,
+        "too slow to test this"
+    );
+    let (access, ()) = tokio::join!(sign_in.access_token(ISSUED), other);
+    assert_eq!(access.unwrap().token.expose(), "access-of-another");
+    assert_eq!(refreshes(&mock), 0);
 }
 
 #[tokio::test]
