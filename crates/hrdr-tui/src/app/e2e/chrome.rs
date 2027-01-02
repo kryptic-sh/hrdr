@@ -423,6 +423,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();

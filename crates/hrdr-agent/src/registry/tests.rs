@@ -126,6 +126,7 @@ pub(crate) fn entry(key: u64) -> AgentEntry {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     }
 }
 

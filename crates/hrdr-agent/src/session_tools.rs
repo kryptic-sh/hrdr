@@ -1199,6 +1199,7 @@ mod tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
         let tool = SessionMessageTool {
             live: live.clone(),
@@ -1424,6 +1425,7 @@ mod tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
         let tool = SessionListTool {
             live,

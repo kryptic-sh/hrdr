@@ -55,6 +55,9 @@ pub(crate) struct AcpSession {
     /// The auth methods the server advertised in `initialize`, kept so an
     /// `authRequired` (`-32000`) turn error can name them.
     pub(crate) auth_methods: Vec<super::AcpAuthMethod>,
+    /// Whether the server can resume or load this session in a new process, so
+    /// the agent holding it may be dropped.
+    pub(crate) reopenable: bool,
     /// The session's reported cost so far, per currency, shared with the
     /// running turn's [`super::cost::AcpTurnCost`].
     pub(crate) cost: Arc<std::sync::Mutex<super::cost::AcpCostTracker>>,
@@ -449,6 +452,7 @@ mod tests {
             tier: None,
             available_commands: Vec::new(),
             auth_methods: Vec::new(),
+            reopenable: false,
             cost: Arc::new(std::sync::Mutex::new(
                 crate::acp::cost::AcpCostTracker::seeded(Default::default()),
             )),

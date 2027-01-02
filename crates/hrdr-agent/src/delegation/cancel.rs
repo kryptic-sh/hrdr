@@ -392,6 +392,17 @@ impl hrdr_tools::Tool for TaskCancelTool {
         for agent in agents {
             agent.retire_background_work();
         }
+        // The aborted worker may still hold the agent: the unload waits until
+        // it has really ended.
+        let keys: Vec<u64> = self.live.with(|v| {
+            v.iter()
+                .filter(|e| e.bg_id == Some(id))
+                .map(|e| e.key)
+                .collect()
+        });
+        for key in keys {
+            self.live.unload_when_idle(key);
+        }
         // A cancelled run is never stamped by its own settle path — the abort
         // above drops that future — so its persisted pointer records the cancel
         // as the time it ended. Only a sub-agent has such a pointer: a command

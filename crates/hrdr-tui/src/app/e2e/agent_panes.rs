@@ -45,6 +45,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.sync_panes();
 
@@ -128,6 +129,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));
@@ -236,6 +238,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     // Its output arrives as ToolOutput on the `task` call that spawned it.
@@ -396,6 +399,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -521,6 +525,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(sub_key));
@@ -593,6 +598,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         restored: None,
         retention,
         peer_access: false,
+        residency: None,
     }
 }
 

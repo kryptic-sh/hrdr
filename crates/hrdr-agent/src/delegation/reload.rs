@@ -14,10 +14,6 @@ pub(crate) struct JailDirs {
 impl JailDirs {
     /// What unloading takes from `agent` before dropping it; `None` outside
     /// jail.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unloading, which calls it, is not built yet")
-    )]
     pub(super) fn of(agent: &Agent) -> Option<Self> {
         agent
             .isolated_dirs
@@ -42,10 +38,6 @@ impl JailDirs {
 pub(crate) enum Reload {
     /// The one that saved it. The system prompt and its cache split go back
     /// verbatim, so the next request is the one the run would have sent.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "unloading, which constructs it, is not built yet")
-    )]
     SameProcess {
         /// A jailed run's folders, taken from its agent before that was
         /// dropped, and `None` for any other run.

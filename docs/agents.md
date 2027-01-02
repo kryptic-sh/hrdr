@@ -113,6 +113,34 @@ rebuilds the sub-agent from it with its history and settings, under the parent's
 sandbox, tools and credentials, and with a system prompt built for them; see
 [sessions.md](sessions.md#on-disk-layout).
 
+## Unloading a finished run
+
+A run's agent is dropped from memory as soon as it is idle and saved, whether it
+finished, failed, panicked or was cancelled. Its entry stays: key, transcript,
+usage and counters. Lists, cost, status tools and panes read those, and load
+nothing.
+
+What needs the agent itself loads it from the state file: a prompt or steer,
+`/model`, `/effort`, `/compact` and the other commands typed on its pane
+(`AgentRegistry::load`). Callers at once get one agent. A load that fails keeps
+the entry and the file, says why, and is tried again at the next need.
+
+It stays loaded, with the reason logged, while:
+
+- its own background commands run or their results are undelivered;
+- its ACP server can neither resume nor load a session;
+- its state cannot be saved, or lost an attachment's stored bytes;
+- something else still holds its handle;
+- it has no state file (no transcript directory), for good.
+
+The reasons that can end are checked again, up to thirty seconds apart.
+
+What a loaded-again agent does not have: which files it had read (the edit tools
+ask for a read again), and its finished background commands' rows.
+
+A pane still holds its transcript and the registry entry its event log:
+releasing those is not done.
+
 ## Steer-then-cancel in one tool batch
 
 - **Steer-then-cancel in one tool batch can lose a prompt it reported

@@ -1321,6 +1321,7 @@ mod retention_tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
         assert!(app.is_retention_busy());
         app.registry.update(sub_key, |e| e.done = true);
@@ -1407,6 +1408,7 @@ mod retention_tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
 
         let policy = hrdr_agent::RetentionPolicy::default();

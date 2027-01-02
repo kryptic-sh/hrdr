@@ -332,6 +332,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     let agy_key = h.app.registry.next_id();
@@ -377,6 +378,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     // Before any `/usage` snapshot arrives, the live `rate_limits` fallback

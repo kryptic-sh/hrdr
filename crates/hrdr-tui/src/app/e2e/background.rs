@@ -685,6 +685,7 @@ async fn subagent_background_commands_appear_session_wide_in_status_panel_list_a
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     assert_eq!(

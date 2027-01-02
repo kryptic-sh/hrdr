@@ -148,11 +148,7 @@ impl AgentRegistry {
             let Some(e) = v.iter_mut().find(|e| e.key == key) else {
                 return false;
             };
-            if e.owns_session()
-                || e.bg_id.is_none()
-                || e.is_view_only()
-                || e.agent.loaded().is_none()
-            {
+            if e.owns_session() || e.bg_id.is_none() || e.is_view_only() {
                 return false;
             }
             if enabled
@@ -189,7 +185,6 @@ impl AgentRegistry {
                     if e.owns_session()
                         || e.key == caller_key
                         || e.is_view_only()
-                        || e.agent.loaded().is_none()
                         || (!e.running && e.retention.linger.is_none())
                     {
                         return None;

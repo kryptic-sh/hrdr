@@ -403,6 +403,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.registry.record(
         1,

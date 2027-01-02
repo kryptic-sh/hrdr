@@ -683,6 +683,7 @@ impl hrdr_tools::Tool for SubagentTool {
         }
 
         let ack = spawn_background(
+            ctx.resolved_cwd.clone(),
             cfg,
             relative_cwd,
             prompt,

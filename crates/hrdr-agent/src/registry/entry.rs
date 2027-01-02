@@ -200,6 +200,10 @@ pub struct AgentEntry {
     /// DM access to its live siblings. Always `false` by default and dropped
     /// automatically when the task ends, is cancelled, or is released.
     pub peer_access: bool,
+    /// What its agent is loaded again from after it is dropped. `None` for an
+    /// agent that stays in memory: the session's own, and a run with no state
+    /// file.
+    pub residency: Option<Arc<crate::Residency>>,
 }
 
 impl AgentEntry {

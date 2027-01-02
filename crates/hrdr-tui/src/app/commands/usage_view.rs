@@ -167,7 +167,8 @@ impl super::App {
     /// lock: a push that arrives during a running turn reaches the bar as it
     /// lands.
     fn live_acp_quota(&self, pane: &hrdr_app::Pane) -> Option<hrdr_agent::acp::AcpQuota> {
-        self.agent_for(pane.id)?.acp_quota()
+        // The quota is a live session's: a look at it loads nothing.
+        self.registry.loaded_handle(pane.id.key())?.acp_quota()
     }
 
     /// The focused pane's quota-bearing billing for the status bar: its live

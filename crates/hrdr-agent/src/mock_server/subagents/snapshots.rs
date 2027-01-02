@@ -92,7 +92,7 @@ fn parent_cfg(base_url: &str, cwd: &std::path::Path) -> AgentConfig {
 
 /// What kind of run a test spawns.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Plain,
     Profiled,
     Jailed,
@@ -100,13 +100,18 @@ enum Kind {
 
 /// A run that has settled: its parent's config, the live sub-agent and what was
 /// recorded and saved of it.
-struct SettledRun {
+pub(super) struct SettledRun {
     cfg: AgentConfig,
-    agent: crate::AgentHandle,
-    record: crate::PersistedSubagentRun,
+    pub(super) agent: crate::AgentHandle,
+    /// The registry the run is in, its key there, and what cancels it.
+    pub(super) live: crate::AgentRegistry,
+    pub(super) key: u64,
+    pub(super) bg_handles: crate::delegation::BgHandles,
+    pub(super) ctx: hrdr_tools::ToolContext,
+    pub(super) record: crate::PersistedSubagentRun,
     session_dir: std::path::PathBuf,
     /// The headers and body of every request so far.
-    requests: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    pub(super) requests: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     _server: MockServer,
     cwd: tempfile::TempDir,
     _ts_dir: tempfile::TempDir,
@@ -115,7 +120,7 @@ struct SettledRun {
 impl SettledRun {
     /// Spawn one read-only sub-agent that reads a file and reports, leaving
     /// `later` queued for the requests after it.
-    async fn spawn(kind: Kind, later: Vec<MockResp>) -> Self {
+    pub(super) async fn spawn(kind: Kind, later: Vec<MockResp>) -> Self {
         use hrdr_tools::Tool;
         let mut responses = vec![
             MockResp::Sse(vec![
@@ -164,11 +169,12 @@ impl SettledRun {
         let cell: ChildDirCell = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
             test_child_dir(ts_dir.path()),
         ))));
+        let bg_handles = crate::delegation::BgHandles::default();
         let tool = SubagentTool::new(
             base,
             runtime,
             vec![profile],
-            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            bg_handles.clone(),
             std::sync::Arc::new(std::sync::Mutex::new(0.0f64)),
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             None,
@@ -184,14 +190,19 @@ impl SettledRun {
         let result = await_background(&tool, &ctx).await;
         assert!(result.contains("sub work done"), "{result}");
 
-        let agent = live
-            .with(|v| v.iter().find_map(|e| e.agent.loaded().cloned()))
-            .expect("the run's agent is held");
+        // Loaded again if it has been unloaded already; held from here, it
+        // stays.
+        let key = live.with(|v| v[0].key);
+        let (agent, _) = live.handle(key).expect("the run's agent loads");
         let record = live.subagent_runs().remove(0);
         let session_dir = ts_dir.path().parent().unwrap().to_path_buf();
         SettledRun {
             cfg,
             agent,
+            live,
+            key,
+            bg_handles,
+            ctx,
             record,
             session_dir,
             requests,
@@ -201,13 +212,13 @@ impl SettledRun {
         }
     }
 
-    fn saved_path(&self) -> std::path::PathBuf {
+    pub(super) fn saved_path(&self) -> std::path::PathBuf {
         self.record
             .resolve_transcript(&self.session_dir)
             .expect("the settled run wrote its state")
     }
 
-    fn load(&self) -> crate::Session {
+    pub(super) fn load(&self) -> crate::Session {
         crate::Session::load_path(&self.saved_path(), self.record.unix_style_paths).unwrap()
     }
 
@@ -240,7 +251,7 @@ impl SettledRun {
 
 /// Add a turn holding what only some wire formats replay: an attachment, a
 /// signed thinking block and a reasoning item.
-fn add_rich_turn(agent: &mut crate::Agent) {
+pub(super) fn add_rich_turn(agent: &mut crate::Agent) {
     let mut asked = ChatMessage::user("see this");
     asked.attachments = vec![
         Attachment::new(

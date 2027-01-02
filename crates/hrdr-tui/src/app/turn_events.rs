@@ -413,7 +413,7 @@ impl App {
                 // session — has nothing to hand it to, and its chrome is the saved
                 // record's: the probe's answer would describe a conversation that
                 // no longer exists.
-                let Some(agent) = self.agent_for(id) else {
+                let Some(agent) = self.registry.loaded_handle(id.key()) else {
                     return;
                 };
                 self.update_chrome(id, |s| {
@@ -505,7 +505,11 @@ impl App {
                     self.note_model_answered();
                 }
                 // Without an agent, the pass was of the session that was left.
-                if self.agent_for(pane).is_some() {
+                // Asked of the entry: an agent done compacting may be unloaded.
+                if self
+                    .registry
+                    .with(|v| v.iter().any(|e| e.key == pane.key() && !e.is_view_only()))
+                {
                     self.push_entry(Entry::system(hrdr_app::compaction_message(&res)));
                     if res.is_ok() {
                         self.autosave();

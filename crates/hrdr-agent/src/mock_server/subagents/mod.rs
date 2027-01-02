@@ -16,6 +16,7 @@ mod release;
 mod results;
 mod snapshots;
 mod transcripts;
+mod unload;
 
 /// A child transcript directory for a test: `dir` paired with its form
 /// relative to its parent, the test's stand-in session directory.

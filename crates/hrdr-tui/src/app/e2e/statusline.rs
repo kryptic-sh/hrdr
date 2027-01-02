@@ -1179,6 +1179,7 @@ fn register_sub(h: &Harness, label: &str, provider: &str) -> u64 {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     key
 }

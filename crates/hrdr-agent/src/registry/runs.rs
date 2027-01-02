@@ -136,6 +136,7 @@ impl AgentRegistry {
             // the row is never pruned until the next adopt.
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
         Some(key)
     }

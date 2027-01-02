@@ -733,6 +733,7 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     }
 }
 

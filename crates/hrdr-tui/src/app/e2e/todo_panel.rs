@@ -945,6 +945,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.sync_panes();
 
@@ -1035,6 +1036,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.sync_panes();
 
@@ -1299,6 +1301,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 
     // The finished sub-agent's `✓` row is the switcher panel's last body row;

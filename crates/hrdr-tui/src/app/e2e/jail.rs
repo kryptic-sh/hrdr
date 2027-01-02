@@ -126,6 +126,7 @@ fn focus_pane_with_sandbox(h: &mut Harness, sandbox: hrdr_tools::SandboxMode) {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));

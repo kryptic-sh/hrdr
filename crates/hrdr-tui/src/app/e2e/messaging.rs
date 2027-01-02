@@ -1370,6 +1370,7 @@ fn register_subagent_entry(
         restored: None,
         retention: Default::default(),
         peer_access,
+        residency: None,
     });
     (key, mailbox)
 }

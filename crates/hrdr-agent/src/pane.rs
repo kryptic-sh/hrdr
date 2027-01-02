@@ -1615,6 +1615,7 @@ mod tests {
             restored: None,
             retention: Default::default(),
             peer_access: false,
+            residency: None,
         });
 
         let mut panes = PaneSet::new();
@@ -1678,6 +1679,7 @@ mod tests {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         }
         live

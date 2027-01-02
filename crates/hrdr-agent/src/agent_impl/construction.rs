@@ -828,6 +828,7 @@ impl Agent {
             acp_session: None,
             acp_quota: Default::default(),
             pending_acp_resume: None,
+            pending_acp_mode: None,
             acp_client_override: None,
         })
     }

@@ -1246,6 +1246,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
 }
 

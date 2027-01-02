@@ -702,8 +702,9 @@ fn steerable(e: &AgentEntry) -> Result<Option<Arc<tokio::sync::Notify>>, Refused
     if e.running {
         return Ok(None);
     }
-    match (&e.retention.linger, e.agent.loaded()) {
-        (Some(linger), Some(_)) => Ok(Some(Arc::clone(linger))),
+    match &e.retention.linger {
+        // Unloaded or not: the run's task loads it.
+        Some(linger) if !e.is_view_only() => Ok(Some(Arc::clone(linger))),
         _ => Err(Refused::Retired),
     }
 }

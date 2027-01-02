@@ -130,6 +130,7 @@ fn app_viewing_a_sub_agent() -> (App, u64, tempfile::TempDir) {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     // The pane only exists once the registry has been folded in.
     app.sync_panes();

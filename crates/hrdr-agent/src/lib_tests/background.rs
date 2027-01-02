@@ -966,6 +966,7 @@ async fn drain_background_keeps_the_row_of_a_still_addressable_run() {
                 ..Default::default()
             },
             peer_access: false,
+            residency: None,
         });
     });
 
@@ -1419,6 +1420,7 @@ fn background_abort_cleans_up_registry_and_live() {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         });
         // Also register the main entry so we can verify it survives.
@@ -1545,6 +1547,7 @@ fn clear_removes_all_background_entries_keeps_main() {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         };
         agent.registry.with(|v| {

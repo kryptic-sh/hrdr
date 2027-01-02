@@ -339,6 +339,7 @@ fn register_probe(live: &AgentRegistry, bg_id: u64, running: bool) -> u64 {
         restored: None,
         retention: Default::default(),
         peer_access: false,
+        residency: None,
     });
     key
 }

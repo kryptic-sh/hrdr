@@ -259,6 +259,7 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
     let brief = "x".repeat(crate::seam::MAX_INBOX_BYTES);
 
     spawn_background(
+        cfg.cwd.clone(),
         cfg,
         SessionRelativePath::default(),
         brief,

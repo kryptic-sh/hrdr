@@ -477,6 +477,7 @@ impl AgentRegistry {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         });
     }
@@ -537,6 +538,7 @@ impl AgentRegistry {
                 restored: None,
                 retention: Default::default(),
                 peer_access: false,
+                residency: None,
             });
         });
     }
@@ -550,18 +552,20 @@ impl AgentRegistry {
         });
     }
 
-    /// The mailbox and agent handle for `key`, if it is still live.
+    /// The mailbox and agent handle for `key`, if it is still live. Loads an
+    /// unloaded agent, which blocks ([`Self::load`]).
     ///
     /// `None` when the key names no entry **and** when it names a restored
     /// (view-only) row: such a row has no `Agent` of its own, and handing out
     /// anything else — the session's agent, a freshly built one — would run a turn
     /// on the wrong agent, or on one with a tool scope the restored run never had.
     pub fn handle(&self, key: u64) -> Option<(AgentHandle, Arc<Mailbox>)> {
-        self.with(|v| {
+        let mailbox = self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| Some((e.agent.loaded()?.clone(), Arc::clone(&e.mailbox))))
-        })
+                .map(|e| Arc::clone(&e.mailbox))
+        })?;
+        Some((self.load(key).ok()?, mailbox))
     }
 
     /// The frontend key of background sub-agent `bg_id`, if it still has a live

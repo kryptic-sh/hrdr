@@ -386,6 +386,7 @@ impl Agent {
         let mailbox = Mailbox::new();
         let sub = AgentHandle::new(sub);
         let notify = Arc::new(tokio::sync::Notify::new());
+        let reload_parent = self.run_parent(parent_cfg);
         let settled_at = record
             .finished_at
             .unwrap_or_else(std::time::SystemTime::now);
@@ -437,6 +438,7 @@ impl Agent {
                 linger: Some(Arc::clone(&notify)),
             },
             peer_access: false,
+            residency: None,
         });
         if let Some(mut g) = sub.try_lock() {
             g.attach_live(self.registry.clone(), live_key);
@@ -472,6 +474,19 @@ impl Agent {
             unix_style_paths: record.unix_style_paths,
             writes: Default::default(),
         };
+        let residency = Residency::new(
+            reload_parent,
+            record.clone(),
+            Some(&ChildTranscriptDir::resolve(
+                session_dir,
+                record.transcript_dir.clone(),
+            )),
+            snapshot.clone(),
+            actual_sandbox,
+            read_only,
+        );
+        self.registry.update(live_key, |e| e.residency = residency);
+        drop(sub);
         let write_capable = !read_only;
         let cap = if write_capable {
             parent_cfg.max_write_subagents
@@ -483,7 +498,6 @@ impl Agent {
             &rt_handle,
             id,
             live_key,
-            sub,
             mailbox,
             snapshot,
             Some(Arc::clone(&transcript)),
@@ -500,6 +514,7 @@ impl Agent {
             WorkerStart::Restored { notify },
         );
         publication.publish(id, handle);
+        self.registry.unload_when_idle(live_key);
         Ok(Some((live_key, id)))
     }
 }
