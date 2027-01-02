@@ -952,6 +952,7 @@ impl Agent {
             assistant.reasoning_content = Some(assistant_reasoning);
         }
         ensure_assistant_has_content(&mut assistant);
+        assistant.shrink_to_fit();
         if let Some(cap_err) = mid_turn_cap_hit {
             if has_partial {
                 Arc::make_mut(&mut self.messages).push(assistant);

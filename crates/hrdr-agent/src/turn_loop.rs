@@ -436,6 +436,7 @@ impl Agent {
 
             let mut assistant = acc.into_message();
             ensure_assistant_has_content(&mut assistant);
+            assistant.shrink_to_fit();
             let tool_calls = assistant.tool_calls.clone().unwrap_or_default();
             // A server that isn't parsing tool calls hands the template's raw
             // markup back as ordinary text instead, with a 200 and no error to
@@ -633,6 +634,7 @@ impl Agent {
                      never ran. Re-issue what is missing rather than assuming it happened, and \
                      keep the next reply shorter.]",
                 );
+                content.shrink_to_fit();
             }
 
             // Mid-turn durability: every result of this round is committed, so
@@ -659,6 +661,7 @@ impl Agent {
                      at {max} unless a new user message resets the count]",
                     max = self.max_steps
                 ));
+                content.shrink_to_fit();
             }
 
             // Near the budget: tell the model so it wraps up instead of
@@ -672,6 +675,7 @@ impl Agent {
                     "\n\n[note: only {remaining} tool rounds remain this turn — finish up \
                      and summarize]"
                 ));
+                content.shrink_to_fit();
             }
 
             // The pacing reminder: one per turn, after the round the pacing
@@ -782,6 +786,7 @@ impl Agent {
             )));
         }
         ensure_assistant_has_content(&mut wrap_up_reply);
+        wrap_up_reply.shrink_to_fit();
         Arc::make_mut(&mut self.messages).push(wrap_up_reply);
         self.fire_turn_end_hooks(&mut emit).await;
         self.release_finished_subagents();

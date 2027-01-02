@@ -429,6 +429,61 @@ async fn an_armed_history_slot_shares_the_agents_messages_and_an_unarmed_one_sta
     assert!(unarmed.take().is_none());
 }
 
+/// What a finished agent holds is its history once. A message put together
+/// piece by piece (streamed deltas, a tool result with its footer appended) has
+/// spare capacity, as much again as its text, until it is shrunk.
+#[tokio::test]
+async fn a_finished_turn_keeps_no_spare_capacity_in_its_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "a line of the file\n".repeat(200)).unwrap();
+    let args_json = serde_json::to_string(&json!({"path": test_file.to_string_lossy()})).unwrap();
+    let (head, tail) = args_json.split_at(8);
+
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_abc", "read"),
+            tool_args_chunk("c1", head),
+            tool_args_chunk("c1", tail),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", &"a".repeat(100)),
+            text_chunk("c2", &"b".repeat(100)),
+            text_chunk("c2", &"c".repeat(100)),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+    agent.run_input("read the file", |_| {}).await.unwrap();
+
+    let produced: Vec<&ChatMessage> = agent
+        .messages()
+        .iter()
+        .filter(|m| matches!(m.role, hrdr_llm::Role::Assistant | hrdr_llm::Role::Tool))
+        .collect();
+    assert_eq!(produced.len(), 3, "a call, its result and the answer");
+    for message in produced {
+        let arguments = message
+            .tool_calls
+            .iter()
+            .flatten()
+            .map(|call| &call.function.arguments);
+        for text in message.content.iter().chain(arguments) {
+            assert_eq!(
+                text.capacity(),
+                text.len(),
+                "{:?} holds spare capacity",
+                message.role
+            );
+        }
+    }
+}
+
 /// A tool that panics takes the whole turn down with it — and used to
 /// take its own transcript entry with it too: the `ToolStart` had landed,
 /// the `ToolEnd` never did, so every frontend went on painting a call
