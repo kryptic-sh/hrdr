@@ -323,31 +323,7 @@ impl Agent {
             return Err("no async runtime available to host retained sub-agent".to_string());
         };
 
-        // Overlay the parent agent's live resolved endpoint/credentials and
-        // stricter sandbox onto `parent_cfg` so a `/model` switch before adopt
-        // is reflected accurately.
-        let mut effective_parent = parent_cfg.clone();
-        effective_parent.model = self.resolved.reference().clone();
-        effective_parent.base_url = self.resolved.base_url().to_string();
-        effective_parent.api_key = self.resolved.api_key().map(str::to_string);
-        effective_parent.api_version = self.resolved.api_version().map(str::to_string);
-        effective_parent.headers = self.resolved.headers().to_vec();
-        effective_parent.providers = self.providers.clone();
-        effective_parent.read_only = effective_parent.read_only || self.read_only;
-        if self.sandbox_mode.confinement_rank() > effective_parent.sandbox.confinement_rank() {
-            effective_parent.sandbox = self.sandbox_mode;
-        }
-        // The fallback containment rule judges an uncanonical record against
-        // the session's stored folder, which `/cwd` and resume move on the live
-        // agent, not the config hrdr was launched with.
-        let mut sub = rebuild_restored_agent(
-            &effective_parent,
-            &self.ctx.resolved_cwd,
-            &self.ctx.cwd,
-            session_dir,
-            record,
-            saved,
-        )?;
+        let mut sub = self.rebuild_run(parent_cfg, record, saved, session_dir)?;
         let restored_cwd = sub.ctx.cwd.clone();
         // The rebuilt agent's own capability, re-derived by `Agent::new` from
         // the active parent config, recorded sandbox and scope — never the bare
@@ -357,13 +333,6 @@ impl Agent {
         // resolved cwd is always set — `rebuild_restored_agent` roots it before
         // `Agent::new` — so there is no fallback spelling to reach for.
         let tree = slot_tree(&sub.ctx.resolved_cwd);
-        sub.cost_total = Arc::clone(&self.cost_total);
-        sub.cost_partial = Arc::clone(&self.cost_partial);
-        // A restored jailed sub-agent gets no language servers either.
-        if sub.sandbox_mode != hrdr_tools::SandboxMode::Jail {
-            sub.ctx.lsp = self.ctx.lsp.clone();
-        }
-
         let record_dir = record.transcript_dir_in(session_dir);
         let write_dir = target_transcript_dir
             .map(PathBuf::from)

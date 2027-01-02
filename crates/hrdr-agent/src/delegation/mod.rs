@@ -21,6 +21,7 @@ mod child_transcript;
 mod peer_access;
 mod profiles;
 mod release;
+mod reload;
 mod restore;
 mod slots;
 mod snapshot;
