@@ -1993,6 +1993,13 @@ fn hub_config_validate_rejects_invalid_hub_addr_with_shared_reason() {
     }
 }
 
+/// An absolute state dir of this platform: Windows wants a drive.
+const ABSOLUTE_STATE_DIR: &str = if cfg!(windows) {
+    "C:/var/lib/hrdr-hub"
+} else {
+    "/var/lib/hrdr-hub"
+};
+
 #[test]
 fn hub_config_validate_accepts_server_only_settings_without_node_client_keys() {
     let cfg = HubConfig {
@@ -2000,7 +2007,7 @@ fn hub_config_validate_accepts_server_only_settings_without_node_client_keys() {
         http_listen_addr: Some("0.0.0.0:45851".to_string()),
         advertise_addr: Some("[fd7a::1]:45850".to_string()),
         token_file: Some("/etc/hrdr/hub-token".to_string()),
-        state_dir: Some("/var/lib/hrdr-hub".into()),
+        state_dir: Some(ABSOLUTE_STATE_DIR.into()),
         allow_insecure_http: true,
         ..HubConfig::default()
     };
@@ -2122,9 +2129,9 @@ fn hub_config_validate_rejects_invalid_server_values_and_contradictory_auth() {
 
 #[test]
 fn hub_config_reads_server_keys_from_toml_and_refuses_unknown_and_secret_keys() {
-    let fc: FileConfig = toml::from_str(
-        "[hub]\nnode_listen_addr = \"127.0.0.1:45850\"\nhttp_listen_addr = \"127.0.0.1:45851\"\nadvertise_addr = \"hub.example:45850\"\ntoken_file = \"/etc/hrdr/hub-token\"\nstate_dir = \"/var/lib/hrdr-hub\"\nallow_insecure_http = true\n",
-    )
+    let fc: FileConfig = toml::from_str(&format!(
+        "[hub]\nnode_listen_addr = \"127.0.0.1:45850\"\nhttp_listen_addr = \"127.0.0.1:45851\"\nadvertise_addr = \"hub.example:45850\"\ntoken_file = \"/etc/hrdr/hub-token\"\nstate_dir = \"{ABSOLUTE_STATE_DIR}\"\nallow_insecure_http = true\n",
+    ))
     .expect("parse [hub] serving keys");
     let hub = fc.hub.expect("hub table parsed");
     assert_eq!(hub.node_listen_addr.as_deref(), Some("127.0.0.1:45850"));
@@ -2133,7 +2140,7 @@ fn hub_config_reads_server_keys_from_toml_and_refuses_unknown_and_secret_keys() 
     assert_eq!(hub.token_file.as_deref(), Some("/etc/hrdr/hub-token"));
     assert_eq!(
         hub.state_dir.as_deref(),
-        Some(std::path::Path::new("/var/lib/hrdr-hub"))
+        Some(std::path::Path::new(ABSOLUTE_STATE_DIR))
     );
     assert!(hub.allow_insecure_http);
     assert!(hub.validate().is_empty(), "{:?}", hub.validate());
