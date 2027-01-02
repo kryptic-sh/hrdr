@@ -343,6 +343,7 @@ pub use redact::{
     secrets_from_config,
 };
 mod compaction;
+mod trim;
 mod turn_state;
 pub use compaction::{
     AutoCompactThreshold,

@@ -1502,4 +1502,5 @@ run of no tool round (`history-panes`, 530MiB in use against 178). Finished
 agents are now unloaded ([agents.md](agents.md#unloading-a-finished-run)); what
 that saves is not measured yet. Freed memory goes back to the system only on
 `malloc_trim`: with every run released, RSS stayed at 628MiB until the trim and
-was 124MiB after it.
+was 124MiB after it. hrdr now trims, off the UI's thread, after agents are
+dropped.

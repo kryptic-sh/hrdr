@@ -138,6 +138,8 @@ The reasons that can end are checked again, up to thirty seconds apart.
 What a loaded-again agent does not have: which files it had read (the edit tools
 ask for a read again), and its finished background commands' rows.
 
+After drops, `malloc_trim` runs once on a thread of its own (glibc only).
+
 A pane still holds its transcript and the registry entry its event log:
 releasing those is not done.
 

@@ -423,6 +423,7 @@ impl AgentRegistry {
                 // Outside the registry's lock: this drops the agent.
                 drop(dropped);
                 drop(handle);
+                crate::trim::request();
                 Unload::Done
             }
             Err(reason) => Unload::Kept(reason.to_string()),
