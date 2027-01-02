@@ -69,9 +69,9 @@ pub fn secret_file_reason(path: &std::path::Path) -> Option<&'static str> {
     let is = |p: &str, f: &str| parent == p.as_bytes() && file == f.as_bytes();
     let file_is = |f: &str| file == f.as_bytes();
 
-    // hrdr credential store: `<config>/hrdr/auth.json` (XDG or ~/.config). Holds
-    // raw API keys / OAuth tokens.
-    if is("hrdr", "auth.json") {
+    // hrdr credential stores: `<config>/hrdr/auth.json` and
+    // `chatgpt-auth.json` (XDG or ~/.config). Hold raw API keys / OAuth tokens.
+    if is("hrdr", "auth.json") || is("hrdr", "chatgpt-auth.json") {
         return Some("hrdr credential store");
     }
 
@@ -395,6 +395,7 @@ mod tests {
     #[test]
     fn secret_file_reason_matches_credential_patterns() {
         assert!(secret_file_reason(Path::new("/home/u/.config/hrdr/auth.json")).is_some());
+        assert!(secret_file_reason(Path::new("/home/u/.config/hrdr/chatgpt-auth.json")).is_some());
         assert!(secret_file_reason(Path::new("/home/u/.ssh/id_ed25519")).is_some());
         assert!(secret_file_reason(Path::new("/home/u/.aws/credentials")).is_some());
         assert!(secret_file_reason(Path::new("/home/u/.config/gh/hosts.yml")).is_some());

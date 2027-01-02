@@ -234,13 +234,13 @@ async fn accept_callback(listener: &TcpListener, expected_state: &str) -> Result
 
 /// The request target (second whitespace-separated token) of an HTTP request
 /// line, e.g. `/auth/callback?code=…` from `GET /auth/callback?code=… HTTP/1.1`.
-fn request_target(request_line: &str) -> Option<&str> {
+pub(crate) fn request_target(request_line: &str) -> Option<&str> {
     request_line.split_whitespace().nth(1)
 }
 
 /// Read the first HTTP request line, tolerating TCP fragmentation. The fixed
 /// buffer bounds local memory and the caller supplies a short socket deadline.
-async fn read_request_line(stream: &mut TcpStream) -> Result<String> {
+pub(crate) async fn read_request_line(stream: &mut TcpStream) -> Result<String> {
     let mut buf = [0u8; 8192];
     let mut used = 0;
     while used < buf.len() {
@@ -273,7 +273,7 @@ async fn write_response(stream: &mut TcpStream, body: &str) -> Result<()> {
 /// state. A timing difference that leaks the length of `a` is acceptable here
 /// because the expected state has a fixed length and that length is already
 /// obvious from the URL.
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
     }
