@@ -51,6 +51,7 @@ pub use fs::{
     owner_only_options,
     owner_only_options_no_follow,
     sibling_with_suffix,
+    temp_target_name,
     unique_sibling_path,
     write_atomic,
 };

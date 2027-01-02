@@ -51,28 +51,27 @@ pub fn unique_sibling_path(target: &Path) -> PathBuf {
 }
 
 /// True for a path whose final component is one of the names
-/// [`unique_sibling_path`] mints: a leading dot, the target's name, the tag,
-/// then `-{pid}-{seq}` to the end. The file watcher skips these so hrdr's own
-/// write-then-rename never shows up as a change; a user's file is not one —
-/// `notes.hrdr-tmp.md` has no leading dot, `foo.hrdr-tmp-1-2` has no leading
-/// dot either, and `.env.hrdr-tmp-old` has no `-<pid>-<seq>` tail.
+/// [`unique_sibling_path`] mints. The file watcher skips these so hrdr's own
+/// write-then-rename never shows up as a change.
 pub fn is_hrdr_temp_name(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let Some(rest) = name.strip_prefix('.') else {
-        return false;
-    };
-    let needle = format!(".{HRDR_TMP_TAG}-");
-    rest.match_indices(needle.as_str()).any(|(at, _)| {
-        let Some((pid, seq)) = rest[at + needle.len()..].split_once('-') else {
-            return false;
-        };
-        !pid.is_empty()
-            && !seq.is_empty()
-            && pid.bytes().all(|b| b.is_ascii_digit())
-            && seq.bytes().all(|b| b.is_ascii_digit())
-    })
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(temp_target_name)
+        .is_some()
+}
+
+/// The target's name, if `name` is one [`unique_sibling_path`] mints for it: a
+/// leading dot, the target's name, the tag, then `-{pid}-{seq}` to the end. A
+/// user's file is not one — `notes.hrdr-tmp.md` has no leading dot,
+/// `foo.hrdr-tmp-1-2` has no leading dot either, and `.env.hrdr-tmp-old` has no
+/// `-<pid>-<seq>` tail.
+pub fn temp_target_name(name: &str) -> Option<&str> {
+    let (target, numbers) = name
+        .strip_prefix('.')?
+        .rsplit_once(&format!(".{HRDR_TMP_TAG}-"))?;
+    let (pid, seq) = numbers.split_once('-')?;
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (is_number(pid) && is_number(seq)).then_some(target)
 }
 
 /// `path` with `suffix` appended to its final component, in the same directory:

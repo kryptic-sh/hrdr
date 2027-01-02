@@ -54,6 +54,23 @@ fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
 /// This is the single, well-documented pattern set — extend the arms here to
 /// broaden coverage; every content-reading tool routes through it.
 pub fn secret_file_reason(path: &std::path::Path) -> Option<&'static str> {
+    // An atomic write's temporary file holds what its target does, and stays
+    // behind if the process dies before the rename: judge it by that name too.
+    // A loop, as the names can nest as deep as a path is long.
+    let name = path.file_name().and_then(|name| name.to_str());
+    let name = name.map(str::to_ascii_lowercase);
+    let mut name = name.as_deref();
+    while let Some(target) = name.and_then(hrdr_llm::temp_target_name) {
+        if let Some(reason) = reason_by_name(&path.with_file_name(target)) {
+            return Some(reason);
+        }
+        name = Some(target);
+    }
+    reason_by_name(path)
+}
+
+/// [`secret_file_reason`] for the name `path` has.
+fn reason_by_name(path: &std::path::Path) -> Option<&'static str> {
     use std::path::Component;
     let comps: Vec<Vec<u8>> = path
         .components()
@@ -432,6 +449,64 @@ mod tests {
         // Rails encrypted secrets + system password DB.
         assert!(secret_file_reason(Path::new("/srv/app/config/master.key")).is_some());
         assert!(secret_file_reason(Path::new("/etc/shadow")).is_some());
+    }
+
+    /// An atomic write's temporary file holds what its target does.
+    #[test]
+    fn a_temporary_file_is_refused_as_its_target_is() {
+        for path in [
+            "/home/u/.config/hrdr/auth.json",
+            "/home/u/.config/gh/hosts.yml",
+            "/home/u/.aws/credentials",
+            "/srv/app/.env",
+            "/srv/app/server.pem",
+        ] {
+            let target = Path::new(path);
+            let temporary = hrdr_llm::unique_sibling_path(target);
+            assert!(secret_file_reason(target).is_some(), "{target:?}");
+            assert_eq!(
+                secret_file_reason(&temporary),
+                secret_file_reason(target),
+                "{temporary:?}"
+            );
+        }
+        for path in ["/srv/app/.env.example", "/srv/app/main.rs"] {
+            let temporary = hrdr_llm::unique_sibling_path(Path::new(path));
+            assert_eq!(secret_file_reason(&temporary), None, "{temporary:?}");
+        }
+    }
+
+    /// A name shaped like a temporary one is still judged as it stands.
+    #[test]
+    fn a_dotenv_file_named_like_a_temporary_one_is_refused() {
+        assert!(secret_file_reason(Path::new("/srv/app/.env.hrdr-tmp-1-2")).is_some());
+    }
+
+    #[test]
+    fn a_deeply_nested_temporary_name_is_judged_on_a_small_stack() {
+        let mut name = ".env".to_string();
+        for _ in 0..3000 {
+            name = format!(".{name}.hrdr-tmp-1-2");
+        }
+        let path = Path::new("/srv").join(name);
+        let reason = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || secret_file_reason(&path))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(reason.is_some());
+    }
+
+    /// The read seam, on a file a write left behind.
+    #[test]
+    fn a_left_over_temporary_credential_file_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("hrdr");
+        std::fs::create_dir(&store).unwrap();
+        let temporary = hrdr_llm::unique_sibling_path(&store.join("auth.json"));
+        std::fs::write(&temporary, "test fixture").unwrap();
+        assert!(guard_secret_read(&temporary, true).is_err());
     }
 
     #[test]
