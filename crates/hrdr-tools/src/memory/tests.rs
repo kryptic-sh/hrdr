@@ -141,20 +141,34 @@ async fn an_empty_cwd_marker_is_repaired_by_a_project_memory_write() {
         "/home/me/proj"
     );
     assert!(root.join("note.md").is_file());
-    // A marker naming another cwd is left alone.
+}
+
+/// A folder whose `cwd` marker names another cwd is refused: an explicit-root
+/// agent (a delegated sub-agent, which has no claimer) must not write into
+/// another project's folder, and the marker is left alone.
+#[tokio::test]
+async fn a_marker_naming_another_cwd_refuses_a_project_memory_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ctx_with_memory(dir.path());
+    ctx.memory_project_marker = Some("/home/me/proj".to_string());
+    let root = ctx.memory_project.clone().unwrap();
+    std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(crate::CWD_MARKER_FILE), "/home/me/other").unwrap();
-    MemoryWriteTool
+    let err = MemoryWriteTool
         .execute(
             json!({"name": "second", "description": "d", "body": "b"}),
             &ctx,
         )
         .await
-        .unwrap();
+        .expect_err("another cwd's folder is refused");
+    let message = err.to_string();
+    assert!(message.contains("another working directory"), "{message}");
     assert_eq!(
         std::fs::read_to_string(root.join(crate::CWD_MARKER_FILE)).unwrap(),
         "/home/me/other",
         "another cwd's marker is never overwritten"
     );
+    assert!(!root.join("second.md").exists(), "nothing was written");
 }
 
 #[tokio::test]

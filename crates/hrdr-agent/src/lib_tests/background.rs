@@ -225,6 +225,9 @@ async fn a_background_report_is_context_without_user_processing() {
     })
     .unwrap();
     agent.ctx.memory_project = Some(memory);
+    // The test replaces the derived project root, so drop the claimer that
+    // would keep resolving the original one.
+    agent.ctx.memory_project_claim = None;
     // A `user_prompt` hook that blocks, so the direct case below proves the
     // tool arm skips it rather than relying on `opening = false`.
     agent.event_hooks = std::sync::Arc::new(vec![hrdr_tools::EventHook {
@@ -322,6 +325,24 @@ async fn a_background_report_is_context_without_user_processing() {
     assert!(
         !events.iter().any(|e| matches!(e, AgentEvent::Steered(_))),
         "a report is not shown as a human turn: {events:?}"
+    );
+
+    // Control: with the claimer cleared above the fixture is reachable, so a
+    // human-origin opening turn does recall it — the assertions above are not
+    // vacuous.
+    agent
+        .deliver_user_message(
+            crate::Envelope::user(crate::Steer::plain("deploy the widget service")),
+            /*opening*/ true,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    let human = agent.messages().last().unwrap();
+    let content = human.content.as_deref().unwrap_or_default();
+    assert!(
+        content.contains("[relevant memory]") && content.contains("RECALLED_SECRET_MARKER"),
+        "control: a human turn recalls the fixture: {content}"
     );
 }
 

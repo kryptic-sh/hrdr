@@ -173,10 +173,10 @@ impl SessionStore {
         project_dir_path_with(&self.root, cwd, self.windows)
     }
 
-    /// [`Self::cwd_dir`] and claim the folder for `cwd`: create it and write
-    /// its `cwd` marker with `create_new`, re-resolving to the hash-suffixed
-    /// sibling when a concurrent claimer took the plain folder. Returns the
-    /// folder claimed.
+    /// [`Self::cwd_dir`] and claim the folder for `cwd`: create it and claim it
+    /// through `hrdr_tools::claim_cwd_marker` (its `.cwd` marker),
+    /// re-resolving to the hash-suffixed sibling when a concurrent claimer took
+    /// the plain folder. Returns the folder claimed.
     pub fn ensure_cwd_dir(&self, cwd: &str) -> std::io::Result<PathBuf> {
         claim_project_dir_with(&self.root, cwd, self.windows).map(|resolved| resolved.path)
     }

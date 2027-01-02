@@ -197,23 +197,24 @@ The durable contract every writer of session files has to match
   marker is written atomically (a sibling temp file hard-linked into place, so a
   reader never sees a partial one), and a racing claim that loses re-resolves to
   its own name rather than overwriting the winner's marker; an empty marker an
-  interrupted write left counts as unclaimed and is repaired in place, so the
-  plain folder is kept instead of abandoned. The marker is a dotfile with no
-  data extension, so nothing that lists memory (`*.md`) or session (`*.json`)
-  files, or retention, reads it as data. On Windows the whole path is lowercased
-  before folding (owner's decision, 2026-12-21): NTFS and FAT compare names
-  case-insensitively by default, and a shell can start in any spelling of any
-  component. The accepted cost: in a case-sensitive directory on Windows
-  (per-directory case sensitivity, off by default), siblings whose names differ
-  only in case collide on one slug. Elsewhere the path is kept as is.
-  Per-project memory (`<memory>/projects/<slug>`) resolves through the same
-  `paths::project_dir` rule. A slug is computed in the style of the node it
-  belongs to: `cwd_slug_with(cwd, windows)` takes that style as a parameter, and
-  a store built with `SessionStore::with_windows_slugs` slugs its cwds through
-  it, so a hub can lay out another node's tree from any host. SHA-256 rather
-  than `std`'s `DefaultHasher`, whose algorithm is unspecified and free to
-  change between Rust releases: the suffix names folders on disk, so it has to
-  stay the same across toolchains.
+  interrupted write left counts as unclaimed and is repaired in place under a
+  short claim lock (only one racer can win the repair), so the plain folder is
+  kept instead of abandoned. The marker is a dotfile with no data extension, so
+  nothing that lists memory (`*.md`) or session (`*.json`) files, or retention,
+  reads it as data. On Windows the whole path is lowercased before folding
+  (owner's decision, 2026-12-21): NTFS and FAT compare names case-insensitively
+  by default, and a shell can start in any spelling of any component. The
+  accepted cost: in a case-sensitive directory on Windows (per-directory case
+  sensitivity, off by default), siblings whose names differ only in case collide
+  on one slug. Elsewhere the path is kept as is. Per-project memory
+  (`<memory>/projects/<slug>`) resolves through the same `paths::project_dir`
+  rule. A slug is computed in the style of the node it belongs to:
+  `cwd_slug_with(cwd, windows)` takes that style as a parameter, and a store
+  built with `SessionStore::with_windows_slugs` slugs its cwds through it, so a
+  hub can lay out another node's tree from any host. SHA-256 rather than `std`'s
+  `DefaultHasher`, whose algorithm is unspecified and free to change between
+  Rust releases: the suffix names folders on disk, so it has to stay the same
+  across toolchains.
 - **Old-scheme folders are adopted:** folders from before this rule are named
   `<flattened>-<16 hex>` (lowercase, every non-alphanumeric folded to `-`, a
   `DefaultHasher` or SHA-256 suffix). Resolution adopts them: a folder whose

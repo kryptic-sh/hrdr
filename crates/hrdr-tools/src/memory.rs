@@ -1475,8 +1475,13 @@ fn claim_project_root(scope: &str, root: &Path, ctx: &ToolContext, create: bool)
     if !create && !root.is_dir() {
         return Ok(());
     }
-    crate::claim_cwd_marker(root, marker)?;
-    Ok(())
+    match crate::claim_cwd_marker(root, marker)? {
+        crate::MarkerClaim::Claimed => Ok(()),
+        crate::MarkerClaim::OtherCwd => bail!(
+            "project memory folder {} belongs to another working directory; refusing to use it",
+            crate::display_path(root, ctx.unix_style_paths)
+        ),
+    }
 }
 
 /// `memory_view` with no name: the derived pointer index, or the scope's own

@@ -63,12 +63,15 @@ different cwd — two cwds can fold to one name (`/a/b-c` and `/a/b/c`). The
 `.cwd` marker lives beside the memory files and is never listed or indexed as a
 memory; it is written atomically (a sibling temp file hard-linked into place)
 and a lost claim race re-resolves to the hashed sibling, while an empty marker
-left by an interrupted write counts as unclaimed and is repaired in place so the
-plain folder is kept. Old `<flattened>-<16 hex>` folders are adopted (the same
-rule as session folders, [sessions.md](sessions.md)): at startup the first hrdr
-instance moves or merges them (newer content wins), and on demand when a cwd
-resolves; `memory_view` on an empty project scope names `scope: "global"` and
-any older-key folders it did not merge.
+left by an interrupted write counts as unclaimed and is repaired in place under
+a short claim lock so only one racer wins it and the plain folder is kept. A
+tool on an explicit project root with no claimer (a delegated sub-agent's
+inherited root) refuses that folder when its marker names another cwd. Old
+`<flattened>-<16 hex>` folders are adopted (the same rule as session folders,
+[sessions.md](sessions.md)): at startup the first hrdr instance moves or merges
+them (newer content wins), and on demand when a cwd resolves; `memory_view` on
+an empty project scope names `scope: "global"` and any older-key folders it did
+not merge.
 
 Disable entirely with `memory = false` in config or `$HRDR_MEMORY=0`. Memory is
 distinct from `AGENTS.md`, which carries instructions true for the project on

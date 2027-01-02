@@ -425,9 +425,9 @@ pub fn unique_session_id(cwd: &str, name: &str) -> (String, Reservation) {
 /// `cwd`'s directory under `store`'s root.
 pub fn unique_session_id_in(store: &SessionStore, cwd: &str, name: &str) -> (String, Reservation) {
     let slug = sanitize_name(name);
-    // Claim the folder (marker written with `create_new`); if the claim fails
-    // (unwritable), fall back to the resolved path so the probe loop still
-    // fails fast on its own checks.
+    // Claim the folder through `hrdr_tools::claim_cwd_marker`; if the claim
+    // fails (unwritable), fall back to the resolved path so the probe loop
+    // still fails fast on its own checks.
     let dir = store
         .ensure_cwd_dir(cwd)
         .unwrap_or_else(|_| store.cwd_dir(cwd));
