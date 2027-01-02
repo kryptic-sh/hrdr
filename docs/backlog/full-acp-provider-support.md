@@ -11,5 +11,9 @@ gaps against the shipped presets.
 current and planned ACP provider. Grok's preset landed 2027-01-02 (see
 `docs/providers.md#grok-xai-support`).
 
+**Limit:** session auth for `claude-acp` stays inside
+[its rules](claude-acp-terms.md): hrdr does not advertise a terminal login to
+the adapter or offer a Claude.ai login of its own.
+
 **Evidence:** ACP client/presets exist (`crates/hrdr-agent/src/acp/`), but this
 post-release item has no plan or slices yet.

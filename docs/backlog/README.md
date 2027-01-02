@@ -5,6 +5,7 @@ goes into the work queue or its area section at the right priority position.
 
 ## Waiting on the owner
 
+- [Ask Anthropic whether a local harness may run on a user's own plan login](claude-acp-ask-anthropic.md)
 - [A status request to a running sub-agent gets no answer until it finishes](running-subagent-status-reply.md)
 - [The TUI is unreadable on a light terminal](tui-light-terminal-theme.md)
 - [Tool summaries and the question page hide what matters](tui-tool-lines-and-questions.md)
@@ -16,6 +17,8 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [Keep `claude-acp://` inside Anthropic's terms](claude-acp-terms.md)
+- [ACP preset docs name a command, not the package that provides it](acp-preset-install-source.md)
 - [Rebirth e2e test fails under thread-parallel `cargo test`](rebirth-e2e-test-thread-parallel-flake.md)
 - [Only the main session writes memories; sub-agents read and report candidates](memory-writes-only-main.md)
 - [Per-project folders: simpler slug, hash only when long or colliding](cwd-slug-simple-and-adopt-old.md)
@@ -114,7 +117,6 @@ TUI front-end/UI polish mixed in.
 - [Provider error hints: a 401, a MediaError and a spend limit that do not say what to do](provider-error-hints.md)
 - [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
 - [Command Code cache-auto](command-code-cache-auto.md)
-- [ACP preset docs name a command, not the package that provides it](acp-preset-install-source.md)
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)
 - [Live-provider smoke tests: image/PDF and head-only summarization left](live-provider-smoke-tests.md)
 - [Native `gemini://` API-key provider](native-gemini-provider.md)
@@ -164,6 +166,7 @@ TUI front-end/UI polish mixed in.
 ## TUI and editor
 
 - [TUI output that could read better: a polish pass over the formatters](tui-output-polish-pass.md)
+- [The `claude` theme's description says it mimics Claude Code](claude-theme-branding.md)
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [A combining mark counts one cell in the vim wrap model and zero in its cursor math](combining-mark-wrap-width-mismatch.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
