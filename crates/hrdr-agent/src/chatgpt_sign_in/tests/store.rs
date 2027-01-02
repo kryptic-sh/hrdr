@@ -116,6 +116,8 @@ async fn nothing_secret_reaches_debug_or_error_text() {
         "refresh-secret".into(),
         "code-secret".into(),
         "body-secret".into(),
+        param(&url, "state").unwrap(),
+        param(&url, "nonce").unwrap(),
     ];
     let mut shown = vec![format!("{pending:?}")];
     let access = sign_in.access_token(ISSUED).await.unwrap();

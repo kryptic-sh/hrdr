@@ -121,3 +121,11 @@ fn a_key_of_the_wrong_kind_is_not_used() {
         );
     }
 }
+
+#[test]
+fn an_unknown_critical_extension_or_an_oversized_token_is_refused() {
+    let mut header = header();
+    header["crit"] = json!(["exp"]);
+    refused(&PUBLISHED.token(&header, &claims()), "unknown extension");
+    refused(&with("padding", json!("x".repeat(16 * 1024))), "too large");
+}

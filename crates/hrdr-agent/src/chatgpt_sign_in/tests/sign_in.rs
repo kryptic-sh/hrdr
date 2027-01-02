@@ -310,3 +310,98 @@ fn the_host_id_is_minted_once_in_its_own_file() {
     host_id::load_or_mint(&path).unwrap_err();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
 }
+
+#[tokio::test]
+async fn only_enabling_plan_use_asks_for_consent_again() {
+    let mock = Mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sign_in = mock.sign_in(dir.path());
+    let prompt = |pending: &PendingSignIn| {
+        let shown = param(pending.printable_url(), "prompt");
+        assert_eq!(shown, param(pending.authorize_url().expose(), "prompt"));
+        shown
+    };
+    assert_eq!(prompt(&sign_in.begin(SignInTarget::New).unwrap()), None);
+    mock.state().scope = Some("openid profile email offline_access".into());
+    register(&mock, &sign_in).await;
+    let ordinary = sign_in.begin(SignInTarget::Saved(ISSUED)).unwrap();
+    assert_eq!(prompt(&ordinary), None);
+
+    let pending = sign_in.begin(SignInTarget::EnablePlan(ISSUED)).unwrap();
+    assert_eq!(prompt(&pending).as_deref(), Some("consent"));
+    let url = pending.authorize_url().expose();
+    assert_eq!(param(url, "client_id").unwrap(), ISSUED);
+    assert_eq!(param(url, "scope").unwrap(), SCOPES);
+    assert_eq!(param(url, "agent_name_hint"), None);
+    mock.state().scope = Some(ALL_SCOPES.into());
+    let finished = answer(&mock, pending, &[("code", "c2")]).await.unwrap();
+    assert!(matches!(
+        finished,
+        Finished::SignedIn(account) if account.status == AccountStatus::SignedIn { plan_use: true }
+    ));
+}
+
+#[tokio::test]
+async fn a_client_id_of_the_wrong_shape_is_not_saved() {
+    let mock = Mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sign_in = mock.sign_in(dir.path());
+    let long = "a".repeat(129);
+    for issued in ["", "two words", "../up", long.as_str()] {
+        let pending = sign_in.begin(SignInTarget::New).unwrap();
+        let extra = [("code", "c"), ("client_id", issued)];
+        let error = answer(&mock, pending, &extra).await.unwrap_err();
+        assert!(
+            error.to_string().contains("incomplete"),
+            "{issued}: {error}"
+        );
+    }
+    assert!(sign_in.accounts().unwrap().is_empty());
+    assert!(mock.requests_to("/token").is_empty());
+}
+
+#[tokio::test]
+async fn a_retry_does_not_wait_for_the_host_id_again() {
+    let mock = Mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sign_in = mock.sign_in(dir.path());
+    mock.state()
+        .token_replies
+        .push_back((400, json!({"error": "invalid_grant"})));
+    let pending = sign_in.begin(SignInTarget::New).unwrap();
+    // Held by a live process: taking it again would time out.
+    let _held = crate::store_lock::StoreLock::acquire(
+        &sign_in.host_id,
+        crate::store_lock::StoreKind::SmallFileRewrite,
+        false,
+    )
+    .unwrap();
+    let finished = answer(&mock, pending, REGISTERED).await.unwrap();
+    assert!(matches!(finished, Finished::Retry(_)));
+}
+
+#[tokio::test]
+async fn idle_connections_past_the_capacity_make_the_next_one_wait() {
+    let mock = Mock::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sign_in = mock.sign_in(dir.path());
+    let pending = sign_in.begin(SignInTarget::New).unwrap();
+    let url = pending.authorize_url().expose().to_string();
+    mock.state().nonce = param(&url, "nonce").unwrap();
+    let redirect = param(&url, "redirect_uri").unwrap();
+    let address = &redirect["http://".len()..redirect.len() - "/auth/callback".len()];
+    let real = callback_url(&url, REGISTERED);
+    let browser = async {
+        let started = std::time::Instant::now();
+        let mut idle = Vec::new();
+        for _ in 0..32 {
+            idle.push(tokio::net::TcpStream::connect(address).await.unwrap());
+        }
+        assert_eq!(get(&real).await, 200);
+        started.elapsed()
+    };
+    let (finished, waited) = tokio::join!(pending.finish(), browser);
+    finished.unwrap();
+    // Served only once an idle one has used up its time to send a request.
+    assert!(waited >= Duration::from_millis(1500), "{waited:?}");
+}

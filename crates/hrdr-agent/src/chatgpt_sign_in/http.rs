@@ -32,14 +32,18 @@ fn client() -> Result<reqwest::Client> {
         .context("building the sign-in HTTP client")
 }
 
+/// A failed request with its causes, and without its URL.
+fn network_error(e: reqwest::Error, doing: &str) -> anyhow::Error {
+    anyhow::Error::new(e.without_url()).context(doing.to_string())
+}
+
 /// `GET` a JSON document.
 pub(super) async fn get_json<T: DeserializeOwned>(url: &str, what: &str) -> Result<T> {
     let response = client()?
         .get(url)
         .send()
         .await
-        .map_err(reqwest::Error::without_url)
-        .with_context(|| format!("fetching {what}"))?;
+        .map_err(|e| network_error(e, &format!("fetching {what}")))?;
     let status = response.status();
     if !status.is_success() {
         return Err(anyhow!("fetching {what} failed ({status})"));
@@ -60,7 +64,7 @@ pub(super) enum TokenError {
         request_id: Option<String>,
     },
     /// No answer, or one that made no sense.
-    Failed(String),
+    Failed(anyhow::Error),
 }
 
 impl TokenError {
@@ -89,7 +93,7 @@ impl fmt::Display for TokenError {
                 }
                 f.write_str(")")
             }
-            Self::Failed(why) => f.write_str(why),
+            Self::Failed(e) => write!(f, "{e:#}"),
         }
     }
 }
@@ -156,14 +160,13 @@ pub(super) async fn token_grant(
     url: &str,
     form: &[(&str, &str)],
 ) -> Result<TokenResponse, TokenError> {
-    let failed = |why: &str| TokenError::Failed(why.to_string());
     let response = client()
-        .map_err(|e| failed(&format!("{e:#}")))?
+        .map_err(TokenError::Failed)?
         .post(url)
         .form(form)
         .send()
         .await
-        .map_err(|e| failed(&format!("requesting tokens: {}", e.without_url())))?;
+        .map_err(|e| TokenError::Failed(network_error(e, "requesting tokens")))?;
     let status = response.status();
     let request_id = response
         .headers()
@@ -188,7 +191,7 @@ pub(super) async fn token_grant(
     }
     body.ok()
         .and_then(|body| serde_json::from_value(body).ok())
-        .ok_or_else(|| failed("could not read the token response"))
+        .ok_or_else(|| TokenError::Failed(anyhow!("could not read the token response")))
 }
 
 /// A server-supplied identifier that is safe to show, or nothing.
@@ -201,14 +204,26 @@ fn plain(text: &str) -> Option<String> {
     plain.then(|| text.to_string())
 }
 
-/// Revoke `refresh_token` at `endpoint`. `Err(true)` is worth another try.
+/// Why a revocation was not confirmed.
+#[derive(Debug)]
+pub(super) struct RevokeError {
+    /// A network failure or a server error, worth another try.
+    pub(super) retryable: bool,
+    pub(super) reason: String,
+}
+
+/// Revoke `refresh_token` at `endpoint`.
 pub(super) async fn revoke(
     endpoint: reqwest::Url,
     client_id: &str,
     refresh_token: &Secret,
-) -> Result<(), (bool, String)> {
+) -> Result<(), RevokeError> {
+    let failed = |retryable, e: anyhow::Error| RevokeError {
+        retryable,
+        reason: format!("{e:#}"),
+    };
     let response = client()
-        .map_err(|e| (false, format!("{e:#}")))?
+        .map_err(|e| failed(false, e))?
         .post(endpoint)
         .form(&[
             ("token", refresh_token.expose()),
@@ -217,14 +232,14 @@ pub(super) async fn revoke(
         ])
         .send()
         .await
-        .map_err(|e| (true, format!("revocation request: {}", e.without_url())))?;
+        .map_err(|e| failed(true, network_error(e, "revocation request")))?;
     let status = response.status();
     if status == reqwest::StatusCode::OK {
         Ok(())
     } else {
-        Err((
+        Err(failed(
             status.is_server_error(),
-            format!("revocation was refused ({status})"),
+            anyhow!("revocation was refused ({status})"),
         ))
     }
 }

@@ -26,7 +26,9 @@ pub(super) const CALLBACK_PATH: &str = "/auth/callback";
 /// How long one connection has to send its request line.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
-/// Connections served at once, so that idle ones cannot hold off the browser.
+/// Connections served at once, which bounds the sockets a local process can
+/// make hrdr hold. Idle ones past it hold the browser off only until one
+/// times out.
 const CONNECTIONS_CAPACITY: usize = 32;
 
 /// What the attempt's callback must match.
