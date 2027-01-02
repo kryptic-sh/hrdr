@@ -15,13 +15,17 @@ use crate::capped_read::{
     MAX_DIAGNOSTIC_BYTES,
     MAX_STRUCTURED_JSON_BYTES,
 };
+use crate::tls::send_error;
 
 impl Client {
     /// List available models from `GET {base_url}/models`.
     /// Returns model ids sorted alphabetically.
     pub async fn list_models(&self) -> Result<Vec<String>> {
         let req = self.auth(self.http.get(self.url("models")));
-        let resp = req.send().await.context("models request failed")?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| send_error(e, "models request failed"))?;
         let status = resp.status();
         if !status.is_success() {
             let text = crate::capped_read::read_capped_text(resp, MAX_DIAGNOSTIC_BYTES).await;

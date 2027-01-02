@@ -2,15 +2,13 @@
 
 use std::time::Duration;
 
-use anyhow::{
-    Context,
-    Result,
-};
+use anyhow::Result;
 
 use crate::client::{
     ChatError,
     ChatErrorKind,
 };
+use crate::tls::send_error;
 
 /// Per-phase deadlines for streaming chat requests. `None` disables that
 /// phase's timer; the agent maps its config's `0` sentinel to `None`.
@@ -45,14 +43,15 @@ pub(crate) fn timeout_error(message: String, retry_after: Option<Duration>) -> C
 
 /// Send a streaming chat request and wait up to `ttfb` for its response
 /// headers. On expiry the error is a typed `ChatErrorKind::Timeout`; a real
-/// transport failure keeps the `chat stream request failed` context.
+/// transport failure keeps the `chat stream request failed` context, unless
+/// [`send_error`] knows it to be permanent.
 pub(crate) async fn send_with_ttfb(
     req: reqwest::RequestBuilder,
     ttfb: Option<Duration>,
 ) -> Result<reqwest::Response> {
     match ttfb {
         Some(limit) => match tokio::time::timeout(limit, req.send()).await {
-            Ok(result) => result.context("chat stream request failed"),
+            Ok(result) => result.map_err(|e| send_error(e, "chat stream request failed")),
             Err(_) => Err(anyhow::Error::new(timeout_error(
                 format!(
                     "stream timed out: no response headers after {} \
@@ -62,6 +61,9 @@ pub(crate) async fn send_with_ttfb(
                 None,
             ))),
         },
-        None => req.send().await.context("chat stream request failed"),
+        None => req
+            .send()
+            .await
+            .map_err(|e| send_error(e, "chat stream request failed")),
     }
 }

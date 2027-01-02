@@ -581,7 +581,13 @@ pub async fn fetch_deepseek_balance(
         .send()
         .await
         .map_err(|err| {
-            redact_secret(&format!("DeepSeek balance request failed: {err}"), api_key)
+            redact_secret(
+                &format!(
+                    "DeepSeek balance request failed: {:#}",
+                    anyhow::Error::new(err)
+                ),
+                api_key,
+            )
         })?;
 
     if !resp.status().is_success() {
@@ -662,7 +668,15 @@ pub async fn fetch_openrouter_key_usage(
         .timeout(PROVIDER_USAGE_HTTP_TIMEOUT)
         .send()
         .await
-        .map_err(|err| redact_secret(&format!("OpenRouter key request failed: {err}"), api_key))?;
+        .map_err(|err| {
+            redact_secret(
+                &format!(
+                    "OpenRouter key request failed: {:#}",
+                    anyhow::Error::new(err)
+                ),
+                api_key,
+            )
+        })?;
 
     if !resp.status().is_success() {
         return Err(format!(
@@ -2085,6 +2099,26 @@ mod tests {
             .expect_err("bad key should fail");
         assert!(err.contains("401"), "{err}");
         assert!(!err.contains(bad_key), "error must not leak api key: {err}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_usage_request_says_why() {
+        // Bound and dropped, so that nothing listens on the port.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("a free port");
+        let origin = format!("http://{addr}");
+        let client = test_http_client();
+
+        let deepseek = fetch_deepseek_balance(&client, &origin, "sk-test")
+            .await
+            .expect_err("nothing listens");
+        let openrouter = fetch_openrouter_key_usage(&client, &origin, "sk-test")
+            .await
+            .expect_err("nothing listens");
+        for error in [deepseek, openrouter] {
+            assert!(error.contains("tcp connect error"), "{error}");
+        }
     }
 
     /// No key from the config reaches the usage report, on the page or through
