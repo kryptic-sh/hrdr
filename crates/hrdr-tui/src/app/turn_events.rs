@@ -577,9 +577,12 @@ impl App {
         self.forward_agent_event_to_hub(ev.event());
         // The agent already emits a steered message in the form the user typed it:
         // the queue carries both, so nothing here has to pair them up.
-        // Mid-turn durability: the agent committed a round and sent its history.
-        if let AgentEvent::History(messages) = ev.event() {
-            self.persist_mid_turn(messages);
+        // Mid-turn durability: the agent committed a round and left its history.
+        // A slot already emptied was saved by an earlier event's turn here.
+        if matches!(ev.event(), AgentEvent::History { .. })
+            && let Some(messages) = self.agent.history_slot().take()
+        {
+            self.persist_mid_turn(&messages);
         }
         // One per answered request, so a turn that fails later has met a provider
         // that was back.

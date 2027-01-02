@@ -318,3 +318,73 @@ async fn a_task_cwd_below_the_session_is_recorded_relative_to_the_session_cwd() 
         "which is the folder the symlink names"
     );
 }
+
+/// Every kept `History` once held a copy of the whole history, one per tool
+/// round. A delegated run now leaves none, in its own log or in the host's tap.
+#[tokio::test]
+async fn a_delegated_run_of_many_rounds_records_no_history_event() {
+    use hrdr_tools::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "file content").unwrap();
+    let args_json = serde_json::to_string(&json!({"path": test_file.to_string_lossy()})).unwrap();
+    let mut responses: Vec<MockResp> = (0..3)
+        .map(|round| {
+            MockResp::Sse(vec![
+                tool_start_chunk("c", &format!("call_{round}"), "read"),
+                tool_args_chunk("c", &args_json),
+                tool_calls_stop_chunk("c"),
+                "[DONE]".to_string(),
+            ])
+        })
+        .collect();
+    responses.push(MockResp::Sse(vec![
+        text_chunk("c", "the report"),
+        stop_chunk("c"),
+        "[DONE]".to_string(),
+    ]));
+    let server = MockServer::start(responses).await;
+    let ts_dir = tempfile::tempdir().unwrap();
+    let live = super::AgentRegistry::new();
+    // A real spawn's config: it is what says the run is delegated.
+    let mut cfg = crate::subagent_base_config(&test_cfg(server.base_url(), dir.path()));
+    cfg.read_only = true;
+    let tool = transcript_tool_on(cfg, ts_dir.path(), live.clone());
+    let tapped = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&tapped);
+    live.set_event_tap(Some(std::sync::Arc::new(
+        move |_key: u64, event: &crate::StampedEvent| {
+            sink.lock().unwrap().push(event.event().clone());
+        },
+    )));
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+
+    tool.execute(json!({"prompt": "read it"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(await_background(&tool, &ctx).await, "the report");
+
+    let tapped = tapped.lock().unwrap();
+    assert_eq!(
+        tapped
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::ToolEnd { .. }))
+            .count(),
+        3,
+        "three rounds ran under the tap"
+    );
+    assert!(
+        !tapped
+            .iter()
+            .any(|e| matches!(e, AgentEvent::History { .. })),
+        "the tap saw a History from a delegated run"
+    );
+    let key = live.with(|entries| entries[0].key);
+    let (logged, _) = live.events_since(key, 0).unwrap();
+    assert!(
+        !logged
+            .iter()
+            .any(|e| matches!(e, AgentEvent::History { .. })),
+        "the run's own log kept a History"
+    );
+}

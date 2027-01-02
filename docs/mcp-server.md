@@ -355,6 +355,12 @@ session closes while the wait is pending, the wait returns a clean final page
 with an empty `events` list, `timed_out: false`, `has_more: false` and the
 closing `snapshot`.
 
+The host keeps a bounded event log ([Limits](#limits)). A call whose cursor is
+older than what the log still holds returns `missed_events`, the number of
+events it skipped, beside the events that are left; cursors stay what they were,
+so `next_cursor` goes on as usual. The field is absent when nothing was dropped.
+Turn ends are kept apart from streamed output, so no amount of output drops one.
+
 ```json
 {
   "events": [
@@ -460,12 +466,19 @@ Result:
 }
 ```
 
+`missed_events` is present when the host log had already dropped events after
+`from_cursor`. `final_text`, `turn_end` and `error` still cover them: the host
+folds the main agent's as events arrive, so sub-agent output cannot push them
+out. A `final_text` over 1 MiB keeps its end and says that its beginning was
+dropped.
+
 `error` is omitted when nothing failed. A failed tool (including a guardrail or
 `ask` refusal) or a failed turn becomes `error` so the calling model can act on
 or relay it; a turn that completed normally with a failed tool still reports
 that tool's error. `error` reflects the latest main turn in the window: it is
 cleared when a later turn starts and when that turn ends cleanly without a
-failed tool. Out-of-band `Notice` records do not clear `final_text`.
+failed tool. Out-of-band `Notice` records do not clear `final_text`. A failed
+tool's message over 16 KiB is cut there and says so.
 
 `from_cursor` is per live host process, not a durable transcript cursor: the
 host event log starts fresh when `hrdr mcp` restarts and resumes a session. On a
@@ -674,6 +687,7 @@ with `session_resume`.
 | JSON-RPC line size       | `MAX_MCP_MESSAGE_BYTES` (10 MiB)                                                                                                             |
 | `session_wait` timeout   | 20,000 ms default, capped at 30,000 ms                                                                                                       |
 | `session_wait` page text | about 16 KiB of JSON                                                                                                                         |
+| Host event log           | per session: 32,768 streamed events or 16 MiB (`STREAMED_EVENT_CAPACITY`, `STREAMED_EVENT_MAX_BYTES`), and 1,024 turn and ask events         |
 | Progress heartbeats      | on wait start, then about every 10 s                                                                                                         |
 | `session_list` scope     | live detached owners and in-process sessions, plus saved sessions                                                                            |
 | Owner linger window      | 60 s default (`mcp_linger_secs` / `HRDR_MCP_LINGER_SECS` / `--mcp-linger-secs`); owner fallback `--linger-secs` / `HRDR_SESSION_LINGER_SECS` |

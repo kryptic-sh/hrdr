@@ -190,7 +190,7 @@ mod tests {
         for ev in [
             usage_event(),
             AgentEvent::Quota(None),
-            AgentEvent::History(std::sync::Arc::new(Vec::new())),
+            AgentEvent::History { messages: 0 },
             AgentEvent::TodoUpdated(Vec::new()),
             AgentEvent::TurnDone,
         ] {

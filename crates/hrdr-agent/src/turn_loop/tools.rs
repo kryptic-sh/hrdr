@@ -101,7 +101,9 @@ impl Agent {
                 .clone();
             on_event(AgentEvent::TodoUpdated(todos));
         }
-        Arc::make_mut(&mut self.messages).push(ChatMessage::tool_result(call.id.clone(), recorded));
+        let mut message = ChatMessage::tool_result(call.id.clone(), recorded);
+        message.shrink_to_fit();
+        Arc::make_mut(&mut self.messages).push(message);
     }
 
     /// Run a batch of tool calls, forwarding each call's streamed output as

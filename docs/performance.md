@@ -1424,3 +1424,81 @@ open from the item, and untouched here: model/session messages
 (`Agent.messages`, `SessionState.messages`), the process-global
 `created_cache`/`meta_cache` maps, and per-pane state duplication — see
 `docs/backlog/session-memory-growth.md`.
+
+## Sub-agent memory
+
+An interactive session with 262 sub-agent runs reached about 7.7GB, resident
+plus swap.
+
+**Method.** A synthetic load, not a real session: a throwaway test (never on
+`main`) built in `--release` on a GitHub `ubuntu-latest` runner (glibc), one
+process per variant. A mock model drives 200 delegated runs one after another,
+each 35 tool rounds alternating `read` and `shell`, about 0.7MB of history per
+run, then a 4KB report. `VmRSS` is read from `/proc/self/status` and the bytes
+in use from `mallinfo2`, with all 200 finished runs still held.
+
+Before the fixes, in MiB:
+
+| variant             | what it adds                         | RSS  | in use |
+| ------------------- | ------------------------------------ | ---- | ------ |
+| `clients`           | one LLM client per agent, no run     | 29   | 16     |
+| `guardrails`        | the built-in rules per agent, no run | 130  | 116    |
+| `guardrails-used`   | the same, each rule set used once    | 216  | 203    |
+| `agents`            | whole agents, no run                 | 191  | 168    |
+| `empty`             | 200 runs of no tool round            | 205  | 178    |
+| `history-compacted` | 35 rounds, entry logs drained        | 421  | 373    |
+| `history-panes`     | 35 rounds, drained by TUI panes      | 572  | 520    |
+| `history-sandboxed` | the same under the write sandbox     | 644  | 598    |
+| `history-kept`      | 35 rounds, entry logs never drained  | 4210 | 4183   |
+| `history-tapped`    | drained by panes, host's log kept    | 4415 | 4448   |
+
+- **A log that keeps `History` events is the cost in size.** Each one held the
+  history of its round, and the next round copied the history to extend it:
+  20.9MiB per run in `history-kept`.
+- **A session host's event log kept them all**, which is the TUI's shape
+  (`history-tapped`): 708,600 events, 7,000 of them `History` holding 3,125MB.
+  After releasing every run, 3934MiB stayed in use, and 5.3MiB once the host's
+  log was dropped.
+- **`MALLOC_ARENA_MAX=2` changes nothing.**
+- **Freed memory is not returned to the system.** After releasing every run, RSS
+  stayed at 4207, 417 and 566MiB for `history-kept`, `history-compacted` and
+  `history-panes`, all of it free and kept by the allocator; `malloc_trim(0)`
+  brought those to 59, 54 and 57MiB.
+- **The built-in guardrails cost about 0.58MiB per agent, 1MiB once used.**
+
+**Fixed: `History` carried the history.** The event now carries only the message
+count, a delegated agent sends none, and a frontend that saves mid-turn takes
+the history from a one-place slot
+([sessions.md](sessions.md#what-a-session-persists)).
+
+**Fixed: a session host's event log grew without a bound.** It kept every event
+of every agent for the life of the session. It now keeps the newest
+([mcp-server.md](mcp-server.md#limits)).
+
+**Fixed: the agents' own event logs grew without a bound outside the TUI.** Only
+a pane replaying them compacted them, so `hrdr run`, `hrdr mcp` and ACP kept
+every delta. A host without panes now keeps none.
+
+**After those fixes**, with messages also shrunk as they enter the history
+(`ChatMessage::shrink_to_fit`), measured the same way, in MiB:
+
+| variant             | RSS before | RSS after | in use before | in use after |
+| ------------------- | ---------- | --------- | ------------- | ------------ |
+| `empty`             | 205        | 205       | 178           | 178          |
+| `history-compacted` | 421        | 436       | 373           | 383          |
+| `history-panes`     | 572        | 587       | 520           | 530          |
+| `history-tapped`    | 4415       | 615       | 4448          | 549          |
+
+- The host's log stayed at 30,126 events with no `History` from the 25th run on.
+  After releasing every run, `history-tapped` had 24.4MiB in use (3934 before).
+- `MALLOC_ARENA_MAX=2` again changed nothing that matters.
+- **Not copying a history means giving back its spare capacity ourselves.**
+  Without the shrink the two variants without the host's log got 0.75MiB per run
+  worse: a tool result's footer doubles a string just large enough, and the
+  per-round copy that `History` forced had been undoing that.
+
+**What is left.** Each finished run still held costs about 1.8MiB more than a
+run of no tool round (`history-panes`, 530MiB in use against 178), which
+unloading finished agents would remove. Freed memory still goes back to the
+system only on `malloc_trim`: with every run released, RSS stayed at 628MiB
+until the trim and was 124MiB after it.

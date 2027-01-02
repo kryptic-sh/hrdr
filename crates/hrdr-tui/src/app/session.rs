@@ -620,11 +620,12 @@ impl super::App {
         ));
     }
 
-    /// Mid-turn durability: the agent just committed a tool round and sent a
-    /// history snapshot ([`hrdr_agent::AgentEvent::History`]). The turn task
-    /// holds the agent lock, so [`Self::autosave`]'s try_lock read would skip —
-    /// adopt the snapshot it sent and persist that instead. With this, a crash
-    /// mid-turn loses at most the round in flight.
+    /// Mid-turn durability: the agent just committed its history, said so
+    /// ([`hrdr_agent::AgentEvent::History`]) and left a snapshot of it in its
+    /// [`hrdr_agent::HistorySlot`]. The turn task holds the agent lock, so
+    /// [`Self::autosave`]'s try_lock read would skip — adopt the snapshot taken
+    /// from the slot and persist that instead. With this, a crash mid-turn
+    /// loses at most the round in flight.
     ///
     /// The state mutation stays on the UI thread; the serialize + atomic write
     /// move to a spawned task once the session has an id (the mint — id +

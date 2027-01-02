@@ -148,7 +148,7 @@ pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
         AgentEvent::Steered(s) => hrdr_transcript::EventBody::Steered(s.clone()),
         AgentEvent::Usage { .. }
         | AgentEvent::Quota(_)
-        | AgentEvent::History(_)
+        | AgentEvent::History { .. }
         | AgentEvent::TodoUpdated(_)
         | AgentEvent::Retry(_)
         | AgentEvent::TurnDone => return None,
@@ -1022,7 +1022,6 @@ pub(crate) fn fuzz_zst_bytes(bytes: &[u8], max_bytes: u64) {
 mod tests {
     use super::*;
     use crate::AgentEvent;
-    use std::sync::Arc;
 
     /// Folded kinds with `Reasoning::took_ms` normalised: a closed reasoning
     /// block derives its duration from the event stamps, so two folds of one
@@ -3416,7 +3415,7 @@ mod tests {
         );
         // Bulky bookkeeping is dropped.
         assert_eq!(from_event(&AgentEvent::TurnDone), None);
-        assert_eq!(from_event(&AgentEvent::History(Arc::new(Vec::new()))), None);
+        assert_eq!(from_event(&AgentEvent::History { messages: 0 }), None);
     }
 
     /// A tool payload past [`TOOL_PAYLOAD_LINE_MAX_BYTES`] lands as its record

@@ -57,6 +57,23 @@ impl Agent {
         self.pending_acp_resume = None;
     }
 
+    /// Where this agent leaves its history for a mid-turn save.
+    pub fn history_slot(&self) -> HistorySlot {
+        self.history_slot.clone()
+    }
+
+    /// Leave the history for whoever saves it mid-turn, and say so. `None` for
+    /// a delegated agent, whose state nobody saves before its run settles.
+    pub(crate) fn commit_history(&self) -> Option<AgentEvent> {
+        if self.delegated {
+            return None;
+        }
+        self.history_slot.publish(&self.messages);
+        Some(AgentEvent::History {
+            messages: self.messages.len(),
+        })
+    }
+
     /// A clone of the full message history (for saving a session).
     pub fn messages_owned(&self) -> Vec<ChatMessage> {
         (*self.messages).clone()

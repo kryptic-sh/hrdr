@@ -2531,3 +2531,82 @@ async fn event_log_redacts_secrets_in_notices_and_failed_tool_results() {
     assert!(!error.contains(SECRET), "{error}");
     handle.close().await.expect("close succeeds");
 }
+
+#[tokio::test]
+async fn a_page_from_an_owner_that_counts_no_missed_events_still_parses() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let outcome = handle
+        .wait(EventCursor::new(0), Duration::ZERO)
+        .await
+        .expect("wait succeeds");
+    let mut page =
+        serde_json::to_value(super::ipc::WireWaitOutcome::from(outcome)).expect("serializes");
+    assert!(
+        page.as_object_mut()
+            .expect("an object")
+            .remove("missed_events")
+            .is_some()
+    );
+    let page: super::ipc::WireWaitOutcome = serde_json::from_value(page).expect("parses");
+    assert_eq!(WaitOutcome::from(page).missed_events, 0);
+    handle.close().await.expect("close succeeds");
+}
+
+/// Sub-agents share the log's window with the main agent, so their output can
+/// push its answer and its failed tool out. A report still has both.
+#[tokio::test]
+async fn a_report_keeps_the_main_answer_that_sub_agent_output_pushed_out() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let push = |agent: AgentRef, body: EventBody| {
+        handle.inner.events.push(SessionEventBody::Record {
+            agent,
+            record: hrdr_transcript::Event {
+                seq: 1,
+                at_ms: 1,
+                body,
+            },
+        });
+    };
+    push(
+        AgentRef::Main,
+        EventBody::ToolEnd {
+            id: "call_1".to_string(),
+            name: "shell".to_string(),
+            result: "boom".to_string(),
+            ok: false,
+        },
+    );
+    push(AgentRef::Main, EventBody::Text("the answer".to_string()));
+    handle.inner.events.push(SessionEventBody::TurnEnded {
+        agent: AgentRef::Main,
+        outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+        generation: 0,
+    });
+    let sub = AgentRef::Sub(SubagentId::new("000-task"));
+    for _ in 0..40 {
+        push(sub.clone(), EventBody::Text("x".repeat(1024 * 1024)));
+    }
+
+    let report = handle.report(None);
+    assert!(report.missed_events > 0, "the flood dropped nothing");
+    assert_eq!(report.final_text, "the answer");
+    assert!(report.turn_end.is_some());
+    assert!(
+        report.error.as_deref().is_some_and(|e| e.contains("boom")),
+        "{:?}",
+        report.error
+    );
+    handle.close().await.expect("close succeeds");
+}

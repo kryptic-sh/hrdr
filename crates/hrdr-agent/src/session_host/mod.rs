@@ -34,6 +34,10 @@ pub use detach::{
     DetachedOwner,
     spawn_detached,
 };
+pub use events::{
+    missed_events_notice,
+    missed_events_record,
+};
 pub use host::SessionHandle;
 pub use hrdr_transcript::{
     AgentRef,

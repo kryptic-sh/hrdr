@@ -1,4 +1,61 @@
+use std::sync::{
+    MutexGuard,
+    PoisonError,
+};
+
 use super::*;
+
+/// Where the session agent leaves its history at each
+/// [`AgentEvent::History`], for the frontend that saves it mid-turn: the turn
+/// holds the agent's lock, so the frontend cannot read the history itself.
+///
+/// One place, overwritten by each commit and emptied by the reader, so at most
+/// one snapshot is ever held. Nothing is published until a reader arms it.
+#[derive(Clone, Default)]
+pub struct HistorySlot(Arc<Mutex<SlotState>>);
+
+#[derive(Default)]
+struct SlotState {
+    armed: bool,
+    latest: Option<Arc<Vec<ChatMessage>>>,
+}
+
+impl HistorySlot {
+    fn state(&self) -> MutexGuard<'_, SlotState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ask for snapshots from now on: a reader that will [`Self::take`] them.
+    /// A snapshot left for an earlier reader is dropped.
+    pub fn arm(&self) {
+        let stale = {
+            let mut state = self.state();
+            state.armed = true;
+            state.latest.take()
+        };
+        drop(stale);
+    }
+
+    /// Replace the held snapshot, when a reader wants one. It shares the
+    /// history: the history is copied only if it changes before the reader has
+    /// taken and dropped this.
+    pub fn publish(&self, messages: &Arc<Vec<ChatMessage>>) {
+        let replaced = {
+            let mut state = self.state();
+            if !state.armed {
+                return;
+            }
+            state.latest.replace(Arc::clone(messages))
+        };
+        // Outside the lock: the last handle on a history frees all of it.
+        drop(replaced);
+    }
+
+    /// The newest snapshot not yet taken.
+    pub fn take(&self) -> Option<Arc<Vec<ChatMessage>>> {
+        self.state().latest.take()
+    }
+}
 
 /// Events emitted as a turn progresses.
 #[derive(Debug, Clone)]
@@ -79,13 +136,14 @@ pub enum AgentEvent {
     /// (an OpenCode Go 429) reaches the counters. Replaces the report the same
     /// way `Usage`'s `quota` does.
     Quota(Option<std::sync::Arc<crate::QuotaReport>>),
-    /// The durable chat history right after a completed tool round — every
-    /// result committed, no dangling `tool_calls`. Emitted so a frontend can
-    /// persist mid-turn (the turn task holds the agent lock for its whole
-    /// duration, so the frontend can't read the history itself). With this
-    /// saved, a crash mid-turn loses at most the round in flight; the resume
-    /// path's `repair_dangling_tool_calls` covers the rest.
-    History(Arc<Vec<ChatMessage>>),
+    /// The session agent committed its history: after a completed tool round
+    /// (every result committed, no dangling `tool_calls`), and wherever else it
+    /// must be durable before the turn goes on. `messages` is its length.
+    ///
+    /// The history itself is not carried, since every log that keeps this event
+    /// would keep a copy of it: a frontend that saves mid-turn takes it from the
+    /// agent's [`HistorySlot`]. A delegated agent sends none.
+    History { messages: usize },
     /// An out-of-band notice from the agent (e.g. a retry or auto-compaction),
     /// surfaced to the user as a system line.
     Notice(String),

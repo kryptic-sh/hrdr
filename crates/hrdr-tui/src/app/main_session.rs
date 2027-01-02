@@ -120,6 +120,8 @@ impl App {
         }
         self.session_generation = self.session_generation.wrapping_add(1);
         let generation = self.session_generation;
+        // The app saves the session mid-turn from the agent's snapshots.
+        self.agent.history_slot().arm();
         self.pending_asks = Arc::new(Mutex::new(VecDeque::new()));
         let Ok(handle) = hrdr_agent::attach_main_agent(
             &self.cfg,
@@ -492,6 +494,22 @@ fn spawn_session_pump(
             match handle.wait(cursor, Duration::from_millis(500)).await {
                 Ok(page) => {
                     cursor = page.next;
+                    // The transcript does not come from here, but the hub's
+                    // feed does: say there what it will not get.
+                    if page.missed_events > 0 {
+                        let gap = SessionEvent {
+                            cursor: page.next,
+                            body: SessionEventBody::Live {
+                                agent: AgentRef::Main,
+                                event: AgentEvent::Notice(hrdr_agent::missed_events_notice(
+                                    page.missed_events,
+                                )),
+                            },
+                        };
+                        if tx.send(TurnMsg::Session(generation, gap)).await.is_err() {
+                            return;
+                        }
+                    }
                     for event in page.events {
                         if let SessionEventBody::Ask { ask } = &event.body
                             && ask.agent == AgentRef::Main

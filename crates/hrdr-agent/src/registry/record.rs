@@ -205,6 +205,17 @@ impl AgentRegistry {
                     existed = true;
                     let session_steered = is_steered && e.owns_session();
                     let out = record_event_on_entry(e, ev);
+                    if self
+                        .event_logs_unread
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        let mut log = e
+                            .events
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let end = log.len();
+                        log.compact(end);
+                    }
                     if session_steered {
                         cost = e.transcript.clone();
                     }
