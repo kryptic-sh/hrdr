@@ -15,6 +15,7 @@ extern crate hrdr_test_support;
 mod anthropic;
 pub mod capped_read;
 pub mod catalog;
+mod chatgpt_plan;
 mod client;
 mod codex;
 mod codex_quota;
@@ -32,6 +33,10 @@ pub mod sse;
 mod tls;
 mod types;
 
+pub use chatgpt_plan::{
+    CHATGPT_USAGE_URL,
+    is_unreadable_reasoning,
+};
 #[doc(hidden)]
 pub use client::{
     Backend,
