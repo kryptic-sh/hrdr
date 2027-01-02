@@ -23,6 +23,7 @@ use serde::{
 };
 
 use super::{
+    RunState,
     Session,
     SessionNaming,
     SessionRelativePath,
@@ -777,6 +778,10 @@ pub struct SessionState {
     /// reattaches to the parent's remote ACP session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_session: Option<PersistedAcpSession>,
+    /// The settings of a delegated run, written to its own state file only.
+    /// Absent from a session's file and from a run saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunState>,
     /// Attachment references read out of the file, one entry per message that
     /// had any — the bytes themselves live in the blob store beside it
     /// (`crate::attachment_store`).
@@ -827,6 +832,7 @@ impl Default for SessionState {
             pending_asks: Vec::new(),
             last_id: 0,
             acp_session: None,
+            run: None,
             attachment_refs: Vec::new(),
             attachment_losses: Vec::new(),
         }
