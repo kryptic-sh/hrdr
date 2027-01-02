@@ -11,6 +11,9 @@ mod ipc;
 mod list;
 mod owner;
 mod persist;
+// TEMPORARY: never lands on main.
+#[cfg(test)]
+pub(crate) mod probe;
 mod resume;
 mod service;
 mod startup;

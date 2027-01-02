@@ -16,17 +16,15 @@ use crate::{
     PaneSet,
 };
 
-/// Items (runs, or components) the probe creates.
+/// Runs the probe creates.
 const ITEMS: usize = 200;
 const CHECKPOINTS: [usize; 5] = [0, 25, 50, 100, 200];
 /// Tool rounds per run: about 20 KB of result each, about 0.7 MB in all.
 const ROUNDS: usize = 35;
 const FILE_LINES: usize = 200;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Logs {
-    /// Nobody drains the event logs: `hrdr mcp`, `acp`, `run`.
-    Kept,
     /// Drained as a frontend would, but no pane.
     Compacted,
     /// The TUI's `PaneSet::sync`.
@@ -43,17 +41,11 @@ async fn the_memory_probe_reports_where_memory_goes() {
         std::env::var_os("MALLOC_ARENA_MAX")
     );
     match variant.as_str() {
-        "clients" | "guardrails" | "guardrails-used" | "agents" => components(&variant),
-        "server-only" => server_only().await,
-        "empty" => spawned(0, Logs::Compacted, hrdr_tools::SandboxMode::None).await,
-        "history-kept" => spawned(ROUNDS, Logs::Kept, hrdr_tools::SandboxMode::None).await,
-        "history-compacted" => {
-            spawned(ROUNDS, Logs::Compacted, hrdr_tools::SandboxMode::None).await
-        }
-        "history-panes" => spawned(ROUNDS, Logs::Panes, hrdr_tools::SandboxMode::None).await,
-        "history-sandboxed" => {
-            spawned(ROUNDS, Logs::Compacted, hrdr_tools::SandboxMode::Write).await
-        }
+        "empty" => spawned(0, Logs::Compacted, false).await,
+        "history-compacted" => spawned(ROUNDS, Logs::Compacted, false).await,
+        "history-panes" => spawned(ROUNDS, Logs::Panes, false).await,
+        // What the TUI does: its panes, and a session host's event tap.
+        "history-tapped" => spawned(ROUNDS, Logs::Panes, true).await,
         other => panic!("unknown variant {other}"),
     }
 }
@@ -90,80 +82,10 @@ fn trim(label: &str) {
     measure(label);
 }
 
-/// One suspect at a time, without any run.
-fn components(variant: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let cfg = probe_cfg(
-        "http://127.0.0.1:1/v1".to_string(),
-        dir.path(),
-        hrdr_tools::SandboxMode::None,
-    );
-    let mut held: Vec<Box<dyn std::any::Any>> = Vec::with_capacity(ITEMS);
-    for n in 0..=ITEMS {
-        if CHECKPOINTS.contains(&n) {
-            measure(&format!("{n} items"));
-        }
-        if n == ITEMS {
-            break;
-        }
-        match variant {
-            "clients" => held.push(Box::new(hrdr_llm::Client::new(
-                cfg.base_url.clone(),
-                None,
-                "test-model",
-            ))),
-            "guardrails" => held.push(Box::new(hrdr_tools::default_guardrails())),
-            "guardrails-used" => {
-                let rails = hrdr_tools::default_guardrails();
-                for rail in &rails {
-                    std::hint::black_box(
-                        rail.pattern
-                            .is_match("git add src/lib.rs && git commit -m 'x' | cat"),
-                    );
-                }
-                held.push(Box::new(rails));
-            }
-            "agents" => held.push(Box::new(Agent::new(cfg.clone()).unwrap())),
-            other => panic!("unknown component {other}"),
-        }
-    }
-    drop(held);
-    measure("after dropping all");
-    trim("after malloc_trim");
-}
-
-/// The noise floor: what the in-process mock server and an HTTP client leave
-/// behind after the same number of requests of the same sizes, with no agent.
-async fn server_only() {
-    let responses = (0..ITEMS * (ROUNDS + 1))
-        .map(|_| MockResp::Sse(vec![stop_chunk("s"), "[DONE]".to_string()]))
-        .collect();
-    let server = MockServer::start(responses).await;
-    let client = reqwest::Client::new();
-    let url = format!("{}/chat/completions", server.base_url());
-    for n in 0..=ITEMS {
-        if CHECKPOINTS.contains(&n) {
-            measure(&format!("{n} runs"));
-        }
-        if n == ITEMS {
-            break;
-        }
-        for round in 0..=ROUNDS {
-            let body = vec![b'x'; 20_000 * round + 1_000];
-            let reply = client.post(&url).body(body).send().await.unwrap();
-            reply.bytes().await.unwrap();
-        }
-    }
-    trim("after malloc_trim");
-}
-
-fn probe_cfg(
-    base_url: String,
-    cwd: &std::path::Path,
-    sandbox: hrdr_tools::SandboxMode,
-) -> AgentConfig {
+fn probe_cfg(base_url: String, cwd: &std::path::Path) -> AgentConfig {
     let mut cfg = test_cfg(base_url, cwd);
-    cfg.sandbox = sandbox;
+    // The owner runs with `--yolo`.
+    cfg.sandbox = hrdr_tools::SandboxMode::None;
     cfg.lsp = LspMode::Off;
     // Keeps the parent from starting the background provider-catalog refresh.
     cfg.delegated = true;
@@ -223,7 +145,7 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
 }
 
 /// What is still reachable, to set beside what the allocator says.
-fn census(parent: &Agent, panes: &PaneSet) {
+fn census(parent: &Agent, panes: &PaneSet, tap: Option<&crate::session_host::probe::Tapped>) {
     let registry = parent.registry.clone();
     let agents: Vec<(u64, Option<crate::AgentHandle>)> =
         registry.with(|v| v.iter().map(|e| (e.key, e.agent.clone())).collect());
@@ -267,12 +189,20 @@ fn census(parent: &Agent, panes: &PaneSet) {
             .sum::<usize>(),
         message_bytes(parent.messages()) / 1024,
     );
+    if let Some(tap) = tap {
+        let retained = tap.retained(message_bytes);
+        println!(
+            "    host log holds {} events, of them History {} totalling {} KB",
+            retained.events,
+            retained.histories,
+            retained.history_bytes / 1024,
+        );
+    }
 }
 
 /// What a frontend does while a run is going.
 fn service(logs: Logs, registry: &crate::AgentRegistry, panes: &mut PaneSet) {
     match logs {
-        Logs::Kept => {}
         Logs::Compacted => {
             let keys: Vec<u64> = registry.with(|v| v.iter().map(|e| e.key).collect());
             for key in keys {
@@ -285,7 +215,7 @@ fn service(logs: Logs, registry: &crate::AgentRegistry, panes: &mut PaneSet) {
 
 /// `ITEMS` sub-agents through the real `agent` tool, each finished and
 /// delivered before the next starts, then all released.
-async fn spawned(rounds: usize, logs: Logs, sandbox: hrdr_tools::SandboxMode) {
+async fn spawned(rounds: usize, logs: Logs, tapped: bool) {
     let session = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     for round in 0..rounds {
@@ -297,18 +227,19 @@ async fn spawned(rounds: usize, logs: Logs, sandbox: hrdr_tools::SandboxMode) {
     let server = MockServer::start(script(rounds, work.path())).await;
     let transcripts = session.path().join("subagents");
     std::fs::create_dir_all(&transcripts).unwrap();
-    let mut cfg = probe_cfg(server.base_url(), work.path(), sandbox);
+    let mut cfg = probe_cfg(server.base_url(), work.path());
     cfg.subagents = true;
     cfg.child_transcript_dir = Some(Arc::new(std::sync::Mutex::new(Some(
         ChildTranscriptDir::new(session.path(), transcripts).unwrap(),
     ))));
     let mut parent = Agent::new(cfg).unwrap();
     let mut panes = PaneSet::new();
+    let tap = tapped.then(|| crate::session_host::probe::tap(&parent.registry));
 
     for n in 0..=ITEMS {
         if CHECKPOINTS.contains(&n) {
             measure(&format!("{n} runs"));
-            census(&parent, &panes);
+            census(&parent, &panes, tap.as_ref());
         }
         if n == ITEMS {
             break;
@@ -356,8 +287,15 @@ async fn spawned(rounds: usize, logs: Logs, sandbox: hrdr_tools::SandboxMode) {
     tokio::time::sleep(Duration::from_secs(2)).await;
     service(logs, &parent.registry, &mut panes);
     measure("after releasing all");
-    census(&parent, &panes);
+    census(&parent, &panes, tap.as_ref());
     trim("after malloc_trim");
+    if let Some(tap) = tap {
+        // The registry's tap closure holds the log too.
+        parent.registry.set_event_tap(None);
+        drop(tap);
+        measure("after dropping host log");
+        trim("after malloc_trim");
+    }
     drop(panes);
     drop(parent);
     tokio::time::sleep(Duration::from_secs(1)).await;

@@ -35,11 +35,9 @@ jobs:
               mock_server::memory_probe::the_memory_probe_reports_where_memory_goes \
               || { echo "::error::variant $1 failed"; failed=1; }
           }
-          for variant in clients guardrails guardrails-used agents server-only \
-              empty history-kept history-compacted history-panes \
-              history-sandboxed; do
+          for variant in empty history-compacted history-panes \
+              history-tapped; do
             probe "$variant"
           done
-          MALLOC_ARENA_MAX=2 probe history-compacted
-          MALLOC_ARENA_MAX=2 probe history-panes
+          MALLOC_ARENA_MAX=2 probe history-tapped
           exit "$failed"
