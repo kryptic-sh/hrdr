@@ -346,12 +346,17 @@ pub(crate) fn legacy_flatten_prefix(normalized: &str) -> String {
     readable_prefix(&old_flatten_prefix(normalized)).to_string()
 }
 
-/// Whether an old-scheme folder name starting with `prefix` could be this
-/// cwd's. The releases that used the scheme named a folder from the whole
-/// flattened path however long it was; the length cap came later, so a long
-/// cwd's folder may carry either form.
-pub(crate) fn is_legacy_prefix(prefix: &str, normalized: &str) -> bool {
-    prefix == old_flatten_prefix(normalized) || prefix == legacy_flatten_prefix(normalized)
+/// Whether the old-scheme folder name `<prefix>-<suffix>` could be this cwd's.
+///
+/// A prefix that is the whole flattened path takes any suffix: releases named
+/// folders that way, with a `DefaultHasher` suffix (before 0.33.0) that cannot
+/// be recomputed. A prefix cut by the length cap must carry this cwd's SHA-256
+/// suffix, since other paths share the cut and every capped name was written
+/// after the switch to SHA-256.
+pub(crate) fn is_legacy_name(prefix: &str, suffix: &str, normalized: &str) -> bool {
+    prefix == old_flatten_prefix(normalized)
+        || (prefix == legacy_flatten_prefix(normalized)
+            && suffix.eq_ignore_ascii_case(&sha_prefix(normalized)))
 }
 
 /// Split a folder name of the old scheme (`<old-flatten>-<16 hex>`) into its
@@ -392,10 +397,10 @@ fn legacy_candidates(
         if name == plain_slug || name == chosen_slug {
             continue;
         }
-        let Some((prefix, _)) = split_legacy_name(name) else {
+        let Some((prefix, suffix)) = split_legacy_name(name) else {
             continue;
         };
-        if !is_legacy_prefix(prefix, normalized) {
+        if !is_legacy_name(prefix, suffix, normalized) {
             continue;
         }
         let path = entry.path();
@@ -1434,7 +1439,8 @@ mod tests {
         let cwd = format!("/home/me/{}", "long-segment/".repeat(20));
         let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
         let prefix = legacy_flatten_prefix(&normalized);
-        let legacy = root.path().join(format!("{prefix}-0123456789abcdef"));
+        let suffix = sha_prefix(&normalized);
+        let legacy = root.path().join(format!("{prefix}-{suffix}"));
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("note.md"), "old memory").unwrap();
 
@@ -1454,6 +1460,24 @@ mod tests {
             std::fs::read_to_string(resolved.path.join(CWD_MARKER_FILE)).unwrap(),
             cwd
         );
+    }
+
+    /// Other paths share a cut prefix, so a cut name with another suffix is not
+    /// this cwd's, even as the only candidate.
+    #[test]
+    fn a_cut_legacy_folder_with_another_suffix_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = format!("/home/me/{}", "long-segment/".repeat(20));
+        let normalized = normalize_cwd(&cwd, cfg!(windows)).into_owned();
+        let prefix = legacy_flatten_prefix(&normalized);
+        let other = root.path().join(format!("{prefix}-0123456789abcdef"));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("note.md"), "another project's").unwrap();
+
+        let resolved = project_dir(root.path(), &cwd);
+        assert!(resolved.legacy.is_empty(), "{:?}", resolved.legacy);
+        assert!(other.join("note.md").is_file(), "the folder stays");
+        assert!(!resolved.path.exists(), "nothing was adopted");
     }
 
     /// Releases named an old folder from the whole flattened cwd, with no

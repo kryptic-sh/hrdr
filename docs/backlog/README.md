@@ -148,6 +148,7 @@ TUI front-end/UI polish mixed in.
 
 ## Sessions and persistence
 
+- [Merging an old session folder can drop an older session of the same name](legacy-folder-merge-name-clash.md)
 - [A session or run snapshot fails as a whole on one unreadable record](tolerant-session-reads-with-warnings.md)
 - [A unit `MessageOrigin::Summary` cannot load as the current newtype variant](legacy-summary-origin-shape.md)
 - [Long-running session memory growth](session-memory-growth.md)

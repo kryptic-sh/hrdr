@@ -210,10 +210,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   would push the folder name past `CWD_SLUG_MAX_BYTES` (the `-<hash>` suffix
   included) now gets a truncated prefix beside the same full-path hash suffix,
   where before the folder was named after the whole path (and past the
-  filesystem's name limit the first autosave failed with `ENAMETOOLONG`).
-  Sessions for cwds whose previous slug sat between the cap and the limit stay
-  in their old folder: `/resume` will not list them. Start hrdr once in that
-  project to create the new folder, then move the old folder's files into it
+  filesystem's name limit the first autosave failed with `ENAMETOOLONG`). Old
+  folders are adopted automatically, as the plain-slug entry above says
   (`crates/hrdr-agent`).
 - `TranscriptMutation` gained a public `ops: Vec<EntryOp>` field and is no
   longer `Copy`; construct it through `TranscriptMutation::changed`,
