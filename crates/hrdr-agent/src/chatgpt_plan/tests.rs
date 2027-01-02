@@ -292,6 +292,15 @@ fn the_plans_usage_card_names_no_source_and_links_to_the_page() {
             .find(|card| card.provider == "openai")
             .expect("an openai card");
         assert_eq!(card.source, crate::UsageSource::None);
+        assert!(
+            matches!(
+                &card.billing,
+                crate::ProviderBilling::Subscription { tier: Some(tier), .. }
+                    if tier == "Using ChatGPT plan"
+            ),
+            "{:?}",
+            card.billing
+        );
         assert_eq!(
             card.console_url.as_deref(),
             Some(hrdr_llm::CHATGPT_USAGE_URL)

@@ -103,7 +103,7 @@ fn hint(code: &str) -> Option<String> {
     let advice = match code {
         "subscription_sharing_usage_limit_exceeded" => {
             return Some(format!(
-                "your ChatGPT plan's usage limit is reached; see {CHATGPT_USAGE_URL}"
+                "your ChatGPT plan's usage limit is reached — Manage usage: {CHATGPT_USAGE_URL}"
             ));
         }
         "subscription_sharing_user_not_eligible" => {

@@ -474,6 +474,16 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             super::login_provider_selector(hrdr_app::login_provider_choices()),
         ));
     }
+    fn begin_chatgpt_login(&mut self) {
+        self.app.begin_chatgpt();
+    }
+    fn begin_logout(&mut self) {
+        if self.from_hub {
+            self.error("`/logout` is not available from the remote hub".to_string());
+            return;
+        }
+        self.app.logout_chatgpt();
+    }
     fn refresh_provider_models(&mut self, provider: &str) {
         self.app.spawn_provider_models_refresh_for(provider);
     }

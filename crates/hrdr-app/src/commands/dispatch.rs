@@ -634,6 +634,15 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             }
             host.begin_login();
         }
+        "logout" => {
+            if !arg.is_empty() {
+                host.error("/logout takes no argument".to_string());
+                if host.is_hub_origin() {
+                    return true;
+                }
+            }
+            host.begin_logout();
+        }
         "resume" => {
             if arg.is_empty() {
                 // No argument: open the interactive session picker (a frontend

@@ -1,10 +1,10 @@
 //! Sign in with ChatGPT through OpenAI's route for open-source apps: sign-in,
 //! credentials, refresh and sign-out.
 //!
-//! Not wired to the UI yet: there is no sign-in command. Inference on a signed-in
-//! account is [`crate::chatgpt_plan_signed_in`] and what follows from it; the
-//! old Codex login in [`crate::coordinated_oauth_access`] is separate. The plan is
-//! `docs/plan/chatgpt-sign-in.md`.
+//! Frontends reach it through `/login`'s "Continue with ChatGPT". Inference on a
+//! signed-in account is [`crate::chatgpt_plan_signed_in`] and what follows from
+//! it; the old Codex login in [`crate::coordinated_oauth_access`] is separate.
+//! The plan is `docs/plan/chatgpt-sign-in.md`.
 //!
 //! Everything starts from a [`ChatGptSignIn`]:
 //!

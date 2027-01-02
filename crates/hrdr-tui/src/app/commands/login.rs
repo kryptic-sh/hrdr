@@ -32,6 +32,10 @@ impl super::App {
                     // from the shared name — `openai`/`openrouter` each have a key
                     // row and a browser row): a browser login enters the TUI's
                     // typed pending state; keyless/key go through the shared pick.
+                    if c.route == hrdr_app::LoginRoute::ChatGpt {
+                        self.begin_chatgpt();
+                        return;
+                    }
                     if c.route == hrdr_app::LoginRoute::Browser {
                         self.start_browser_login(&c.name, c.label.clone());
                         return;
@@ -68,6 +72,7 @@ impl super::App {
                 KeyCode::Char('c') if ctrl => self.cancel_authorizing(),
                 _ => {}
             },
+            Some(super::LoginModal::ChatGpt(_)) => self.chatgpt_key(key),
             // The final provider-switch transaction — not interruptible.
             Some(super::LoginModal::Switching { .. }) => {}
             Some(super::LoginModal::Key { name, input, .. }) => match key.code {
@@ -94,6 +99,8 @@ impl super::App {
                         hub_error: None,
                     };
                     hrdr_app::login_enter_key(&name, &key_text, &mut host);
+                    // A saved key comes before a ChatGPT plan.
+                    self.refresh_chatgpt_plan();
                 }
                 KeyCode::Char(ch) if !ctrl => input.push(ch),
                 _ => {}

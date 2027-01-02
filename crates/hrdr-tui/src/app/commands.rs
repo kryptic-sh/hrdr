@@ -1,5 +1,6 @@
 //! Slash-command dispatch and the individual command handlers.
 
+mod chatgpt;
 mod host;
 mod login;
 mod model_catalog;

@@ -50,9 +50,9 @@ pub(crate) use send::{
 };
 
 /// What a request refused for want of the plan permission says.
-const PLAN_USE_OFF: &str = "ChatGPT plan use is off for this sign-in. Sign in with ChatGPT again \
-                            and allow it, or use an OpenAI API key ($OPENAI_API_KEY). Nothing was \
-                            sent.";
+const PLAN_USE_OFF: &str = "ChatGPT plan use is off for this sign-in. Enable it with /login → \
+                            Continue with ChatGPT, or use an OpenAI API key ($OPENAI_API_KEY). \
+                            Nothing was sent.";
 
 /// How long quitting waits for refreshes and sign-outs: over the longest one
 /// request takes with a revocation's own limit.

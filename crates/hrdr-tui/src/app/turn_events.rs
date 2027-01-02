@@ -186,6 +186,8 @@ impl App {
                 self.cancel_armed = false;
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
+                // A refused token ends a sign-in inside a turn.
+                self.refresh_chatgpt_plan();
                 self.turn_unseen = true;
                 // `refresh_subagent_dir` may have skipped this while the completed
                 // turn held the mutex. Retry now, before saving or launching queued
@@ -433,6 +435,7 @@ impl App {
                 });
             }
             TurnMsg::BrowserLogin(outcome) => self.on_browser_login(outcome),
+            TurnMsg::ChatGpt(event) => self.on_chatgpt_event(event),
             TurnMsg::ModelCatalog {
                 generation,
                 models,
