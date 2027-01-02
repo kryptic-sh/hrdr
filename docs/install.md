@@ -60,6 +60,18 @@ Release builds target four Linux targets (`x86_64`/`aarch64` gnu and musl), one
 Windows target (`x86_64-pc-windows-msvc`) and one macOS target
 (`aarch64-apple-darwin`) — six targets, with no macOS Intel build.
 
+HTTPS needs a processor with the cryptography instructions
+[graviola](https://github.com/ctz/graviola) uses:
+
+- **`x86_64`:** AES, SSSE3, AVX, AVX2, ADX, BMI1, BMI2 and PCLMULQDQ (most
+  processors since about 2014; some low-end ones lack AVX2).
+- **`aarch64`:** NEON, AES, SHA-2 and PMULL (the ARMv8 cryptography extensions,
+  which Raspberry Pi 4 and older lack).
+
+Without them every `https` request fails with an error naming what is missing;
+plain `http`, such as to a local model server, still works. Building from source
+for any other architecture is not supported.
+
 The shell and search tools adapt to the host:
 
 - **Linux / macOS** — `bash` + ripgrep is the typical setup; POSIX `sh` is

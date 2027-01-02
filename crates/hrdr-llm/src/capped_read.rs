@@ -183,7 +183,13 @@ mod tests {
     /// exercise the capped-reader directly.
     async fn serve_response(body: &'static [u8], status: u16) -> reqwest::Response {
         let base = serve(body, status, "application/json").await;
-        reqwest::get(&base).await.unwrap()
+        crate::client_builder()
+            .build()
+            .unwrap()
+            .get(&base)
+            .send()
+            .await
+            .unwrap()
     }
 
     /// Like [`serve`], but the declared `Content-Length` exceeds the bytes
@@ -287,7 +293,13 @@ mod tests {
         // and then a transport error. A diagnostic cut short must carry the
         // truncation marker — without it, a partial body reads as complete.
         let base = serve_erroring_body(b"partial body", 100).await;
-        let resp = reqwest::get(&base).await.unwrap();
+        let resp = crate::client_builder()
+            .build()
+            .unwrap()
+            .get(&base)
+            .send()
+            .await
+            .unwrap();
         let text = read_capped_text(resp, 1024).await;
         assert!(
             text.ends_with(TRUNCATION_MARKER),

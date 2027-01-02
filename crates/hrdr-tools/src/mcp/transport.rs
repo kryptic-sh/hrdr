@@ -397,7 +397,7 @@ data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}
         });
 
         HttpTransport {
-            http: reqwest::Client::builder().build().expect("client"),
+            http: hrdr_llm::client_builder().build().expect("client"),
             url: format!("http://{addr}/mcp"),
             headers: reqwest::header::HeaderMap::new(),
             session: std::sync::Mutex::new(None),

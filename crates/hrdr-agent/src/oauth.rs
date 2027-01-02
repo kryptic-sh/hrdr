@@ -93,7 +93,7 @@ const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// TLS backend init), so this returns a recoverable error rather than
 /// `.unwrap()`-ing a panic where `Client::new()` used to be infallible.
 fn oauth_http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    hrdr_llm::client_builder()
         .timeout(OAUTH_HTTP_TIMEOUT)
         .build()
         .context("building the OAuth HTTP client")
@@ -1595,7 +1595,7 @@ mod tests {
                 std::mem::forget(stream);
             }
         });
-        let short_timeout_client = reqwest::Client::builder()
+        let short_timeout_client = hrdr_llm::client_builder()
             .timeout(Duration::from_millis(200))
             .build()
             .unwrap();
