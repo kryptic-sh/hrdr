@@ -17,6 +17,7 @@ The work queue, most important first. Focus (owner, 2027-01-01): finish the
 shared transcript core and make the TUI and hub share the logic through it, with
 TUI front-end/UI polish mixed in.
 
+- [Investigate hrdr's RAM usage and optimize what dominates](ram-usage-investigation.md)
 - [ACP preset docs name a command, not the package that provides it](acp-preset-install-source.md)
 - [Rebirth e2e test fails under thread-parallel `cargo test`](rebirth-e2e-test-thread-parallel-flake.md)
 - [Only the main session writes memories; sub-agents read and report candidates](memory-writes-only-main.md)
