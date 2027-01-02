@@ -1587,7 +1587,7 @@ async fn acp_agent_passes_hrdr_mcp_bridge_user_mcp_servers_and_antigravity_promp
         assert_eq!(prompt["method"], "session/prompt");
 
         // Call tools/list on the live loopback MCP bridge during the turn.
-        let http = reqwest::Client::builder()
+        let http = hrdr_llm::client_builder()
             .no_proxy()
             .build()
             .expect("build reqwest client");

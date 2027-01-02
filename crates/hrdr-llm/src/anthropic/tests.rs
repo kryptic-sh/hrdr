@@ -1623,7 +1623,7 @@ fn other_anthropic_error_is_terminal() {
 /// header alongside the credential, and respects an operator-set header.
 #[test]
 fn command_code_messages_request_carries_the_session_id_header() {
-    let http = reqwest::Client::new();
+    let http = crate::client_builder().build().unwrap();
     let body = json!({ "model": "claude-sonnet-4-5", "messages": [] });
     let cc = "https://api.commandcode.ai/provider/v1";
 
@@ -1994,7 +1994,10 @@ static WARNING_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// only the separate integration-test binary sets.
 fn drain_warning_slot() {
     let _burn = crate::client::apply_extra_headers(
-        reqwest::Client::new().get("http://127.0.0.1/"),
+        crate::client_builder()
+            .build()
+            .unwrap()
+            .get("http://127.0.0.1/"),
         &[("x-api-key".to_string(), "burn".to_string())],
     );
     let _ = crate::client::take_client_warning();

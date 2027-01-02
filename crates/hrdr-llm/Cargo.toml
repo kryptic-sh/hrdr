@@ -14,6 +14,12 @@ fuzzing = []
 
 [dependencies]
 reqwest.workspace = true
+# The TLS crypto provider (src/tls.rs): reqwest is built without one, and
+# graviola needs no C compiler.
+rustls.workspace = true
+rustls-graviola.workspace = true
+# Asked whether it can run on this processor at all.
+graviola.workspace = true
 # Attachment payloads go on every provider wire base64-encoded (src/media.rs).
 # Already a workspace dependency and already built for hrdr-agent — this wires
 # the existing crate in, it does not add one.
