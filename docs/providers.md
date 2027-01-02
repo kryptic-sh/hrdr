@@ -539,6 +539,42 @@ Never reuse consumer OAuth (Google Clause 6): the supported Gemini paths are the
 unmodified `agy acp` / `gemini --acp` over ACP, and a native `gemini://`
 provider on direct Google AI Studio API keys.
 
+## Claude ACP policy
+
+Anthropic asks developers of products built on its Agent SDK to authenticate
+with API keys, not with a user's Claude.ai login
+([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)).
+The shipped `claude-acp` preset follows that (owner, 2027-01-02), and these
+rules hold for it:
+
+- hrdr offers no Claude.ai login and advertises no terminal login in
+  `initialize` (neither `auth.terminal` nor `_meta["terminal-auth"]`), so the
+  adapter lists no login command of its own.
+- hrdr itself reads, stores and adds no Claude.ai credential. The adapter does
+  inherit hrdr's environment.
+- Claude Code runs as published, and hrdr names itself `hrdr` in `clientInfo`.
+- The preset passes `--hide-claude-auth` (`CLAUDE_ACP_ARGS`). The adapter then
+  hides the claude.ai login and refuses a session or turn that a Free, Pro, Max,
+  Ultra or Team plan would pay for; API keys, Console logins, cloud providers
+  and Enterprise plans work. hrdr adds what to use instead to that refusal
+  (`JsonRpcError::remedy`). Checked 2027-01-02 with the adapter's 0.120.1 and an
+  individual plan login: `session/new` is refused.
+
+**Not settled:** the same page says that customers who preinstall or run Claude
+Code in their products "may not remove, disable, or restrict any authentication
+method built into it". The preset leaves Claude Code itself unchanged but
+refuses plan logins, which could be read as restricting one. It follows the
+page's API-key rule for Agent SDK products meanwhile; the open question is in
+[the backlog](backlog/claude-acp-ask-anthropic.md).
+
+Also read 2027-01-02: the [Usage Policy](https://www.anthropic.com/legal/aup)
+("Do Not Abuse Our Platform") and the
+[Consumer Terms](https://www.anthropic.com/legal/consumer-terms).
+
+Every ACP preset drives the vendor's own CLI, directly or through an adapter,
+under the user's own account. A future preset that wants third-party OAuth must
+not copy this shape.
+
 ## Startup identity checks
 
 `startup_checks` (`apps/hrdr/src/startup.rs`) recovers only from

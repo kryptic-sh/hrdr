@@ -237,11 +237,11 @@ impl Agent {
                             // the auth error instead of starting a fresh
                             // session.
                             self.pending_acp_resume = Some(saved);
-                            return Err(acp::AcpError::AuthRequired {
-                                provider: spec.name.clone(),
-                                message: rpc.message,
-                                methods: auth_methods,
-                            }
+                            return Err(acp::acp_auth_required_error(
+                                spec,
+                                &auth_methods,
+                                acp::AcpError::Rpc(rpc),
+                            )
                             .into());
                         }
                         Err(acp::AcpError::Rpc(err)) => {
@@ -281,11 +281,11 @@ impl Agent {
                             // As for session/resume: a missing login is not a
                             // missing session, so keep the binding.
                             self.pending_acp_resume = Some(saved);
-                            return Err(acp::AcpError::AuthRequired {
-                                provider: spec.name.clone(),
-                                message: rpc.message,
-                                methods: auth_methods,
-                            }
+                            return Err(acp::acp_auth_required_error(
+                                spec,
+                                &auth_methods,
+                                acp::AcpError::Rpc(rpc),
+                            )
                             .into());
                         }
                         Err(acp::AcpError::Rpc(err)) => {

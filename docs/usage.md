@@ -222,7 +222,7 @@ Verified against the tree on 2027-01-01.
 | Provider                          | Billing                                     | Source that exists                                                                                                              | hrdr reads it                                    |
 | --------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | `claude` (API key)                | metered                                     | `anthropic-ratelimit-*` headers (API rate limits, not plan windows); an organization usage and cost API that needs an admin key | headers yes; usage API no, card neutral          |
-| Claude Pro/Max                    | subscription                                | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
+| Claude over ACP (`claude-acp`)    | metered (Enterprise login: subscription)    | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
 | `openai` (API key)                | metered                                     | no plan windows; an organization usage API that needs an admin key                                                              | ledger only, card neutral                        |
 | `openai` on ChatGPT OAuth (Codex) | subscription                                | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                                                      | yes                                              |
 | `go` (OpenCode Go)                | subscription (5h, weekly, monthly)          | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | the 429; route not yet, route and console shown  |
@@ -483,8 +483,8 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   `agentCapabilities.auth.status`; a `-32601` refusal, another error or a
   timeout is treated as no detected kind. There is no environment-variable or
   credential-file heuristic. With nothing detected, it is the preset default
-  (source `default`): `AcpBilling::default_for` gives `claude-acp`, `agy` and
-  `grok-acp` `subscription`, `opencode-acp` and `command-code-acp` `metered`,
+  (source `default`): `AcpBilling::default_for` gives `agy` and `grok-acp`
+  `subscription`, `claude-acp`, `opencode-acp` and `command-code-acp` `metered`,
   and `gemini-acp`, `codex-acp` and a custom `kind = "acp"` provider
   `PROVISIONAL_ACP_BILLING`, which is `metered`. That last default is decided
   (owner, 2026-12-21; [decisions](#decisions-owner-2026-12-21)).
@@ -544,9 +544,9 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
 - **What each agent's reported cost means** (read 2026-12-21; the sources are
   the versions named under the billing decision):
   - **Claude** (`claude-acp`) reports a USD estimate on every turn, subscription
-    turns included. So the `subscription` default under-counts when
-    `ANTHROPIC_API_KEY` is set and the agent bills the key; reading the auth
-    kind (`api_key` → `metered`) fixes that.
+    turns included. The preset's `metered` default fits the API keys and Console
+    logins it is for; an Enterprise login reports the auth kind `account`, which
+    makes it `subscription`.
   - **codex-acp, `gemini --acp` and `agy`** report no cost, so their billing
     setting changes nothing they charge, and `reports_cost: false` marks their
     presets as known not to report.
@@ -585,12 +585,16 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   windows (5h, weekly, monthly) with their resets. A documented route, read with
   the key hrdr already holds. The 429 `GoUsageLimitError` capture stays, since
   it arrives with the refused call itself. Not built yet.
-- **Claude Pro/Max subscription use, and its usage, stay ACP-only**, through
-  `claude-acp`; hrdr has no native Anthropic subscription sign-in. hrdr's only
-  OAuth provider kind is `ResolvedProviderKind::ChatGptOAuth`, and subscription
-  access to a vendor's models goes through that vendor's own unmodified CLI over
-  ACP, as with Gemini ([providers.md](providers.md#gemini-oauth-policy)). The
-  native alternatives — `GET api.anthropic.com/api/oauth/usage` and the
+- **The shipped `claude-acp` preset is for API keys** (revised 2027-01-02; the
+  first decision kept Claude Pro/Max use on it): it passes `--hide-claude-auth`,
+  so the adapter refuses individual and Team plan logins
+  ([providers.md](providers.md#claude-acp-policy)). Claude's plan usage is read
+  only over ACP, and hrdr has no native Anthropic subscription sign-in. hrdr's
+  only OAuth provider kind is `ResolvedProviderKind::ChatGptOAuth`, and
+  subscription access to a vendor's models goes through that vendor's own
+  unmodified CLI over ACP, as with Gemini
+  ([providers.md](providers.md#gemini-oauth-policy)). The native alternatives —
+  `GET api.anthropic.com/api/oauth/usage` and the
   `anthropic-ratelimit-unified-*` headers — exist only for OAuth tokens and are
   undocumented (known from community crates only), while `claude-agent-acp`
   reports the same windows through a documented protocol.
@@ -611,8 +615,9 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   cost and the spend ledger. Only a subscription run's figure is
   "API-equivalent", shown separately and not counted.
 - **A per-provider config key, `billing = "subscription" | "metered"`, says how
-  an ACP provider bills.** `claude-acp`, `agy` and `grok-acp` default to
-  `subscription`. Decided with them: `command-code-acp` and `opencode-acp`
+  an ACP provider bills.** `agy` and `grok-acp` default to `subscription`;
+  `claude-acp` did too until 2027-01-02, and is `metered` since its preset is
+  for API keys. Decided with them: `command-code-acp` and `opencode-acp`
   `metered`, and a non-USD cost shown and never summed with USD; the owner
   confirmed those 2026-12-21.
 - **ACP billing defaults** (2026-12-21): `gemini-acp` and `codex-acp` default to

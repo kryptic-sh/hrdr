@@ -17,6 +17,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `hrdr_agent::attachment_store::AttachmentRef::of` is gone, replaced by the
   free function `hrdr_agent::attachment_ref`; the type is re-exported as
   `hrdr_agent::AttachmentRef` (`crates/hrdr-transcript`, `crates/hrdr-agent`).
+- **The `claude-acp` preset no longer runs on individual or Team Claude plans:**
+  it now starts `claude-agent-acp --hide-claude-auth`, since Anthropic asks
+  products built on its Agent SDK to use API keys. Set `ANTHROPIC_API_KEY` or
+  sign in to Claude Code with an Anthropic Console account; cloud providers and
+  Enterprise logins work too, and a refused login says what to do. Its default
+  `billing` is now `metered`, so its cost counts toward `max_cost` unless the
+  adapter reports an Enterprise login (`crates/hrdr-agent`,
+  `docs/provider-setup.md`, `docs/providers.md`).
 
 ### Added
 

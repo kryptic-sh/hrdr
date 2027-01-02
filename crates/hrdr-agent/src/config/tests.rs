@@ -8,6 +8,8 @@ use crate::model_ref::{
 };
 use crate::resolve;
 
+mod acp_presets;
+
 #[cfg(test)]
 mod sandbox_tests {
     use super::*;
@@ -1596,7 +1598,7 @@ bogus_key = true
             ("agy", "agy", vec!["acp"]),
             ("opencode-acp", "opencode", vec!["acp"]),
             ("gemini-acp", "gemini", vec!["--acp"]),
-            ("claude-acp", "claude-agent-acp", vec![]),
+            ("claude-acp", "claude-agent-acp", vec!["--hide-claude-auth"]),
             ("codex-acp", "codex-acp", vec![]),
             ("grok-acp", "grok", vec!["agent", "stdio"]),
         ] {
@@ -1672,7 +1674,7 @@ bogus_key = true
         };
         let cfg = AgentConfig::default();
         for (name, billing) in [
-            ("claude-acp", AcpBilling::Subscription),
+            ("claude-acp", AcpBilling::Metered),
             ("agy", AcpBilling::Subscription),
             ("grok-acp", AcpBilling::Subscription),
             ("command-code-acp", AcpBilling::Metered),
@@ -1862,7 +1864,7 @@ command = "plain-acp"
     fn a_billing_only_entry_keeps_the_presets_command_and_flips_its_billing() {
         use crate::acp::AcpBilling;
         let fc: FileConfig =
-            toml::from_str("[providers.claude-acp]\nbilling = \"metered\"\n").unwrap();
+            toml::from_str("[providers.claude-acp]\nbilling = \"subscription\"\n").unwrap();
         let mut cfg = AgentConfig::default();
         cfg.apply_file(fc);
 
@@ -1874,7 +1876,8 @@ command = "plain-acp"
         );
         let spec = resolved.acp.expect("ACP spec");
         assert_eq!(spec.command, "claude-agent-acp");
-        assert_eq!(spec.billing, AcpBilling::Metered);
+        assert_eq!(spec.args, ["--hide-claude-auth"]);
+        assert_eq!(spec.billing, AcpBilling::Subscription);
 
         let bin_dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
@@ -1890,7 +1893,8 @@ command = "plain-acp"
         assert_eq!(specs.len(), 1, "{specs:?}");
         assert_eq!(specs[0].name, "claude-acp");
         assert_eq!(specs[0].command, "claude-agent-acp");
-        assert_eq!(specs[0].billing, AcpBilling::Metered);
+        assert_eq!(specs[0].args, ["--hide-claude-auth"]);
+        assert_eq!(specs[0].billing, AcpBilling::Subscription);
 
         // An override does not make a preset that is not installed appear.
         assert!(cfg.acp_server_specs_in_path(None).is_empty());

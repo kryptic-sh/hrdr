@@ -5,6 +5,7 @@
 //! fallbacks) so extensions and `_meta` fields from real ACP servers never
 //! break a turn.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
@@ -110,8 +111,10 @@ impl AcpBilling {
     /// [`PROVISIONAL_ACP_BILLING`]. `None` is a custom provider.
     pub fn default_for(preset: Option<&str>) -> Self {
         match preset {
-            Some("claude-acp" | "agy" | "grok-acp") => Self::Subscription,
-            Some("command-code-acp" | "opencode-acp") => Self::Metered,
+            Some("agy" | "grok-acp") => Self::Subscription,
+            // `claude-acp` refuses plan logins other than Enterprise, so what
+            // it runs on is mostly paid per use.
+            Some("claude-acp" | "command-code-acp" | "opencode-acp") => Self::Metered,
             Some(_) | None => PROVISIONAL_ACP_BILLING,
         }
     }
@@ -250,9 +253,38 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
+/// The `data.reason` with which `claude-agent-acp --hide-claude-auth` refuses a
+/// claude.ai plan login.
+const CLAUDE_SUBSCRIPTION_REFUSED_REASON: &str = "claude_subscription_not_supported";
+
+impl JsonRpcError {
+    /// What the user can do about this error, when its `data.reason` is one
+    /// hrdr knows and the server's own message does not say.
+    fn remedy(&self) -> Option<&'static str> {
+        let reason = self.data.as_ref()?.get("reason")?.as_str()?;
+        (reason == CLAUDE_SUBSCRIPTION_REFUSED_REASON).then_some(
+            "Set ANTHROPIC_API_KEY and restart hrdr, or sign in to Claude Code with an \
+             Anthropic Console account.",
+        )
+    }
+
+    /// The server's message, followed by [`Self::remedy`] when there is one.
+    fn message_with_remedy(&self) -> Cow<'_, str> {
+        match self.remedy() {
+            Some(remedy) => Cow::Owned(format!("{} {remedy}", self.message)),
+            None => Cow::Borrowed(&self.message),
+        }
+    }
+}
+
 impl fmt::Display for JsonRpcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "JSON-RPC error {}: {}", self.code, self.message)
+        write!(
+            f,
+            "JSON-RPC error {}: {}",
+            self.code,
+            self.message_with_remedy()
+        )
     }
 }
 
@@ -452,7 +484,8 @@ impl From<serde_json::Error> for AcpError {
 
 /// Map an ACP `authRequired` (`-32000`) JSON-RPC error onto the typed
 /// [`AcpError::AuthRequired`] naming the provider and the advertised auth
-/// methods; any other error passes through unchanged.
+/// methods, its message saying what to do where hrdr knows; any other error
+/// passes through unchanged.
 pub(crate) fn acp_auth_required_error(
     spec: &AcpServerSpec,
     auth_methods: &[AcpAuthMethod],
@@ -461,7 +494,7 @@ pub(crate) fn acp_auth_required_error(
     match err {
         AcpError::Rpc(rpc) if rpc.code == ACP_AUTH_REQUIRED_CODE => AcpError::AuthRequired {
             provider: spec.name.clone(),
-            message: rpc.message,
+            message: rpc.message_with_remedy().into_owned(),
             methods: auth_methods.to_vec(),
         },
         other => other,

@@ -271,15 +271,15 @@ prompts (or automatic approval under `--yolo`).
 
 Built-in presets are auto-detected when their binary is on `PATH`:
 
-| Preset             | Command                   | Default `billing` |
-| ------------------ | ------------------------- | ----------------- |
-| `agy`              | `agy acp`                 | `subscription`    |
-| `opencode-acp`     | `opencode acp`            | `metered`         |
-| `gemini-acp`       | `gemini --acp`            | `metered`\*       |
-| `claude-acp`       | `claude-agent-acp`        | `subscription`    |
-| `codex-acp`        | `codex-acp`               | `metered`\*       |
-| `command-code-acp` | `cmd acp` (`cmdc` on Win) | `metered`         |
-| `grok-acp`         | `grok agent stdio`        | `subscription`    |
+| Preset             | Command                               | Default `billing` |
+| ------------------ | ------------------------------------- | ----------------- |
+| `agy`              | `agy acp`                             | `subscription`    |
+| `opencode-acp`     | `opencode acp`                        | `metered`         |
+| `gemini-acp`       | `gemini --acp`                        | `metered`\*       |
+| `claude-acp`       | `claude-agent-acp --hide-claude-auth` | `metered`         |
+| `codex-acp`        | `codex-acp`                           | `metered`\*       |
+| `command-code-acp` | `cmd acp` (`cmdc` on Win)             | `metered`         |
+| `grok-acp`         | `grok agent stdio`                    | `subscription`    |
 
 To configure a custom ACP binary (or replace a built-in preset), add a
 `[providers.<name>]` table with `kind = "acp"` and a `command`:
@@ -306,8 +306,8 @@ with USD. To change only a built-in preset's billing, write an entry with
 may set only `billing` and `auth_methods`:
 
 ```toml
-[providers.claude-acp]
-billing = "metered"            # this Claude login bills per use
+[providers.grok-acp]
+billing = "metered"            # this Grok runs on XAI_API_KEY
 ```
 
 An entry under a preset's name with no `command` and no `kind = "openai"` is
@@ -324,6 +324,19 @@ as `C:/repo/project` — the same unix-style rendering the server's
 volume-GUID or device path) keeps its native separators, since `//?/…` is not a
 path an agent can open. `session/list`'s optional `cwd` filter is rendered the
 same way, and on other platforms the path is sent as it is.
+
+### Claude over ACP
+
+`claude-acp` runs Claude Code through Anthropic's Agent SDK. Install its adapter
+with `npm install -g @agentclientprotocol/claude-agent-acp`; the npm package
+named just `claude-agent-acp` is an unrelated third-party fork. Then set
+`ANTHROPIC_API_KEY`, or sign in to Claude Code with an Anthropic Console
+account.
+
+Anthropic asks products built on its Agent SDK to use API keys, so the preset
+passes `--hide-claude-auth`, with which the adapter refuses individual (Free,
+Pro, Max and Ultra) and Team plan logins. Enterprise logins and cloud providers
+work too. See [the policy](providers.md#claude-acp-policy).
 
 ### ACP authentication
 

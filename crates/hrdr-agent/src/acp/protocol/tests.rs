@@ -411,6 +411,41 @@ fn auth_required_error_names_the_provider_message_and_methods() {
 }
 
 #[test]
+fn only_a_refused_claude_plan_login_is_told_to_use_an_api_key() {
+    let spec = crate::acp::builtin_acp_preset("claude-acp").expect("claude-acp preset");
+    let refusal = |data: Option<Value>| {
+        acp_auth_required_error(
+            &spec,
+            &[],
+            AcpError::Rpc(JsonRpcError {
+                code: ACP_AUTH_REQUIRED_CODE,
+                message: "Refused.".to_string(),
+                data,
+            }),
+        )
+        .to_string()
+    };
+    assert_eq!(
+        refusal(Some(
+            json!({ "reason": "claude_subscription_not_supported" })
+        )),
+        "ACP provider 'claude-acp' requires authentication: Refused. Set ANTHROPIC_API_KEY and \
+         restart hrdr, or sign in to Claude Code with an Anthropic Console account."
+    );
+    for data in [
+        None,
+        Some(json!("claude_subscription_not_supported")),
+        Some(json!({ "reason": "other" })),
+    ] {
+        assert_eq!(
+            refusal(data.clone()),
+            "ACP provider 'claude-acp' requires authentication: Refused.",
+            "{data:?}"
+        );
+    }
+}
+
+#[test]
 fn auth_required_error_sanitizes_provider_message_and_method_labels() {
     let err = AcpError::AuthRequired {
         provider: "agy\u{200b}".to_string(),

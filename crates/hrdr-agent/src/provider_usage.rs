@@ -2514,7 +2514,7 @@ mod tests {
                 tier: Some("Max".to_string()),
                 pools: vec![pool],
                 // No live billing: the preset's default from the config.
-                billing: Some(crate::acp::AcpBilling::Subscription),
+                billing: Some(crate::acp::AcpBilling::Metered),
                 billing_source: Some(crate::acp::AcpBillingSource::Default),
                 session_cost: BTreeMap::from([("USD".to_string(), 0.5)]),
             }

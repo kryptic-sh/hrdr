@@ -937,6 +937,112 @@ async fn session_prompt_auth_required_uses_the_sessions_advertised_methods() {
     server.await.expect("server task");
 }
 
+/// Answer requests until `refused_method` arrives, refuse that one as
+/// `claude-agent-acp --hide-claude-auth` refuses a Claude plan login, and
+/// return the `initialize` request.
+async fn refuse_claude_plan_at<R, W>(
+    server_in: &mut R,
+    server_out: &mut W,
+    refused_method: &str,
+) -> Value
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut init = None;
+    loop {
+        let request = read_json_line(server_in).await.expect("a request");
+        let method = request["method"].as_str().expect("a method").to_string();
+        if method == refused_method {
+            send_json_line(
+                server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {
+                        "code": ACP_AUTH_REQUIRED_CODE,
+                        "message": "Authentication required: This integration does not support using claude.ai subscriptions.",
+                        "data": { "reason": "claude_subscription_not_supported" }
+                    }
+                }),
+            )
+            .await;
+            return init.expect("initialize came first");
+        }
+        let result = match method.as_str() {
+            "initialize" => json!({
+                "protocolVersion": 1,
+                "agentCapabilities": if refused_method == "session/load" {
+                    json!({ "loadSession": true })
+                } else {
+                    json!({ "sessionCapabilities": { "resume": {} } })
+                }
+            }),
+            "session/new" => json!({
+                "sessionId": "sess-plan",
+                "models": {
+                    "currentModelId": "model-a",
+                    "availableModels": [{ "modelId": "model-a", "name": "Model A" }]
+                }
+            }),
+            other => panic!("unexpected request {other}"),
+        };
+        send_json_line(
+            server_out,
+            &json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }),
+        )
+        .await;
+        if method == "initialize" {
+            init = Some(request);
+        }
+    }
+}
+
+/// Wherever the adapter refuses a Claude plan login, the turn's error says what
+/// to use instead, and the turn's `initialize` offered no terminal login.
+#[tokio::test]
+async fn a_refused_claude_plan_login_names_the_api_key_at_every_step() {
+    for refused_method in [
+        "session/new",
+        "session/resume",
+        "session/load",
+        "session/prompt",
+    ] {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let mut agent = Agent::new(acp_agent_config("claude-acp://model-a", SandboxMode::Write))
+            .expect("construct agent");
+        if matches!(refused_method, "session/resume" | "session/load") {
+            agent.set_acp_session_binding(Some(PersistedAcpSession {
+                provider: "claude-acp".to_string(),
+                session_id: "sess-saved".to_string(),
+                reported_cost: Default::default(),
+            }));
+        }
+        agent.set_acp_client(client);
+        let server = tokio::spawn(async move {
+            refuse_claude_plan_at(&mut server_in, &mut server_out, refused_method).await
+        });
+
+        let err = run_one_turn(&mut agent, Steer::plain("go"), &mut Vec::new())
+            .await
+            .expect_err("the plan login is refused");
+        let init = server.await.expect("server task");
+        expect_auth_required(&err);
+        let rendered = err.to_string();
+        for part in ["claude.ai subscriptions", "ANTHROPIC_API_KEY", "Console"] {
+            assert!(rendered.contains(part), "{refused_method}: {rendered}");
+        }
+
+        let capabilities = &init["params"]["clientCapabilities"];
+        assert!(capabilities.is_object(), "{init}");
+        assert!(capabilities.pointer("/auth/terminal").is_none(), "{init}");
+        assert!(
+            capabilities.pointer("/_meta/terminal-auth").is_none(),
+            "{init}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn session_load_auth_required_keeps_the_binding_instead_of_starting_a_session() {
     let (client, mut server_in, mut server_out) = make_duplex_pair();

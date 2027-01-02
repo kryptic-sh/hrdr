@@ -1225,6 +1225,13 @@ const GROK_ACP_ENV: &[(&str, &str)] = &[("GROK_DISABLE_AUTOUPDATER", "1")];
 /// advertised methods is not confirmed live (`docs/providers.md#grok-xai-support`).
 const GROK_ACP_AUTH_METHODS: &[&str] = &["xai.api_key", "cached_token"];
 
+/// The arguments the `claude-acp` preset passes its adapter,
+/// `@agentclientprotocol/claude-agent-acp`. Anthropic asks products built on
+/// its Agent SDK to use API keys, so this flag hides the claude.ai login and
+/// refuses sessions and turns that a claude.ai plan other than Enterprise would
+/// pay for (`docs/providers.md#claude-acp-policy`).
+const CLAUDE_ACP_ARGS: &[&str] = &["--hide-claude-auth"];
+
 /// Built-in ACP server presets supported out of the box, each with its
 /// default billing ([`AcpBilling::default_for`]).
 pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
@@ -1247,7 +1254,7 @@ pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
         preset("agy", "agy", &["acp"], false),
         preset("opencode-acp", "opencode", &["acp"], true),
         preset("gemini-acp", "gemini", &["--acp"], false),
-        preset("claude-acp", "claude-agent-acp", &[], true),
+        preset("claude-acp", "claude-agent-acp", CLAUDE_ACP_ARGS, true),
         preset("codex-acp", "codex-acp", &[], false),
         preset("command-code-acp", command_code_bin, &["acp"], true),
         AcpServerSpec {
@@ -2225,6 +2232,78 @@ mod tests {
         }
         client.shutdown().await;
         server.await.expect("server task");
+    }
+
+    /// The shipped `claude-acp` preset keeps individual Claude plan logins out,
+    /// adds nothing to the adapter's environment, and bills as pay per use
+    /// until the adapter reports a plan login it accepts.
+    #[test]
+    fn claude_acp_preset_hides_the_claude_login_and_defaults_to_metered() {
+        let spec = builtin_acp_preset("claude-acp").expect("claude-acp preset");
+        assert_eq!(spec.command, "claude-agent-acp");
+        assert_eq!(spec.args, ["--hide-claude-auth"]);
+        assert!(spec.env.is_empty(), "{:?}", spec.env);
+        assert_eq!(
+            spec.effective_billing(None),
+            (AcpBilling::Metered, AcpBillingSource::Default)
+        );
+        let account = AcpBilling::from_auth_status(&json!({
+            "accounts": [{ "active": true, "_meta": { "claudeCode": { "kind": "account" } } }]
+        }));
+        assert_eq!(
+            spec.effective_billing(account),
+            (AcpBilling::Subscription, AcpBillingSource::Detected)
+        );
+    }
+
+    /// A model probe offers the agent no terminal login, and a refused Claude
+    /// plan login reaches the user with what to do instead.
+    #[tokio::test]
+    async fn a_probe_advertises_no_terminal_login_and_explains_a_refused_claude_plan() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let init = read_json_line(&mut server_in).await.expect("initialize");
+            assert_eq!(init["method"], "initialize");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": init["id"], "result": { "protocolVersion": 1 } }),
+            )
+            .await;
+            let new = read_json_line(&mut server_in).await.expect("session/new");
+            assert_eq!(new["method"], "session/new");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": new["id"],
+                    "error": {
+                        "code": ACP_AUTH_REQUIRED_CODE,
+                        "message": "Authentication required: This integration does not support using claude.ai subscriptions.",
+                        "data": { "reason": "claude_subscription_not_supported" }
+                    }
+                }),
+            )
+            .await;
+            init
+        });
+        let err = probe_acp_client(
+            &client,
+            &probe_spec("claude-acp"),
+            Path::new("/tmp"),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("the plan login is refused");
+        assert!(err.to_string().contains("ANTHROPIC_API_KEY"), "{err}");
+
+        let init = server.await.expect("server task");
+        let capabilities = &init["params"]["clientCapabilities"];
+        assert!(capabilities.is_object(), "{init}");
+        assert!(capabilities.pointer("/auth/terminal").is_none(), "{init}");
+        assert!(
+            capabilities.pointer("/_meta/terminal-auth").is_none(),
+            "{init}"
+        );
     }
 
     /// The `grok-acp` preset runs Grok Build CLI's ACP server with its updater
