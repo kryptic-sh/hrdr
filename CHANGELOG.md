@@ -183,6 +183,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A provider `base_url` is shown without its userinfo and query:** errors,
+  retry labels, `/status`, `/doctor`, `/login` and resume notices, the wire
+  log's `url` and saved session files now give the scheme, host, port and path
+  only, and a server reply that quotes the configured query is redacted.
+  Requests are unchanged, except that a restored sub-agent now uses its own
+  provider's key, and is not continued when that provider is no longer
+  configured. Session files and wire logs written earlier keep the old value
+  until they are rewritten, so rotate such a key or remove those files
+  (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`,
+  `docs/security.md`, `docs/provider-setup.md`).
 - **The read tools refuse a guarded file's temporary copy:** a file left behind
   by an interrupted atomic write (`.<name>.hrdr-tmp-<pid>-<seq>`) is treated as
   `<name>` is, so the credential store's is refused like the store

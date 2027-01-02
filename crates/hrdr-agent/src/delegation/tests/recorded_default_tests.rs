@@ -3658,3 +3658,174 @@ async fn restore_refuses_a_traversing_transcript_stem() {
         .expect_err("an invalid stem must fail closed");
     assert!(err.contains("invalid transcript stem"), "{err}");
 }
+
+#[tokio::test]
+async fn a_saved_run_holds_no_endpoint_credential_and_restores_with_the_configured_one() {
+    let work = tempfile::tempdir().unwrap();
+    let base_url = "http://127.0.0.1:9/v1?key=fake-query-key";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (record, saved) = write_settled_subagent_fixture(
+        &work.path().join("subagents"),
+        work.path(),
+        "000-explore",
+        work.path(),
+        base_url,
+        7,
+        "inspect auth",
+        "found bug in auth.rs",
+    );
+    let json = serde_json::to_string(&record).unwrap();
+    assert!(!json.contains("fake-query-key"), "{json}");
+    let loaded: crate::PersistedSubagentRun = serde_json::from_str(&json).unwrap();
+
+    let restored = rebuild(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &loaded,
+        &saved,
+    )
+    .expect("the saved run restores");
+    assert_eq!(restored.resolved().base_url(), base_url);
+}
+
+/// A session with providers `a` and `b` at these endpoints, each with a key of
+/// its own, launched on `a`.
+fn two_keyed_providers(work: &std::path::Path, a: &str, b: &str) -> AgentConfig {
+    AgentConfig {
+        base_url: a.to_string(),
+        api_key: Some("fake-a-api".to_string()),
+        model: "a://m".parse().unwrap(),
+        providers: [("a", a, "fake-a-api"), ("b", b, "fake-b-api")]
+            .into_iter()
+            .map(|(name, url, key)| {
+                let mut provider = crate::config::provider_config(url);
+                provider.api_key = Some(key.to_string());
+                (name.to_string(), provider)
+            })
+            .collect(),
+        cwd: work.to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    }
+}
+
+/// A settled run of `model`, recorded on `base_url`, as a session file loads it.
+fn saved_run(
+    work: &std::path::Path,
+    model: &str,
+    base_url: &str,
+) -> (crate::PersistedSubagentRun, crate::Session) {
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &work.join("subagents"),
+        work,
+        "000-explore",
+        work,
+        base_url,
+        7,
+        "inspect auth",
+        "found bug in auth.rs",
+    );
+    record.model = model.parse().unwrap();
+    let json = serde_json::to_string(&record).unwrap();
+    (serde_json::from_str(&json).unwrap(), saved)
+}
+
+#[tokio::test]
+async fn a_run_of_another_provider_never_takes_the_parents_url() {
+    let work = tempfile::tempdir().unwrap();
+    let a = "http://127.0.0.1:9/v1";
+    let b = "http://127.0.0.1:9/v1?key=fake-b-key";
+    let parent_cfg = two_keyed_providers(work.path(), a, b);
+    let (record, saved) = saved_run(work.path(), "b://m", b);
+
+    let restored = rebuild(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(work.path()),
+        &record,
+        &saved,
+    )
+    .expect("b is configured");
+    assert_eq!(restored.resolved().base_url(), b);
+    assert_eq!(restored.resolved().api_key(), Some("fake-b-api"));
+}
+
+#[tokio::test]
+async fn a_run_takes_its_own_providers_key_at_a_shared_url() {
+    let work = tempfile::tempdir().unwrap();
+    let url = "http://127.0.0.1:9/v1";
+    let parent_cfg = two_keyed_providers(work.path(), url, url);
+    let (record, saved) = saved_run(work.path(), "b://m", url);
+
+    let restored = rebuild(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(work.path()),
+        &record,
+        &saved,
+    )
+    .expect("b is configured");
+    assert_eq!(restored.resolved().api_key(), Some("fake-b-api"));
+}
+
+#[tokio::test]
+async fn a_restore_after_a_model_switch_keeps_the_runs_own_provider() {
+    let work = tempfile::tempdir().unwrap();
+    let a = "http://127.0.0.1:9/v1?key=fake-a-key";
+    let b = "http://127.0.0.1:9/v1?key=fake-b-key";
+    let launch_cfg = two_keyed_providers(work.path(), a, b);
+    let (record, saved) = saved_run(work.path(), "a://m", a);
+    // The live agent has moved to `b`; the config it is handed has not.
+    let mut switched = launch_cfg.clone();
+    switched.model = "b://m".parse().unwrap();
+    switched.base_url = b.to_string();
+    switched.api_key = Some("fake-b-api".to_string());
+    let parent = Agent::new(switched).unwrap();
+
+    let (live_key, _) = parent
+        .restore_subagent_run(
+            &launch_cfg,
+            &record,
+            &saved,
+            Some(&work.path().join("subagents")),
+            work.path(),
+        )
+        .expect("restore succeeds")
+        .expect("restored run registers");
+    let restored = parent
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("a live agent");
+    let restored = restored.lock().await;
+    assert_eq!(restored.resolved().base_url(), a);
+    assert_eq!(restored.resolved().api_key(), Some("fake-a-api"));
+}
+
+#[tokio::test]
+async fn a_run_whose_endpoint_cannot_be_identified_is_refused() {
+    let work = tempfile::tempdir().unwrap();
+    let a = "http://127.0.0.1:9/v1";
+    let parent_cfg = two_keyed_providers(work.path(), a, a);
+    // The parent's host and path, with a query of its own.
+    let recorded = "http://127.0.0.1:9/v1?key=fake-gone-key";
+    let (record, saved) = saved_run(work.path(), "gone://m", recorded);
+
+    let error = rebuild(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(work.path()),
+        &record,
+        &saved,
+    )
+    .err()
+    .expect("nothing says where the run was");
+    assert!(error.contains("'gone' is not configured"), "{error}");
+}

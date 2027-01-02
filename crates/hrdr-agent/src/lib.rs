@@ -1174,6 +1174,8 @@ pub use hrdr_llm::Role as MessageRole;
 /// The models.dev catalog (context windows, price cards, effort levels) —
 /// re-exported so frontends don't need a direct `hrdr-llm` dependency.
 pub use hrdr_llm::catalog;
+/// A provider endpoint as it may be shown, without its credentials.
+pub use hrdr_llm::display_endpoint;
 /// hrdr's own temp-file names (`.<name>.hrdr-tmp-<pid>-<seq>`) — re-exported
 /// so a frontend can skip them without a direct `hrdr-llm` dependency.
 pub use hrdr_llm::is_hrdr_temp_name;

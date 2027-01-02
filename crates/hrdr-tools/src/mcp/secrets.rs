@@ -3,20 +3,21 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use hrdr_llm::secrets::{
+    is_plain,
+    percent_decoded,
+    query_secrets,
+    userinfo_secrets,
+    with_quoted_forms,
+};
 
-use crate::MIN_SECRET_LEN;
 use crate::env_name_holds_credential;
-use crate::web::percent_encode;
 
 /// The shortest URL path segment taken for a token on its own.
 const PATH_TOKEN_MIN_BYTES: usize = 16;
 
 /// Headers that carry no credential, and whose values are ordinary words.
 const PLAIN_HEADERS: [&str; 3] = ["accept", "content-type", "user-agent"];
-
-/// Settings that are no credential. Userinfo and `Authorization` are redacted
-/// whatever they hold.
-const PLAIN_VALUES: [&str; 5] = ["true", "false", "null", "none", "default"];
 
 /// The words that open an authorization value, which name its kind.
 const AUTH_SCHEMES: [&str; 5] = ["apikey", "basic", "bearer", "digest", "token"];
@@ -31,24 +32,8 @@ pub(crate) fn url_secrets(url: &str, headers: &[(String, String)]) -> Vec<String
     let Ok(url) = reqwest::Url::parse(url) else {
         return with_quoted_forms(secrets);
     };
-    let user = percent_decoded(url.username());
-    let password = percent_decoded(url.password().unwrap_or_default());
-    if !url.username().is_empty() || url.password().is_some() {
-        // As basic authentication sends it.
-        secrets.push(STANDARD.encode(format!("{user}:{password}")));
-    }
-    secrets.extend([user, password]);
-    secrets.push(url.username().to_string());
-    secrets.extend(url.password().map(str::to_string));
-    // As written in the URL, and decoded.
-    let written = url
-        .query()
-        .unwrap_or_default()
-        .split('&')
-        .map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value))
-        .map(str::to_string);
-    let decoded = url.query_pairs().map(|(_, value)| value.into_owned());
-    secrets.extend(written.chain(decoded).filter(|value| !is_plain(value)));
+    secrets.extend(userinfo_secrets(&url, true));
+    secrets.extend(query_secrets(&url));
     // The whole path, which a "not found" reply quotes, and any segment long
     // enough to be a key, for a reply that quotes it alone. The path is quoted
     // without its outer slashes too, but one segment alone, such as `messages`,
@@ -121,66 +106,6 @@ fn header_secrets(name: &str, value: &str, secrets: &mut Vec<String>) {
         }
         secrets.push(pair);
     }
-}
-
-fn is_plain(value: &str) -> bool {
-    PLAIN_VALUES
-        .iter()
-        .any(|plain| value.eq_ignore_ascii_case(plain))
-}
-
-/// Each secret, and the ways a reply can write it: percent-encoded, with either
-/// case of hex digit, and with its slashes escaped as JSON allows.
-fn with_quoted_forms(secrets: Vec<String>) -> Vec<String> {
-    let mut all = Vec::new();
-    // Judged by its own length: a form of a short value is longer than it.
-    for secret in secrets
-        .into_iter()
-        .filter(|secret| secret.len() >= MIN_SECRET_LEN)
-    {
-        let encoded = percent_encode(&secret);
-        all.push(lower_hex(&encoded));
-        all.push(encoded);
-        all.push(secret.replace('/', "\\/"));
-        all.push(secret);
-    }
-    all
-}
-
-/// `encoded` with the digits of its escapes in lower case.
-fn lower_hex(encoded: &str) -> String {
-    let mut digits_left = 0;
-    encoded
-        .chars()
-        .map(|c| {
-            if c == '%' {
-                digits_left = 2;
-                c
-            } else if digits_left > 0 {
-                digits_left -= 1;
-                c.to_ascii_lowercase()
-            } else {
-                c
-            }
-        })
-        .collect()
-}
-
-/// Percent-decode userinfo or a path. Not `web`'s decoder, which reads a query
-/// and so turns `+` into a space: here a `+` is itself.
-fn percent_decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let escaped = (bytes[i] == b'%')
-            .then(|| text.get(i + 1..i + 3))
-            .flatten()
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        out.push(escaped.unwrap_or(bytes[i]));
-        i += if escaped.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]

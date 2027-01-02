@@ -213,7 +213,8 @@ impl super::App {
                     );
                     host.info(format!(
                         "✓ signed in to {} ({}). Switched — loading models…",
-                        outcome.provider, p.base_url
+                        outcome.provider,
+                        hrdr_agent::display_endpoint(&p.base_url)
                     ))
                 }
                 // `NeedsModel` opened the picker on this provider's models: the sign-in

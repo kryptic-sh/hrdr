@@ -1,9 +1,7 @@
 //! Replacing configured credentials in text that may reach a frontend or the
 //! model.
 
-/// The shortest secret substituted in error text. Short values are likely
-/// ordinary words or single characters and would shred unrelated messages.
-pub const MIN_SECRET_LEN: usize = 4;
+pub use hrdr_llm::secrets::MIN_SECRET_LEN;
 
 /// Replace every configured secret in `text` with `[redacted]`.
 ///

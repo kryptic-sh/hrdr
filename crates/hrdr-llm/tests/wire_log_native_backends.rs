@@ -334,3 +334,48 @@ async fn native_backends_log_error_responses() {
         );
     }
 }
+
+/// A key in the base URL's query reaches neither the `url` of a `request`
+/// record nor the server's text in an `sse` or `error_response` record.
+#[tokio::test]
+async fn a_key_in_the_base_url_stays_out_of_the_log() {
+    wire_log_path(); // the shared path exists before any send
+    const KEY: &str = "wire-query-key";
+    const SSE_MARKER: &str = "query-sse-marker";
+    const ERROR_MARKER: &str = "query-error-marker";
+    const PROMPT: &str = "query-prompt";
+
+    for backend in [Backend::OpenAi, Backend::Anthropic, Backend::Responses] {
+        for (status_line, body) in [
+            (
+                "HTTP/1.1 200 OK",
+                format!("data: {{\"type\":\"ping\",\"note\":\"{SSE_MARKER} {KEY}\"}}\n\n"),
+            ),
+            ("HTTP/1.1 401 Unauthorized", format!("{ERROR_MARKER} {KEY}")),
+        ] {
+            let base_url = serve_response(status_line, body).await;
+            let mut client = Client::new(format!("{base_url}?key={KEY}"), None, "test-model");
+            client.set_backend_for_test(backend);
+            // The canned stream is not a whole reply, so it ends in an error.
+            if let Ok(mut stream) = client.chat_stream(&[ChatMessage::user(PROMPT)], &[]).await {
+                while stream.next().await.is_some() {}
+            }
+        }
+    }
+
+    let lines = log_lines();
+    for (kind, marker) in [
+        ("request", PROMPT),
+        ("sse", SSE_MARKER),
+        ("error_response", ERROR_MARKER),
+    ] {
+        assert!(
+            lines
+                .iter()
+                .any(|r| r["kind"] == kind && r.to_string().contains(marker)),
+            "a `{kind}` record was written: {lines:#?}"
+        );
+    }
+    let raw = std::fs::read_to_string(wire_log_path()).unwrap();
+    assert!(!raw.contains(KEY), "{raw}");
+}

@@ -689,13 +689,16 @@ pub(crate) async fn chat_stream(
     // the wire log exists to explain (a 401, a 400 on a malformed tool block).
     // Only the body goes in — the credential is a header (`x-api-key`), and
     // `build_body` never sees it.
-    crate::client::log_wire("request", || json!({"url": url, "body": body}));
+    crate::client::log_wire(
+        "request",
+        || json!({"url": crate::display_endpoint(&url), "body": body}),
+    );
     let resp = crate::client::timeouts::send_with_ttfb(req, timeouts.ttfb).await?;
     // The provider's own rate-limit headers pace this provider's gate before
     // the status is read: an exhausted window blocks on a 200 too.
     gate.record_response_headers(resp.headers());
     if !resp.status().is_success() {
-        return Err(crate::client::error_from_response(resp).await);
+        return Err(crate::client::error_from_response(resp, base_url).await);
     }
 
     // The response's own `Retry-After`, read before the body is consumed and
@@ -713,6 +716,7 @@ pub(crate) async fn chat_stream(
     *rate_limits.lock().unwrap_or_else(|p| p.into_inner()) =
         crate::RateLimits::from_headers(resp.headers());
     let idle = timeouts.idle;
+    let base_url = base_url.to_string();
     let stream = async_stream::try_stream! {
         let mut bytes = resp.bytes_stream();
         // Anthropic content-block index → our flat tool-call index.
@@ -751,9 +755,11 @@ pub(crate) async fn chat_stream(
                 if data.is_empty() { continue; }
                 // Raw line, before parsing: a payload we fail to decode is the
                 // one worth having in the log.
-                crate::client::log_wire("sse", || json!({"data": data}));
+                crate::client::log_wire("sse", || {
+                    json!({"data": crate::endpoint::scrub_text(&base_url, data.to_string())})
+                });
                 let ev: Value = serde_json::from_str(data)
-                    .with_context(|| format!("decoding stream event: {}", crate::client::truncate_error_text(data)))?;
+                    .with_context(|| format!("decoding stream event: {}", crate::endpoint::quoted(&base_url, data)))?;
                 if let Some(out) = map_event(
                     &ev,
                     &mut tool_slot,

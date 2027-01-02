@@ -198,6 +198,9 @@ sent on every request (OpenRouter's `HTTP-Referer`/`X-Title`, or a custom
 auth/routing header). They apply at startup and follow a provider switch (the
 `/model` picker or `/login`).
 
+A `base_url`'s path is shown in messages and saved sessions, so put a key in
+`api_key`, `key_env` or `headers`, not in the path.
+
 **Rate-limit admission.** hrdr shares one admission gate per provider (name,
 endpoint and key) across the main agent, its sub-agents and compaction, so a
 burst queues instead of every request collecting its own 429; see

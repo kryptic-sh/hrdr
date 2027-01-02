@@ -3086,3 +3086,16 @@ fn a_traversing_transcript_stem_resolves_nothing_and_loads_gone() {
     };
     assert!(valid.has_valid_stem());
 }
+
+#[test]
+fn a_session_file_holds_no_endpoint_credential() {
+    let state = crate::SessionState {
+        base_url: "https://fake-user:fake-pass@host.invalid/v1?key=fake-query-key".to_string(),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&crate::Session::new(state)).unwrap();
+    for secret in ["fake-user", "fake-pass", "fake-query-key"] {
+        assert!(!json.contains(secret), "{json}");
+    }
+    assert!(json.contains("https://host.invalid/v1"), "{json}");
+}

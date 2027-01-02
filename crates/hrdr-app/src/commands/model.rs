@@ -500,7 +500,8 @@ fn repoint(
 /// telling a user whose only mistake was not running `/login` that api.openai.com
 /// "looks unreachable" and suggesting they start a local llama-server on it.
 pub(crate) fn missing_credential_guidance(provider: Option<&str>, base_url: &str) -> String {
-    let who = provider.unwrap_or(base_url);
+    let shown = hrdr_agent::display_endpoint(base_url);
+    let who = provider.unwrap_or(&shown);
     format!(
         "⚠ no API key configured for {who} — hrdr won't call it until there is one.\n\
          Run `/login` to set one up, or set the provider's key env var. To use a local \
@@ -514,6 +515,7 @@ pub(crate) fn missing_credential_guidance(provider: Option<&str>, base_url: &str
 /// Now that hrdr never spawns a server, this is the nudge a fresh user sees
 /// when nothing is listening yet.
 pub(crate) fn unreachable_guidance(base_url: &str, err: &str) -> String {
+    let base_url = hrdr_agent::display_endpoint(base_url);
     format!(
         "⚠ endpoint {base_url} looks unreachable: {err}\n\
          hrdr talks to a running OpenAI-compatible server. Start one listening at \
@@ -592,7 +594,8 @@ pub async fn endpoint_health_warning(agent: hrdr_agent::AgentHandle) -> Option<S
                     .collect::<Vec<_>>()
                     .join(", ");
                 Some(format!(
-                    "⚠ model '{model}' not found at {base_url}; available: {sample}"
+                    "⚠ model '{model}' not found at {}; available: {sample}",
+                    hrdr_agent::display_endpoint(&base_url)
                 ))
             } else {
                 None
@@ -605,6 +608,18 @@ pub async fn endpoint_health_warning(agent: hrdr_agent::AgentHandle) -> Option<S
 mod tests {
     use super::*;
     use crate::commands::with_isolated_config;
+
+    #[test]
+    fn endpoint_warnings_leave_the_urls_credentials_out() {
+        let url = "http://fake-user:fake-pass@127.0.0.1:8080/v1?key=fake-query-key";
+        for text in [
+            unreachable_guidance(url, "models request failed"),
+            missing_credential_guidance(None, url),
+        ] {
+            assert!(text.contains("http://127.0.0.1:8080/v1"), "{text}");
+            assert!(!text.contains("fake-"), "{text}");
+        }
+    }
 
     struct AcpTestHost {
         cfg: hrdr_agent::AgentConfig,

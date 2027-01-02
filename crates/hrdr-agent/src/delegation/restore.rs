@@ -136,21 +136,30 @@ pub fn rebuild_restored_agent(
     cfg.agent_prompt = None;
 
     let pname = record.model.provider().as_str();
-    if record.base_url == parent_cfg.base_url {
+    // The record holds the display form of its endpoint, so the one requests
+    // go to comes from the config.
+    let recorded = hrdr_llm::display_endpoint(&record.base_url);
+    let parent_shown = hrdr_llm::display_endpoint(&parent_cfg.base_url);
+    let base_url;
+    // Two providers can differ in what the display form leaves out, or only in
+    // their keys, so the parent's endpoint and key stand for the record's only
+    // under the parent's own provider. Any other resolves its own, and takes
+    // the parent's key only at the parent's exact URL when it has none.
+    if recorded == parent_shown && parent_cfg.model.provider() == record.model.provider() {
+        base_url = parent_cfg.base_url.clone();
         cfg.api_key = parent_cfg.api_key.clone();
         cfg.api_version = parent_cfg.api_version.clone();
         cfg.headers = parent_cfg.headers.clone();
         cfg.context_window = child_context_window(
             parent_cfg.context_window,
             Some(pname),
-            &record.base_url,
+            &base_url,
             record.model.model(),
         );
     } else {
         let Some(provider) = parent_cfg.resolve_provider(pname) else {
             return Err(format!(
-                "provider '{pname}' is not configured for endpoint '{}'",
-                record.base_url
+                "provider '{pname}' is not configured for endpoint '{recorded}'"
             ));
         };
         let auth_state = provider_auth_state(
@@ -161,8 +170,7 @@ pub fn rebuild_restored_agent(
         );
         if auth_state == ProviderAuthState::Missing {
             return Err(format!(
-                "no credentials available for provider '{pname}' ({})",
-                record.base_url
+                "no credentials available for provider '{pname}' ({recorded})"
             ));
         }
         let parent_ctx = AuthContext {
@@ -173,23 +181,24 @@ pub fn rebuild_restored_agent(
             resolve(&record.model, parent_cfg, Some(&parent_ctx))
                 .map_err(|e| format!("failed to resolve provider '{pname}': {e:#}"))?,
         );
-        if resolved.base_url() != record.base_url {
+        let resolved_shown = hrdr_llm::display_endpoint(resolved.base_url());
+        if resolved_shown != recorded {
             return Err(format!(
-                "recorded endpoint '{}' does not match provider '{pname}' endpoint '{}'",
-                record.base_url,
-                resolved.base_url()
+                "recorded endpoint '{recorded}' does not match provider '{pname}' endpoint \
+                 '{resolved_shown}'"
             ));
         }
+        base_url = resolved.base_url().to_string();
         cfg.api_key = resolved.api_key().map(str::to_string);
         cfg.api_version = resolved.api_version().map(str::to_string);
         cfg.headers = resolved.headers().to_vec();
-        cfg.context_window = provider.context_window.or_else(|| {
-            child_context_window(None, Some(pname), &record.base_url, record.model.model())
-        });
+        cfg.context_window = provider
+            .context_window
+            .or_else(|| child_context_window(None, Some(pname), &base_url, record.model.model()));
     }
 
     cfg.model = record.model.clone();
-    cfg.base_url = record.base_url.clone();
+    cfg.base_url = base_url;
     cfg.cwd = resolved_cwd;
     cfg.resolved_cwd = Some(resolved_cwd_canonical);
     cfg.unix_style_paths = record.unix_style_paths;
@@ -318,6 +327,7 @@ impl Agent {
         // stricter sandbox onto `parent_cfg` so a `/model` switch before adopt
         // is reflected accurately.
         let mut effective_parent = parent_cfg.clone();
+        effective_parent.model = self.resolved.reference().clone();
         effective_parent.base_url = self.resolved.base_url().to_string();
         effective_parent.api_key = self.resolved.api_key().map(str::to_string);
         effective_parent.api_version = self.resolved.api_version().map(str::to_string);

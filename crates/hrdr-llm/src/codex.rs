@@ -432,13 +432,16 @@ pub(crate) async fn chat_stream(
     // the wire log exists to explain (an expired OAuth token, a rejected item
     // in `input[]`). Only the body goes in — the credential is the `Bearer`
     // header, and `build_body` never sees it.
-    crate::client::log_wire("request", || json!({"url": url, "body": body}));
+    crate::client::log_wire(
+        "request",
+        || json!({"url": crate::display_endpoint(&url), "body": body}),
+    );
     let resp = crate::client::timeouts::send_with_ttfb(req, timeouts.ttfb).await?;
     // The provider's own rate-limit headers pace this provider's gate before
     // the status is read: an exhausted window blocks on a 200 too.
     gate.record_response_headers(resp.headers());
     if !resp.status().is_success() {
-        return Err(crate::client::error_from_response(resp).await);
+        return Err(crate::client::error_from_response(resp, base_url).await);
     }
 
     // The response's own `Retry-After`, read before the body is consumed and
@@ -458,9 +461,13 @@ pub(crate) async fn chat_stream(
         crate::codex_quota::codex_quota_from_headers(resp.headers(), crate::client::now_unix());
     let quota = std::sync::Arc::clone(quota);
     let idle = timeouts.idle;
+    let base_url = base_url.to_string();
     let stream = async_stream::try_stream! {
         let mut bytes = resp.bytes_stream();
-        let mut state = StreamState::default();
+        let mut state = StreamState {
+            base_url: base_url.clone(),
+            ..Default::default()
+        };
         // Responses SSE carries `event:` and `data:` lines; every `data:`
         // payload is a complete JSON object carrying its own `type`, so the
         // `event:` line is redundant and ignored. Splitting on 0x0A is safe for
@@ -479,11 +486,13 @@ pub(crate) async fn chat_stream(
                 if data.is_empty() { continue; }
                 // Raw line, before parsing: a payload we fail to decode is the
                 // one worth having in the log.
-                crate::client::log_wire("sse", || json!({"data": data}));
+                crate::client::log_wire("sse", || {
+                    json!({"data": crate::endpoint::scrub_text(&base_url, data.to_string())})
+                });
                 // The Responses stream has no `[DONE]` sentinel — it terminates
                 // with `response.completed`/`.incomplete`/`.failed`.
                 let ev: Value = serde_json::from_str(data)
-                    .with_context(|| format!("decoding stream event: {}", crate::client::truncate_error_text(data)))?;
+                    .with_context(|| format!("decoding stream event: {}", crate::endpoint::quoted(&base_url, data)))?;
                 let out = map_event(&mut state, &ev, retry_after)?;
                 if let Some(update) = state.quota_update.take() {
                     let mut slot = quota.lock().unwrap_or_else(|p| p.into_inner());
@@ -558,7 +567,12 @@ struct StreamState {
     /// The reading a `codex.rate_limits` event just gave, for [`chat_stream`]
     /// to fold into the client's quota slot and clear.
     quota_update: Option<crate::QuotaReport>,
+    /// The endpoint, whose credentials a quoted event must not show.
+    base_url: String,
 }
+
+/// What opens the message of an `error` event with no `code` or `message`.
+const UNRECOGNIZED_EVENT: &str = "unrecognized error event: ";
 
 /// Translate one Responses stream event into a [`ChatChunk`] (or `None` for
 /// events with nothing for the accumulator). `response.failed`/`error` return
@@ -753,14 +767,13 @@ fn map_event(
                 .get("message")
                 .and_then(Value::as_str)
                 .or_else(|| ev.get("message").and_then(Value::as_str));
-            let msg = join_code_message(code, message).unwrap_or_else(|| {
-                // Nothing recognizable at either level: carry the raw event
-                // (bounded) so the failure stays diagnosable instead of the
-                // dead-end "unknown error".
-                let raw: String = ev.to_string().chars().take(300).collect();
-                format!("unrecognized error event: {raw}")
-            });
-            Err(anyhow::Error::new(crate::client::ChatError {
+            let known = join_code_message(code, message);
+            let unrecognized = known.is_none();
+            // Nothing recognizable at either level: carry the raw event
+            // (bounded below) so the failure stays diagnosable instead of the
+            // dead-end "unknown error".
+            let msg = known.unwrap_or_else(|| format!("{UNRECOGNIZED_EVENT}{ev}"));
+            let error = crate::client::ChatError {
                 status: None,
                 retry_after,
                 kind: {
@@ -774,7 +787,16 @@ fn map_event(
                     }
                 },
                 message: format!("responses stream error: {msg}"),
-            }))
+            };
+            if !unrecognized {
+                return Err(anyhow::Error::new(error));
+            }
+            let max_chars = "responses stream error: ".len() + UNRECOGNIZED_EVENT.len() + 300;
+            Err(crate::endpoint::scrub_then_cut(
+                &state.base_url,
+                error,
+                |message| message.chars().take(max_chars).collect(),
+            ))
         }
         _ => Ok(None), // response.created, .in_progress, output_item.added(non-fn), part events, …
     }

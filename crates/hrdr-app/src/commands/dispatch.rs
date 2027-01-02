@@ -120,7 +120,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 return true;
             };
             let model = host.model();
-            let base_url = host.base_url();
+            let base_url = hrdr_agent::display_endpoint(&host.base_url());
             let unix_style_paths = host.unix_style_paths();
             let session = match (host.session_id(), host.session_label()) {
                 (Some(id), Some(name)) => format!("{id}  (name: {name})"),
@@ -683,7 +683,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 return true;
             };
             let model = host.model();
-            let base_url = host.base_url();
+            let base_url = hrdr_agent::display_endpoint(&host.base_url());
             let cwd = host.cwd();
             let unix_style_paths = host.unix_style_paths();
             let ctx_win = host.context_window();

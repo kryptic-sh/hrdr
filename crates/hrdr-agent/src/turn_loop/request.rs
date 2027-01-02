@@ -354,7 +354,10 @@ fn retry_cause_label(err: &anyhow::Error, endpoint: &str) -> std::borrow::Cow<'s
         Some(408) => std::borrow::Cow::Borrowed("request timeout (HTTP 408)"),
         Some(code @ 500..=599) => std::borrow::Cow::Owned(format!("server error (HTTP {code})")),
         Some(code) => std::borrow::Cow::Owned(format!("HTTP {code}")),
-        None => std::borrow::Cow::Owned(format!("network error at {endpoint}")),
+        None => std::borrow::Cow::Owned(format!(
+            "network error at {}",
+            hrdr_llm::display_endpoint(endpoint)
+        )),
     }
 }
 
@@ -405,6 +408,15 @@ mod tests {
                 &anyhow::anyhow!("connection reset by peer"),
                 "http://127.0.0.1:8080/v1"
             ),
+            "network error at http://127.0.0.1:8080/v1"
+        );
+    }
+
+    #[test]
+    fn retry_cause_label_leaves_the_endpoints_credentials_out() {
+        let url = "http://fake-user:fake-pass@127.0.0.1:8080/v1?key=fake-query-key";
+        assert_eq!(
+            retry_cause_label(&chat_error(None), url),
             "network error at http://127.0.0.1:8080/v1"
         );
     }

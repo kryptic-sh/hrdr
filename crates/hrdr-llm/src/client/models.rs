@@ -21,10 +21,15 @@ impl Client {
     /// Returns model ids sorted alphabetically.
     pub async fn list_models(&self) -> Result<Vec<String>> {
         let req = self.auth(self.http.get(self.url("models")));
-        let resp = req.send().await.context("models request failed")?;
+        let resp = req
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("models request failed")?;
         let status = resp.status();
         if !status.is_success() {
             let text = crate::capped_read::read_capped_text(resp, MAX_DIAGNOSTIC_BYTES).await;
+            let text = crate::endpoint::scrub_text(&self.base_url, text);
             return Err(anyhow::Error::new(ChatError {
                 status: Some(status.as_u16()),
                 retry_after: None,

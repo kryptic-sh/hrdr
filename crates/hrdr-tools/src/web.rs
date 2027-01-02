@@ -2,6 +2,7 @@
 //! results). `search` uses a zero-config DuckDuckGo HTML backend by default,
 //! or a SearXNG instance when `SEARXNG_URL` is set (a JSON API — more robust).
 
+pub use hrdr_llm::secrets::percent_encode;
 use std::net::{
     IpAddr,
     Ipv4Addr,
@@ -919,20 +920,6 @@ fn attr_value(tag: &str, attr: &str) -> Option<String> {
 /// [`crate::collapse_whitespace`].
 fn collapse_ws(s: &str) -> String {
     crate::collapse_whitespace(s)
-}
-
-/// Percent-encode a query string (RFC 3986 unreserved kept; space → `%20`).
-pub fn percent_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() * 3);
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// Percent-decode, also turning `+` into space.
