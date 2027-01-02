@@ -3364,3 +3364,16 @@ fn restore_keeps_the_persisted_stem_as_subagent_id_under_a_new_key() {
         .expect("the restored row keeps its stem");
     assert_eq!(stored.as_str(), "007-explore");
 }
+
+#[test]
+fn a_registry_whose_logs_nobody_reads_keeps_no_event() {
+    let live = AgentRegistry::default();
+    live.register(entry(1));
+    live.discard_event_logs();
+    for delta in ["one", "two"] {
+        live.record(1, crate::AgentEvent::Text(delta.to_string()));
+    }
+    let (held, next) = live.events_since(1, 0).expect("registered");
+    assert!(held.is_empty(), "{held:?}");
+    assert_eq!(next, 2, "the cursor still counts what was recorded");
+}

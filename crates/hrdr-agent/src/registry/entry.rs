@@ -106,6 +106,10 @@ pub struct AgentEntry {
     /// flattened text through its parent's call, so its tool calls rendered as
     /// prose. Recording the events themselves fixes both, and means a frontend
     /// that attaches late still sees the whole run.
+    ///
+    /// The exception is a host without panes (`hrdr run`, `hrdr mcp`, ACP):
+    /// nothing replays this there, so each event is dropped once recorded and
+    /// only the cursor goes on counting.
     pub events: EventLog,
     /// This agent's canonical-event counter, shared with the agent itself and
     /// every out-of-band producer, so one sequence covers the agent's whole log.

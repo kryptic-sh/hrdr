@@ -1469,8 +1469,36 @@ Before the fixes, in MiB:
 **Fixed: `History` carried the history.** The event now carries only the message
 count, a delegated agent sends none, and a frontend that saves mid-turn takes
 the history from a one-place slot
-([sessions.md](sessions.md#what-a-session-persists)). Not measured yet.
+([sessions.md](sessions.md#what-a-session-persists)).
 
 **Fixed: a session host's event log grew without a bound.** It kept every event
 of every agent for the life of the session. It now keeps the newest
-([mcp-server.md](mcp-server.md#limits)). Not measured yet.
+([mcp-server.md](mcp-server.md#limits)).
+
+**Fixed: the agents' own event logs grew without a bound outside the TUI.** Only
+a pane replaying them compacted them, so `hrdr run`, `hrdr mcp` and ACP kept
+every delta. A host without panes now keeps none.
+
+**After those fixes**, with messages also shrunk as they enter the history
+(`ChatMessage::shrink_to_fit`), measured the same way, in MiB:
+
+| variant             | RSS before | RSS after | in use before | in use after |
+| ------------------- | ---------- | --------- | ------------- | ------------ |
+| `empty`             | 205        | 205       | 178           | 178          |
+| `history-compacted` | 421        | 436       | 373           | 383          |
+| `history-panes`     | 572        | 587       | 520           | 530          |
+| `history-tapped`    | 4415       | 615       | 4448          | 549          |
+
+- The host's log stayed at 30,126 events with no `History` from the 25th run on.
+  After releasing every run, `history-tapped` had 24.4MiB in use (3934 before).
+- `MALLOC_ARENA_MAX=2` again changed nothing that matters.
+- **Not copying a history means giving back its spare capacity ourselves.**
+  Without the shrink the two variants without the host's log got 0.75MiB per run
+  worse: a tool result's footer doubles a string just large enough, and the
+  per-round copy that `History` forced had been undoing that.
+
+**What is left.** Each finished run still held costs about 1.8MiB more than a
+run of no tool round (`history-panes`, 530MiB in use against 178), which
+unloading finished agents would remove. Freed memory still goes back to the
+system only on `malloc_trim`: with every run released, RSS stayed at 628MiB
+until the trim and was 124MiB after it.

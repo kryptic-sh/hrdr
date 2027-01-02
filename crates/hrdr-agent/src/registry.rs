@@ -130,6 +130,9 @@ pub struct AgentRegistry {
     /// The all-agent record tap: called for every stamped event recorded on any
     /// agent, outside the entries lock ([`Self::set_event_tap`]).
     event_tap: Arc<Mutex<Option<EventTap>>>,
+    /// Set when no frontend replays the entries' event logs
+    /// ([`Self::discard_event_logs`]).
+    event_logs_unread: Arc<std::sync::atomic::AtomicBool>,
     /// The durable pointer of every sub-agent run this process spawned
     /// ([`crate::PersistedSubagentRun`]) — what a frontend folds into the
     /// session it saves so a resumed one can find the transcripts again.
@@ -211,6 +214,7 @@ impl Default for AgentRegistry {
             entries: Default::default(),
             turns: Default::default(),
             event_tap: Default::default(),
+            event_logs_unread: Default::default(),
             runs: Default::default(),
             retention_window: Arc::new(Mutex::new(std::time::Duration::from_secs(
                 crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER,
@@ -327,6 +331,14 @@ impl AgentRegistry {
                 })
                 .collect()
         })
+    }
+
+    /// Keep no event in any agent's log from its next one on: for a host with
+    /// no panes, where nothing replays them and nothing else would ever compact
+    /// them. The transcript and the event tap still get every event.
+    pub(crate) fn discard_event_logs(&self) {
+        self.event_logs_unread
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Register an agent.
