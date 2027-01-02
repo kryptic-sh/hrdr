@@ -195,6 +195,7 @@ TUI front-end/UI polish mixed in.
 - [One shared env lock for tests](test-env-locks.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
 - [Vim halves of completion tests do not press Enter in the popup](vim-tests-of-enter-in-the-popup.md)
+- [Four tests expect Unix paths and fail on Windows](windows-unix-path-tests.md)
 
 ## Tools and capabilities
 
