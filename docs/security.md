@@ -117,6 +117,15 @@ per-agent scratch and tool-output roots, no memory index/recall/probe, and
   because the final `contains` check makes a collision a redraw, not a boundary
   failure; keep it that way (never hash the body itself).
 
+- **MCP errors are redacted where the client builds them** (`hrdr-tools`,
+  `mcp`), so every consumer gets the same text: reqwest errors drop their URL,
+  and server-sent error text (status and decoding bodies, JSON-RPC errors,
+  `isError` results) has the server's credentials redacted before it is cut to
+  length: header values, the URL's credentials, and the `env` values named as
+  credentials. Keep: a new request or body read there calls `without_url`, and a
+  new error quoting the server goes through the redaction. Successful results
+  are left as sent.
+
 ## Trust gate decisions
 
 - **The trust gate's three decisions, not to be re-litigated:** **exact paths,

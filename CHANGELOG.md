@@ -150,6 +150,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An MCP server that does not connect is reported with the cause,** not only
+  the step that failed (`crates/hrdr-agent`).
 - **Full-page modals hide the composer and take its input:** while a popup,
   selector, login modal or the `ask` page owns the page the input pane is not
   drawn, a paste no longer reaches the editor (the login key field excepted),
@@ -184,6 +186,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The read tools refuse a guarded file's temporary copy:** a file left behind
   by an interrupted atomic write (`.<name>.hrdr-tmp-<pid>-<seq>`) is treated as
   `<name>` is, so the credential store's is refused like the store
+  (`crates/hrdr-tools`).
+- **MCP errors and connect notices no longer quote what a server is reached
+  with:** errors from an `[[mcp]]` server with a `url` leave out its URL, and
+  text a server sends back in an error has the configured header values and
+  tokens, the URL's userinfo, query values, path and long path segments (the SSE
+  message endpoint's too), and the credential-named `env` values of a `command`
+  server replaced with `[redacted]`. A successful tool result is passed on as
+  the server sent it (`crates/hrdr-tools`).
+- **SearXNG errors no longer quote `SEARXNG_URL`,** which can carry a password
   (`crates/hrdr-tools`).
 
 ## [0.41.0] - 2027-01-02

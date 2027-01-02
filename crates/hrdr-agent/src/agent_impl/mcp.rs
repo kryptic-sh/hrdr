@@ -1,7 +1,6 @@
 //! Connecting the configured `[[mcp]]` servers and registering their tools.
 
 use super::*;
-use crate::redact::push_secret;
 
 impl Agent {
     /// Connect to the configured `[[mcp]]` servers, registering each server's
@@ -116,11 +115,9 @@ impl Agent {
                         ));
                     }
                 }
-                Err(e) => notices.push(format!(
-                    "MCP '{}' failed: {}",
-                    cfg.name,
-                    connect_failure(&e, cfg)
-                )),
+                // The chain of causes, which the client gives without the
+                // server's URL and credentials: the notice is transcribed.
+                Err(e) => notices.push(format!("MCP '{}' failed: {e:#}", cfg.name)),
             }
         }
         // Nothing is reported for a replaced agent.
@@ -133,45 +130,6 @@ impl Agent {
         }
         notices
     }
-}
-
-/// Why a server did not connect: the whole chain of causes, without the URLs
-/// and credentials it can quote. The notice reaches the transcript.
-fn connect_failure(error: &anyhow::Error, cfg: &McpServerConfig) -> String {
-    let mut text = format!("{error:#}");
-    // The URL as a request used it, and as it was configured.
-    let requested = error
-        .chain()
-        .filter_map(|cause| cause.downcast_ref::<reqwest::Error>()?.url())
-        .map(reqwest::Url::as_str);
-    for url in requested.chain(cfg.url.as_deref().filter(|url| !url.is_empty())) {
-        text = text.replace(url, "<url>");
-    }
-    // A server can echo what it was sent.
-    let mut secrets = Vec::new();
-    for value in cfg.headers.values() {
-        push_secret(&mut secrets, value);
-        // The token alone, without its scheme.
-        if let Some(token) = value.split_whitespace().last() {
-            push_secret(&mut secrets, token);
-        }
-    }
-    if let Some(url) = cfg
-        .url
-        .as_deref()
-        .and_then(|url| reqwest::Url::parse(url).ok())
-    {
-        push_secret(&mut secrets, url.username());
-        push_secret(&mut secrets, url.password().unwrap_or_default());
-        // As written in the URL, and decoded.
-        for pair in url.query().unwrap_or_default().split('&') {
-            push_secret(&mut secrets, pair.split_once('=').map_or(pair, |(_, v)| v));
-        }
-        for (_, value) in url.query_pairs() {
-            push_secret(&mut secrets, &value);
-        }
-    }
-    redact_secrets(&text, &secrets)
 }
 
 /// Whether this process belongs to an MCP-started session and must pass the

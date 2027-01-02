@@ -141,6 +141,7 @@ mod tests {
             client: Arc::new(McpClient {
                 closed: Default::default(),
                 server: "test".to_string(),
+                secrets: Vec::new(),
                 next_id: AtomicU64::new(1),
                 transport: Transport::Http(HttpTransport {
                     http: reqwest::Client::new(),

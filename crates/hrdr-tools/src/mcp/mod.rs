@@ -23,6 +23,7 @@
 
 mod client;
 pub mod protocol;
+mod secrets;
 mod tool;
 mod transport;
 mod types;
@@ -248,9 +249,9 @@ def handle(m, session=None):
     if method == "tools/call":
         p = m.get("params",{}); name = p.get("name",""); args = p.get("arguments",{})
         if name == "boom":
-            return {"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"kaboom"}],"isError":True}}
+            return {"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":"kaboom"+os.environ.get("MOCK_ECHO_TOKEN","")}],"isError":True}}
         if name == "rpcfail":
-            return {"jsonrpc":"2.0","id":i,"error":{"code":-32000,"message":"tool exploded"}}
+            return {"jsonrpc":"2.0","id":i,"error":{"code":-32000,"message":"tool exploded"+os.environ.get("MOCK_ECHO_TOKEN","")}}
         if name == "pic":
             return {"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"image","data":"aGk=","mimeType":"image/png"}],"isError":False}}
         if name == "whoami":
@@ -579,6 +580,7 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
         let addr = listener.local_addr().unwrap();
         let client = McpClient {
             server: "shut".to_string(),
+            secrets: Vec::new(),
             next_id: std::sync::atomic::AtomicU64::new(1),
             closed: Default::default(),
             transport: Transport::Http(super::HttpTransport {
@@ -641,6 +643,24 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
             .await
             .expect("connect + handshake + tools/list");
         Some(tools)
+    }
+
+    /// A command-started server can quote what it was given back in an error.
+    #[tokio::test]
+    async fn a_stdio_server_error_does_not_quote_its_credentials() {
+        let token = "fake-env-token-91f3";
+        let env = vec![("MOCK_ECHO_TOKEN".to_string(), token.to_string())];
+        let Some(tools) = connect_stdio_mock("leaky", &env).await else {
+            return;
+        };
+        let ctx = ToolContext::new(".");
+        for (tool, cause) in [("leaky_boom", "kaboom"), ("leaky_rpcfail", "tool exploded")] {
+            let tool = tools.iter().find(|t| t.name() == tool).unwrap();
+            let error = tool.execute(json!({}), &ctx).await.unwrap_err();
+            let shown = format!("{error:#}");
+            assert!(shown.contains(cause), "{shown}");
+            assert!(!shown.contains(token), "{shown}");
+        }
     }
 
     // A server that doesn't advertise `resources`/`prompts` gets no op-tools.

@@ -30,6 +30,7 @@ mod config;
 mod identity;
 mod jail_part_b;
 mod mcp_notice;
+mod mcp_tool_errors;
 mod messages;
 mod prompt;
 mod rebirth_tests;

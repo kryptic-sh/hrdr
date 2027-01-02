@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::atomic::{
     AtomicBool,
     AtomicU64,
@@ -21,6 +22,9 @@ pub(crate) type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 /// A live connection to one MCP server.
 pub struct McpClient {
+    /// The configured credentials, kept out of the text the server sends back
+    /// in an error.
+    pub(crate) secrets: Vec<String>,
     pub(crate) server: String,
     pub(crate) next_id: AtomicU64,
     pub(crate) transport: Transport,
@@ -75,6 +79,8 @@ pub(crate) struct SseTransport {
     pub(crate) headers: HeaderMap,
     /// POST endpoint from the `endpoint` SSE event (`None` until received).
     pub(crate) post_url: watch::Receiver<Option<String>>,
+    /// The latest endpoints the server has named, the current one last.
+    pub(crate) endpoints: Arc<StdMutex<VecDeque<String>>>,
     pub(crate) pending: Pending,
     pub(crate) reader: ReaderTask,
 }
