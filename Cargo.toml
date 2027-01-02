@@ -60,6 +60,8 @@ tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "query", "form", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "0.4.6"
+# The same version rustls-graviola uses: it is asked whether it can run here
+# (hrdr-llm) and checks the ChatGPT ID token's signature (hrdr-agent).
 graviola = "0.4.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

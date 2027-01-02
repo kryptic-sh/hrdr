@@ -1463,6 +1463,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "glob",
+ "graviola",
  "hjkl-xdg",
  "hrdr-llm",
  "hrdr-tools",

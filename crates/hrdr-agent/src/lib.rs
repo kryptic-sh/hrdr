@@ -16,6 +16,7 @@ mod agents_dir;
 mod auth;
 mod auth_store;
 mod builtin_skills;
+pub mod chatgpt_sign_in;
 mod models_tool;
 mod nurture;
 mod prompt;

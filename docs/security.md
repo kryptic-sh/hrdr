@@ -412,6 +412,33 @@ does **not** answer is what a trusted directory's files may then do:
   OAuth credential injection. Unifying them would weaken a security boundary
   documented at its call site.
 
+## ChatGPT sign-in credentials
+
+For `hrdr_agent::chatgpt_sign_in`, which is not wired to the UI yet
+([providers.md](providers.md#sign-in-with-chatgpt)).
+
+- `chatgpt-auth.json` is written atomically, `0600`, under its own lock
+  (`chatgpt-auth.json.flock`), and the content-reading tools refuse it like
+  `auth.json`. A file that cannot be parsed, or has a newer format, is an error
+  and is left as it is; the parser's message is dropped, as it can quote a
+  value.
+- Tokens, codes, the PKCE verifier and the authorization URL are `Secret`, whose
+  `Debug` shows nothing. No error quotes a response body; only a plain error
+  code and request id are repeated. `PendingSignIn::authorize_url` can carry
+  `id_token_hint` and the email, so it goes to the browser only; `printable_url`
+  is the one to show.
+- The callback listener is on `127.0.0.1`, and only a `GET /auth/callback` with
+  the attempt's `state` ends or completes it.
+- An ID token is accepted only when signed RS256 by the published key its `kid`
+  names, with matching issuer, audience, expiry, nonce and a subject. The token
+  never picks the algorithm.
+- Token and revocation requests follow no redirect, and the discovered
+  revocation endpoint must be on the issuer's `https` origin.
+- One refresh at a time across processes: the lock is held over reload, request
+  and save, and the refresh runs as its own task so a cancelled caller cannot
+  stop it between spending a token and saving the replacement. A replacement
+  that cannot be saved is kept in memory and written on the next call.
+
 ## Declined findings
 
 - **Handle-relative no-follow opens for hrdr's own state files** (declined by
