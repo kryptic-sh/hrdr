@@ -84,6 +84,16 @@ fn cpu_has(feature: &str) -> bool {
     }
 }
 
+/// Why graviola cannot run on this processor, or `None` when it can. Its own
+/// entry points panic otherwise, so ask this before using it outside a TLS
+/// handshake.
+pub fn unsupported_cpu() -> Option<String> {
+    refusal(
+        &missing_features(REQUIRED_CPU_FEATURES, cpu_has),
+        graviola::util::is_cpu_supported(),
+    )
+}
+
 /// The names in `required` that `has` does not report.
 fn missing_features(required: &[&'static str], has: impl Fn(&str) -> bool) -> Vec<&'static str> {
     required

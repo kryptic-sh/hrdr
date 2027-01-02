@@ -103,6 +103,7 @@ pub use sse::{
 pub use tls::{
     client_builder,
     crypto_provider,
+    unsupported_cpu,
 };
 pub use types::{
     Accumulator,

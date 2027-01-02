@@ -533,6 +533,34 @@ preset and the generic ACP `authenticate` handshake it needs are built.
 
 What each provider exposes for usage is in [usage.md](usage.md).
 
+## Sign in with ChatGPT
+
+`hrdr_agent::chatgpt_sign_in` implements OpenAI's
+[route for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source):
+registration and sign-in, ID token validation, the credential file, refresh and
+sign-out. **It is not wired to the UI or to inference yet**: `/login` and the
+`openai` provider still use the Codex login. The rest is in
+[the plan](plan/chatgpt-sign-in.md).
+
+- Accounts are in `chatgpt-auth.json` beside `auth.json`, one record per issued
+  client id. This machine's host id is in `chatgpt-host.json` in the data
+  directory, so copying the credentials to another machine does not carry it.
+- The callback reaches the machine with the browser. For a remote machine, sign
+  in locally and copy `chatgpt-auth.json` across a secure channel.
+- A refused code exchange right after registering is retried once with the
+  issued id (`Finished::Retry`); a returning sign-in is not retried.
+- A declined ChatGPT plan permission is a sign-in with plan use off, not an
+  error. `SignInTarget::EnablePlan` asks again with `prompt=consent`, which an
+  ordinary sign-in never sends.
+- A token is refreshed in the five minutes before it expires. While it still
+  works, a caller waits only briefly for that and then uses it, and a refresh
+  that did not succeed is not repeated for a minute.
+- OpenAI does not document the form of `earliest_refresh_at`: epoch seconds,
+  epoch milliseconds and RFC 3339 are read, anything else is ignored. It holds
+  back only a refresh of a token that still works.
+- The revocation endpoint comes from discovery; the other addresses are
+  constants.
+
 ## Gemini OAuth policy
 
 Never reuse consumer OAuth (Google Clause 6): the supported Gemini paths are the
