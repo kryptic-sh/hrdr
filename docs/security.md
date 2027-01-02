@@ -8,6 +8,11 @@ what is protected, how, and what was deliberately left alone.
 Correct today, fragile — explicitly not vulnerabilities, and each a live
 property of code that still exists. Read before "simplifying" any of them.
 
+**Temporary files:** `secret_file_reason` judges an atomic write's temporary
+file by its target's name, through `hrdr_llm::temp_target_name`, which sits with
+`unique_sibling_path`. Keep: a write that stages a file beside its target takes
+the name from `unique_sibling_path`.
+
 **From the 2026-12-24 jailed-read audit:** `read`, `ls`, `grep`'s candidate file
 reads, `@file`/`@dir` mentions, pasted paths, `task`/`session_message`
 attachments, `hrdr __peer send --attach` and the status bar's `.git/HEAD` read

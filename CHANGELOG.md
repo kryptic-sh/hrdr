@@ -179,6 +179,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The TUI e2e `await_body` helper pumps while idle so a prompt queued behind an
   ended turn starts (`crates/hrdr-tui`).
 
+### Security
+
+- **The read tools refuse a guarded file's temporary copy:** a file left behind
+  by an interrupted atomic write (`.<name>.hrdr-tmp-<pid>-<seq>`) is treated as
+  `<name>` is, so the credential store's is refused like the store
+  (`crates/hrdr-tools`).
+
 ## [0.41.0] - 2027-01-02
 
 ### Breaking
