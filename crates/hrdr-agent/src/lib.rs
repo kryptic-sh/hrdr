@@ -28,9 +28,13 @@ mod builtin_skills;
 mod chatgpt_plan;
 pub mod chatgpt_sign_in;
 pub use chatgpt_plan::{
+    CatalogSource,
+    ChatGptCatalogResult,
+    ChatGptModel,
     chatgpt_plan_model_catalog,
     chatgpt_plan_signed_in,
     chatgpt_plan_use,
+    parse_catalog,
     wait_for_chatgpt_refreshes,
 };
 mod models_tool;
@@ -90,11 +94,7 @@ pub use oauth::{
 mod chatgpt_models;
 pub use chatgpt_models::{
     CODEX_CATALOG_COMPAT_VERSION,
-    CatalogSource,
-    ChatGptCatalogResult,
-    ChatGptModel,
     chatgpt_model_catalog,
-    parse_catalog,
 };
 mod paths;
 pub(crate) use paths::{

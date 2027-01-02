@@ -6,16 +6,16 @@ use super::account::{
     model_for,
     verified_model_for,
 };
+use super::listing::{
+    CatalogSource,
+    ChatGptModel,
+};
 use super::models::{
     cache_for_test,
     catalog,
     chatgpt_plan_default_model,
 };
 use super::*;
-use crate::chatgpt_models::{
-    CatalogSource,
-    ChatGptModel,
-};
 use crate::chatgpt_sign_in::tests::{
     Mock,
     register,

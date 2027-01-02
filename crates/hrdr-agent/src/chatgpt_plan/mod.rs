@@ -6,6 +6,7 @@
 //! signed-in account: the model identity stays `openai://<model>`.
 
 mod account;
+mod listing;
 mod models;
 mod rederive;
 mod send;
@@ -38,6 +39,16 @@ use crate::chatgpt_sign_in::{
     ChatGptSignIn,
 };
 
+pub use listing::{
+    CatalogSource,
+    ChatGptCatalogResult,
+    ChatGptModel,
+    parse_catalog,
+};
+pub(crate) use listing::{
+    ReadError,
+    read_body_capped,
+};
 pub use models::chatgpt_plan_model_catalog;
 pub(crate) use models::{
     cached_listed,

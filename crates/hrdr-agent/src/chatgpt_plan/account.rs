@@ -3,15 +3,15 @@
 use std::path::Path;
 
 use super::TurnAccount;
+use super::listing::{
+    CatalogSource,
+    ChatGptCatalogResult,
+};
 use super::models::{
     cache_path,
     catalog,
     catalog_as,
     chatgpt_plan_default_model,
-};
-use crate::chatgpt_models::{
-    CatalogSource,
-    ChatGptCatalogResult,
 };
 use crate::chatgpt_sign_in::ChatGptSignIn;
 
